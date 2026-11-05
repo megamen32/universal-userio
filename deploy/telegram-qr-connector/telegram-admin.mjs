@@ -1,7 +1,9 @@
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 
-const operations = new Set(["group_create", "group_invite", "group_remove", "channel_create", "channel_delete"]);
+import { prepareForumTopic, createForumTopicOnce } from "./forum-topics.mjs";
+
+const operations = new Set(["group_create", "group_invite", "group_remove", "channel_create", "channel_delete", "forum_topic_create"]);
 const normalize = (value) => Array.isArray(value) ? value.map(normalize)
   : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, normalize(value[key])])) : value;
 const canonical = (value) => JSON.stringify(normalize(value));
@@ -29,8 +31,9 @@ function assertPeerId(value) {
   return value;
 }
 
-async function preflight(client, Api, operation, payload) {
+async function preflight(client, Api, operation, payload, accountId) {
   if (!operations.has(operation) || !payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("invalid_telegram_admin_operation");
+  if (operation === "forum_topic_create") return prepareForumTopic(client, Api, accountId, payload);
   const actor=await client.getMe();
   if (!actor || actor.className!=="User" || !actor.id) throw new Error("telegram_account_identity_unavailable");
   if (operation === "group_create") {
@@ -74,8 +77,8 @@ async function preflight(client, Api, operation, payload) {
     ...(operation === "group_remove" && isSupergroup ? { effect: "ban" } : {}) };
 }
 
-export async function prepareTelegramAdmin(client, Api, operation, payload) {
-  return preflight(client, Api, operation, payload);
+export async function prepareTelegramAdmin(client, Api, operation, payload, accountId) {
+  return preflight(client, Api, operation, payload, accountId);
 }
 
 export function invokeTelegramAdminOnce(client, request) {
@@ -107,7 +110,7 @@ export async function executeTelegramAdmin(client, Api, journal, { accountId, op
   }
   journal.inFlight.set(requestId,fingerprint);
   let prepared;
-  try { prepared = await preflight(client, Api, operation, payload); }
+  try { prepared = await preflight(client, Api, operation, payload, accountId); }
   catch (error) { journal.inFlight.delete(requestId); throw error; }
   if (payload.prepared && hash(payload.prepared) !== hash(prepared)) {
     journal.inFlight.delete(requestId);
@@ -119,7 +122,9 @@ export async function executeTelegramAdmin(client, Api, journal, { accountId, op
   try { journal.put(claimed); } catch (error) { journal.inFlight.delete(requestId); throw error; }
   try {
     let result;
-    if (operation === "group_create") {
+    if (operation === "forum_topic_create") {
+      result = { ...await createForumTopicOnce(client, Api, invokeTelegramAdminOnce, { accountId, payload, requestId }), receipt };
+    } else if (operation === "group_create") {
       const users = [];
       for (const participant of prepared.participants) users.push(await client.getInputEntity(participant.id));
       const updates = await invokeTelegramAdminOnce(client,new Api.messages.CreateChat({ users, title: String(payload.title).trim() }));

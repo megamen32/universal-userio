@@ -2,6 +2,7 @@
 
 READ_ONLY_TOOLS = frozenset({
     "search", "fetch",
+    'userio.messenger.forum_topics.list',
     'userio.messenger.has_contacted',
     'userio.meetings.telemost.get',
     'userio.calls.matrix.get',

@@ -97,7 +97,7 @@ class TelegramMirrorProvider:
                 or envelope.get('user_id')!=self.authorized_user):
             raise DeliveryNotSubmittedError('Telegram admin account conflict')
         operation=envelope.get('operation')
-        if operation not in {'group_create','group_invite','group_remove','channel_create','channel_delete'}:
+        if operation not in {'group_create','group_invite','group_remove','channel_create','channel_delete','forum_topic_create'}:
             raise DeliveryNotSubmittedError('Telegram admin operation unavailable')
         outbox=getattr(self.service,'telegram_outbox',None)
         execute=getattr(outbox,'telegram_admin_execute',None)
@@ -112,9 +112,16 @@ class TelegramMirrorProvider:
         peer_id=str(result.get('peer_id') or envelope.get('peer_id') or '')
         if operation in {'group_create','channel_create'} and not peer_id:
             raise RuntimeError('Telegram admin creation receipt has no peer')
+        if operation=='forum_topic_create' and (
+                peer_id!=envelope.get('peer_id') or result.get('verified') is not True
+                or not isinstance(result.get('topic_id'),str)
+                or not re.fullmatch(r'[1-9][0-9]*',result['topic_id'])
+                or result.get('thread_id')!=result['topic_id']
+                or result.get('title')!=envelope['payload'].get('title')):
+            raise RuntimeError('Telegram forum topic receipt identity conflict')
         return {'account_ref':self.account_ref,'operation':operation,'peer_id':peer_id,
                 'status':result['status'],'receipt':result['receipt'],
-                'result':{k:result[k] for k in ('title','conversation_kind','missing_invitees','participant_id') if k in result}}
+                'result':{k:result[k] for k in ('title','conversation_kind','missing_invitees','participant_id','topic_id','thread_id','verified') if k in result}}
 
     def resolve_username(self, username):
         """Use the existing connector's username READ, never its phone/import branch."""

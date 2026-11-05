@@ -231,7 +231,14 @@ class RelayAccountBridge:
 
     @staticmethod
     def _telegram_admin_operation(operation: str) -> bool:
-        return operation in {"group_create", "group_invite", "group_remove", "channel_create", "channel_delete"}
+        return operation in {"group_create", "group_invite", "group_remove", "channel_create", "channel_delete", "forum_topic_create"}
+
+    def telegram_forum_topics(self, *, account_ref: str, peer_id: str, limit: int = 100, offset=None):
+        read = getattr(self.fallback, "telegram_forum_topics", None)
+        if (not re.fullmatch(r"telegram:[1-9][0-9]*", account_ref)
+                or not re.fullmatch(r"-100[1-9][0-9]*", peer_id) or not callable(read)):
+            raise DeliveryNotSubmittedError("Telegram forum topics route unavailable")
+        return read(account_ref=account_ref, peer_id=peer_id, limit=limit, offset=offset)
 
     def telegram_admin_prepare(self, *, account_ref: str, operation: str, payload: dict[str, object]):
         if not re.fullmatch(r"telegram:[1-9][0-9]*", account_ref) or not self._telegram_admin_operation(operation):

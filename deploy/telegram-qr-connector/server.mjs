@@ -46,6 +46,8 @@ import { telegramTransportOptions } from './transport-options.mjs';
 import { logoutTelegramClient } from './account-disconnect.mjs';
 import { entityLabel, entityName, resolveDialogLabel } from "./dialog-label.mjs";
 import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin } from "./telegram-admin.mjs";
+import { listForumTopics } from "./forum-topics.mjs";
+import { forumThreadId } from "./forum-thread-id.mjs";
 import { assertDeclaredMediaWithinLimit, boundedMediaLimit } from "./media-download-limit.mjs";
 import { SendAttemptLedger, attemptState } from "./send-attempts.mjs";
 import { captureTelegramState, confirmTelegramUpdate, confirmTelegramReplyUpdate,
@@ -673,7 +675,7 @@ async function envelope(chatKey, label, message, client, self, options) {
     sender: label,
     peer_id: chatKey,
     provider_reply_to: String((message.replyTo || {}).replyToMsgId || ''),
-    provider_thread_id: String((message.replyTo || {}).replyToTopId || ''),
+    provider_thread_id: forumThreadId(message),
     conversation_kind: conversationKind,
     sender_is_bot: senderIsBot,
     ...mirrorMetadata(message, options && options.dialog),
@@ -1884,7 +1886,7 @@ http.createServer(async (req, res) => {
       return res.end(JSON.stringify({error:String(error.message || error)}));
     }
   }
-  if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute") && req.method === "POST") {
+  if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute" || url.pathname === "/forum/topics") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
       res.writeHead(401, { "content-type": "application/json" });
@@ -1897,8 +1899,12 @@ http.createServer(async (req, res) => {
       if (!item) throw new Error("telegram_account_not_connected");
       const operation = String(payload.operation || "");
       let result;
-      if (url.pathname === "/admin/prepare") {
-        const resolved = await prepareTelegramAdmin(item.client, Api, operation, payload.payload);
+      if (url.pathname === "/forum/topics") {
+        result = await listForumTopics(item.client, Api, {
+          accountId, peerId: payload.peer_id, limit: payload.limit, offset: payload.offset,
+        });
+      } else if (url.pathname === "/admin/prepare") {
+        const resolved = await prepareTelegramAdmin(item.client, Api, operation, payload.payload, accountId);
         result = { ok: true, account_id: accountId, operation, resolved };
       } else {
         result = await executeTelegramAdmin(item.client, Api, telegramAdminJournal, {

@@ -443,6 +443,25 @@ MESSENGER_SPECS = (
                 'action':{'type':'string','enum':['reply','edit','sticker','file']},
                 'payload':{'type':'object'},'request_id':{'type':'string','minLength':16,'maxLength':128}},
                ['account_ref','conversation_id','source_message_id','action','payload','request_id'])),
+    ToolSpec('userio.messenger.forum_topics.list',
+        'List actual topics of one existing Telegram forum supergroup. Read-only, no read acknowledgement. '
+        'Use next_offset until null; a short page is not the end. Does not enable forums or change membership.',
+        schema({'account_ref':{'type':'string','pattern':r'^telegram:[1-9][0-9]*$'},
+                'conversation_id':{'type':'string','minLength':1},
+                'limit':{'type':'integer','minimum':1,'maximum':100},
+                'offset':schema({key:{'type':'integer','minimum':0,'maximum':2147483647}
+                                 for key in ('offset_date','offset_id','offset_topic')})},
+               ['account_ref','conversation_id'])),
+    ToolSpec('userio.messenger.forum_topics.create',
+        'Create one exact title in an existing Telegram forum supergroup. Full-access credential and live '
+        'manage_topics rights required. No membership, privacy or forum-mode changes. Title is at most '
+        '128 UTF-8 bytes. Returns a provider-readback verified topic/thread ID. Preserve request_id; '
+        'UNKNOWN/sending must never be retried under a new identity. Inspect messenger.get for the receipt.',
+        schema({'account_ref':{'type':'string','pattern':r'^telegram:[1-9][0-9]*$'},
+                'conversation_id':{'type':'string','minLength':1},
+                'title':{'type':'string','minLength':1,'maxLength':128},
+                'request_id':{'type':'string','minLength':16,'maxLength':128,'pattern':r'^[a-zA-Z0-9:_-]+$'}},
+               ['account_ref','conversation_id','title','request_id'])),
     ToolSpec('userio.messenger.telegram_admin.create',
         'Create a Telegram group or private broadcast channel immediately in one call, without approval. '
         'Use a stable telegram:<TelegramUserID> account_ref. Keep request_id for idempotency: '
@@ -600,6 +619,8 @@ TOOL_CAPABILITIES = {
     'userio.messenger.get': 'read',
     'userio.messenger.safe_action': 'send',
     'userio.messenger.propose': 'send',
+    'userio.messenger.forum_topics.list': 'read',
+    'userio.messenger.forum_topics.create': 'send',
     'userio.messenger.telegram_admin.create': 'send',
     'userio.messenger.telegram_admin.propose': 'send',
     'userio.messenger.approve': 'send',

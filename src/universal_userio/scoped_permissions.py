@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 
-READ_TOOLS = {'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events'}
+READ_TOOLS = {'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events', 'forum_topics.list'}
 
 
 def validate_grants(store, user_id, grants):
@@ -144,6 +144,8 @@ def enforce(store, principal, name, args):
     if not name.startswith('userio.messenger.'):
         raise PermissionError('scoped_messenger_only')
     op = name.removeprefix('userio.messenger.')
+    if op == 'forum_topics.create':
+        raise PermissionError('forum_topic_create_requires_full_access')
     ref, cid = args.get('account_ref'), args.get('conversation_id')
     if op == 'has_contacted' and args.get('telegram_username') and not cid:
         grant = next((g for g in principal.messenger_grants if g['account_ref'] == ref), None)

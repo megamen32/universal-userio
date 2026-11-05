@@ -18,7 +18,7 @@ SCHEMA = 'userio.messenger.v1'
 OPERATIONS = ('read', 'history', 'has_contacted', 'download', 'reply', 'edit', 'react', 'sticker', 'file', 'file_upload', 'typing', 'button_click')
 READ_OPERATIONS = frozenset({'read', 'history', 'has_contacted', 'download'})
 TELEGRAM_ADMIN_OPERATIONS = frozenset({'group_create', 'group_invite', 'group_remove',
-                                      'channel_create', 'channel_delete'})
+                                      'channel_create', 'channel_delete', 'forum_topic_create'})
 TELEGRAM_CREATE_OPERATIONS = frozenset({'group_create', 'channel_create'})
 SAFE_ACTIONS = frozenset({'react', 'typing', 'button_click'})
 
@@ -146,6 +146,9 @@ class Messenger:
             and callable(getattr(provider,'execute_telegram_admin',None))
             and callable(getattr(admin_outbox,'telegram_admin_prepare',None))
             and callable(getattr(admin_outbox,'telegram_admin_execute',None)))
+        forum_supported=(account['provider']=='telegram' and account['enabled']
+            and str(account.get('credential_ref') or '').startswith('telegram-qr:')
+            and callable(getattr(admin_outbox,'telegram_forum_topics',None)))
         admin_reason=''
         if not admin_supported: admin_reason='provider_not_supported'
         elif self.principal.messenger_grants is not None:
@@ -170,10 +173,15 @@ class Messenger:
                                     else 'read_only' if self.principal.read_only else 'full_access'),
                 'operations':result,
                 'first_contact':self._first_contact(account_ref, account),
+                'forum_topics':{
+                    'supported':forum_supported,
+                    'list_allowed':forum_supported and result['read']['allowed'],
+                    'create_allowed':admin_supported and not admin_reason and not self.principal.read_only
+                        and self.principal.messenger_accounts is None and self.principal.messenger_grants is None},
                 'telegram_admin':{'supported':admin_supported,'allowed':admin_supported and not admin_reason,
-                    'reason':admin_reason,'actions':sorted(TELEGRAM_ADMIN_OPERATIONS),
+                    'reason':admin_reason,'actions':sorted(TELEGRAM_ADMIN_OPERATIONS - {'forum_topic_create'}),
                     'direct_actions':sorted(TELEGRAM_CREATE_OPERATIONS),
-                    'approval_required_actions':sorted(TELEGRAM_ADMIN_OPERATIONS - TELEGRAM_CREATE_OPERATIONS)},
+                    'approval_required_actions':sorted(TELEGRAM_ADMIN_OPERATIONS - TELEGRAM_CREATE_OPERATIONS - {'forum_topic_create'})},
                 **({'reaction_options':provider.reaction_options} if hasattr(provider,'reaction_options') else {}),
                 'upload_limits':{'max_bytes':effective_upload_limit,
                     'provider_max_bytes':provider_upload_limit,
@@ -644,10 +652,66 @@ class Messenger:
                     (self.user,action_id,request_id,canonical(envelope).decode(),action_hash,'proposed',time.time()))
         return self.get(action_id)
 
+    def _allow_forum_create(self):
+        if self.principal.read_only:
+            raise PermissionError('read_only_token')
+        if self.principal.messenger_grants is not None or self.principal.messenger_accounts is not None:
+            raise PermissionError('forum_topic_create_requires_full_access')
+
+    def _forum_conversation(self, account_ref, conversation_id):
+        if not isinstance(account_ref, str) or not re.fullmatch(r'telegram:[1-9][0-9]*', account_ref):
+            raise ValueError('stable_telegram_account_ref_required')
+        if not isinstance(conversation_id, str) or not conversation_id:
+            raise ValueError('conversation_id_required')
+        self._allow(account_ref, 'read')
+        if self.principal.messenger_grants is not None:
+            from .scoped_permissions import grant_for
+            if grant_for(self.principal, account_ref, conversation_id) is None:
+                raise PermissionError('chat_or_account_outside_token_scope')
+        conv = self._conversation(account_ref, conversation_id)
+        if conv.get('source') != 'telegram' or conv.get('conversation_kind') not in {'group', 'channel'}:
+            raise ValueError('forum_supergroup_conversation_required')
+        if not re.fullmatch(r'-100[1-9][0-9]*', str(conv.get('peer_id', ''))):
+            raise ValueError('exact_forum_peer_id_required')
+        return conv
+
+    def list_forum_topics(self, account_ref, conversation_id, limit=100, offset=None):
+        conv = self._forum_conversation(account_ref, conversation_id)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('invalid_topic_limit')
+        offset = {} if offset is None else offset
+        keys = {'offset_date', 'offset_id', 'offset_topic'}
+        if (not isinstance(offset, dict) or set(offset) - keys
+                or any(type(v) is not int or not 0 <= v <= 2147483647 for v in offset.values())):
+            raise ValueError('invalid_topic_offset')
+        read = getattr(getattr(self.service, 'telegram_outbox', None), 'telegram_forum_topics', None)
+        if not callable(read):
+            raise ValueError('forum_topics_provider_not_supported')
+        try:
+            result = read(account_ref=account_ref, peer_id=str(conv['peer_id']), limit=limit, offset=offset)
+        except (DeliveryNotSubmittedError, OSError, RuntimeError) as error:
+            raise ValueError('forum_topics_provider_unavailable') from error
+        if (not isinstance(result, dict) or result.get('ok') is not True
+                or result.get('account_id') != account_ref or result.get('peer_id') != str(conv['peer_id'])
+                or result.get('forum') is not True or not isinstance(result.get('topics'), list)):
+            raise ValueError('forum_topics_identity_conflict')
+        return {'account_ref': account_ref, 'conversation_id': conversation_id,
+                'peer_id': str(conv['peer_id']),
+                **{key: result.get(key) for key in ('forum', 'topics', 'total_count', 'next_offset',
+                                                   'can_create_topic')}}
+
+    def create_forum_topic(self, account_ref, conversation_id, title, request_id):
+        self._allow_forum_create()
+        self._forum_conversation(account_ref, conversation_id)
+        action = self._prepare_telegram_admin(account_ref, 'forum_topic_create',
+            {'conversation_id': conversation_id, 'title': title}, request_id)
+        return self._execute_action(action)
+
     @staticmethod
     def _telegram_admin_payload(operation, payload):
         if not isinstance(payload,dict): raise ValueError('payload_must_be_object')
         schemas={
+            'forum_topic_create':{'conversation_id','title'},
             'group_create':{'title','participant_ids'},
             'group_invite':{'conversation_id','participant_id'},
             'group_remove':{'conversation_id','participant_id','ban_on_supergroup'},
@@ -657,6 +721,11 @@ class Messenger:
         if operation not in schemas or set(payload)-schemas[operation]:
             raise ValueError('invalid_telegram_admin_payload')
         value=dict(payload)
+        if operation=='forum_topic_create':
+            title=value.get('title')
+            if (not isinstance(title,str) or not title.strip() or len(title.encode('utf-8'))>128
+                    or any(ord(c)<32 or ord(c)==127 for c in title)):
+                raise ValueError('invalid_topic_title')
         if operation in {'group_create','channel_create'}:
             title=value.get('title')
             if not isinstance(title,str) or not title.strip() or len(title)>128: raise ValueError('title_required')
@@ -672,7 +741,7 @@ class Messenger:
             about=value.get('about','')
             if not isinstance(about,str) or len(about)>255: raise ValueError('invalid_channel_about')
             value={'title':value['title'].strip(),'about':about,'private':True,'broadcast':True}
-        if operation in {'group_invite','group_remove','channel_delete'}:
+        if operation in {'group_invite','group_remove','channel_delete','forum_topic_create'}:
             cid=value.get('conversation_id')
             if not isinstance(cid,str) or not cid: raise ValueError('conversation_id_required')
         if operation in {'group_invite','group_remove'}:
@@ -695,11 +764,15 @@ class Messenger:
         return self._execute_action(action)
 
     def propose_telegram_admin(self, account_ref, operation, payload, request_id):
+        if operation=='forum_topic_create':
+            raise ValueError('use_forum_topics_create')
         if operation in TELEGRAM_CREATE_OPERATIONS:
             raise ValueError('use_telegram_admin_create')
         return self._prepare_telegram_admin(account_ref, operation, payload, request_id)
 
     def _prepare_telegram_admin(self, account_ref, operation, payload, request_id):
+        if operation=='forum_topic_create':
+            self._allow_forum_create()
         if operation not in TELEGRAM_ADMIN_OPERATIONS: raise ValueError('invalid_telegram_admin_operation')
         account=self._account(account_ref)
         caps=self.capabilities(account_ref)['telegram_admin']
@@ -778,6 +851,8 @@ class Messenger:
     def _execute_action(self, action, question_proof=None):
         action_id = action['id']; e = action['envelope']
         if e.get('action')=='telegram_admin':
+            if e.get('operation')=='forum_topic_create':
+                self._allow_forum_create()
             if not self.capabilities(e['account_ref'])['telegram_admin']['allowed']:
                 raise PermissionError(self.capabilities(e['account_ref'])['telegram_admin']['reason'])
         else:
@@ -891,7 +966,7 @@ def dispatch(store, service, principal, name, arguments):
     api = Messenger(store,service,principal)
     op = name.removeprefix('userio.messenger.')
     try:
-        if principal.read_only and op not in {'capabilities','history','has_contacted','get','resolve','media','events'}:
+        if principal.read_only and op not in {'capabilities','history','has_contacted','get','resolve','media','events','forum_topics.list'}:
             raise PermissionError('read_only_token')
         if op == 'capabilities': return {'ok':True,**api.capabilities(**arguments)}
         if op == 'history': return {'ok':True,**api.history(**arguments)}
@@ -905,6 +980,8 @@ def dispatch(store, service, principal, name, arguments):
         if op == 'safe_action': return {'ok':True,'action':api.safe_action(**arguments)}
         if op == 'button_click': return {'ok':True,'action':api.click_button(**arguments)}
         if op == 'propose': return {'ok':True,'action':api.propose(**arguments)}
+        if op == 'forum_topics.list': return {'ok':True,**api.list_forum_topics(**arguments)}
+        if op == 'forum_topics.create': return {'ok':True,'action':api.create_forum_topic(**arguments)}
         if op == 'telegram_admin.create': return {'ok':True,'action':api.create_telegram(**arguments)}
         if op == 'telegram_admin.propose': return {'ok':True,'action':api.propose_telegram_admin(**arguments)}
         if op == 'get': return {'ok':True,'action':api.get(**arguments)}

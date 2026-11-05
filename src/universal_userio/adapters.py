@@ -486,6 +486,15 @@ class TelegramQrHttpOutbox:
             raise RuntimeError('Telegram button provider receipt identity conflict')
         return result
 
+    def telegram_forum_topics(self, *, account_ref: str, peer_id: str, limit: int = 100,
+                              offset: dict | None = None) -> dict[str, object]:
+        result=self._telegram_admin_call("/forum/topics",{"account_id":account_ref,
+            "peer_id":peer_id,"limit":limit,"offset":{} if offset is None else offset})
+        if (result.get("ok") is not True or result.get("account_id")!=account_ref
+                or result.get("peer_id")!=peer_id):
+            raise RuntimeError("Telegram forum topics identity conflict")
+        return result
+
     def telegram_admin_prepare(self, *, account_ref: str, operation: str,
                                payload: dict[str, object]) -> dict[str, object]:
         result=self._telegram_admin_call("/admin/prepare",{"account_id":account_ref,
