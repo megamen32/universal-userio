@@ -51,7 +51,7 @@ import { acknowledgeRead } from './read-receipt.mjs';
 import { readDialogFolders } from './dialog-folders.mjs';
 import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
-import { authRetryDelaySeconds, probeAuthorization } from './session-auth.mjs';
+import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
@@ -74,6 +74,7 @@ const publicPrefix = (process.env.PUBLIC_PREFIX || "").replace(/\/$/, "");
 const stateDir = "/var/lib/universal-userio/telegram-qr";
 const keyPath = "/var/lib/universal-userio/secrets/telegram-qr.agekey";
 const sessionsDir = `${stateDir}/sessions`;
+const inProgressSessionImports = new Set();
 const userIoUrl = process.env.UNIVERSAL_USERIO_URL || "http://127.0.0.1:18093";
 // Optional non-interactive 2FA password (overpod-style): answered locally via
 // SRP, never persisted. The interactive page form is the default path.
@@ -1287,9 +1288,11 @@ async function syncAccount(slot) {
       }
     } catch (error) {
       if (disconnectedSlots.has(slot)) break;
+      const authFailure = classifyAuthError(error);
+      authTerminal ||= authFailure.terminal;
       setSync(slot, { status: authTerminal ? "relogin-required" : "retrying",
         lastError: String((error && error.message) || error),
-        authCode: (error && error.authCode) || "" });
+        authCode: (error && error.authCode) || (authFailure.terminal ? authFailure.code : "") });
       console.error(`sync ${slot} error:`, (error && error.message) || error);
       if (authTerminal) console.error(`sync ${slot}: saved session needs a fresh login; no send can use it`);
     } finally {
@@ -1831,13 +1834,20 @@ http.createServer(async (req, res) => {
     catch { res.writeHead(503); return res.end(JSON.stringify({ error: "Не удалось проверить профили Telegram" })); }
   }
   if (url.pathname === "/import-session" && req.method === "POST") {
-    let importedClient=null;
+    let importedClient=null, reservedSession=null;
     try {
       const payload=await readJsonBody(req,16*1024);
       const session=String(payload.session||"").trim();
       if (session.length<100 || session.length>8192 || /[\r\n\0]/.test(session)) {
         throw new Error("GramJS session string is invalid");
       }
+      // Reject a known key before GramJS can make a second main connection.
+      const hasStoredSession = (candidate) => readdirSync(sessionsDir).some(file=>/^account-\d+\.session$/.test(file)
+        && readFileSync(`${sessionsDir}/${file}`,"utf8").trim()===candidate);
+      const duplicateSession = () => new Error("Telegram account or session is already connected in UserIO");
+      if (inProgressSessionImports.has(session) || hasStoredSession(session)) throw duplicateSession();
+      inProgressSessionImports.add(session);
+      reservedSession=session;
       importedClient=newSyncClient(session);
       await importedClient.connect();
       const auth=await probeAuthorization(importedClient,Api);
@@ -1845,9 +1855,7 @@ http.createServer(async (req, res) => {
       const user=await importedClient.getMe();
       const accountId=`telegram:${user.id}`;
       const savedSession=importedClient.session.save();
-      const sameSession=readdirSync(sessionsDir).some(file=>/^account-\d+\.session$/.test(file)
-        && readFileSync(`${sessionsDir}/${file}`,"utf8").trim()===savedSession);
-      if (sameSession) throw new Error("Telegram account or session is already connected in UserIO");
+      if (hasStoredSession(savedSession)) throw duplicateSession();
       await importedClient.disconnect();
       const slotId=`account-${nextSlot++}`;
       enrollmentOwners.bind(slotId,browserOwner.principal,browserOwner.headers);
@@ -1867,6 +1875,8 @@ http.createServer(async (req, res) => {
       const duplicate=message.includes("already connected in UserIO");
       res.writeHead(duplicate?409:400,{"content-type":"application/json"});
       return res.end(JSON.stringify({error:duplicate?"Этот Telegram-аккаунт или сеанс уже подключён в UserIO.":"Не удалось проверить сеанс Telegram. Проверьте, что он авторизован и преобразован в формат GramJS."}));
+    } finally {
+      if (reservedSession) inProgressSessionImports.delete(reservedSession);
     }
   }
   if (url.pathname === "/account-card.mjs" && req.method === "GET") {
