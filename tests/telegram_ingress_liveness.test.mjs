@@ -10,7 +10,7 @@ const source = readFileSync(
 test("live handler is attached before initial backfill", () => {
   const syncStart = source.indexOf("async function syncAccount(slot)");
   const handler = source.indexOf("client.addEventHandler(", syncStart);
-  const backfill = source.indexOf("const chats = await backfillDialogs", syncStart);
+  const backfill = source.indexOf("chats = await backfillDialogs", syncStart);
   assert.ok(syncStart >= 0 && handler > syncStart && backfill > handler);
 });
 
