@@ -8,13 +8,15 @@ const route = source.slice(source.indexOf('  if (url.pathname === "/import-sessi
 const AsyncFunction = (async () => {}).constructor;
 const session = "a".repeat(120);
 
-function harness({ stored = [], connect = async () => {} } = {}) {
+function harness({ stored = [], connect = async () => {}, lock = async () => () => {} } = {}) {
   let connects = 0;
   const env = {
     url: { pathname: "/import-session" }, req: { method: "POST" },
     sessionsDir: "/synthetic", readdirSync: () => stored.map((_, i) => `account-${i}.session`),
     readFileSync: (p) => stored[Number(p.match(/account-(\d+)/)[1])],
     readJsonBody: async () => ({ session }), inProgressSessionImports: new Set(),
+    lockSavedTelegramSession: lock,
+    disconnectAndRelease: async (client, release) => { await client.disconnect(); release?.(); },
     newSyncClient: () => ({
       connect: async () => { connects++; await connect(); },
       disconnect: async () => {},
@@ -70,3 +72,10 @@ test("a wrapped duplicate RPC error during startup or heartbeat requires login",
   assert.match(sync, /catch \(error\) \{\s*if \(disconnectedSlots.has\(slot\)\) break;\s*const authFailure = classifyAuthError\(error\)/);
 });
 
+
+
+test("an auth key held by another worker blocks import before connect", async () => {
+  const h = harness({ lock: async () => { throw Error("telegram_session_owned_by_another_worker"); } });
+  assert.equal(await h.run(), 409);
+  assert.equal(h.connects, 0);
+});
