@@ -30,34 +30,28 @@ COPY --from=ocr-build /models /opt/userio-ocr/models
 COPY --from=dion-call-build /out/userio-dion-call-helper /opt/userio-dion-call-helper
 COPY deploy/containers/requirements.txt /tmp/userio-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/userio-requirements.txt
-COPY pyproject.toml /opt/universal-userio/
-COPY src /opt/universal-userio/src
-COPY deploy/telegram-qr-connector /opt/userio-telegram-qr
-COPY deploy/containers/telegram-package.json /opt/userio-telegram-qr/package.json
-COPY deploy/containers/telegram-package-lock.json /opt/userio-telegram-qr/package-lock.json
-COPY deploy/whatsapp-qr-connector /opt/userio-whatsapp-qr
+# Release contexts may be extracted under umask 077. Set program modes on
+# copy so uid 1000 can load code without copying up installed node_modules.
+COPY --chmod=0644 deploy/containers/telegram-package.json /opt/userio-telegram-qr/package.json
+COPY --chmod=0644 deploy/containers/telegram-package-lock.json /opt/userio-telegram-qr/package-lock.json
+COPY --chmod=0644 deploy/whatsapp-qr-connector/package*.json /opt/userio-whatsapp-qr/
 RUN cd /opt/userio-telegram-qr && npm ci --omit=dev --no-audit --no-fund \
     && cd /opt/userio-whatsapp-qr && npm ci --omit=dev --no-audit --no-fund \
     && mkdir -p /opt/userio-matrix-bridge /run/userio /opt/userio-migration-deps
-COPY deploy/matrix-provider-bridge/bridge.py /opt/userio-matrix-bridge/bridge.py
-COPY deploy/containers/external /opt/userio-migration-deps
-COPY deploy/containers/release.json /opt/universal-userio/.userio-release.json
+COPY --chmod=0644 pyproject.toml /opt/universal-userio/
+COPY --chmod=u=rwX,go=rX src /opt/universal-userio/src
+COPY --chmod=u=rwX,go=rX deploy/telegram-qr-connector /opt/userio-telegram-qr
+COPY --chmod=u=rwX,go=rX deploy/whatsapp-qr-connector /opt/userio-whatsapp-qr
+COPY --chmod=0644 deploy/matrix-provider-bridge/bridge.py /opt/userio-matrix-bridge/bridge.py
+COPY --chmod=0755 deploy/containers/external/asterisk deploy/containers/external/himalaya /opt/userio-migration-deps/
+COPY --chmod=0644 deploy/containers/external/asterisk-libs/*.so* /opt/userio-migration-deps/asterisk-libs/
+COPY --chmod=0644 deploy/containers/external/userio_hermes_dispatcher.py /opt/userio-migration-deps/
+COPY --chmod=0644 deploy/containers/release.json /opt/universal-userio/.userio-release.json
 COPY deploy/universal-userio-gmail-password /usr/local/bin/universal-userio-gmail-password
 RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \
-    && chmod 755 /usr/sbin/asterisk /opt/userio-migration-deps/asterisk \
+    && chmod 755 /usr/sbin/asterisk \
     && ln -sf /usr/local/bin/python3 /usr/bin/python3 \
     && ln -s /usr/local /opt/universal-userio/.venv
-# A build context produced under a private umask carries 0600 files and 0700
-# directories. Every non-root worker (uid 1000) then cannot read its own
-# program and dies on start with EACCES: the telegram-qr connector never
-# listens, so an approved Telegram send fails as "connector unreachable" and
-# the draft claim is never released. The frontend stage already normalizes its
-# own tree for the same reason. Normalize every program tree after the last
-# copy and after npm ci, and before the package is installed. Give the workers
-# read and traverse rights; never execute the tree.
-RUN chmod -R a+rX /opt/universal-userio/src /opt/userio-telegram-qr \
-        /opt/userio-whatsapp-qr /opt/userio-matrix-bridge /opt/userio-migration-deps \
-    && chmod a+r /opt/universal-userio/pyproject.toml /opt/universal-userio/.userio-release.json
 RUN pip install --no-deps --no-cache-dir . \
     && mkdir -p /home/roomhacker/.cargo/bin \
     && ln -s /opt/userio-migration-deps/himalaya /home/roomhacker/.cargo/bin/himalaya \
