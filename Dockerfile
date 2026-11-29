@@ -49,7 +49,7 @@ COPY --chmod=0644 deploy/containers/external/userio_hermes_dispatcher.py /opt/us
 COPY --chmod=0644 deploy/containers/release.json /opt/universal-userio/.userio-release.json
 COPY deploy/universal-userio-gmail-password /usr/local/bin/universal-userio-gmail-password
 RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \
-    && chmod 755 /usr/sbin/asterisk \
+    && chmod 755 /usr/sbin/asterisk /opt/userio-migration-deps/asterisk-libs \
     && ln -sf /usr/local/bin/python3 /usr/bin/python3 \
     && ln -s /usr/local /opt/universal-userio/.venv
 RUN pip install --no-deps --no-cache-dir . \
