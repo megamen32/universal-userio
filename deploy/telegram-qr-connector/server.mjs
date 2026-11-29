@@ -52,6 +52,7 @@ import { readDialogFolders } from './dialog-folders.mjs';
 import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
 import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
+import { acquireSessionLock } from "./session-lock.mjs";
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
@@ -75,6 +76,7 @@ const stateDir = "/var/lib/universal-userio/telegram-qr";
 const keyPath = "/var/lib/universal-userio/secrets/telegram-qr.agekey";
 const sessionsDir = `${stateDir}/sessions`;
 const inProgressSessionImports = new Set();
+const sessionLockDir = `${stateDir}/session-locks`;
 const userIoUrl = process.env.UNIVERSAL_USERIO_URL || "http://127.0.0.1:18093";
 // Optional non-interactive 2FA password (overpod-style): answered locally via
 // SRP, never persisted. The interactive page form is the default path.
@@ -1208,16 +1210,38 @@ async function ingestLive(slot, client, accountId, dialogLabels, self, event, is
   console.log(`sync ${slot}: ${isEdit ? "live edit" : "live"} ${label} msg ${message.id}`);
 }
 
+async function lockSavedTelegramSession(client) {
+  await client.session.load();
+  const release = acquireSessionLock(sessionLockDir, client.session.authKey?.getKey());
+  if (!release) throw new Error("telegram_session_owned_by_another_worker");
+  return release;
+}
+
+async function disconnectAndRelease(client, release) {
+  try {
+    await client.disconnect();
+  } catch {
+    if (release) {
+      // Do not hand the key to another worker while this transport may be live.
+      console.error("Telegram session disconnect failed; stopping connector");
+      process.exit(1);
+    }
+  } finally {
+    release?.();
+  }
+}
+
 async function syncAccount(slot) {
   const running = syncs.get(slot);
   if (running && running.running) return;
   setSync(slot, { running: true, status: "starting" });
   const file = `${sessionsDir}/${slot}.session`;
   while (!disconnectedSlots.has(slot)) {
-    let client;
+    let client, releaseSession;
     let authTerminal = false;
     try {
       client = newSyncClient(readFileSync(file, "utf8"));
+      releaseSession = await lockSavedTelegramSession(client);
       setSync(slot, { status: "connecting" });
       await client.connect();
       // A revoked auth key and a slow network both make the GramJS boolean
@@ -1297,7 +1321,7 @@ async function syncAccount(slot) {
       if (authTerminal) console.error(`sync ${slot}: saved session needs a fresh login; no send can use it`);
     } finally {
       liveSlots.delete(slot);
-      if (client) await client.disconnect().catch(() => {});
+      if (client) await disconnectAndRelease(client, releaseSession);
     }
     // A revoked session never heals by reconnecting: only a new login can
     // replace it, so wait long instead of repeating the same refusal.
@@ -1834,7 +1858,7 @@ http.createServer(async (req, res) => {
     catch { res.writeHead(503); return res.end(JSON.stringify({ error: "Не удалось проверить профили Telegram" })); }
   }
   if (url.pathname === "/import-session" && req.method === "POST") {
-    let importedClient=null, reservedSession=null;
+    let importedClient=null, reservedSession=null, releaseSession=null;
     try {
       const payload=await readJsonBody(req,16*1024);
       const session=String(payload.session||"").trim();
@@ -1849,6 +1873,7 @@ http.createServer(async (req, res) => {
       inProgressSessionImports.add(session);
       reservedSession=session;
       importedClient=newSyncClient(session);
+      releaseSession = await lockSavedTelegramSession(importedClient);
       await importedClient.connect();
       const auth=await probeAuthorization(importedClient,Api);
       if (!auth.authorized) throw new Error("Telegram session is not authorized");
@@ -1856,7 +1881,8 @@ http.createServer(async (req, res) => {
       const accountId=`telegram:${user.id}`;
       const savedSession=importedClient.session.save();
       if (hasStoredSession(savedSession)) throw duplicateSession();
-      await importedClient.disconnect();
+      await disconnectAndRelease(importedClient, releaseSession);
+      releaseSession = null;
       const slotId=`account-${nextSlot++}`;
       enrollmentOwners.bind(slotId,browserOwner.principal,browserOwner.headers);
       slots.set(slotId,{status:"connected",mode:"imported"});
@@ -1870,9 +1896,9 @@ http.createServer(async (req, res) => {
       res.writeHead(201,{"content-type":"application/json"});
       return res.end(JSON.stringify({ok:true,account_id:state.accountId||accountId,slot:slotId}));
     } catch (error) {
-      if (importedClient) await importedClient.disconnect().catch(()=>{});
+      if (importedClient) await disconnectAndRelease(importedClient, releaseSession);
       const message=String(error&&error.message||"");
-      const duplicate=message.includes("already connected in UserIO");
+      const duplicate=message.includes("already connected in UserIO") || message === "telegram_session_owned_by_another_worker";
       res.writeHead(duplicate?409:400,{"content-type":"application/json"});
       return res.end(JSON.stringify({error:duplicate?"Этот Telegram-аккаунт или сеанс уже подключён в UserIO.":"Не удалось проверить сеанс Telegram. Проверьте, что он авторизован и преобразован в формат GramJS."}));
     } finally {
