@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import json
 import re
 import secrets
@@ -51,6 +52,28 @@ SUMMARY_CACHE_KIND_DEFAULTS = {
 }
 
 
+def _sqlite_env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(value, maximum))
+
+
+SQLITE_BUSY_TIMEOUT_MS = _sqlite_env_int(
+    "USERIO_SQLITE_BUSY_TIMEOUT_MS", 30_000, minimum=1_000, maximum=120_000
+)
+SQLITE_WAL_AUTOCHECKPOINT_PAGES = _sqlite_env_int(
+    "USERIO_SQLITE_WAL_AUTOCHECKPOINT_PAGES", 1_000, minimum=100, maximum=100_000
+)
+SQLITE_JOURNAL_SIZE_LIMIT_BYTES = _sqlite_env_int(
+    "USERIO_SQLITE_JOURNAL_SIZE_LIMIT_BYTES",
+    64 * 1024 * 1024,
+    minimum=1 * 1024 * 1024,
+    maximum=4 * 1024 * 1024 * 1024,
+)
+
+
 def _estimated_tokens(value: str) -> int:
     """Conservative model-neutral estimate for mixed Cyrillic/ASCII text."""
     ascii_chars = sum(1 for char in value if ord(char) < 128)
@@ -85,13 +108,29 @@ def _cache_channel(source: object) -> str:
 class SQLiteUserIOStore:
     def __init__(self, path: str | Path) -> None:
         self._path = str(Path(path).expanduser().resolve())
-        self._connection = sqlite3.connect(path, check_same_thread=False)
+        self._connection = sqlite3.connect(
+            path,
+            check_same_thread=False,
+            timeout=SQLITE_BUSY_TIMEOUT_MS / 1000,
+        )
         self._connection.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         from .search import normalize
         self._connection.create_function("userio_search_text", 1, normalize, deterministic=True)
         with self._lock, self._connection:
+            # Every UserIO process opens the same database. Keep the shared
+            # connection contract explicit instead of relying on SQLite defaults:
+            # writers wait briefly, WAL checkpoints itself, and a completed
+            # checkpoint cannot leave an unbounded journal file behind.
+            self._connection.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
             self._connection.execute("PRAGMA journal_mode=WAL")
+            self._connection.execute("PRAGMA synchronous=NORMAL")
+            self._connection.execute(
+                f"PRAGMA wal_autocheckpoint={SQLITE_WAL_AUTOCHECKPOINT_PAGES}"
+            )
+            self._connection.execute(
+                f"PRAGMA journal_size_limit={SQLITE_JOURNAL_SIZE_LIMIT_BYTES}"
+            )
             self._auth_schema()
             self._bootstrap_owner()
             if self._is_legacy() or self._table_exists("legacy_conversations"):
@@ -155,6 +194,22 @@ class SQLiteUserIOStore:
     @property
     def default_user_id(self) -> str:
         return self.owner().user_id
+
+    def checkpoint_wal(self, mode: str = "PASSIVE") -> tuple[int, int, int]:
+        """Run a bounded checkpoint for the shared UserIO WAL.
+
+        The dedicated search worker calls this after every bounded slice. Keeping
+        the operation on the store makes all SQLite users share one policy and
+        leaves the emergency host timer as a fallback only.
+        """
+        normalized = str(mode or "PASSIVE").upper()
+        if normalized not in {"PASSIVE", "TRUNCATE"}:
+            raise ValueError("unsupported WAL checkpoint mode")
+        with self._lock:
+            row = self._connection.execute(
+                f"PRAGMA wal_checkpoint({normalized})"
+            ).fetchone()
+        return tuple(int(value) for value in row) if row is not None else (0, 0, 0)
 
     def _auth_schema(self) -> None:
         self._connection.executescript(

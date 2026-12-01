@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .search import run_search_index, search_coverage
+from .search import backfill_search, run_search_index, search_coverage
 from .store import SQLiteUserIOStore
 
 log = logging.getLogger("userio.search_index")
@@ -85,16 +85,19 @@ class IndexWorker:
 
     def run_once(self, user_id: str | None = None) -> dict[str, Any]:
         """One slice for one owner. Returns the honest status even when idle."""
+        text_backfill = backfill_search(self.store)
         target = user_id or self.next_user()
         if target is None:
             return {"indexed": 0, "chunks": 0, "failed": 0, "ran": False,
-                    "reason": "no_opt_in", "complete": False}
+                    "reason": "no_opt_in", "complete": False,
+                    "text_backfill": text_backfill}
         result = run_search_index(
             _ServiceShim(self.store), {"messages": self.messages,
                                        "budget_seconds": self.budget_seconds},
             user_id=target)
         coverage = search_coverage(self.store, user_id=target)
         return {"user_id": target, "ran": bool(result.get("ran")),
+                "text_backfill": text_backfill,
                 "indexed": result.get("step", {}).get("indexed", 0),
                 "chunks": result.get("step", {}).get("chunks", 0),
                 "failed": result.get("step", {}).get("failed", 0),
@@ -105,17 +108,33 @@ class IndexWorker:
 
     def loop(self) -> None:
         log.info("search index worker started (nothing is indexed until an owner opts in)")
-        while not self.stopping:
+        try:
+            while not self.stopping:
+                try:
+                    summary = self.run_once()
+                    if summary["indexed"] or summary["failed"] or summary["reason"]:
+                        log.info("search index slice: %s", json.dumps(summary))
+                except Exception as error:  # noqa: BLE001 - the worker must stay up
+                    log.warning("search index slice failed: %s", type(error).__name__)
+                finally:
+                    try:
+                        busy, frames, checkpointed = self.store.checkpoint_wal("PASSIVE")
+                        if busy:
+                            log.debug(
+                                "search index WAL checkpoint deferred: busy=%s frames=%s checkpointed=%s",
+                                busy, frames, checkpointed,
+                            )
+                    except Exception as error:  # noqa: BLE001 - checkpoint must not kill indexing
+                        log.warning("search index WAL checkpoint failed: %s", type(error).__name__)
+                for _ in range(int(self.sleep_seconds)):
+                    if self.stopping:
+                        return
+                    time.sleep(1)
+        finally:
             try:
-                summary = self.run_once()
-                if summary["indexed"] or summary["failed"] or summary["reason"]:
-                    log.info("search index slice: %s", json.dumps(summary))
-            except Exception as error:  # noqa: BLE001 - the worker must stay up
-                log.warning("search index slice failed: %s", type(error).__name__)
-            for _ in range(int(self.sleep_seconds)):
-                if self.stopping:
-                    return
-                time.sleep(1)
+                self.store.checkpoint_wal("TRUNCATE")
+            except Exception as error:  # noqa: BLE001 - shutdown remains best effort
+                log.warning("search index final WAL checkpoint failed: %s", type(error).__name__)
 
 
 class _ServiceShim:
