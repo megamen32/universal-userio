@@ -13,6 +13,8 @@ from universal_userio.store import SQLiteUserIOStore
 
 @pytest.mark.skipif(not Path(os.environ.get("USERIO_OCR_BINARY", "/opt/userio-ocr/userio-ocr")).is_file(), reason="local OCR runtime not installed")
 def test_synthetic_png_ocr_via_mcp(tmp_path, monkeypatch):
+    monkeypatch.setenv("USERIO_MESH_CORE_SOCKET", str(tmp_path / "absent.sock"))
+    monkeypatch.delenv("USERIO_OCR_URL", raising=False)
     png = (Path(__file__).parent / "fixtures" / "userio-ocr.png").read_bytes()
     monkeypatch.setattr(TelegramChannelAdapter, "download_for_ai", lambda self, **kwargs: ChannelFile("synthetic.png", "image/png", png))
     store = SQLiteUserIOStore(tmp_path / "store.sqlite3")
