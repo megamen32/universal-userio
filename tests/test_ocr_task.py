@@ -83,3 +83,15 @@ def test_external_with_busy_helper(config):
         thread.join()
     assert observed == [("image/png", b"png")]
     assert run_ocr(replace(config, url=url), b"png", "image/png", slot) == Unavailable()
+
+
+def test_attachment_preserves_unavailable_metadata(config, monkeypatch):
+    from universal_userio.contracts import ChannelFile
+    from universal_userio.mcp_files import mcp_attachment
+
+    monkeypatch.setenv("USERIO_MESH_CORE_SOCKET", config.socket_path)
+    monkeypatch.setenv("USERIO_OCR_BINARY", "/missing/userio-ocr")
+    monkeypatch.delenv("USERIO_OCR_URL", raising=False)
+    metadata, blocks = mcp_attachment(ChannelFile("sample.png", "image/png", b"sample"), include_images=False)
+    assert (metadata["extraction"], metadata["extraction_error"]) == ("unavailable", "ocr_unavailable")
+    assert blocks == []
