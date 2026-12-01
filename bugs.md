@@ -10,3 +10,5 @@ committed HEAD, independently of the DION dirty integration, by extracting
 `/tmp/opencode/dion-baseline-regression` and running its tests with that source
 on `PYTHONPATH`. Found during DION HTTP/MCP regression checks (62 passed, 3 failed).
 Not changed as part of DION work.
+
+Also reproduced on baseline `a48592dd` and hotfix merge `25d3557c`.

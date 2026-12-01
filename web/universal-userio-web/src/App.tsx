@@ -423,6 +423,7 @@ export function App() {
     return (order.indexOf(a) < 0 ? 99 : order.indexOf(a)) - (order.indexOf(b) < 0 ? 99 : order.indexOf(b)) || a.localeCompare(b)
   }), [accounts, chats])
 
+  const chatsRef = useRef<Chat[]>([])
   const refreshChats = useCallback(async () => {
     const request = chatsRequest.current.begin()
     const sourceFilter = account ? sourceForAccount(account) : activeChannel
@@ -438,6 +439,7 @@ export function App() {
     const suffix = params.size ? `?${params.toString()}` : ""
     const data = await api<{ conversations: Chat[] }>(`/v1/conversations${suffix}`)
     if (!chatsRequest.current.isCurrent(request)) return
+    chatsRef.current = data.conversations
     setChats(data.conversations)
     // A source may belong to an old chat outside this recent-list page.
     // Its conversation API, not presence in the sidebar, determines access.
@@ -503,20 +505,30 @@ export function App() {
   const loadConversation = useCallback(async (id: string) => {
     if (activeConversation.current !== id) return
     const request = conversationRequest.current.begin()
-    let result = await api<Conversation>(`/v1/conversations/${encodeURIComponent(id)}`)
+    const telegramHistory = () => api<{ result?: { isError?: boolean; structuredContent?: { chat?: Conversation; sync?: HistorySync } }; error?: string }>(`/mcp`, {
+      method: "POST",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: `web-chat-history-${++telegramHistoryRead.current}`,
+        method: "tools/call",
+        params: { name: "userio.channels.read", arguments: {
+          channel: "telegram", chat_id: id, history_limit: 50, include_images: false,
+        } },
+      }),
+    })
+    const knownTelegram = chatsRef.current.find(chat => chat.id === id)?.source === "telegram"
+    const loadedPromise = api<Conversation>(`/v1/conversations/${encodeURIComponent(id)}`)
+    const historyPromise = knownTelegram ? telegramHistory() : Promise.resolve(null)
+    const [loadedResult, historyResult] = await Promise.allSettled([loadedPromise, historyPromise])
+    if (loadedResult.status === "rejected") throw loadedResult.reason
+    const loaded = loadedResult.value
+    const prefetchedHistory: Awaited<ReturnType<typeof telegramHistory>> | null = historyResult.status === "fulfilled"
+      ? historyResult.value
+      : { error: "history_read_failed" }
+    let result = loaded
     if (result.source === "telegram") {
       try {
-        const history = await api<{ result?: { isError?: boolean; structuredContent?: { chat?: Conversation; sync?: HistorySync } }; error?: string }>("/mcp", {
-          method: "POST",
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: `web-chat-history-${++telegramHistoryRead.current}`,
-            method: "tools/call",
-            params: { name: "userio.channels.read", arguments: {
-              channel: "telegram", chat_id: result.id, history_limit: 50, include_images: false,
-            } },
-          }),
-        })
+        const history = prefetchedHistory || await telegramHistory()
         const chat = history.result?.structuredContent?.chat
         const sync = history.result?.structuredContent?.sync
         if (history.error || history.result?.isError || !chat || chat.id !== result.id || !sync) {
@@ -606,9 +618,11 @@ export function App() {
     setAccounts(data.accounts.filter(item => item.enabled !== false))
   }, [])
   const loadCapabilities = useCallback(async () => {
-    const reading = await api<{auto_read:boolean}>('/v1/preferences/reading')
+    const [reading, data] = await Promise.all([
+      api<{auto_read:boolean}>('/v1/preferences/reading'),
+      api<{ capabilities: UserCapabilities }>("/v1/preferences/capabilities"),
+    ])
     setAutoRead(reading.auto_read)
-    const data = await api<{ capabilities: UserCapabilities }>("/v1/preferences/capabilities")
     setUserCapabilities(data.capabilities)
     return data.capabilities
   }, [])
