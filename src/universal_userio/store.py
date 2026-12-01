@@ -401,6 +401,8 @@ class SQLiteUserIOStore:
             );
             CREATE INDEX IF NOT EXISTS messages_conversation_idx
                 ON messages(user_id,conversation_id,received_at);
+            CREATE INDEX IF NOT EXISTS messages_source_freshness_idx
+                ON messages(user_id,source,received_at DESC,conversation_id);
             CREATE TABLE IF NOT EXISTS workspace_events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id TEXT NOT NULL,source TEXT NOT NULL,
@@ -6116,26 +6118,19 @@ class SQLiteUserIOStore:
                            NULLIF(trim(COALESCE(sp.first_name,'')||' '||COALESCE(sp.last_name,'')),''),
                            NULLIF('@'||sp.username,'@'), NULLIF(sp.phone,''),
                            NULLIF(c.sender,'')) END AS display_name,
-                       activity.account_last_at AS account_last_at
+                       (SELECT MAX(m.received_at) FROM messages m
+                        WHERE m.user_id=c.user_id AND m.source=c.source) AS account_last_at
                 FROM conversations c LEFT JOIN telegram_read_state trs
                   ON trs.user_id=c.user_id AND trs.account_ref=c.account_ref
                   AND trs.peer_id=c.peer_id AND c.source='telegram'
                 LEFT JOIN search_profiles sp ON sp.user_id=c.user_id AND sp.conversation_id=c.id
                 LEFT JOIN provider_accounts linked ON linked.user_id=c.user_id
                   AND linked.provider='telegram' AND linked.id='telegram:'||c.peer_id
-                -- Aggregate once per account source. The old scalar MAX() was
-                -- executed for every chat row (many full source scans) and
-                -- made switching accounts take several seconds.
-                LEFT JOIN (
-                    SELECT user_id, source, MAX(received_at) AS account_last_at
-                    FROM messages WHERE user_id=?
-                    GROUP BY user_id, source
-                ) AS activity ON activity.user_id=c.user_id AND activity.source=c.source
                 WHERE c.user_id=? {source_sql}
                   AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)
                 ORDER BY last_at DESC, c.updated_at DESC LIMIT ?
                 """,
-                [self._user(user_id), self._user(user_id), *values, limit],
+                [self._user(user_id), *values, limit],
             ).fetchall()
         return [dict(row) for row in rows]
 

@@ -141,7 +141,11 @@ async function start(slot) {
     }
     if (connection === "close") {
       const code = lastDisconnect?.error?.output?.statusCode;
-      if (code !== DisconnectReason.loggedOut) { slots.set(slot, { status: "idle" }); setTimeout(() => {if(!slots.get(slot)?.cancelled)void start(slot);}, 3000); }
+      if (code !== DisconnectReason.loggedOut) {
+        slots.set(slot, { status: "idle" });
+        const delay = auth.state.creds.registered ? 3000 : 60000;
+        setTimeout(() => { if (!slots.get(slot)?.cancelled) void start(slot); }, delay);
+      }
       else slots.set(slot, { status: "logged-out" });
     }
   });
