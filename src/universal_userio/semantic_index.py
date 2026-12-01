@@ -126,7 +126,11 @@ def resolve_settings(store: Any, *, user_id: str | None = None,
         embedding_token=pick("embedding_token", "USERIO_SEARCH_EMBEDDING_TOKEN"),
         dimensions=dimensions if dimensions > 0 else POINT_HASH,
         embedding_timeout=embedding_timeout,
-        limits=limits_from_sources(environment, saved),
+        limits=limits_from_sources(
+            environment,
+            json.loads(saved.get("limits_json", "{}") or "{}")
+            if isinstance(saved.get("limits_json", ""), str) else saved.get("limits_json"),
+        ),
     )
     return settings if settings.configured() else replace(settings, enabled=False)
 
