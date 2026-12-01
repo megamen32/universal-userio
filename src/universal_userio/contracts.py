@@ -63,6 +63,12 @@ class InboxMessage:
     provider_reply_to: str = ""
     provider_thread_id: str = ""
     peer_profile: dict[str, str] | None = None
+    # Trusted provider-side classification only. Do not copy these fields from
+    # untrusted web/API envelope payloads. Missing metadata means no automatic
+    # approval-like ChatGPT reply, regardless of content or configured keywords.
+    trusted_event_type: str = ""
+    approval_required: bool | None = None
+    provenance_verified: bool = False
 
     @property
     def conversation_key(self) -> str:
@@ -108,6 +114,7 @@ class UserPrincipal:
     messenger_accounts: tuple[str, ...] | None = None
     meeting_recorder: bool = False
     messenger_grants: tuple[dict[str, Any], ...] | None = None
+    token_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

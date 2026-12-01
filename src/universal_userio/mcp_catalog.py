@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .mcp_annotations import tool_annotations
+
 
 @dataclass(frozen=True, slots=True)
 class ToolSpec:
@@ -15,11 +17,13 @@ class ToolSpec:
     input_schema: dict[str, Any]
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "description": self.description,
-            "inputSchema": self.input_schema,
-        }
+        result = {"name": self.name, "description": self.description, "inputSchema": self.input_schema}
+        result["annotations"] = tool_annotations(self.name)
+        if self.name == "search":
+            result["outputSchema"] = {"type": "object", "properties": {"results": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "url": {"type": "string"}}, "required": ["id", "title", "url"]}}}, "required": ["results"]}
+        elif self.name == "fetch":
+            result["outputSchema"] = {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "text": {"type": "string"}, "url": {"type": "string"}, "metadata": {"type": "object"}}, "required": ["id", "title", "text", "url"]}
+        return result
 
 
 def schema(
@@ -37,7 +41,7 @@ def schema(
 
 CHANNEL_SCHEMA = {
     "type": "string",
-    "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex"],
+    "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"],
 }
 IGNORED_CHATS_SCHEMA = {
     "type": "array",
@@ -47,6 +51,8 @@ IGNORED_CHATS_SCHEMA = {
 
 
 TOOL_SPECS = (
+    ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
+    ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
     ToolSpec(
         "userio.channels.list",
         "List this user's chats across connected channels, or search their retained history when a search query is given. "
@@ -143,8 +149,9 @@ TOOL_SPECS = (
     ),
     ToolSpec(
         "userio.channels.download",
-        "Download a Telegram attachment as base64 or MCP content. Documents use Firecrawl AnyDoc; videos return up to four key frames and a transcript. Set include_images=false to omit image/frame bytes.",
+        "Download a Telegram, MAX or DION attachment as base64 or MCP content. Documents use Firecrawl AnyDoc; videos return up to four key frames and a transcript. Set include_images=false to omit image/frame bytes.",
         schema({"file_ref": {"type": "string"},
+                "attachment_index":{"type":"integer","minimum":0,"maximum":7,"default":0},
                 "mode":{"type":"string","enum":["base64","mcp_resource"],"default":"base64"},
                 "include_images":{"type":"boolean","default":True}}, ["file_ref"]),
     ),
@@ -312,7 +319,7 @@ TOOL_SPECS = (
     ),
     ToolSpec(
         "userio.draft.reconcile_delivery",
-        "Resolve one in-flight Telegram delivery against the provider record.",
+        "Read original provider receipt for a claimed delivery; never resend an unknown attempt.",
         schema(
             {
                 "draft_id": {"type": "string"},
@@ -438,6 +445,17 @@ MESSENGER_SPECS = (
                 'action':{'type':'string','enum':['reply','edit','sticker','file']},
                 'payload':{'type':'object'},'request_id':{'type':'string','minLength':16,'maxLength':128}},
                ['account_ref','conversation_id','source_message_id','action','payload','request_id'])),
+    ToolSpec('userio.messenger.dion_admin.propose',
+        'Prepare native DION group or channel creation for explicit approval. '
+        'Use title and optional exact participant_ids (empty creates an isolated conversation). '
+        'Then approve this exact action hash; do not repeat uncertain creation.',
+        schema({'account_ref':{'type':'string','pattern':r'^dion:[A-Za-z0-9._:@-]{1,128}:[A-Za-z0-9._:@-]{1,128}$'},
+                'operation':{'type':'string','enum':['group_create','channel_create']},
+                'payload':schema({'title':{'type':'string','minLength':1,'maxLength':128},
+                    'participant_ids':{'type':'array','maxItems':50,'uniqueItems':True,
+                        'items':{'type':'string','pattern':r'^[A-Za-z0-9_-]{1,160}$'}}},['title']),
+                'request_id':{'type':'string','minLength':16,'maxLength':128}},
+               ['account_ref','operation','payload','request_id'])),
     ToolSpec('userio.messenger.telegram_admin.create',
         'Create a Telegram group or private broadcast channel immediately in one call, without approval. '
         'Use a stable telegram:<TelegramUserID> account_ref. Keep request_id for idempotency: '
@@ -464,7 +482,14 @@ MESSENGER_SPECS = (
         schema({'action_id':{'type':'string'}}, ['action_id'])),
     ToolSpec('userio.messenger.approve',
         'Execute only this explicitly approved immutable operation. Bind approval to its exact hash; no automatic model approval.',
-        schema({'action_id':{'type':'string'}, 'expected_hash':{'type':'string'}, 'confirm':{'type':'boolean'}},
+        schema({'action_id':{'type':'string'}, 'expected_hash':{'type':'string'}, 'confirm':{'type':'boolean'},
+                'question':{'type':'object','properties':{
+                    'event_seq':{'type':'integer','minimum':1},
+                    'revision':{'type':'string','maxLength':128},
+                    'epoch':{'type':'integer','minimum':1},
+                    'lease_token':{'type':'string','minLength':1,'maxLength':256}},
+                    'required':['event_seq','revision','epoch','lease_token'],
+                    'additionalProperties':False}},
                ['action_id','expected_hash','confirm'])),
 )
 TOOL_SPECS = (*TOOL_SPECS, *MESSENGER_SPECS)
@@ -500,6 +525,27 @@ TELEGRAM_CALL_SPECS = (
         schema({'call_id':{'type':'string'}},['call_id'])),
 )
 TOOL_SPECS = (*TOOL_SPECS, *TELEGRAM_CALL_SPECS)
+
+DION_CALL_SPECS = (
+    ToolSpec('userio.calls.dion.start',
+        'Create or join an explicitly authorized isolated DION VP8 data tunnel. No microphone or speech audio. '
+        'Omit room_id to create a new isolated room; joining requires isolated_tunnel=true. Never use ordinary shared meetings. '
+        'Keep request_id: accepted or unknown calls are never replayed under another ID.',
+        schema({'account_ref':{'type':'string','pattern':r'^dion:[A-Za-z0-9._:@-]{1,128}:[A-Za-z0-9._:@-]{1,128}$'},
+                'room_id':{'type':'string','maxLength':2048},
+                'isolated_tunnel':{'type':'boolean','default':False},
+                'request_id':{'type':'string','minLength':16,'maxLength':128},
+                'max_seconds':{'type':'integer','minimum':30,'maximum':3600},
+                'confirm':{'type':'boolean'}},
+               ['account_ref','request_id','confirm'])),
+    ToolSpec('userio.calls.dion.get',
+        'Read this owned DION call receipt without creating or joining another room.',
+        schema({'call_id':{'type':'string'}},['call_id'])),
+    ToolSpec('userio.calls.dion.stop',
+        'Leave this owned DION call; never creates or joins another room.',
+        schema({'call_id':{'type':'string'}},['call_id'])),
+)
+TOOL_SPECS = (*TOOL_SPECS, *DION_CALL_SPECS)
 
 MESSAGE_PREPARE_SPECS = (
     ToolSpec('userio.messages.prepare',
@@ -572,6 +618,7 @@ DIAGNOSTIC_SPECS = (
 TOOL_SPECS = (*TOOL_SPECS, *DIAGNOSTIC_SPECS)
 
 TOOL_CAPABILITIES = {
+    "search": "read", "fetch": "read",
     "userio.messages.prepare": "send",
     'userio.diagnostic.create':'send','userio.diagnostic.get':'read','userio.diagnostic.message':'send',
     'userio.meetings.telemost.start':'send','userio.meetings.telemost.get':'read','userio.meetings.telemost.stop':'send',
@@ -587,6 +634,7 @@ TOOL_CAPABILITIES = {
     'userio.messenger.get': 'read',
     'userio.messenger.safe_action': 'send',
     'userio.messenger.propose': 'send',
+    'userio.messenger.dion_admin.propose': 'send',
     'userio.messenger.telegram_admin.create': 'send',
     'userio.messenger.telegram_admin.propose': 'send',
     'userio.messenger.approve': 'send',
@@ -625,3 +673,45 @@ TOOL_CAPABILITIES = {
     "userio.accounts.list": "read",
     "userio.ai.propose": "send",
 }
+
+
+# Addressed question coordination reuses native UserIO account and send grants.
+_QUESTION_FIELDS = {
+    "event_seq": {"type": "integer", "minimum": 1},
+    "revision": {"type": "string", "maxLength": 128},
+    "request_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "lease_token": {"type": "string", "minLength": 1, "maxLength": 256},
+    "epoch": {"type": "integer", "minimum": 1},
+    "ttl": {"type": "integer", "minimum": 30, "maximum": 900},
+    "pending_question": {"type": "string", "maxLength": 256},
+    "card_id": {"type": "string", "maxLength": 256},
+    "target_holder": {"type": "string", "enum": ["dot", "manager"]},
+    "result_ref": {"type": "string", "maxLength": 256},
+}
+QUESTION_REQUIRED = {
+    "acquire": ("event_seq", "revision", "request_id"),
+    "renew": ("event_seq", "revision", "lease_token", "epoch", "request_id"),
+    "pause": ("event_seq", "revision", "request_id"),
+    "handoff": ("event_seq", "revision", "request_id", "target_holder"),
+    "resume": ("event_seq", "revision", "request_id"),
+    "result_saved": ("event_seq", "revision", "lease_token", "epoch",
+                     "request_id", "result_ref"),
+    "reconcile": ("event_seq", "revision", "request_id"),
+    "complete": ("event_seq", "revision", "lease_token", "epoch", "request_id"),
+    "audit": ("event_seq",),
+}
+QUESTION_OPTIONAL = {
+    "acquire": ("ttl", "pending_question", "card_id"),
+    "renew": ("ttl",), "resume": ("ttl",),
+}
+QUESTION_TOOL_SPECS = tuple(
+    ToolSpec("userio.messenger.question." + operation,
+             "Authenticated question lease and original UserIO outgoing "
+             "receipt operation; does not grant send authority.",
+             schema({k: _QUESTION_FIELDS[k]
+                     for k in required + QUESTION_OPTIONAL.get(operation, ())},
+                    list(required)))
+    for operation, required in QUESTION_REQUIRED.items()
+)
+TOOL_SPECS = (*TOOL_SPECS, *QUESTION_TOOL_SPECS)
+TOOL_CAPABILITIES.update({spec.name: "send" for spec in QUESTION_TOOL_SPECS})

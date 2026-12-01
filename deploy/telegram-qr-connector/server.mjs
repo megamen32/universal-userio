@@ -1,8 +1,33 @@
+import {DOT_POLICY} from './dot-policy.mjs';
+import {DotMediaIngress,hasSupportedImage,MAX_IMAGE_BYTES} from './dot-media.mjs';
+import { createBoardDotNodeMount } from "./board-dot-mount.mjs";
+import { ROOM as DOT_BOARD_ROOM } from "./dot-relay.mjs";
+import { DotMirror, mirrorSendOptions, safeReplyContext, sensitiveText } from "./dot-mirror.mjs";
+import {createExtensionCaller} from "./dot-extension-agent.mjs";
+import {readGroupBinding,groupJournalPath} from "./dot-group-binding.mjs";
+import {createGroupBotSender,createGroupBotMediaSender} from "./dot-group-send.mjs";
+import {groupDotText,groupDotEntities,groupMediaKind} from "./dot-group-message.mjs";
+import {routeGroupDotEvent} from "./dot-group-receive.mjs";
+import {readGroupSettings,accessGroupSettings,groupTopicId,observeGroupMessage,resolveGroupTopicTitle} from "./dot-group-settings.mjs";
+import {verifiedIncomingEcho,verifiedCaptionRecoveryAudit} from "./dot-incoming-reconcile.mjs";
+import {validateMediaFiles} from "./dot-browser-media.mjs";
+import {claimNotAccepted,validateReplayReply} from "./dot-safe-retry.mjs";
+import { dotBrowserCall } from "./dot-browser-mcp.mjs";
+import {createPrivateDotCaller} from './dot-private-extension.mjs';
+import {AdditionalPrivateDots,readAdditionalBindings} from './dot-additional.mjs';
+import { readDotBinding, isDedicatedDotBot, reserveDotBotBinding } from "./dot-binding.mjs";
+import { DotRelay, OWNER as DOT_OWNER, canonicalPrivateSender, textHash } from "./dot-relay.mjs";
 import http from "node:http";
+import { botTokenFromMessage, assertBotIdentity, saveEncryptedBotToken, redactBotFatherToken, enrollExplicitBot, botCredentialPath } from "./bot-enrollment.mjs";
 import {EnrollmentOwners,enrollmentPrincipal} from "./enrollment-owner.mjs";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, createWriteStream, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { Api, TelegramClient } from "telegram";
+import { getInputChannel } from "telegram/Utils.js";
+import { CustomFile } from 'telegram/client/uploads.js';
+import {dotTelegramMediaParams,dotTelegramMediaReceipts} from './dot-egress.mjs';
+import {telegramFormatMatches} from './dot-format.mjs';
+import {editDotText} from './dot-edit.mjs';
 import { StringSession } from "telegram/sessions/index.js";
 import { NewMessage, Raw } from "telegram/events/index.js";
 // GramJS 2.26 events/index.js exports only Raw/NewMessage(NewEvent); the
@@ -14,6 +39,8 @@ import { bodyAndAttachments, loadWhisperApiKey, telegramAudioDescriptor, transcr
 import { bodyWithOrigin, forwardOrigin } from "./forward-origin.mjs";
 import { duplicateReceipt, replyAttemptFields } from "./send-receipt.mjs";
 import { telegramConversationKind, telegramGroupRoutingAttachment } from "./group-routing.mjs";
+import { resolveMediaPeer } from './media-peer.mjs';
+import { withTelegramAuthorClassification } from "./author-classification.mjs";
 import { buildAgentDeliverEvent, isNumericTelegramPeerAllowed } from "./agent-deliver.mjs";
 import { publicIngressState } from "./ingress-state.mjs";
 import { syncContactProfiles } from "./contact-index.mjs";
@@ -24,7 +51,8 @@ import { acknowledgeRead } from './read-receipt.mjs';
 import { readDialogFolders } from './dialog-folders.mjs';
 import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
-import { authRetryDelaySeconds, probeAuthorization } from './session-auth.mjs';
+import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
+import { acquireSessionLock } from "./session-lock.mjs";
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
@@ -34,6 +62,8 @@ import { entityLabel, entityName, resolveDialogLabel } from "./dialog-label.mjs"
 import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin } from "./telegram-admin.mjs";
 import { assertDeclaredMediaWithinLimit, boundedMediaLimit } from "./media-download-limit.mjs";
 import { SendAttemptLedger, attemptState } from "./send-attempts.mjs";
+import { captureTelegramState, confirmTelegramUpdate, confirmTelegramReplyUpdate,
+  reconcileTelegramDifference, sendTelegramText, stableTelegramRandomId } from "./telegram-send-recovery.mjs";
 import { attachmentResponseHeaders } from "./attachment-response.mjs";
 import { historyEvidence } from './history-evidence.mjs';
 import { tmpdir } from "node:os";
@@ -45,6 +75,8 @@ const publicPrefix = (process.env.PUBLIC_PREFIX || "").replace(/\/$/, "");
 const stateDir = "/var/lib/universal-userio/telegram-qr";
 const keyPath = "/var/lib/universal-userio/secrets/telegram-qr.agekey";
 const sessionsDir = `${stateDir}/sessions`;
+const inProgressSessionImports = new Set();
+const sessionLockDir = `${stateDir}/session-locks`;
 const userIoUrl = process.env.UNIVERSAL_USERIO_URL || "http://127.0.0.1:18093";
 // Optional non-interactive 2FA password (overpod-style): answered locally via
 // SRP, never persisted. The interactive page form is the default path.
@@ -65,6 +97,7 @@ const unreadRefreshLast = new Map();
 // route approved replies through the one process that owns each Telegram
 // session (auth keys are never shared).
 const liveSlots = new Map();
+const botEnrollments = new Set();
 const disconnectedSlots = new Set();
 let nextSlot = 1;
 let promptSeq = 0;
@@ -635,6 +668,19 @@ async function envelope(chatKey, label, message, client, self, options) {
   }
   const conversationKind = telegramConversationKind(chatEntity, chatKey);
   const senderIsBot = conversationKind === "telegram_bot" || !!(senderEntity && senderEntity.bot === true);
+  // Only a real provider User entity proves a negative bot classification.
+  // The legacy sender_is_bot=false default is not evidence.
+  const authorEntity = senderEntity instanceof Api.User ? senderEntity
+    : (!message.out && ["direct", "telegram_bot"].includes(conversationKind)
+        && chatEntity instanceof Api.User ? chatEntity : null);
+  if (!message.out && authorEntity) {
+    const classified = withTelegramAuthorClassification(routing, {
+      id: String(authorEntity.id), is_bot: authorEntity.bot === true,
+    });
+    if (routing) attachments[attachments.indexOf(routing)] = classified;
+    else attachments.push(classified);
+  }
+
   return {
     schema: "universal.inbox.message.v1",
     source: "telegram",
@@ -650,7 +696,7 @@ async function envelope(chatKey, label, message, client, self, options) {
     ...(message.editDate ? { edited_at: Number(message.editDate) } : {}),
     ...(options && options.reconciliation ? { reconciliation: true } : {}),
     ...(entityName(chatEntity) ? { sender_name: entityName(chatEntity) } : {}),
-    body: bodyWithOrigin(normalized.body, forwardOrigin(message)),
+    body: bodyWithOrigin(redactBotFatherToken(normalized.body), forwardOrigin(message)),
     ...(attachments.length ? { attachments: attachments.map((attachment, idx) => ({ ...attachment, idx })) } : {}),
   };
 }
@@ -710,6 +756,22 @@ async function reconcileDialog(slot, client, accountId, labels, self, peer, chat
 
 async function ingestProviderState(slot, client, accountId, update) {
   const name = update.className;
+  if (name === "UpdateMessageID") {
+    // Authenticated Raw update binds a durable random_id to the provider ID.
+    const outcome = confirmTelegramUpdate(sendAttempts, accountId, update);
+    if (outcome.status === "not_found") {
+      const live = liveSlots.get(slot);
+      await confirmTelegramReplyUpdate(sendAttempts, accountId, update, {
+        client, peer: null, // Never infer another account or peer from a bare message ID.
+        ...(live ? {peer: [...sendAttempts.entries.values()]
+          .filter(row => row.kind === "reply" && row.account_id === accountId
+            && row.random_id === String(update.randomId))
+          .map(row => live.labelPeers.idPeers.get(row.peer_id)).find(Boolean)} : {}),
+      });
+    }
+    if (outcome.status === "delivered") console.log("Telegram send receipt recovered");
+    return;
+  }
   if (name === "UpdateUserName") {
     const live = liveSlots.get(slot);
     if (live) {
@@ -841,6 +903,280 @@ async function backfillDialogs(slot, client, accountId, dialogLabels, labelPeers
   return chats;
 }
 
+const dotRelays = new Map();
+const dotMediaIngresses = new Map();
+const dotMirrors = new Map();
+function getDotRelay(accountId,binding) {
+  if (!dotRelays.has(accountId)) {
+    const boundLive = () => {
+      const current = readDotBinding();
+      if (!current || current.mirrorEnabled !== true ||
+          current.botAccountId !== accountId || current.pageId !== binding.pageId)
+        throw new Error("dot_mirror_disabled");
+      const live = [...liveSlots.values()].find(item => item.accountId === accountId);
+      if (!live || live.self?.bot !== true) throw new Error("dot_bot_disconnected");
+      return live;
+    };
+    const relay = new DotRelay({
+      statePath: `${stateDir}/dot-relay-${accountId.split(":")[1]}.json`,
+      botAccountId:accountId,agentId:"existing-mac-mini-mcp",tabId:binding.pageId,
+      browserCall:createPrivateDotCaller({binding,legacyCall:dotBrowserCall,loadExtension:()=>{
+        const path=stateDir+'/dot-private-agent-token.age',info=lstatSync(path);
+        if(!info.isFile()||(info.mode&0o777)!==0o600||info.uid!==process.getuid())throw Error('unsafe_private_agent_credential');
+        const dec=spawnSync('age',['--decrypt','-i',keyPath,path],{encoding:'utf8',maxBuffer:16384});
+        if(dec.status!==0||!dec.stdout.trim())throw Error('private_agent_credential_unavailable');
+        return createExtensionCaller({base:userIoUrl,agentId:binding.agentId,connectionId:binding.connectionId,accountScope:binding.accountScope,url:DOT_POLICY.browserUrl,room:binding.room,token:dec.stdout.trim()});
+      }}),
+      send:async(owner,text,replyReceipt=null,entities=[])=>{
+        if(owner!==DOT_OWNER)throw new Error("wrong_dot_owner");
+        const live=boundLive();
+        const options=mirrorSendOptions(text,replyReceipt,entities,Api);
+        const sent=await live.client.sendMessage(BigInt(owner),options);
+        if(!sent?.id)throw new Error("dot_bot_send_unknown");
+        if(!telegramFormatMatches(options.formattingEntities,sent.entities))throw Error('dot_bot_format_unknown');
+        return sent.id;
+      },
+      sendMedia:async(owner,media,caption,replyReceipt=null,origin=null,entities=[])=>{
+        if(owner!==DOT_OWNER||typeof origin?.source_message_id!=='string'
+          ||!origin.source_message_id.startsWith(DOT_BOARD_ROOM+'~'+DOT_BOARD_ROOM+'~CalpicoMessage~'))
+          throw Error('wrong_dot_media_owner_or_source');
+        const live=boundLive();
+        const params=dotTelegramMediaParams(media,caption,replyReceipt,CustomFile,entities,Api);
+        // The one existing account-scoped GramJS client performs the operation.
+        // The durable mirror journal already claimed this exact source before
+        // invocation. Shared backend claim/fence integration is a separate owner.
+        const sent=await live.client.sendFile(BigInt(owner),params);
+        const first=Array.isArray(sent)?sent[0]:sent;
+        if(!telegramFormatMatches(params.formattingEntities,first?.entities))throw Error('dot_bot_media_format_unknown');
+        return dotTelegramMediaReceipts(sent,media.length);
+      },
+      edit:async(owner,receipt,text,expectedHash,entities,previousEntities)=>{
+        if(owner!==DOT_OWNER||!expectedHash)throw new Error("wrong_dot_edit");
+        const live=boundLive(),peer=await live.client.getInputEntity(BigInt(owner));
+        return editDotText({client:live.client,api:Api,peer,messageId:Number(receipt),expectedHash,text,entities,previousEntities});
+      },
+    });
+    dotRelays.set(accountId,relay);
+    dotMirrors.set(accountId,new DotMirror(relay));
+  }
+  const relay=dotRelays.get(accountId);
+  if(relay.tabId!==binding.pageId)throw new Error("dot_page_binding_changed");
+  return relay;
+}
+// The second binding uses the same connector and DotRelay/DotMirror engine;
+// no second Telegram client or process is created.
+const groupBindingPath=stateDir+'/dot-group-binding.json';
+const groupTokenPath=stateDir+'/dot-group-agent-token.age';
+const groupSettingsPath=stateDir+'/dot-group-settings.json';
+let groupRelay=null,groupMirror=null,groupIdentity='',groupPending=null,groupPendingIdentity='';
+async function getGroupRelay(binding){
+ const identity=JSON.stringify(binding);
+ if(groupRelay){if(groupIdentity!==identity)throw Error('group_binding_changed_requires_review');return groupRelay;}
+ if(groupPending){if(groupPendingIdentity!==identity)throw Error('group_binding_changed_requires_review');return groupPending;}
+ groupPendingIdentity=identity;groupPending=initializeGroupRelay(binding,identity);
+ try{return await groupPending;}finally{groupPending=null;groupPendingIdentity='';}
+}
+async function initializeGroupRelay(binding,identity){
+ const file=lstatSync(groupTokenPath);if(!file.isFile()||(file.mode&0o777)!==0o600||file.uid!==process.getuid())throw Error('unsafe_group_agent_credential');
+ const dec=spawnSync('age',['--decrypt','-i',keyPath,groupTokenPath],{encoding:'utf8',maxBuffer:16384});
+ if(dec.status!==0||!dec.stdout.trim())throw Error('group_agent_credential_unavailable');
+ const token=dec.stdout.trim();
+ const check=await fetch(new URL('/v1/connection-principal',userIoUrl),{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(5000)});
+ if(!check.ok||(await check.json()).user_id!==binding.owner)throw Error('group_agent_owner_mismatch');
+ const browserCall=createExtensionCaller({base:userIoUrl,agentId:binding.agentId,connectionId:binding.connectionId,accountScope:binding.accountScope,url:binding.url,room:binding.room,token});
+ const boundLive=()=>{
+  const current=readGroupBinding(groupBindingPath);
+  if(JSON.stringify(current)!==identity)throw Error('group_binding_changed');
+  const pair=[...liveSlots.entries()].find(([slot,item])=>item.accountId===binding.botAccountId&&item.self?.bot===true&&enrollmentOwners.allowed(slot,binding.owner));
+  if(!pair)throw Error('group_bot_disconnected');
+  return pair[1];
+ };
+ const botId=binding.botAccountId.split(':')[1];
+ const botPath=botCredentialPath(stateDir+'/credentials/bots',binding.owner,botId),botFile=lstatSync(botPath);
+ if(!botFile.isFile()||(botFile.mode&0o777)!==0o600||botFile.uid!==process.getuid())throw Error('unsafe_group_bot_credential');
+ const decryptedBot=spawnSync('age',['--decrypt','-i',keyPath,botPath],{encoding:'utf8',maxBuffer:16384});
+ if(decryptedBot.status!==0)throw Error('group_bot_credential_unavailable');
+ const providerSend=createGroupBotSender({token:decryptedBot.stdout.trim(),peerId:binding.peerId,botId});
+ const providerSendMedia=createGroupBotMediaSender({token:decryptedBot.stdout.trim(),peerId:binding.peerId,botId});
+ const send=async(peer,text,replyTo,entities)=>{boundLive();return providerSend(peer,text,replyTo,entities);};
+ const sendMedia=async(peer,media,caption,replyTo,origin,entities)=>{boundLive();if(typeof origin?.source_message_id!=='string'||!origin.source_message_id.startsWith(binding.room+'~'+binding.room+'~CalpicoMessage~'))throw Error('wrong_group_media_source');return providerSendMedia(peer,media,caption,replyTo,entities);};
+ const edit=async(peer,receipt,text,expectedHash,entities,previousEntities)=>{if(peer!==binding.peerId)throw Error('wrong_group_edit_peer');const live=boundLive();const target=await live.client.getInputEntity(peer);return editDotText({client:live.client,api:Api,peer:target,messageId:Number(receipt),expectedHash,text,entities,previousEntities});};
+ const relay=new DotRelay({statePath:groupJournalPath(stateDir,binding),botAccountId:binding.botAccountId,agentId:binding.agentId,tabId:binding.pageId,room:binding.room,peerId:binding.peerId,group:true,browserCall,send,sendMedia,edit});
+ relay.groupOptions=()=>readGroupSettings(groupSettingsPath,binding);
+ relay.labels={ownerLabel:'Пользователь',assistantLabel:'Dot'};
+ groupIdentity=identity;groupRelay=relay;groupMirror=new DotMirror(relay);return relay;
+}
+function relayGroupMessage(client,accountId,self,message,chatKey,isEdit,chatEntity){
+ let binding;try{binding=readGroupBinding(groupBindingPath)}catch{return false}
+ if(!binding||accountId!==binding.botAccountId)return false;
+ if(chatKey!==binding.peerId||!self.bot||isEdit)return true;
+ void (async()=>{
+  const relay=await getGroupRelay(binding);
+  const topicId=groupTopicId(message,chatEntity?.forum===true);
+  if(chatEntity&&observeGroupMessage(relay.state,{messageId:String(message.id),topicId}))relay.save();
+  if(message.out)return;
+  const sender=await message.getSender();
+  if(!sender||sender.className!=='User'||sender.bot===true||!sender.id)return;
+  const text=String(message.message||'');
+  const kind=groupMediaKind(message);
+  if((!text.trim()&&kind==='text')||sensitiveText(text))return;
+  const options=relay.groupOptions(),topicTitle=options.showTopic&&topicId?await resolveGroupTopicTitle({client,api:Api,peer:message.peerId,topicId,getInputChannel}):null;
+  const context={showTopic:options.showTopic,topicId,topicTitle};
+  const event={accountId,peerId:chatKey,senderId:String(sender.id),senderIsBot:false,private:false,out:false,isEdit:false,messageId:String(message.id),topicId,text:groupDotText(sender,message,context),entities:groupDotEntities(sender,message,context),replyTo:message.replyTo?.replyToMsgId?String(message.replyTo.replyToMsgId):null};
+  if(['image','document'].includes(kind)&&!dotMediaIngresses.has(accountId)){
+   const identity=JSON.stringify(binding);
+   dotMediaIngresses.set(accountId,new DotMediaIngress({stateDir,botAccountId:accountId,journalId:binding.journalId??null,allowDocuments:true,
+    allowEvent:e=>e.peerId===binding.peerId&&e.private===false&&e.senderIsBot===false&&/^[1-9][0-9]*$/.test(e.senderId),
+    download:async source=>{
+     if(JSON.stringify(readGroupBinding(groupBindingPath))!==identity)throw Error('group_binding_changed');
+     return client.downloadMedia(source,{progressCallback:(received,total)=>{if(Number(received)>MAX_IMAGE_BYTES||Number(total)>MAX_IMAGE_BYTES)throw Error('image_size_refused');}});
+    },
+    deliver:prepared=>relay.prepareReceive(prepared,async()=> '[Контекст недоступен]'),
+   }));
+  }
+  const ingress=dotMediaIngresses.get(accountId)||{waitForPending:async()=>{}};
+  await routeGroupDotEvent({event,message,relay,ingress});
+ })().catch(()=>console.error('group dot relay requires review'));
+ return true;
+}
+let groupMirrorRunning=false,groupMirrorNext=0;
+async function tickGroupMirror(){
+ if(groupMirrorRunning||Date.now()<groupMirrorNext)return;
+ groupMirrorRunning=true;
+ try{
+  const binding=readGroupBinding(groupBindingPath);if(!binding)return;
+  await getGroupRelay(binding);
+  const result=await groupMirror.tick();
+  groupMirrorNext=Date.now()+(['idle','cursor_not_visible','snapshot_unavailable'].includes(result.status)?30000:15000);
+  if(!['idle','incoming_busy','stabilizing'].includes(result.status))console.log('group dot mirror',result.status);
+ }catch{groupMirrorNext=Date.now()+30000;console.error('group dot mirror requires review');}
+ finally{groupMirrorRunning=false;}
+}
+const additionalBindingPath=stateDir+'/dot-additional-bindings.json';
+const readExtraDots=()=>readAdditionalBindings(additionalBindingPath,{peerId:DOT_OWNER,
+ reservedRooms:[DOT_POLICY?.room,readGroupBinding(groupBindingPath)?.room].filter(Boolean),
+ reserved:[...new Set([DOT_POLICY?.sourceAccountId,'telegram:'+DOT_OWNER,
+  readDotBinding(undefined,true)?.botAccountId,readGroupBinding(groupBindingPath)?.botAccountId].filter(Boolean))]});
+const extraDots=new AdditionalPrivateDots({read:readExtraDots,create:async(binding,assertCurrent)=>{
+ const tokenPath=stateDir+'/dot-agent-'+binding.botAccountId.split(':')[1]+'.age';
+ const info=lstatSync(tokenPath);
+ if(!info.isFile()||(info.mode&0o777)!==0o600||info.uid!==process.getuid())throw Error('unsafe_additional_agent_credential');
+ const dec=spawnSync('age',['--decrypt','-i',keyPath,tokenPath],{encoding:'utf8',maxBuffer:16384});
+ if(dec.status!==0||!dec.stdout.trim())throw Error('additional_agent_credential_unavailable');
+ const token=dec.stdout.trim();
+ const check=await fetch(new URL('/v1/connection-principal',userIoUrl),{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(5000)});
+ if(!check.ok||(await check.json()).user_id!==binding.owner)throw Error('additional_agent_owner_mismatch');
+ const boundLive=()=>{
+  assertCurrent();
+  const pair=[...liveSlots.entries()].find(([slot,item])=>item.accountId===binding.botAccountId&&item.self?.bot===true&&enrollmentOwners.allowed(slot,binding.owner));
+  if(!pair)throw Error('additional_bot_disconnected');return pair[1];
+ };
+ const transport=createExtensionCaller({base:userIoUrl,agentId:binding.agentId,connectionId:binding.connectionId,accountScope:binding.accountScope,url:binding.url,room:binding.room,token,assertAllowed:()=>{boundLive();}});
+ const browserCall=(action,args)=>{boundLive();return transport(action,args);};
+ const relay=new DotRelay({statePath:stateDir+'/dot-relay-'+binding.botAccountId.split(':')[1]+'.json',
+  botAccountId:binding.botAccountId,agentId:binding.agentId,tabId:binding.pageId,room:binding.room,peerId:binding.peerId,browserCall,
+  send:async(peer,text,replyTo,entities)=>{
+   if(peer!==binding.peerId)throw Error('wrong_additional_peer');
+   const options=mirrorSendOptions(text,replyTo,entities,Api);
+   const sent=await boundLive().client.sendMessage(BigInt(peer),options);
+   if(!sent?.id||!telegramFormatMatches(options.formattingEntities,sent.entities))throw Error('additional_send_unknown');return sent.id;
+  },
+  sendMedia:async(peer,media,caption,replyTo,origin,entities)=>{
+   if(peer!==binding.peerId||!origin?.source_message_id?.startsWith(binding.room+'~'+binding.room+'~CalpicoMessage~'))throw Error('wrong_additional_media_source');
+   const options=dotTelegramMediaParams(media,caption,replyTo,CustomFile,entities,Api);
+   const sent=await boundLive().client.sendFile(BigInt(peer),options),first=Array.isArray(sent)?sent[0]:sent;
+   if(!telegramFormatMatches(options.formattingEntities,first?.entities))throw Error('additional_media_unknown');return dotTelegramMediaReceipts(sent,media.length);
+  },
+  edit:async(peer,receipt,text,expectedHash,entities,previousEntities)=>{
+   if(peer!==binding.peerId)throw Error('wrong_additional_edit_peer');const live=boundLive();
+   return editDotText({client:live.client,api:Api,peer:await live.client.getInputEntity(BigInt(peer)),messageId:Number(receipt),expectedHash,text,entities,previousEntities});
+  }});
+ relay.labels={ownerLabel:'Никита Розанов',assistantLabel:'Dot Apple'};
+ const prepare=event=>relay.prepareReceive(event,async(replyTo)=>{
+  const live=boundLive();const referenced=(await live.client.getMessages(BigInt(binding.peerId),{ids:[Number(replyTo)]}))?.[0];
+  return safeReplyContext(referenced,replyTo);
+ });
+ const ingress=new DotMediaIngress({stateDir,botAccountId:binding.botAccountId,allowDocuments:true,
+  download:source=>boundLive().client.downloadMedia(source,{progressCallback:(received,total)=>{if(Number(received)>MAX_IMAGE_BYTES||Number(total)>MAX_IMAGE_BYTES)throw Error('image_size_refused');}}),deliver:prepare});
+ return {mirror:new DotMirror(relay),receive:async(event,message)=>{
+  boundLive();const sender=await message.getSender();
+  if(!sender||sender.bot||String(sender.id)!==binding.peerId)return;
+  event={...event,text:groupDotText(sender,message),entities:groupDotEntities(sender,message)};
+  const kind=groupMediaKind(message);
+  if(kind==='image'||kind==='document')return ingress.receive(event,message);
+  if(kind==='other_media')return relay.holdIncoming({...event,media:[{kind:'provider_attachment'}]},'media_requires_review');
+  await ingress.waitForPending();return prepare(event);
+ }};
+}});
+function relayAdditionalDotMessage(accountId,self,message,chatKey,isEdit){
+ if(!extraDots.matches(accountId))return false;
+ if(!self.bot)return true;
+ const event={accountId,peerId:chatKey,senderId:canonicalPrivateSender(message,chatKey),
+  private:String(message.peerId?.userId||'')===DOT_OWNER,out:!!message.out,isEdit,messageId:String(message.id),
+  text:String(message.message||''),replyTo:message.replyTo?.replyToMsgId?String(message.replyTo.replyToMsgId):null};
+ void extraDots.receive(event,message).catch(()=>console.error('additional dot relay requires review'));return true;
+}
+function relayDotMessage(client,accountId,self,message,chatKey,isEdit) {
+  const binding=readDotBinding(undefined,true);
+  if(!isDedicatedDotBot(accountId,binding))return false;
+  if(binding.enabled!==true||!self.bot)return true;
+  const senderId=canonicalPrivateSender(message,chatKey);
+  const privatePeer=String(message.peerId?.userId||"")===DOT_OWNER;
+  const relay=getDotRelay(accountId,binding);
+  const event={accountId,peerId:chatKey,senderId,
+    private:privatePeer,out:!!message.out,isEdit,messageId:String(message.id),
+    text:String(message.message||""),replyTo:message.replyTo?.replyToMsgId?String(message.replyTo.replyToMsgId):null};
+  const deliver=prepared=>relay.prepareReceive(prepared,async(replyTo)=>{
+    let context='[Контекст недоступен]';
+    if(/^[1-9][0-9]*$/.test(replyTo)){
+      try{
+        const referenced=(await client.getMessages(BigInt(DOT_OWNER),{ids:[Number(replyTo)]}))?.[0];
+        context=safeReplyContext(referenced,replyTo);
+      }catch{}
+    }
+    const current=readDotBinding();
+    if(!current||!current.enabled||current.botAccountId!==accountId)throw Error('dot_disabled');
+    return context;
+  });
+  if(hasSupportedImage(message)){
+    if(!dotMediaIngresses.has(accountId))dotMediaIngresses.set(accountId,new DotMediaIngress({
+      stateDir,botAccountId:accountId,
+      download:async(source)=>{
+        const current=readDotBinding();
+        if(!current?.enabled||current.botAccountId!==accountId)throw Error('dot_disabled');
+        return client.downloadMedia(source,{progressCallback:(received,total)=>{
+          if(Number(received)>MAX_IMAGE_BYTES||Number(total)>MAX_IMAGE_BYTES)throw Error('image_size_refused');
+        }});
+      },
+      deliver:async(prepared)=>{
+        const current=readDotBinding();
+        if(!current?.enabled||current.botAccountId!==accountId)throw Error('dot_disabled');
+        return deliver(prepared);
+      },
+    }));
+    if(!relay.state.incoming[accountId+':'+DOT_OWNER+':'+event.messageId])
+      dotMediaIngresses.get(accountId).receive(event,message);
+  }else Promise.resolve(dotMediaIngresses.get(accountId)?.waitForPending()).then(()=>deliver(event)).then(result=>console.log("dot relay",result.status))
+    .catch(()=>console.error("dot relay requires review"));
+  return true;
+}
+let dotMirrorRunning=false,dotMirrorNext=0;
+async function tickDotMirror(){
+  if(dotMirrorRunning||Date.now()<dotMirrorNext)return;
+  dotMirrorRunning=true;
+  try{
+    const binding=readDotBinding();
+    if(!binding||binding.mirrorEnabled!==true)return;
+    const live=[...liveSlots.values()].find(item=>item.accountId===binding.botAccountId);
+    if(!live||live.self?.bot!==true)return;
+    getDotRelay(binding.botAccountId,binding);
+    const result=await dotMirrors.get(binding.botAccountId).tick();
+    dotMirrorNext=Date.now()+(['idle','cursor_not_visible','snapshot_unavailable'].includes(result.status)?30000:15000);
+    if(!['idle','incoming_busy','stabilizing'].includes(result.status))console.log("dot mirror",result.status);
+  }catch(_){dotMirrorNext=Date.now()+30000;console.error("dot mirror requires review");}
+  finally{dotMirrorRunning=false;}
+}
+
 async function ingestLive(slot, client, accountId, dialogLabels, self, event, isEdit = false) {
   const message = event.message;
   if (!message) return;
@@ -862,15 +1198,37 @@ async function ingestLive(slot, client, accountId, dialogLabels, self, event, is
   const inboxMessage = await envelope(chatKey, label, message, client, self, { accountId, chatEntity });
   if (!inboxMessage.body) return;
   const posted = await postInbox(accountId, inboxMessage);
-  if (!isEdit && !message.out) {
+  if (!isEdit && !message.out && !self.bot) {
     const peer = chatEntity || (live && live.labelPeers.idPeers.get(chatKey));
     scheduleUnreadCountRefresh(slot, client, accountId, chatKey, peer);
   }
   // An edit rewrites an existing mirror message; it is not a new arrival and
   // must not reschedule agent delivery for the chat.
-  if (!isEdit && !message.out) debounceAgentDeliver(chatKey, label, inboxMessage, accountId, posted.conversation_id);
+  const isDotBot = relayAdditionalDotMessage(accountId,self,message,chatKey,isEdit) || relayGroupMessage(client, accountId, self, message, chatKey, isEdit, chatEntity) || relayDotMessage(client, accountId, self, message, chatKey, isEdit);
+  if (!isDotBot && !isEdit && !message.out) debounceAgentDeliver(chatKey, label, inboxMessage, accountId, posted.conversation_id);
   setSync(slot, { lastSyncAt: Date.now() });
   console.log(`sync ${slot}: ${isEdit ? "live edit" : "live"} ${label} msg ${message.id}`);
+}
+
+async function lockSavedTelegramSession(client) {
+  await client.session.load();
+  const release = acquireSessionLock(sessionLockDir, client.session.authKey?.getKey());
+  if (!release) throw new Error("telegram_session_owned_by_another_worker");
+  return release;
+}
+
+async function disconnectAndRelease(client, release) {
+  try {
+    await client.disconnect();
+  } catch {
+    if (release) {
+      // Do not hand the key to another worker while this transport may be live.
+      console.error("Telegram session disconnect failed; stopping connector");
+      process.exit(1);
+    }
+  } finally {
+    release?.();
+  }
 }
 
 async function syncAccount(slot) {
@@ -879,10 +1237,11 @@ async function syncAccount(slot) {
   setSync(slot, { running: true, status: "starting" });
   const file = `${sessionsDir}/${slot}.session`;
   while (!disconnectedSlots.has(slot)) {
-    let client;
+    let client, releaseSession;
     let authTerminal = false;
     try {
       client = newSyncClient(readFileSync(file, "utf8"));
+      releaseSession = await lockSavedTelegramSession(client);
       setSync(slot, { status: "connecting" });
       await client.connect();
       // A revoked auth key and a slow network both make the GramJS boolean
@@ -906,7 +1265,7 @@ async function syncAccount(slot) {
       rememberProfile(slot, accountId, displayName);
       const dialogLabels = new Map();
       const labelPeers = { labelPeers: new Map(), idPeers: new Map() };
-      liveSlots.set(slot, { client, labelPeers, accountId, dialogLabels });
+      liveSlots.set(slot, { client, labelPeers, accountId, dialogLabels, self: me });
       slots.set(slot, { ...(slots.get(slot) || {}), status: "connected", name: displayName, accountId });
       // Attach push ingestion before reconciliation. A slow historical media
       // item must not postpone delivery of genuinely new messages.
@@ -924,10 +1283,13 @@ async function syncAccount(slot) {
         ingestProviderState(slot, client, accountId, update).catch(error =>
           console.error(`sync ${slot} state error:`, error.message || error));
       }, new Raw({}));
-      await syncContactProfiles(client, accountId, postUserIO).catch(error => console.error(`contact index: ${error.message || error}`));
-          const chats = await backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me);
-          await refreshUnreadSnapshot(client, accountId).catch(error =>
-            console.error(`unread snapshot startup: ${error.message || error}`));
+      let chats = 0;
+      // Bots receive push updates but cannot enumerate user dialogs/contacts.
+      if (!me.bot) {
+        await syncContactProfiles(client, accountId, postUserIO).catch(error => console.error("contact index failed"));
+        chats = await backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me);
+        await refreshUnreadSnapshot(client, accountId).catch(error => console.error("unread snapshot failed"));
+      }
       if (disconnectedSlots.has(slot)) break;
       setSync(slot, { status: "live", chats, lastError: "", lastSyncAt: Date.now() });
       console.log(`sync ${slot}: live as ${accountId}, ${chats} chats backfilled`);
@@ -940,8 +1302,8 @@ async function syncAccount(slot) {
         await new Promise((resolve) => setTimeout(resolve, 60000));
         if (disconnectedSlots.has(slot)) break;
         await client.getMe();
-        if (beat % 60 === 0) await syncContactProfiles(client, accountId, postUserIO).catch(error => console.error(`contact index: ${error.message || error}`));
-            if (beat % 5 === 0) {
+        if (!me.bot && beat % 60 === 0) await syncContactProfiles(client, accountId, postUserIO).catch(error => console.error(`contact index: ${error.message || error}`));
+            if (!me.bot && beat % 5 === 0) {
               await refreshUnreadSnapshot(client, accountId).catch(error =>
                 console.error(`unread snapshot periodic: ${error.message || error}`));
               await backfillDialogs(slot, client, accountId, dialogLabels, (liveSlots.get(slot) || {}).labelPeers || null, me, 20);
@@ -950,14 +1312,16 @@ async function syncAccount(slot) {
       }
     } catch (error) {
       if (disconnectedSlots.has(slot)) break;
+      const authFailure = classifyAuthError(error);
+      authTerminal ||= authFailure.terminal;
       setSync(slot, { status: authTerminal ? "relogin-required" : "retrying",
         lastError: String((error && error.message) || error),
-        authCode: (error && error.authCode) || "" });
+        authCode: (error && error.authCode) || (authFailure.terminal ? authFailure.code : "") });
       console.error(`sync ${slot} error:`, (error && error.message) || error);
       if (authTerminal) console.error(`sync ${slot}: saved session needs a fresh login; no send can use it`);
     } finally {
       liveSlots.delete(slot);
-      if (client) await client.disconnect().catch(() => {});
+      if (client) await disconnectAndRelease(client, releaseSession);
     }
     // A revoked session never heals by reconnecting: only a new login can
     // replace it, so wait long instead of repeating the same refusal.
@@ -1076,14 +1440,18 @@ async function downloadTelegramMedia(payload) {
   for (const [slot, item] of candidates) {
     if (!item.client) continue;
     const peers = item.labelPeers;
-    const peer = (locator.chatKey && peers.idPeers.get(locator.chatKey))
-      || (locator.chatId && peers.idPeers.get(locator.chatId))
-      || (locator.chat && peers.labelPeers.get(locator.chat))
-      || null;
+    const peer = locator.accountId && locator.chatKey
+      ? await resolveMediaPeer(item,locator)
+      : (locator.chatKey && peers.idPeers.get(locator.chatKey))
+        || (locator.chatId && peers.idPeers.get(locator.chatId))
+        || (locator.chat && peers.labelPeers.get(locator.chat)) || null;
     if (!peer) continue;
     const messages = await item.client.getMessages(peer, { ids: [locator.messageId] });
     const message = messages && messages[0];
     if (!message) continue;
+    if (locator.accountId && locator.chatKey && (String(message.id)!==String(locator.messageId)
+      || String(await item.client.getPeerId(message.peerId,true))!==locator.chatKey))
+      throw new Error('Telegram media message source mismatch');
     if (!message.media) throw new Error(`message ${locator.messageId} has no media`);
     assertDeclaredMediaWithinLimit(message, maxBytes);
     const bytes = await item.client.downloadMedia(message);
@@ -1122,6 +1490,20 @@ var prefix = location.pathname.replace(/\\/$/, "");
 var seen = new Map();
 var accounts = new Map();
 var accountsRefreshAt = 0;
+async function loadGroupMirrorSettings(){
+  try{
+    var response=await fetch(prefix+'/dot-group/settings',{cache:'no-store'});if(!response.ok)return;
+    var current=await response.json(),panel=document.createElement('section');panel.className='userio-setup-panel';
+    panel.innerHTML='<h2>Зеркало Dot в группе</h2><p class="userio-note">Эти настройки относятся к подключённой группе и применяются к новым сообщениям.</p><form id="dot-group-settings"><p><label><input type="checkbox" name="showTopic"> Показывать название топика в Dot</label></p><p><label><input type="checkbox" name="chainPrevious"> Отвечать на последнее полученное сообщение этого топика, если явного ответа нет</label></p><button class="userio-setup-button" type="submit">Сохранить настройки зеркала</button><p class="userio-note" role="status" aria-live="polite"></p></form>';
+    document.getElementById('cards').before(panel);var form=panel.querySelector('form'),status=form.querySelector('[role=status]');
+    form.elements.showTopic.checked=current.showTopic;form.elements.chainPrevious.checked=current.chainPrevious;
+    form.addEventListener('submit',async function(event){event.preventDefault();var button=form.querySelector('button');button.disabled=true;status.textContent='Сохраняю…';
+      try{var r=await fetch(prefix+'/dot-group/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:current.revision,showTopic:form.elements.showTopic.checked,chainPrevious:form.elements.chainPrevious.checked})});var data=await r.json();if(!r.ok)throw Error(data.error||'Не удалось сохранить');current=data;status.textContent='Настройки сохранены.';}
+      catch(error){status.textContent=error.message||'Не удалось сохранить настройки.';}finally{button.disabled=false;}
+    });
+  }catch{}
+}
+loadGroupMirrorSettings();
 function esc(v){return String(v==null?"":v).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
 function card(s){
   var a = function(p){ return prefix + p; };
@@ -1212,11 +1594,23 @@ document.addEventListener('click',async function(event){
 poll();
 </script>`;
 
+const boardDotHandler = createBoardDotNodeMount({
+  stateDir,
+  binding: {owner: DOT_OWNER, room: DOT_BOARD_ROOM},
+  resolveRelay: () => {
+    const binding = readDotBinding();
+    if (!binding || binding.enabled !== true || binding.mirrorEnabled !== true)
+      throw new Error("dot_board_binding_disabled");
+    return getDotRelay(binding.botAccountId, binding);
+  },
+});
+
 http.createServer(async (req, res) => {
+  if (await boardDotHandler(req, res)) return;
   const url = new URL(req.url, `http://${req.headers.host}`);
   const slot = url.searchParams.get("slot");
   let browserOwner=null;
-  if(['/','/state','/new','/phone','/code','/password','/start','/remove','/import-session','/profiles/logout'].includes(url.pathname)){
+  if(['/','/state','/new','/phone','/code','/password','/start','/remove','/import-session','/profiles/logout','/bot/enroll-from-botfather','/bot/enroll','/dot-group/settings','/dot-group/replay','/dot-group/reconcile-incoming','/dot/replay','/dot/resync-preview','/dot/resync'].includes(url.pathname)){
     try{
       browserOwner=await enrollmentPrincipal(userIoUrl,req.headers,(target,auth)=>new Promise((resolve,reject)=>{
         const check=http.get(target,{headers:auth},response=>{
@@ -1227,6 +1621,226 @@ http.createServer(async (req, res) => {
       if(slot&&!enrollmentOwners.allowed(slot,browserOwner.principal.user_id))throw Error('Not your enrollment');
       if(!['/','/state'].includes(url.pathname)&&!browserOwner.principal.can_manage)throw Error('Personal login required');
     }catch(error){res.writeHead(403,{'content-type':'application/json'});return res.end(JSON.stringify({error:'Войдите в свой UserIO для подключения аккаунта'}));}
+  }
+
+  if(url.pathname==='/dot-group/settings'&&['GET','POST'].includes(req.method)){
+    try{
+      const binding=readGroupBinding(groupBindingPath),input=req.method==='POST'?await readJsonBody(req,4096):undefined;
+      const result=accessGroupSettings({path:groupSettingsPath,binding,principal:browserOwner.principal,method:req.method,input});
+      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify(result));
+    }catch(error){const reason=String(error?.message||'');const status=reason==='group_settings_forbidden'?403:reason==='group_settings_revision_changed'?409:400;
+      res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({error:status===403?'Доступ к настройкам отсутствует':status===409?'Настройки изменились, обновите страницу':'Не удалось сохранить настройки'}));}
+  }
+
+  if(url.pathname==='/dot-group/reconcile-incoming' && req.method==='POST'){
+    let relay=null,claimed=false;
+    try{
+      const binding=readGroupBinding(groupBindingPath),input=await readJsonBody(req,4096);
+      if(!binding||browserOwner.principal.user_id!==binding.owner||!Number.isSafeInteger(input.message_id)||input.message_id<=0||!/^[a-f0-9]{64}$/.test(input.expected_hash||'')||!/^[a-f0-9]{32}$/.test(input.request_id||''))throw Error('incoming_reconcile_invalid');
+      relay=await getGroupRelay(binding);
+      if(relay.busy||groupMirror.running)throw Error('incoming_reconcile_busy');
+      relay.busy=true;claimed=true;
+      const id=binding.botAccountId+':'+binding.peerId+':'+input.message_id,record=relay.state.incoming[id];
+      if(record?.status==='accepted'&&record.text_hash===input.expected_hash){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({status:'accepted',duplicate:true}));}
+      const before=JSON.stringify(relay.state),snap=await relay.browserCall('dot_snapshot',{tab_id:binding.pageId,after:record?.cursor});
+      if(before!==JSON.stringify(relay.state))throw Error('incoming_reconcile_changed');
+      const captionRecovery=record?.status==='requires_review'&&record?.reason==='caption_unverified';
+      const echo=verifiedIncomingEcho(record,snap,binding.room,input.expected_hash,{captionRecovery});
+      let mediaState=null,mediaPath=null,mediaBefore=null,ingress=null,mediaGroup=null;
+      if(captionRecovery){
+        if(!/^[a-f0-9]{32}$/.test(input.recovery_id||''))throw Error('incoming_reconcile_invalid');
+        const readProof=suffix=>{
+          const path=stateDir+'/dot-media-recovery-'+input.recovery_id+suffix,stat=lstatSync(path);
+          if(!stat.isFile()||(stat.mode&0o777)!==0o600||stat.uid!==process.getuid()||stat.size>20*1024*1024)throw Error('incoming_reconcile_invalid');
+          return JSON.parse(readFileSync(path,'utf8'));
+        };
+        const proof=readProof('.json'),intent=readProof('.intent'),result=readProof('.result'),visible=readProof('.verified');
+        verifiedCaptionRecoveryAudit({proof,intent,result,record,id,requestId:input.recovery_id,echo,hash:input.expected_hash,messageId:input.message_id});
+        if(visible.status!=='visible_in_dot'||visible.file_label_count!==1||visible.draft_remove_button_count!==0||visible.caption_label_count!==1)throw Error('incoming_reconcile_invalid');
+        validateMediaFiles(record.media);
+        mediaPath=groupJournalPath(stateDir,binding).replace('/dot-relay-','/dot-media-');
+        const stat=lstatSync(mediaPath);if(!stat.isFile()||(stat.mode&0o777)!==0o600||stat.uid!==process.getuid())throw Error('incoming_reconcile_invalid');
+        ingress=dotMediaIngresses.get(binding.botAccountId)||null;
+        const groupKey='message:'+input.message_id;
+        if(ingress&&(ingress.file!==mediaPath||ingress.pending.has(groupKey)))throw Error('incoming_reconcile_busy');
+        mediaBefore=readFileSync(mediaPath,'utf8');mediaState=ingress?ingress.state:JSON.parse(mediaBefore);
+        if(ingress&&JSON.stringify(mediaState)!==JSON.stringify(JSON.parse(mediaBefore)))throw Error('incoming_reconcile_changed');
+        mediaGroup=mediaState.groups?.[groupKey];
+        if(!mediaGroup||JSON.stringify(mediaGroup.media)!==JSON.stringify(record.media)||!((mediaGroup.status==='requires_review'&&!mediaGroup.echo)||(mediaGroup.status==='accepted'&&mediaGroup.echo===echo)))throw Error('incoming_reconcile_changed');
+      }
+      const backup=stateDir+'/dot-group-reconcile-'+input.request_id+'.json';
+      const fd=openSync(backup,'wx',0o600);try{writeFileSync(fd,captionRecovery?JSON.stringify({relay:JSON.parse(before),media:JSON.parse(mediaBefore),recovery_id:input.recovery_id}):before);fsyncSync(fd)}finally{closeSync(fd)}
+      const dir=openSync(stateDir,'r');try{fsyncSync(dir)}finally{closeSync(dir)}
+      if(captionRecovery&&mediaGroup.status!=='accepted'){
+        if(readFileSync(mediaPath,'utf8')!==mediaBefore)throw Error('incoming_reconcile_changed');
+        mediaGroup.status='accepted';mediaGroup.echo=echo;mediaGroup.reconciled={request_id:input.request_id,recovery_id:input.recovery_id,at:Date.now(),backup};
+        if(ingress)ingress.save();
+        else{
+          const temp=mediaPath+'.reconcile-'+input.request_id+'.tmp',fd=openSync(temp,'wx',0o600);
+          try{writeFileSync(fd,JSON.stringify(mediaState));fsyncSync(fd)}finally{closeSync(fd)}
+          renameSync(temp,mediaPath);
+          const dir=openSync(stateDir,'r');try{fsyncSync(dir)}finally{closeSync(dir)}
+        }
+      }
+      record.echo=echo;record.status='accepted';record.reconciled={request_id:input.request_id,at:Date.now(),backup};relay.save();
+      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({status:'accepted',duplicate:false}));
+    }catch{res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({error:'incoming_reconcile_refused'}));}
+    finally{if(claimed)relay.busy=false;}
+  }
+
+  if(url.pathname==='/dot-group/replay' && req.method==='POST'){
+    try{
+      const binding=readGroupBinding(groupBindingPath),input=await readJsonBody(req,4096);
+      if(!binding||browserOwner.principal.user_id!==binding.owner||!Number.isSafeInteger(input.message_id)||input.message_id<=0||!/^[1-9][0-9]*$/.test(String(input.sender_id||''))||!/^[a-f0-9]{64}$/.test(input.text_hash||''))throw Error('group_replay_invalid');
+      const pair=[...liveSlots.entries()].find(([slot,item])=>item.accountId===binding.botAccountId&&item.self?.bot===true&&enrollmentOwners.allowed(slot,binding.owner));
+      if(!pair)throw Error('group_bot_disconnected');
+      const approvalPath=stateDir+'/dot-group-replay-approval.json',approvalStat=lstatSync(approvalPath);
+      if(!approvalStat.isFile()||(approvalStat.mode&0o777)!==0o600||approvalStat.uid!==process.getuid())throw Error('group_replay_approval_unsafe');
+      const allowed=JSON.parse(readFileSync(approvalPath,'utf8'));
+      if(!allowed||allowed.bot_account!==binding.botAccountId||allowed.peer_id!==binding.peerId||input.message_id!==allowed.message_id||String(input.sender_id)!==allowed.sender_id||input.text_hash!==allowed.text_hash)throw Error('group_replay_not_authorized');
+      const sources=[...liveSlots.entries()].filter(([slot,item])=>item.accountId===allowed.source_account&&enrollmentOwners.allowed(slot,'user_owner'));
+      const source=(sources.find(([,item])=>item.labelPeers.idPeers.has(binding.peerId))||sources[0])?.[1];
+      if(!source)throw Error('group_source_not_observed');
+      let target=source.labelPeers.idPeers.get(binding.peerId);
+      if(!target){try{target=await source.client.getEntity(binding.peerId)}catch{throw Error('group_source_not_observed')}}
+      const message=(await source.client.getMessages(target,{ids:[input.message_id]}))?.[0];
+      if(!message||String(await source.client.getPeerId(message.peerId,true))!==binding.peerId||message.media||textHash(String(message.message||''))!==input.text_hash)throw Error('group_replay_source_mismatch');
+      const sender=await message.getSender();
+      if(!sender||sender.className!=='User'||sender.bot===true||String(sender.id)!==String(input.sender_id))throw Error('group_replay_sender_mismatch');
+      const relay=await getGroupRelay(binding),event={accountId:binding.botAccountId,peerId:binding.peerId,senderId:String(sender.id),senderIsBot:false,private:false,out:false,isEdit:false,messageId:String(message.id),text:String(message.message||''),replyTo:message.replyTo?.replyToMsgId?String(message.replyTo.replyToMsgId):null};
+      if(sensitiveText(event.text))throw Error('group_replay_sensitive');
+      const recordId=binding.botAccountId+':'+binding.peerId+':'+input.message_id,existing=relay.state.incoming[recordId];
+      let result;
+      if(existing?.status==='not_accepted'){
+        if(relay.busy||groupMirror.running||!/^[a-f0-9]{32}$/.test(allowed.request_id||''))throw Error('group_replay_busy_or_unsupported');
+        validateReplayReply(existing,event.replyTo,reply=>relay.replyTarget(reply));
+        const original=JSON.stringify(relay.state),backup=stateDir+'/dot-group-retry-'+allowed.request_id+'.json';
+        // Validate before creating any backup or changing journal state.
+        claimNotAccepted({...existing},input.text_hash,allowed.request_id,backup);
+        const fd=openSync(backup,'wx',0o600);try{writeFileSync(fd,original);fsyncSync(fd)}finally{closeSync(fd)}
+        const dir=openSync(stateDir,'r');try{fsyncSync(dir)}finally{closeSync(dir)}
+        claimNotAccepted(existing,input.text_hash,allowed.request_id,backup);relay.save();
+        relay.busy=true;const run=()=>relay.deliver(recordId,event.text);relay.tail=relay.tail.then(run,run);result=await relay.tail;
+      }else result=await relay.prepareReceive(event,async()=> '[Контекст недоступен]');
+      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({status:result.status,duplicate:!!result.duplicate}));
+    }catch(error){const reason=/^(?:group_[a-z_]+|retry_not_proven_safe)$/.test(String(error?.message||''))?error.message:'group_replay_refused';res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({error:reason}));}
+  }
+
+  if ((url.pathname === '/dot/resync-preview' && req.method === 'GET') ||
+      (url.pathname === '/dot/resync' && req.method === 'POST')) {
+    try {
+      const binding=readDotBinding();
+      if(!binding || binding.mirrorEnabled!==true)throw Error('binding_disabled');
+      const source=[...liveSlots].find(([id,item])=>item.accountId===binding.botAccountId &&
+        item.self?.bot===true && enrollmentOwners.allowed(id,browserOwner.principal.user_id));
+      if(!source)throw Error('owned_bot_required');
+      const relay=getDotRelay(binding.botAccountId,binding),mirror=dotMirrors.get(binding.botAccountId);
+      if(url.pathname==='/dot/resync-preview'){
+        if(mirror.running||relay.busy||relay.state.mirror?.status!=='cursor_not_visible')throw Error('not_ready');
+        const snap=await relay.browserCall('dot_snapshot',{tab_id:binding.pageId});
+        if(!snap.ok||snap.room!==DOT_BOARD_ROOM||!snap.cursor||!snap.messages?.length||
+           snap.messages.at(-1)?.id!==snap.cursor)throw Error('snapshot_unavailable');
+        res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
+        return res.end(JSON.stringify({expectedCursor:relay.state.mirror.cursor,targetCursor:snap.cursor,
+          visibleMessages:snap.messages.length,gap:'not_delivered'}));
+      }
+      const payload=await readJsonBody(req,4096);
+      if(payload.confirm!=='skip_unavailable_gap')throw Error('confirmation_required');
+      const result=await mirror.resync(payload);
+      if(result.status!=='resynced')throw Error('resync_refused');
+      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
+      return res.end(JSON.stringify({status:result.status,gap:'not_delivered'}));
+    }catch(_){res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({error:'resync_refused'}));}
+  }
+
+  if (url.pathname === "/dot/replay" && req.method === "POST") {
+    try {
+      const payload = await readJsonBody(req, 1024);
+      const binding = readDotBinding();
+      const messageId = Number(payload.message_id);
+      if (!binding || payload.account_id !== binding.botAccountId ||
+          !Number.isSafeInteger(messageId) || messageId < 1) throw Error("invalid_replay");
+      const source = [...liveSlots].find(([id,item]) => item.accountId === binding.botAccountId &&
+        enrollmentOwners.allowed(id, browserOwner.principal.user_id));
+      if (!source) throw Error("owned_bot_required");
+      const me = await source[1].client.getMe();
+      if (!me.bot || "telegram:" + String(me.id) !== binding.botAccountId) throw Error("wrong_bot");
+      const messages = await source[1].client.getMessages(BigInt(DOT_OWNER), {ids:[messageId]});
+      const message = messages?.[0];
+      if (!message || Number(message.id) !== messageId ||
+          canonicalPrivateSender(message,DOT_OWNER) !== DOT_OWNER) throw Error("wrong_message");
+      relayDotMessage(source[1].client,binding.botAccountId,me,message,DOT_OWNER,false);
+      res.writeHead(202, {"content-type":"application/json"});
+      return res.end(JSON.stringify({accepted:true,account_id:binding.botAccountId,message_id:messageId,status:"replay_requested"}));
+    } catch (_) {
+      res.writeHead(400, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:"dot_replay_refused"}));
+    }
+  }
+
+  if (url.pathname === "/bot/enroll" && req.method === "POST") {
+    try {
+      const input=await readJsonBody(req,4096), root=stateDir+'/credentials/bots';
+      const result=await enrollExplicitBot({input,principal:browserOwner.principal,headers:browserOwner.headers,
+        slots,slotProfiles,inFlight:botEnrollments,owners:enrollmentOwners,newClient,credentials,
+        hasSavedToken:(_owner,id)=>existsSync(root)&&readdirSync(root).some(name=>name.endsWith('-bot-'+id+'.age')),
+        reserve:(owner,id)=>{const dir=stateDir+'/bot-enrollments';mkdirSync(dir,{recursive:true,mode:0o700});
+          const fd=openSync(dir+'/'+id+'.json','wx',0o600);try{writeFileSync(fd,JSON.stringify({owner,account_id:'telegram:'+id,created_at:Date.now()}));fsyncSync(fd);}finally{closeSync(fd);}
+          const d=openSync(dir,'r');try{fsyncSync(d);}finally{closeSync(d);}},
+        saveToken:(owner,expected)=>saveEncryptedBotToken(root,keyPath,owner,expected),
+        allocateSlot:()=>"account-"+nextSlot++,finishLogin});
+      res.writeHead(result.ok?200:202,{'content-type':'application/json','cache-control':'no-store'});
+      return res.end(JSON.stringify(result));
+    }catch(_){res.writeHead(400,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({error:'bot_enrollment_failed',token_returned:false}));}
+  }
+
+  if (url.pathname === "/bot/enroll-from-botfather" && req.method === "POST") {
+    let botClient = null;
+    try {
+      const payload = await readJsonBody(req, 4096);
+      if (!DOT_POLICY?.sourceUsername || payload.source_account_id !== DOT_POLICY.sourceAccountId || payload.source_username !== DOT_POLICY.sourceUsername) throw Error("authorized_botfather_source_required");
+      const source = [...liveSlots].find(([id, item]) =>
+        item.accountId === payload.source_account_id && enrollmentOwners.allowed(id, browserOwner.principal.user_id));
+      if (!source) throw Error("owned_source_account_required");
+      const sourceMe = await source[1].client.getMe();
+      if (String(sourceMe.username || "").toLowerCase() !== String(payload.source_username || "").replace(/^@/, "").toLowerCase()
+          || !payload.source_username) throw Error("source_username_mismatch");
+      const messageId = Number(payload.message_id);
+      if (!Number.isSafeInteger(messageId) || messageId < 1) throw Error("exact_botfather_message_required");
+      const father = await source[1].client.getEntity("BotFather");
+      const messages = await source[1].client.getMessages(father, { ids: [messageId] });
+      const expected = botTokenFromMessage(messages[0], father, payload.bot_username);
+      const botAccountId = "telegram:" + expected.botId;
+      const owner = browserOwner.principal.user_id;
+      const existing = [...slots].find(([id, item]) => item.accountId === botAccountId);
+      if (existing) {
+        if (!enrollmentOwners.allowed(existing[0], owner)) throw Error("bot_account_owned_elsewhere");
+        res.writeHead(200, {"content-type":"application/json"});
+        return res.end(JSON.stringify({ok:existing[1].status === "connected", account_id:botAccountId, status:existing[1].status === "connected" ? "already_registered" : "registration_incomplete", token_returned:false}));
+      }
+      if (botEnrollments.has(botAccountId)) throw Error("bot_enrollment_in_progress");
+      botEnrollments.add(botAccountId);
+      try {
+        botClient = newClient();
+        await botClient.connect();
+        const user = await botClient.signInBot(credentials(), { botAuthToken: expected.token });
+        assertBotIdentity(user, expected);
+        saveEncryptedBotToken(stateDir + "/credentials/bots", keyPath, owner, expected);
+        reserveDotBotBinding(botAccountId);
+        const newSlot = "account-" + nextSlot++;
+        enrollmentOwners.bind(newSlot, browserOwner.principal, browserOwner.headers);
+        slots.set(newSlot, {status:"connecting", mode:"bot"});
+        await finishLogin(newSlot, botClient, user);
+        const state = slots.get(newSlot);
+        res.writeHead(state?.status === "connected" ? 201 : 202, {"content-type":"application/json"});
+        return res.end(JSON.stringify({ok:state?.status === "connected", account_id:botAccountId,
+          username:expected.username, status:state?.status || "unknown", token_stored:true, token_returned:false}));
+      } finally { botEnrollments.delete(botAccountId); }
+    } catch (error) {
+      // Provider/auth errors may embed the credential. Never return or log them.
+      res.writeHead(400, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:"bot_enrollment_failed", token_returned:false}));
+    } finally { if (botClient) await botClient.disconnect().catch(() => {}); }
   }
 
   if (url.pathname === "/agent-deliver-callback" && req.method === "POST") {
@@ -1244,24 +1858,31 @@ http.createServer(async (req, res) => {
     catch { res.writeHead(503); return res.end(JSON.stringify({ error: "Не удалось проверить профили Telegram" })); }
   }
   if (url.pathname === "/import-session" && req.method === "POST") {
-    let importedClient=null;
+    let importedClient=null, reservedSession=null, releaseSession=null;
     try {
       const payload=await readJsonBody(req,16*1024);
       const session=String(payload.session||"").trim();
       if (session.length<100 || session.length>8192 || /[\r\n\0]/.test(session)) {
         throw new Error("GramJS session string is invalid");
       }
+      // Reject a known key before GramJS can make a second main connection.
+      const hasStoredSession = (candidate) => readdirSync(sessionsDir).some(file=>/^account-\d+\.session$/.test(file)
+        && readFileSync(`${sessionsDir}/${file}`,"utf8").trim()===candidate);
+      const duplicateSession = () => new Error("Telegram account or session is already connected in UserIO");
+      if (inProgressSessionImports.has(session) || hasStoredSession(session)) throw duplicateSession();
+      inProgressSessionImports.add(session);
+      reservedSession=session;
       importedClient=newSyncClient(session);
+      releaseSession = await lockSavedTelegramSession(importedClient);
       await importedClient.connect();
       const auth=await probeAuthorization(importedClient,Api);
       if (!auth.authorized) throw new Error("Telegram session is not authorized");
       const user=await importedClient.getMe();
       const accountId=`telegram:${user.id}`;
       const savedSession=importedClient.session.save();
-      const sameSession=readdirSync(sessionsDir).some(file=>/^account-\d+\.session$/.test(file)
-        && readFileSync(`${sessionsDir}/${file}`,"utf8").trim()===savedSession);
-      if (sameSession) throw new Error("Telegram account or session is already connected in UserIO");
-      await importedClient.disconnect();
+      if (hasStoredSession(savedSession)) throw duplicateSession();
+      await disconnectAndRelease(importedClient, releaseSession);
+      releaseSession = null;
       const slotId=`account-${nextSlot++}`;
       enrollmentOwners.bind(slotId,browserOwner.principal,browserOwner.headers);
       slots.set(slotId,{status:"connected",mode:"imported"});
@@ -1275,11 +1896,13 @@ http.createServer(async (req, res) => {
       res.writeHead(201,{"content-type":"application/json"});
       return res.end(JSON.stringify({ok:true,account_id:state.accountId||accountId,slot:slotId}));
     } catch (error) {
-      if (importedClient) await importedClient.disconnect().catch(()=>{});
+      if (importedClient) await disconnectAndRelease(importedClient, releaseSession);
       const message=String(error&&error.message||"");
-      const duplicate=message.includes("already connected in UserIO");
+      const duplicate=message.includes("already connected in UserIO") || message === "telegram_session_owned_by_another_worker";
       res.writeHead(duplicate?409:400,{"content-type":"application/json"});
       return res.end(JSON.stringify({error:duplicate?"Этот Telegram-аккаунт или сеанс уже подключён в UserIO.":"Не удалось проверить сеанс Telegram. Проверьте, что он авторизован и преобразован в формат GramJS."}));
+    } finally {
+      if (reservedSession) inProgressSessionImports.delete(reservedSession);
     }
   }
   if (url.pathname === "/account-card.mjs" && req.method === "GET") {
@@ -1632,13 +2255,15 @@ http.createServer(async (req, res) => {
     let raw = "";
     req.on("data", (chunk) => { raw += chunk; });
     req.on("end", async () => {
+      // Error receipts need these bindings even when parsing or sending fails.
+      let chatId = "", wantAccount = "", attemptId = "";
       try {
         const payload = JSON.parse(raw || "{}");
         const chat = String(payload.chat || "").trim();
-        const chatId = String(payload.chat_id || "").trim();
-        const wantAccount = String(payload.account_id || "").trim();
+        chatId = String(payload.chat_id || "").trim();
+        wantAccount = String(payload.account_id || "").trim();
         const wantSlot = String(payload.slot || "").trim();
-        const attemptId = String(payload.attempt_id || payload.request_id || "").trim();
+        attemptId = String(payload.attempt_id || payload.request_id || "").trim();
         // An approved send is idempotent per attempt id. A recorded delivery
         // returns its receipt without sending again, and an attempt that may
         // already be on the wire is never replayed. The unknown answer is a
@@ -1656,6 +2281,11 @@ http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ error: "this approved send may already be on the wire",
               code: "send_outcome_unknown", submitted: "unknown" }));
           }
+        }
+        if (!attemptId) {
+          res.writeHead(400, { "content-type": "application/json" });
+          return res.end(JSON.stringify({error: "stable attempt_id is required",
+            code: "attempt_id_required", submitted: false}));
         }
         const rawText = String(payload.body || "");
         const replyToId = String(payload.reply_to_id || "").trim();
@@ -1702,8 +2332,16 @@ http.createServer(async (req, res) => {
           if (!peer || !item.client) return false;
           const peerId = chatId || String(await item.client.getPeerId(peer, true));
           if (replyToId) {
-            const sent = await sendTelegramReply({ client: item.client, peer, messageId: replyToId,
-              threadId, expectedText, text, format });
+            const randomId = stableTelegramRandomId(attemptId, item.accountId, peerId);
+          const sent = await sendTelegramReply({ client: item.client, peer, messageId: replyToId,
+              threadId, expectedText, text, format, Api, randomId,
+              beforeSend: async ({formattedText, replyToId: sourceId, threadId: topicId}) => {
+                const updateState = await captureTelegramState(item.client, Api);
+                sendAttempts.record(attemptId, {state:"pending", slot, account_id:item.accountId,
+                  peer_id:peerId, kind:"reply", random_id:randomId, update_state:updateState,
+                  reply_to_id:sourceId, thread_id:topicId,
+                  body_sha256:createHash("sha256").update(formattedText).digest("hex")});
+              }});
             console.log(`reply ${slot}: ${chatId} msg ${sent.messageId} to ${replyToId}`);
             sendAttempts.record(attemptId, { state: "sent", slot, account_id: item.accountId,
               peer_id: peerId, message_id: String(sent.messageId), date: sent.date, kind: "reply",
@@ -1717,12 +2355,14 @@ http.createServer(async (req, res) => {
           }
           // Record the attempt before the provider call, so an outcome that
           // never comes back stays honestly in flight instead of unknown.
+          const randomId = stableTelegramRandomId(attemptId, item.accountId, peerId);
+          const updateState = await captureTelegramState(item.client, Api);
           sendAttempts.record(attemptId, { state: "pending", slot, account_id: item.accountId,
-            peer_id: peerId, kind: "send" });
-          const sent = await item.client.sendMessage(peer, { message: text });
+            peer_id: peerId, kind: "send", random_id: randomId, update_state: updateState });
+          const sent = await sendTelegramText({client: item.client, Api, peer, text, randomId});
           console.log(`send ${slot}: "${chat || chatId}" msg ${sent && sent.id}`);
           sendAttempts.record(attemptId, { state: "sent", slot, account_id: item.accountId,
-            peer_id: peerId, message_id: String(sent && sent.id), date: sent && sent.date });
+            peer_id: peerId, message_id: String(sent.id), date: sent.date });
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ ok: true, slot, account_id: item.accountId, message_id: String(sent && sent.id) }));
           return true;
@@ -1763,15 +2403,22 @@ http.createServer(async (req, res) => {
           code: "chat_not_known", submitted: false }));
       } catch (error) {
         if (error instanceof TelegramReplyRefused || error?.submitted === false) {
-          sendAttempts.record(attemptId, { state: "refused", code: error.code || "reply_refused",
-            account_id: wantAccount, peer_id: chatId });
+          try {
+            sendAttempts.record(attemptId, { state: "refused", code: error.code || "reply_refused",
+              account_id: wantAccount, peer_id: chatId });
+          } catch { console.error("Telegram delivery journal is unavailable"); }
           res.writeHead(409, { "content-type": "application/json" });
           return res.end(JSON.stringify({ error: error.message || "Telegram reply refused before send",
             code: error.code || "reply_refused", submitted: false }));
         }
         console.error("send error:", (error && error.message) || error);
-        sendAttempts.record(attemptId, { state: "unknown", code: "send_outcome_unknown",
-          account_id: wantAccount, peer_id: chatId });
+        // Raw updateMessageID may have recovered this attempt while invoke failed.
+        if (attemptState(sendAttempts.get(attemptId)) !== "sent") {
+          try {
+            sendAttempts.record(attemptId, { state: "unknown", code: "send_outcome_unknown",
+              account_id: wantAccount, peer_id: chatId });
+          } catch { console.error("Telegram delivery journal is unavailable"); }
+        }
         res.writeHead(502, { "content-type": "application/json" });
         // An exception can arrive with a message already on the wire, so the
         // caller must keep its durable claim instead of assuming non-delivery.
@@ -1950,7 +2597,23 @@ http.createServer(async (req, res) => {
         res.writeHead(400, { "content-type": "application/json" });
         return res.end(JSON.stringify({ error: "attempt_id is required" }));
       }
-      const entry = sendAttempts.get(attemptId);
+      let entry = sendAttempts.get(attemptId);
+      if (entry && ["pending", "unknown"].includes(entry.state)
+          && entry.random_id && entry.update_state) {
+        const live = [...liveSlots.values()].find(item => item.accountId === entry.account_id);
+        if (live?.client) {
+          try {
+            // This is updates.getDifference only: no provider send or retry.
+            await reconcileTelegramDifference({client: live.client, Api,
+              ledger: sendAttempts, attemptId,
+              resolvePeer: row => live.labelPeers.idPeers.get(row.peer_id)});
+            entry = sendAttempts.get(attemptId);
+          } catch (error) {
+            console.warn("Telegram read-only delivery difference unavailable",
+              error?.constructor?.name || "unknown");
+          }
+        }
+      }
       if (!entry) {
         res.writeHead(404, { "content-type": "application/json" });
         return res.end(JSON.stringify({ state: "absent", attempt_id: attemptId,
@@ -1962,6 +2625,8 @@ http.createServer(async (req, res) => {
         slot: entry.slot || "", account_id: entry.account_id || "", peer_id: entry.peer_id || "",
         message_id: entry.message_id ? String(entry.message_id) : "",
         date: entry.date || 0, code: entry.code || "", kind: entry.kind || "send",
+        ...(entry.kind === "reply" ? {reply_to_id:entry.reply_to_id || "",
+          thread_id:entry.thread_id || ""} : {}),
         recorded_at: entry.updated_at || 0,
       }));
     } catch (error) {
@@ -2297,3 +2962,6 @@ http.createServer(async (req, res) => {
   res.setHeader("content-type", "text/html; charset=utf-8");
   return res.end(pageShell.split("__PREFIX__").join(publicPrefix));
 }).listen(port, "127.0.0.1");
+
+// One observer loop for all explicitly bound rooms; no extra provider client.
+setInterval(()=>{void tickDotMirror();void tickGroupMirror();void extraDots.tick().catch(()=>console.error('additional dot mirror requires review'));},15000).unref();

@@ -10,6 +10,7 @@ from typing import Any
 from .adapters import AdapterNotSupported, UnifiedChannels
 from .contracts import InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
+from .mcp_annotations import tool_annotations
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
 from .service import UserIOService
 from .store import SQLiteUserIOStore
@@ -29,7 +30,13 @@ class ToolSpec:
     input_schema: dict[str, Any]
 
     def as_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "description": self.description, "inputSchema": self.input_schema}
+        result = {"name": self.name, "description": self.description, "inputSchema": self.input_schema}
+        result["annotations"] = tool_annotations(self.name)
+        if self.name == "search":
+            result["outputSchema"] = {"type": "object", "properties": {"results": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "url": {"type": "string"}}, "required": ["id", "title", "url"]}}}, "required": ["results"]}
+        elif self.name == "fetch":
+            result["outputSchema"] = {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "text": {"type": "string"}, "url": {"type": "string"}, "metadata": {"type": "object"}}, "required": ["id", "title", "text", "url"]}
+        return result
 
 
 def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -40,8 +47,10 @@ def _schema(properties: dict[str, Any], required: list[str] | None = None) -> di
 
 
 TOOL_SPECS = (
+    ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", _schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
+    ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", _schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
     ToolSpec("userio.channels.list", "List this user's chats across connected channels, or search their retained history when a search query is given. Read chats from the MCP CallToolResult `structuredContent.chats` array (or `chats` if your client unwraps it); do not assume `chats` is a top-level property on the MCP wrapper.", _schema({
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max"]},
+        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
         "ignored_chats": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
         "search": {"type": "string", "minLength": 2, "maxLength": 256},
@@ -56,7 +65,7 @@ TOOL_SPECS = (
         "query": {"type": "string", "minLength": 2, "maxLength": 256},
         "conversation_id": {"type": "string", "maxLength": 128},
         "message_id": {"type": "string", "maxLength": 256},
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex"]},
+        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"]},
         "scope": {"type": "string", "enum": ["conversation", "message"]},
         "mode": {"type": "string", "enum": ["text", "semantic", "hybrid"]},
         "match_type": {"type": "string", "enum": ["all", "exact", "fuzzy"]},
@@ -78,14 +87,14 @@ TOOL_SPECS = (
         "identifier": {"type": "string", "minLength": 1, "maxLength": 256},
     }, ["account_ref", "identifier"])),
     ToolSpec("userio.channels.read", "Read one user-owned chat or message. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority. Image attachments are returned as MCP image blocks by default (up to 4 images / 4 MiB); set include_images=false to opt out. Audio bytes are not sent: the result states whether a transcript reached the model.", _schema({
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max"]},
+        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
         "chat_id": {"type": "string"}, "message_id": {"type": "string"},
         "before_id": {"type": "integer", "minimum": 1, "maximum": 2147483647},
         "history_limit": {"type": "integer", "minimum": 1, "maximum": 100},
         "ignored_chats": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
         "include_images": {"type": "boolean", "default": True},
     })),
-    ToolSpec("userio.channels.download", "Download the selected Telegram or MAX attachment from a stored message. The result includes original bytes, filename, MIME, byte length and SHA-256; caller URLs are not accepted.", _schema({
+    ToolSpec("userio.channels.download", "Download the selected Telegram, MAX or DION attachment from a stored message. The result includes original bytes, filename, MIME, byte length and SHA-256; caller URLs are not accepted.", _schema({
         "file_ref": {"type": "string"}, "mode":{"type":"string","enum":["base64","mcp_resource"],"default":"base64"},
         "attachment_index":{"type":"integer","minimum":0,"maximum":7,"default":0},
         "include_images":{"type":"boolean","default":True},
@@ -172,7 +181,7 @@ TOOL_SPECS = (
     }, ["username", "password"])),
     ToolSpec("userio.inbox.list_new", "Compatibility alias: list this user's unread messages. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority.", _schema({
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max"]},
+        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
         "ignored_chats": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
     })),
     ToolSpec("userio.conversation.get", "Compatibility alias: read a conversation. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority.", _schema({
@@ -193,7 +202,7 @@ TOOL_SPECS = (
     ToolSpec("userio.draft.delete", "Delete a local unsent/rejected draft.", _schema({
         "draft_id": {"type": "string"},
     }, ["draft_id"])),
-    ToolSpec("userio.draft.reconcile_delivery", "Resolve one in-flight Telegram delivery against the provider record.", _schema({
+    ToolSpec("userio.draft.reconcile_delivery", "Read original provider receipt for a claimed delivery; never resend an unknown attempt.", _schema({
         "draft_id": {"type": "string"}, "confirm": {"type": "boolean"},
         "expected_text": {"type": "string"},
         "expected_chat_id": {"type": "string", "description": "Exact stored draft conversation_id."},
@@ -209,6 +218,10 @@ TOOL_SPECS = (
     ToolSpec("userio.conversation.delete_local", "Delete only the local conversation copy.", _schema({
         "conversation_id": {"type": "string"}, "confirm": {"type": "boolean"},
     }, ["conversation_id", "confirm"])),
+    ToolSpec("userio.web_session.issue", "Issue a one-use PKCE-bound browser login ticket for the authenticated OAuth principal.", _schema({
+        "audience": {"type": "string", "enum": ["https://userio.dmo.airlockrun.ru"]},
+        "code_challenge": {"type": "string", "minLength": 43, "maxLength": 43},
+    }, ["audience", "code_challenge"])),
     ToolSpec("userio.accounts.list", "List this user's connected accounts.", _schema({})),
     ToolSpec("userio.ai.propose", "Opt-in: create AI draft variants.", _schema({
         "conversation_id": {"type": "string"}, "source": {"type": "string"},
@@ -220,9 +233,21 @@ TOOL_SPECS = (
 
 
 from .mcp_catalog import MESSENGER_SPECS, MESSAGE_PREPARE_SPECS, MESSAGE_SEND_SPECS
-TOOL_SPECS = (*TOOL_SPECS, *MESSENGER_SPECS, *MESSAGE_PREPARE_SPECS, *MESSAGE_SEND_SPECS)
+TOOL_SPECS = (*TOOL_SPECS, *MESSENGER_SPECS, *MESSAGE_PREPARE_SPECS, *MESSAGE_SEND_SPECS,
+    ToolSpec("userio.profile_share.create", "Grant one UserIO profile access to explicit peers in a live Telegram folder.", _schema({
+        "grantee_id": {"type": "string"}, "account_ref": {"type": "string"},
+        "folder_id": {"type": "integer"}, "peers": {"type": "array", "items": {"type": "string"}, "maxItems": 256},
+    }, ["grantee_id", "account_ref", "folder_id", "peers"])),
+    ToolSpec("userio.profile_share.revoke", "Revoke a grant owned by this profile.", _schema({"share_id": {"type": "string"}}, ["share_id"])),
+    ToolSpec("userio.profile_share.list", "List grants involving this profile.", _schema({})),
+    ToolSpec("userio.profile_share.audit", "Read an owned grant's audit trail.", _schema({"share_id": {"type": "string"}}, ["share_id"])),
+    ToolSpec("userio.profile_share.call", "Use an explicitly granted chat; replies use the existing propose and approve flow.", _schema({
+        "share_id": {"type": "string"}, "operation": {"type": "string"}, "arguments": {"type": "object"},
+    }, ["share_id", "operation", "arguments"])),
+)
 
 TOOL_CAPABILITIES = {
+    "search": "read", "fetch": "read",
     "userio.messages.prepare": "send",
     'userio.messenger.capabilities': 'read',
     'userio.messenger.events': 'read',
@@ -234,6 +259,7 @@ TOOL_CAPABILITIES = {
     'userio.messenger.safe_action': 'send',
     'userio.messenger.button_click': 'send',
     'userio.messenger.propose': 'send',
+    'userio.messenger.dion_admin.propose': 'send',
     'userio.messenger.telegram_admin.create': 'send',
     'userio.messenger.telegram_admin.propose': 'send',
     'userio.messenger.upload': 'send',
@@ -271,15 +297,17 @@ TOOL_CAPABILITIES = {
     "userio.messages.send": "send",
     "userio.draft.reconcile_delivery": "send",
     "userio.conversation.delete_local": "read",
+    "userio.web_session.issue": "read",
     "userio.accounts.list": "read",
     "userio.ai.propose": "send",
 }
 
-from .mcp_catalog import MATRIX_CALL_SPECS, TELEGRAM_CALL_SPECS, TELEMOST_SPECS, DIAGNOSTIC_SPECS
-TOOL_SPECS = (*TOOL_SPECS, *MATRIX_CALL_SPECS, *TELEGRAM_CALL_SPECS, *TELEMOST_SPECS, *DIAGNOSTIC_SPECS)
+from .mcp_catalog import MATRIX_CALL_SPECS, TELEGRAM_CALL_SPECS, DION_CALL_SPECS, TELEMOST_SPECS, DIAGNOSTIC_SPECS
+TOOL_SPECS = (*TOOL_SPECS, *MATRIX_CALL_SPECS, *TELEGRAM_CALL_SPECS, *DION_CALL_SPECS, *TELEMOST_SPECS, *DIAGNOSTIC_SPECS)
 TOOL_CAPABILITIES.update({'userio.diagnostic.create':'send','userio.diagnostic.get':'read','userio.diagnostic.message':'send'})
 TOOL_CAPABILITIES.update({'userio.calls.matrix.start':'send','userio.calls.matrix.get':'read','userio.calls.matrix.stop':'send'})
 TOOL_CAPABILITIES.update({'userio.calls.telegram.start':'send','userio.calls.telegram.get':'read','userio.calls.telegram.stop':'send'})
+TOOL_CAPABILITIES.update({'userio.calls.dion.start':'send','userio.calls.dion.get':'read','userio.calls.dion.stop':'send'})
 TOOL_CAPABILITIES.update({'userio.meetings.telemost.start':'send','userio.meetings.telemost.get':'read','userio.meetings.telemost.stop':'send'})
 
 
@@ -303,14 +331,21 @@ class UserIOMcpSurface:
             and (spec.name not in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose'}
                  or principal.messenger_accounts is None and principal.messenger_grants is None
                  or any(g.get('telegram_admin') for g in principal.messenger_grants or ()))
+            and (spec.name != 'userio.messenger.dion_admin.propose'
+                 or principal.messenger_accounts is None and principal.messenger_grants is None
+                 or any(g.get('dion_admin') and g['access']=='read_write' and g['chats'] is None
+                        for g in principal.messenger_grants or ()))
             and (not principal.meeting_recorder or spec.name in MEETING_RECORDING_TOOLS)
             and (principal.messenger_accounts is None or spec.name.startswith('userio.messenger.')
                  or principal.messenger_grants is not None and spec.name in {
+                    'search','fetch',
                     'userio.accounts.list','userio.channels.list','userio.channels.search',
                     'userio.channels.export','userio.channels.read','userio.channels.download',
                     'userio.contacts.resolve','userio.messages.prepare'}
                  or principal.messenger_grants is None and spec.name.startswith('userio.calls.telegram.')
-                 and any(a.startswith('telegram:') for a in principal.messenger_accounts))
+                 and any(a.startswith('telegram:') for a in principal.messenger_accounts)
+                 or principal.messenger_grants is None and spec.name.startswith('userio.calls.dion.')
+                 and any(a.startswith('dion:') for a in principal.messenger_accounts))
             and ((required := TOOL_CAPABILITIES.get(spec.name)) is None
                  or self._store.capability_enabled(required, user_id=principal.user_id))
         )
@@ -543,6 +578,52 @@ class UserIOMcpSurface:
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        if name == "userio.web_session.issue":
+            if (principal.read_only or principal.service_account
+                    or principal.messenger_accounts is not None
+                    or principal.messenger_grants is not None
+                    or principal.meeting_recorder
+                    or not self._store.capability_enabled("read", user_id=principal.user_id)):
+                return {"ok": False, "error": "web_session_scope_denied"}
+            try:
+                return {"ok": True, "expires_in": 45,
+                        "ticket": self._store.issue_web_session_ticket(
+                            user_id=principal.user_id,
+                            audience=str(arguments.get("audience") or ""),
+                            code_challenge=str(arguments.get("code_challenge") or ""),
+                        )}
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
+        if name.startswith("userio.profile_share."):
+            from .profile_sharing import ProfileSharing
+            try:
+                sharing = ProfileSharing(self._store, self._service)
+                operation = name.removeprefix("userio.profile_share.")
+                if operation not in {"create", "revoke", "list", "audit", "call"}:
+                    raise KeyError("unknown_share_operation")
+                return getattr(sharing, operation)(principal, **arguments)
+            except (PermissionError, ValueError, KeyError, TypeError) as error:
+                return {"ok": False, "error": str(error).strip("'" )}
+        if name in {"search", "fetch"}:
+            from .mcp_company_search import dispatch
+            return dispatch(name, arguments, store=self._store, principal=principal,
+                            call=lambda child, args: self.dispatch(child, args, principal=principal))
+        if name.startswith("userio.messenger.question."):
+            if (principal.read_only or principal.meeting_recorder
+                    or (principal.messenger_grants is not None
+                        and not any(g.get("access") == "read_write"
+                                    for g in principal.messenger_grants))):
+                return {"ok": False, "error": "question_scope_denied"}
+            if not self._store.capability_enabled("send", user_id=principal.user_id):
+                return {"ok": False, "error": "send_capability_disabled"}
+            runtime = getattr(self._service, "question_runtime", None)
+            if runtime is None:
+                return {"ok": False, "error": "question_runtime_unavailable"}
+            try:
+                return {"ok": True, "question": runtime.dispatch(
+                    principal, name.removeprefix("userio.messenger.question."), arguments)}
+            except (PermissionError, ValueError, KeyError) as error:
+                return {"ok": False, "error": str(error).strip("'")}
         if principal.messenger_grants is not None:
             from .scoped_permissions import enforce, dispatch_scoped
             try:
@@ -571,7 +652,7 @@ class UserIOMcpSurface:
                 return payload
         if principal.meeting_recorder and name not in MEETING_RECORDING_TOOLS | {'tools/list', 'tools/call'}:
             return {'ok': False, 'error': 'meeting_recording_scope_only'}
-        if (principal.messenger_accounts is not None and not name.startswith(('userio.messenger.','userio.calls.telegram.'))
+        if (principal.messenger_accounts is not None and not name.startswith(('userio.messenger.','userio.calls.telegram.','userio.calls.dion.'))
                 and name not in {'tools/list','tools/call'}):
             return {'ok':False,'error':'messenger_scope_only'}
         if principal.read_only and name not in READ_ONLY_TOOLS | {"tools/list", "tools/call"}:
@@ -580,7 +661,7 @@ class UserIOMcpSurface:
             from .messenger import dispatch
             return dispatch(self._store, self._service, principal, name, arguments)
         user_id = principal.user_id
-        if name.startswith(('userio.calls.matrix.','userio.calls.telegram.','userio.meetings.telemost.','userio.diagnostic.')) or name == "userio.channels.read" and arguments.get("channel") == "max":
+        if name.startswith(('userio.calls.matrix.','userio.calls.telegram.','userio.calls.dion.','userio.meetings.telemost.','userio.diagnostic.')) or name == "userio.channels.read" and arguments.get("channel") == "max":
             # Keep the compatibility HTTP surface on the authoritative MAX
             # reader, including its bounded cached-history contract.
             from .mcp_dispatch import UserIOToolDispatcher
@@ -715,18 +796,18 @@ class UserIOMcpSurface:
                     include_images=arguments.get('include_images',True)
                     if type(include_images) is not bool: raise ValueError('include_images_must_be_boolean')
                     channel,separator,provider_ref=file_ref.partition(':')
-                    if not separator or channel not in {'telegram','max'}:
-                        raise ValueError('mcp_resource_mode_requires_telegram_or_max')
-                    from .mcp_files import MAX_MCP_FILE_BYTES, mcp_attachment
+                    if not separator or channel not in {'telegram','max','dion'}:
+                        raise ValueError('mcp_resource_mode_requires_supported_channel')
+                    from .mcp_files import MAX_MCP_FILE_BYTES, indexed_download
                     if channel=='telegram':
                         download_args={'file_ref':provider_ref,'max_bytes':MAX_MCP_FILE_BYTES}
                         if attachment_index:
                             download_args['attachment_index']=attachment_index
-                        file=channels.adapter('telegram').download_for_ai(**download_args)
+                        download=lambda: channels.adapter('telegram').download_for_ai(**download_args)
                     else:
-                        file=channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                               max_bytes=MAX_MCP_FILE_BYTES)
-                    metadata,blocks=mcp_attachment(file,include_images=include_images)
+                        download=lambda: channels.download(file_ref=file_ref,attachment_index=attachment_index,
+                                                          max_bytes=MAX_MCP_FILE_BYTES)
+                    metadata,blocks=indexed_download(self._store,principal,channel,provider_ref,attachment_index,download,include_images)
                     return {'ok':True,'file':metadata,'_mcp_content_blocks':blocks}
                 if mode!='base64': raise ValueError('invalid_download_mode')
                 from .mcp_files import MAX_MCP_FILE_BYTES
@@ -1109,3 +1190,9 @@ class UserIOMcpSurface:
         if receipt:
             payload["receipt"] = receipt
         return payload
+
+
+# Use canonical question tool schemas from the installed MCP catalog.
+from .mcp_catalog import QUESTION_TOOL_SPECS
+TOOL_SPECS = (*TOOL_SPECS, *QUESTION_TOOL_SPECS)
+TOOL_CAPABILITIES.update({spec.name: "send" for spec in QUESTION_TOOL_SPECS})

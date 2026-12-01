@@ -2339,6 +2339,54 @@ class CallController:
         self.originate = originate or self._originate
         self.audio_port = audio_port
         self.event_broker = event_broker or EventBroker(Path('/run/agentcall/gatewayd.sock'))
+        self.draining = False
+        self.active_admissions = 0
+        self.active_audio = 0
+
+    def maintenance(self, action):
+        if action == 'drain':
+            self.draining = True
+        elif action == 'open':
+            self.draining = False
+        elif action != 'status':
+            raise ValueError('unsupported maintenance action')
+        prepared = len(self.prepared_calls)
+        return {'draining': self.draining, 'admissions': self.active_admissions,
+                'audio': self.active_audio, 'prepared': prepared,
+                'safe': self.draining and not (self.active_admissions or self.active_audio or prepared)}
+
+    async def accept_maintenance(self, reader, writer):
+        try:
+            request = json.loads(await reader.readline())
+            response = {'ok': True, **self.maintenance(request.get('action'))}
+        except (ValueError, TypeError, AttributeError):
+            response = {'ok': False, 'error': 'invalid_maintenance_request'}
+        try:
+            writer.write((json.dumps(response) + '\n').encode())
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def accept_audio(self, reader, writer):
+        self.active_audio += 1
+        handed_off = False
+        try:
+            first_frame = await read_audiosocket_frame(reader)
+            kind, payload = first_frame
+            if kind != UUID_KIND or len(payload) != 16:
+                raise ValueError('AudioSocket did not send a UUID first')
+            call_id = str(uuid.UUID(bytes=payload))
+            if self.draining and call_id not in self.prepared_calls:
+                return
+            handed_off = True
+            await handle_call(reader, writer, self.event_broker, self.config,
+                              self.prepared_calls, first_frame=first_frame)
+        finally:
+            self.active_audio -= 1
+            if not handed_off:
+                writer.close()
+                await writer.wait_closed()
 
     def _prune(self) -> None:
         # 2026-09-27: 300s -- a prepared entry must survive the 120s S21
@@ -2744,6 +2792,23 @@ class CallController:
         return {"ok": True, "receipt_id": call_id, "call_id": call_id}
 
     async def accept(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, incoming_only=False
+    ) -> None:
+        if self.draining:
+            try:
+                writer.write(b'{"ok":false,"error":"voice_admission_draining"}\n')
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+            return
+        self.active_admissions += 1
+        try:
+            await self._accept_admitted(reader, writer, incoming_only=incoming_only)
+        finally:
+            self.active_admissions -= 1
+
+    async def _accept_admitted(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, incoming_only=False
     ) -> None:
         try:
@@ -3507,7 +3572,9 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
 
 
 class NativeTurnUnsettled(RuntimeError):
-    pass
+    def __init__(self, message, *, details=None):
+        super().__init__(message)
+        self.details = dict(details or {})
 
 
 def call_error_detail(error):
@@ -3520,6 +3587,45 @@ def call_error_detail(error):
         # implicit exception chain, so it is written out here.
         detail += f"; cause={type(cause).__name__}: {str(cause)[:200]}"
     return detail
+
+
+def _bounded_voice_field(value, limit):
+    return ' '.join(str(value or '').split())[:limit]
+
+
+def native_failure_answer(error):
+    """Speak the received transport fields without inventing an outcome."""
+    details = getattr(error, 'details', {}) or {}
+    kind = details.get('kind')
+    if kind == 'http':
+        code = details.get('code')
+        status = details.get('status')
+        parts = [f'Вернулась ошибка HTTP {code}' if code else 'Вернулась HTTP-ошибка']
+        if status:
+            parts.append(f'Статус: {_bounded_voice_field(status, 120)}')
+        message = details.get('message')
+        if message:
+            parts.append(f'Сообщение: {_bounded_voice_field(message, 240)}')
+        return '. '.join(parts) + '.'
+    if kind == 'sdk':
+        state = details.get('state')
+        parts = ['Сервис вернул ошибку']
+        if state:
+            parts.append(f'состояние: {_bounded_voice_field(state, 80)}')
+        status = details.get('status')
+        if status:
+            parts.append(f'статус: {_bounded_voice_field(status, 120)}')
+        message = details.get('message') or details.get('text')
+        if message:
+            parts.append(f'сообщение: {_bounded_voice_field(message, 240)}')
+        return '. '.join(parts) + '.'
+    cause = getattr(error, '__context__', None)
+    if isinstance(cause, TimeoutError):
+        return 'Ответ от сервиса не пришёл вовремя. Тип ошибки: таймаут.'
+    if cause is not None:
+        return (f'Сервис вернул ошибку типа {type(cause).__name__}. '
+                f'Сообщение: {_bounded_voice_field(cause, 240)}.')
+    return f'Сервис вернул ошибку. Сообщение: {_bounded_voice_field(error, 240)}.'
 
 
 class SpeechChunkBudget:
@@ -3548,6 +3654,7 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
     audio = asyncio.Queue(maxsize=3)
     content_ready=asyncio.Event()
     loop = asyncio.get_running_loop()
+    reply_stream = getattr(brain, 'reply_stream', None)
     speed = getattr(getattr(speech, 'config', None), 'speech_speed', None)
     speech_open = True
     timing = {}
@@ -3592,9 +3699,8 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                 timing.setdefault('first_phrase', time.monotonic())
                 await bounded_put(phrases, phrase_ready_async, 'assistant phrase')
                 return fixed_answer
-            stream = getattr(brain, 'reply_stream', None)
-            if callable(stream):
-                return await asyncio.to_thread(stream, text, phrase_ready)
+            if callable(reply_stream):
+                return await asyncio.to_thread(reply_stream, text, phrase_ready)
             answer = await asyncio.to_thread(brain.reply, text)
             timing.setdefault('first_phrase', time.monotonic())
             for phrase in SpeechPhrases().push(answer, final=True):
@@ -3607,6 +3713,10 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
         wait = getattr(stop_playback, 'wait_for_resolution', None)
         if wait is not None:
             await wait(hung_up)
+
+    def report_late_model_error(task):
+        if not task.cancelled() and (error := task.exception()) is not None:
+            _log(f'call={call_id} detached voice turn failed: {call_error_detail(error)}')
 
     async def tts():
         nonlocal queued_audio_seconds
@@ -3713,13 +3823,16 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
         await asyncio.gather(tts_task, return_exceptions=True)
         if not model_task.done():
             deadline = max(35, getattr(getattr(brain, 'config', None), 'fast_agent_timeout', 25) + 5) + 2
-            try:
-                await asyncio.wait_for(asyncio.shield(model_task), timeout=deadline)
-            except asyncio.TimeoutError:
-                hung_up.set()
-                raise NativeTurnUnsettled('Native turn did not settle; closing call without another tool turn') from None
-            except Exception:
-                pass  # The caller receives the original turn error; no replay.
+            await asyncio.wait((model_task,), timeout=deadline)
+        if not model_task.done():
+            model_task.add_done_callback(report_late_model_error)
+            if callable(reply_stream):
+                raise NativeTurnUnsettled('Native turn did not settle before cleanup deadline') from None
+            raise asyncio.TimeoutError('Voice reply did not settle before cleanup deadline') from None
+        if not model_task.cancelled():
+            model_error = model_task.exception()
+            if isinstance(model_error, NativeTurnUnsettled):
+                raise model_error
 
 
 async def wait_for_utterance(
@@ -4011,6 +4124,7 @@ async def handle_call(
     *,
     hangup=None,
     answer_gate=None,
+    first_frame=None,
 ) -> None:
     call_id = uuid.uuid4().hex
     reader_task: asyncio.Task | None = None
@@ -4024,7 +4138,7 @@ async def handle_call(
     host_answered_incoming = False
     peer_fields: dict[str, str] = {}
     try:
-        kind, payload = await read_audiosocket_frame(reader)
+        kind, payload = first_frame if first_frame is not None else await read_audiosocket_frame(reader)
         if kind != UUID_KIND or len(payload) != 16:
             raise ValueError("AudioSocket did not send a UUID first")
         call_id = str(uuid.UUID(bytes=payload))
@@ -4109,6 +4223,7 @@ async def handle_call(
             )
         pipeline = LocalSpeechPipeline(call_config)
         speech = CallController(call_config, {}, synthesize=pipeline.synthesize)
+        native_secretary = False
         fast_agent = (
             FastAgentIncidentBrain(
                 call_config, prepared.agent_context, prepared.context
@@ -4128,6 +4243,8 @@ async def handle_call(
             secretary = brain_for_call(voice_config, prepared, call_id, incoming=incoming, guest=guest)
             if secretary is not None:
                 fast_agent = secretary
+                native_secretary = True
+        turn_brain = fast_agent or pipeline
         # No LLM generation here: initialize call-owned SDK/MCP and the phone
         # engine while the caller hears the existing cached opening.
         for target,method in ((fast_agent,'prewarm'),(pipeline,'warm_voice')):
@@ -4235,10 +4352,10 @@ async def handle_call(
                     idleTimeoutSeconds=config.idle_timeout_seconds,retryOffered=not idle_reprompted,
                     recoverable=True,**peer_fields))
                 _log(f'call={call_id} no recognized speech; reprompt={not idle_reprompted}')
-                await stream_voice_turn(writer,broker,call_id,'',fast_agent or pipeline,speech,
+                await stream_voice_turn(writer,broker,call_id,'',turn_brain,speech,
                     hung_up,stop_playback,peer_fields=peer_fields,fixed_answer=prompt)
                 pipeline.history.append({'role':'assistant','content':prompt})
-                if fast_agent is not None:
+                if turn_brain is fast_agent:
                     fast_agent.history.append(('ассистент',prompt))
                     if fast_agent.messages:
                         fast_agent.messages.append({'role':'assistant','content':[{'type':'text','text':prompt}]})
@@ -4275,7 +4392,7 @@ async def handle_call(
                 call_config = replace(call_config, llm_reasoning_effort=effort)
                 pipeline.config = call_config
                 speech.config = call_config
-                if fast_agent is not None:
+                if turn_brain is fast_agent:
                     fast_agent.config = call_config
                 mode_answer = "Включил глубокий режим." if mode == "deep" else "Переключил на быстрый режим."
                 _log(f"call={call_id} reasoning effort={effort} mode={mode}")
@@ -4283,36 +4400,53 @@ async def handle_call(
                 mode_answer = reasoning_status_answer(text, call_config.llm_reasoning_effort)
             if mode_answer:
                 pipeline.history.extend(({"role": "user", "content": text}, {"role": "assistant", "content": mode_answer}))
-                if fast_agent is not None:
+                if turn_brain is fast_agent:
                     fast_agent.history.extend((("пользователь", text), ("ассистент", mode_answer)))
 
             stop_playback.clear()
             fixed = 'Хорошо, завершаю звонок.' if end_requested else mode_answer
+            if not fixed and prepared is not None and not (incoming or guest or qa):
+                from noticeplace_voice_context import bound_investigation_answer
+                fixed = await asyncio.to_thread(bound_investigation_answer, prepared.agent_context, text)
+                if fixed:
+                    pipeline.history.extend(({'role': 'user', 'content': text},
+                                             {'role': 'assistant', 'content': fixed}))
             try:
-                await stream_voice_turn(writer, broker, call_id, text, fast_agent or pipeline, speech,
+                await stream_voice_turn(writer, broker, call_id, text, turn_brain, speech,
                     hung_up, stop_playback, peer_fields=peer_fields,
-                    fixed_answer=fixed, acknowledgement=None if fixed else acknowledgements.next(),caller_timing=caller_timing)
-            except Exception as error:
-                if isinstance(error, NativeTurnUnsettled):
-                    _log(f'call={call_id} native turn unsettled; no replay: {call_error_detail(error)}')
-                    failure_answer = ('Нет подтверждения результата вашего поручения. '
-                                      'Автоматически его не повторяю. Пожалуйста, проверьте результат позже.')
-                    await broker.emit(safe_event('error', call_id, reason=failure_answer,
-                                                  recoverable=False, **peer_fields))
-                    stop_playback.clear()
-                    await stream_voice_turn(writer, broker, call_id, '', fast_agent or pipeline, speech,
-                        hung_up, stop_playback, peer_fields=peer_fields, fixed_answer=failure_answer)
-                    termination_reason = 'native_turn_unknown'
-                    hung_up.set()
+                    fixed_answer=fixed,
+                    acknowledgement=(None if fixed or native_secretary and turn_brain is fast_agent
+                                     else acknowledgements.next()),
+                    caller_timing=caller_timing)
+            except NativeTurnUnsettled as error:
+                _log(f'call={call_id} native turn unsettled; no replay: {call_error_detail(error)}')
+                # The outstanding action may still finish. The rest of the
+                # call can speak, but must never submit another native action.
+                turn_brain = pipeline
+                pipeline.history[0]['content'] += (
+                    '\nДо конца этого звонка инструменты недоступны. Отвечай по известным данным. '
+                    'Не обещай выполнять действия и не утверждай, что поручение выполнено.'
+                )
+                failure_answer = (native_failure_answer(error)
+                                  + ' Результат поручения не подтверждён. '
+                                  'Я его не повторяю.')
+                await broker.emit(safe_event('error', call_id, reason=failure_answer,
+                                              recoverable=True, nativeTurnOutcome='unknown', **peer_fields))
+                if hung_up.is_set():
                     break
-                if fast_agent is None and not isinstance(error,VoiceModelRefused):
+                stop_playback.clear()
+                await stream_voice_turn(writer, broker, call_id, '', turn_brain, speech,
+                    hung_up, stop_playback, peer_fields=peer_fields, fixed_answer=failure_answer)
+                pipeline.history.append({'role': 'assistant', 'content': failure_answer})
+            except Exception as error:
+                if turn_brain is pipeline and not isinstance(error,VoiceModelRefused):
                     raise
                 _log(f'call={call_id} native turn failed; no replay: {type(error).__name__}: {str(error)[:160]}')
                 refusal=isinstance(error,VoiceModelRefused)
                 failure_answer=(('Сервис ограничил ответы помощника.' if error.status==429 else 'Сервис ответов помощника сейчас недоступен.')+
                                 ' Сейчас не могу получить ответ; можно продолжить позже.' if refusal else
                                 'Сейчас не удалось закончить ответ помощника. Выполненные действия не повторяю.')
-                await stream_voice_turn(writer, broker, call_id, '', fast_agent or pipeline, speech,
+                await stream_voice_turn(writer, broker, call_id, '', turn_brain, speech,
                     hung_up, stop_playback, peer_fields=peer_fields,
                     fixed_answer=failure_answer)
                 if refusal:pipeline.history.append({'role':'assistant','content':failure_answer})
@@ -4395,9 +4529,11 @@ def set_incoming_socket_permissions(path: Path, configured_gid: int | None) -> N
     os.chown(path,-1,gid)
 
 
-async def run(host: str, port: int, socket_path: Path, control_socket_path: Path) -> None:
+async def run(host: str, port: int, socket_path: Path, control_socket_path: Path,
+              *, cleanup_stale_calls: bool = True) -> None:
     config = BackendConfig.from_environment()
-    await asyncio.to_thread(_cleanup_stale_call_channels)
+    if cleanup_stale_calls:
+        await asyncio.to_thread(_cleanup_stale_call_channels)
     await asyncio.to_thread(LocalSpeechPipeline(config).warm)
     broker = EventBroker(socket_path)
     socket_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4417,18 +4553,21 @@ async def run(host: str, port: int, socket_path: Path, control_socket_path: Path
     incoming_path.unlink(missing_ok=True)
     incoming_server = await asyncio.start_unix_server(controller.accept_incoming, path=str(incoming_path))
     set_incoming_socket_permissions(incoming_path,config.incoming_socket_gid)
+    maintenance_path = control_socket_path.with_name('maintenance.sock')
+    maintenance_path.unlink(missing_ok=True)
+    maintenance_server = await asyncio.start_unix_server(controller.accept_maintenance, path=str(maintenance_path))
+    os.chmod(maintenance_path, 0o600)
     audio_server = await asyncio.start_server(
-        lambda reader, writer: handle_call(
-            reader, writer, broker, config, prepared_calls
-        ),
+        controller.accept_audio,
         host,
         port,
     )
-    async with event_server, control_server, incoming_server, audio_server:
+    async with event_server, control_server, incoming_server, maintenance_server, audio_server:
         await asyncio.gather(
             event_server.serve_forever(),
             control_server.serve_forever(),
             incoming_server.serve_forever(),
+            maintenance_server.serve_forever(),
             audio_server.serve_forever(),
         )
 
@@ -4443,9 +4582,11 @@ def main() -> None:
         type=Path,
         default=Path("/run/agentcall/control.sock"),
     )
+    parser.add_argument("--skip-stale-call-cleanup", action="store_true")
     args = parser.parse_args()
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-    asyncio.run(run(args.host, args.port, args.event_socket, args.control_socket))
+    asyncio.run(run(args.host, args.port, args.event_socket, args.control_socket,
+                    cleanup_stale_calls=not args.skip_stale_call_cleanup))
 
 
 if __name__ == "__main__":

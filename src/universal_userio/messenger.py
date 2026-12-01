@@ -12,6 +12,7 @@ import re
 import time
 
 from .contracts import DeliveryNotSubmittedError, ProviderAuthenticationRequiredError
+from .channels.core import AdapterNotSupported
 from .source_projection import canonical_author, canonical_source
 
 SCHEMA = 'userio.messenger.v1'
@@ -20,6 +21,7 @@ READ_OPERATIONS = frozenset({'read', 'history', 'has_contacted', 'download'})
 TELEGRAM_ADMIN_OPERATIONS = frozenset({'group_create', 'group_invite', 'group_remove',
                                       'channel_create', 'channel_delete'})
 TELEGRAM_CREATE_OPERATIONS = frozenset({'group_create', 'channel_create'})
+DION_CREATE_OPERATIONS = frozenset({'group_create', 'channel_create'})
 SAFE_ACTIONS = frozenset({'react', 'typing', 'button_click'})
 
 
@@ -57,6 +59,10 @@ class Messenger:
         if account['provider']=='max' and account['enabled'] and str(account['credential_ref']).startswith('connector:'):
             from .messenger_max import PersonalMaxMessengerProvider
             provider=PersonalMaxMessengerProvider(self.service,account_ref,self.user)
+        if (provider is None and account['provider']=='dion' and account['enabled']
+                and str(account['credential_ref']).startswith('connector:')):
+            from .messenger_dion import DionMessengerProvider
+            provider=DionMessengerProvider(self.service,account_ref,self.user)
         if provider is None:
             account=self._account(account_ref)
             if (account['provider']=='vk' and account_ref.startswith('vk:')
@@ -111,6 +117,26 @@ class Messenger:
             'supported': bool(support['supported']), 'allowed': allowed, 'reason': reason,
             'availability': support['availability'], 'operations': operations,
         }
+
+    def _dion_creation_capability(self, account_ref, account=None, provider=None):
+        account = account or self._account(account_ref)
+        provider = provider or self._provider(account_ref)
+        supported = account['provider'] == 'dion' and callable(getattr(provider,'execute_creation',None))
+        reason = ''
+        if not supported: reason = 'provider_not_supported'
+        elif not account['enabled']: reason = 'account_disabled'
+        elif self.principal.read_only: reason = 'read_only_token'
+        elif 'reply' not in account['capabilities']: reason = 'account_capability_disabled'
+        elif not self.store.capability_enabled('send', user_id=self.user): reason = 'user_capability_disabled'
+        elif self.principal.messenger_grants is not None:
+            grant = next((g for g in self.principal.messenger_grants if g['account_ref'] == account_ref),None)
+            if not grant or not grant.get('dion_admin',False) or grant['access'] != 'read_write':
+                reason = 'dion_admin_permission_required'
+            elif grant['chats'] is not None: reason = 'dion_admin_create_requires_account_scope'
+        elif self.principal.messenger_accounts is not None: reason = 'dion_admin_permission_required'
+        return {'supported':supported,'allowed':supported and not reason,'reason':reason,
+                'actions':sorted(DION_CREATE_OPERATIONS),
+                'direct_actions':[],'approval_required_actions':sorted(DION_CREATE_OPERATIONS)}
 
     def capabilities(self, account_ref):
         account = self._account(account_ref)
@@ -169,6 +195,7 @@ class Messenger:
                                     else 'messenger_actions' if self.principal.messenger_accounts is not None
                                     else 'read_only' if self.principal.read_only else 'full_access'),
                 'operations':result,
+                'dion_admin':self._dion_creation_capability(account_ref, account, provider),
                 'first_contact':self._first_contact(account_ref, account),
                 'telegram_admin':{'supported':admin_supported,'allowed':admin_supported and not admin_reason,
                     'reason':admin_reason,'actions':sorted(TELEGRAM_ADMIN_OPERATIONS),
@@ -234,7 +261,12 @@ class Messenger:
             provider_id = mid[len(peer+':'):]
         elif conv['source'] == 'max' and mid.startswith('max-'+peer+'-'):
             provider_id = mid[len('max-'+peer+'-'):]
-        if conv['source'] not in {'telegram','max','vk'}: provider_id=mid
+        if conv['source']=='dion':
+            prefix=account_ref+'|'+peer+':'
+            if not mid.startswith(prefix) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',mid[len(prefix):]):
+                raise ValueError('provider_source_id_unavailable')
+            provider_id=mid[len(prefix):]
+        elif conv['source'] not in {'telegram','max','vk'}: provider_id=mid
         if not provider_id or conv['source'] in {'telegram','max','vk'} and not re.fullmatch(r'[1-9][0-9]*', provider_id):
             raise ValueError('provider_source_id_unavailable')
         routing = {}
@@ -269,6 +301,13 @@ class Messenger:
             direction=str(msg['direction']), routing=routing,
             thread_id=str(msg.get('provider_thread_id') or ''),
             reply_to=str(msg.get('provider_reply_to') or ''))
+        # Provider-ingested sender classification, never inferred from names,
+        # usernames, forwarded-message authors or other group participants.
+        # Omit unknown metadata rather than claiming an unclassified bot is human.
+        if (not outgoing and channel == 'telegram'
+                and str(routing.get('author_id') or '') == author['id']
+                and type(routing.get('author_is_bot')) is bool):
+            author['is_bot'] = routing['author_is_bot']
         return {'source':source, 'author':author, 'text':str(msg['body']),
                 'at':msg['received_at'], 'edited_at':msg.get('edited_at', 0), 'media':media}
 
@@ -751,6 +790,71 @@ class Messenger:
                     (self.user,action_id,request_id,canonical(envelope).decode(),action_hash,'proposed',time.time()))
         return self.get(action_id)
 
+    def propose_dion_creation(self, account_ref, operation, payload, request_id):
+        if operation not in DION_CREATE_OPERATIONS: raise ValueError('invalid_dion_creation_operation')
+        caps = self._dion_creation_capability(account_ref)
+        if not caps['allowed']: raise PermissionError(caps['reason'])
+        if not isinstance(request_id,str) or not re.fullmatch(r'[a-zA-Z0-9:_-]{16,128}',request_id):
+            raise ValueError('request_id_required')
+        if not isinstance(payload,dict) or set(payload)-{'title','participant_ids'}:
+            raise ValueError('invalid_dion_creation_payload')
+        title=payload.get('title')
+        if not isinstance(title,str) or not title.strip() or len(title.strip())>128:
+            raise ValueError('title_required')
+        users=payload.get('participant_ids',[])
+        if (not isinstance(users,list) or len(users)>50
+                or any(not isinstance(v,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',v) for v in users)
+                or len(set(users))!=len(users)):
+            raise ValueError('exact_dion_participant_ids_required')
+        envelope={'schema':SCHEMA,'user_id':self.user,'account_ref':account_ref,'channel':'dion',
+                  'conversation_id':'','peer_id':'','action':'dion_create','operation':operation,
+                  'payload':{'title':title.strip(),'participant_ids':users},'request_id':request_id}
+        action_id='action_'+hashlib.sha256((self.user+'\0'+request_id).encode()).hexdigest()
+        envelope['action_id']=action_id
+        action_hash=digest(envelope)
+        self._init_actions()
+        with self.store._lock,self.store._connection:
+            self.store._connection.execute('BEGIN IMMEDIATE')
+            row=self.store._connection.execute('SELECT hash FROM messenger_actions WHERE user_id=? AND id=?',(self.user,action_id)).fetchone()
+            if row and row['hash']!=action_hash: raise ValueError('idempotency_conflict')
+            if not row:
+                self.store._connection.execute('INSERT INTO messenger_actions (user_id,id,request_id,envelope,hash,status,created_at) VALUES (?,?,?,?,?,?,?)',
+                    (self.user,action_id,request_id,canonical(envelope).decode(),action_hash,'proposed',time.time()))
+        return self.get(action_id)
+
+    def _execute_dion_creation(self, action):
+        e=action['envelope']; action_id=action['id']
+        caps=self._dion_creation_capability(e['account_ref'])
+        if not caps['allowed']: raise PermissionError(caps['reason'])
+        if action['status']=='accepted':
+            return action
+        if action['status']=='sending': raise ValueError('delivery_uncertain_do_not_retry')
+        provider=self._provider(e['account_ref'])
+        if not provider or getattr(provider,'account_ref',None)!=e['account_ref']:
+            raise ValueError('provider_account_conflict')
+        with self.store._lock,self.store._connection:
+            self.store._connection.execute('BEGIN IMMEDIATE')
+            changed=self.store._connection.execute("UPDATE messenger_actions SET status='sending' WHERE user_id=? AND id=? AND status='proposed'",(self.user,action_id)).rowcount
+            if changed!=1: raise ValueError('delivery_claim_conflict')
+        try:
+            result=provider.execute_creation(e)
+            kind='GROUP' if e['operation']=='group_create' else 'CHANNEL'
+            if (not isinstance(result,dict) or result.get('account_ref')!=e['account_ref']
+                    or result.get('operation')!=e['operation'] or result.get('conversation_type')!=kind
+                    or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',str(result.get('peer_id') or ''))
+                    or result.get('status') not in {'complete','partial'} or not result.get('receipt')):
+                raise RuntimeError('dion_creation_receipt_identity_conflict')
+            with self.store._lock,self.store._connection:
+                self.store._connection.execute("UPDATE messenger_actions SET status='accepted',receipt=? WHERE user_id=? AND id=? AND status='sending'",
+                    (canonical(result).decode(),self.user,action_id))
+        except DeliveryNotSubmittedError:
+            with self.store._lock,self.store._connection:
+                self.store._connection.execute("UPDATE messenger_actions SET status='proposed' WHERE user_id=? AND id=? AND status='sending'",(self.user,action_id))
+            raise
+        try: provider.project_creation(e,result)
+        except Exception: pass
+        return self.get(action_id)
+
     def get(self, action_id):
         self._init_actions()
         with self.store._lock:
@@ -762,14 +866,17 @@ class Messenger:
         return {'id':row['id'],'hash':row['hash'],'status':row['status'], 'created_at':row['created_at'],
                 'envelope':e,'receipt':json.loads(row['receipt']) if row['receipt'] else None}
 
-    def approve(self, action_id, expected_hash, confirm):
+    def approve(self, action_id, expected_hash, confirm, question=None):
         if confirm is not True: raise ValueError('exact_confirmation_required')
         action = self.get(action_id)
         if expected_hash != action['hash']: raise ValueError('action_snapshot_conflict')
-        return self._execute_action(action)
+        return self._execute_action(action, question_proof=question)
 
-    def _execute_action(self, action):
+    def _execute_action(self, action, question_proof=None):
         action_id = action['id']; e = action['envelope']
+        if e.get('action')=='dion_create':
+            if question_proof is not None: raise ValueError('question_proof_not_supported_for_action')
+            return self._execute_dion_creation(action)
         if e.get('action')=='telegram_admin':
             if not self.capabilities(e['account_ref'])['telegram_admin']['allowed']:
                 raise PermissionError(self.capabilities(e['account_ref'])['telegram_admin']['reason'])
@@ -816,6 +923,15 @@ class Messenger:
         provider = self._provider(e['account_ref'])
         if provider is None or getattr(provider,'account_ref',None)!=e['account_ref']:
             raise ValueError('provider_account_conflict')
+        question_runtime = getattr(self.service, 'question_runtime', None)
+        question_receipt_context = None
+        if e['action'] == 'reply' and question_runtime is not None:
+            # The exact immutable Messenger approval has already passed.
+            # Begin the existing provider send only after durable lease fence.
+            question_receipt_context = question_runtime.before_existing_messenger_send(
+                self.principal, e, question_proof)
+        elif question_proof is not None:
+            raise ValueError('question_proof_not_supported_for_action')
         with self.store._lock, self.store._connection:
             # Lock the writer before reading source/claiming: a concurrent
             # source update cannot slip between the snapshot and the claim.
@@ -831,6 +947,8 @@ class Messenger:
                 raise RuntimeError('provider_receipt_identity_conflict')
             mid = result.get('provider_message_id')
             valid_id = isinstance(mid,str) and bool(re.fullmatch(r'[1-9][0-9]*',mid))
+            if e['channel']=='dion':
+                valid_id = isinstance(mid,str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{1,160}',mid))
             if e['channel']=='gmail':
                 from .messenger_email import mail_id
                 valid_id = mail_id(mid) and '@' in mid
@@ -857,7 +975,18 @@ class Messenger:
                 pass
         # Other failures keep the durable sending state. Never infer rejection
         # from a timeout or retry a mutation that could have reached a provider.
-        return self.get(action_id)
+        outcome = self.get(action_id)
+        if question_receipt_context is not None:
+            try:
+                q = question_runtime.after_existing_messenger_receipt(
+                    self.principal, question_receipt_context)
+                outcome['question_reconciliation'] = {
+                    'state': q['delivery_state'], 'receipt_ref': q.get('receipt_ref')}
+            except (PermissionError, ValueError, KeyError):
+                # Provider acceptance is already durable. The existing exact
+                # receipt can be reconciled later, never replayed.
+                outcome['question_reconciliation'] = {'state': 'requires_review'}
+        return outcome
 
 
 def dispatch(store, service, principal, name, arguments):
@@ -878,6 +1007,7 @@ def dispatch(store, service, principal, name, arguments):
         if op == 'safe_action': return {'ok':True,'action':api.safe_action(**arguments)}
         if op == 'button_click': return {'ok':True,'action':api.click_button(**arguments)}
         if op == 'propose': return {'ok':True,'action':api.propose(**arguments)}
+        if op == 'dion_admin.propose': return {'ok':True,'action':api.propose_dion_creation(**arguments)}
         if op == 'telegram_admin.create': return {'ok':True,'action':api.create_telegram(**arguments)}
         if op == 'telegram_admin.propose': return {'ok':True,'action':api.propose_telegram_admin(**arguments)}
         if op == 'get': return {'ok':True,'action':api.get(**arguments)}
@@ -890,6 +1020,10 @@ def dispatch(store, service, principal, name, arguments):
         return {'ok':False,'error':'provider_not_submitted',
                 'message':'Операция отклонена до отправки. Проверьте статус того же действия.',
                 'action_status':'proposed'}
+    except AdapterNotSupported as error:
+        if op == 'media':
+            return {'ok':False,'error':'provider_media_unavailable'}
+        return {'ok':False,'error':str(error).strip("'")}
     except (KeyError, ValueError, PermissionError) as error:
         return {'ok':False,'error':str(error).strip("'")}
     except Exception as error:

@@ -28,7 +28,8 @@ const TRANSIENT_CODES = new Set([
 
 export function classifyAuthError(error) {
   const raw = String((error && (error.errorMessage || error.message)) || "").trim();
-  const code = raw.replace(/[^A-Z_]/gi, "_").toUpperCase();
+  const wrapped = raw.match(/^\d{3}:\s*([A-Z][A-Z_]+)\b/);
+  const code = (wrapped?.[1] || raw).replace(/[^A-Z_]/gi, "_").toUpperCase();
   if (REVOKED_KEY_CODES.has(code)) return { authorized: false, terminal: true, code: "revoked_auth_key", provider_code: code };
   if (code === "SESSION_PASSWORD_NEEDED") return { authorized: false, terminal: true, code: "session_password_needed", provider_code: code };
   if (TRANSIENT_CODES.has(code) || code === "") return { authorized: false, terminal: false, code: "temporarily_unavailable", provider_code: code || "unknown" };

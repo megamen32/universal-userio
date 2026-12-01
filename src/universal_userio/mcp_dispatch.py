@@ -54,6 +54,26 @@ class UserIOToolDispatcher:
     def dispatch(
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal
     ) -> dict[str, Any]:
+        if name in {"search", "fetch"}:
+            from .mcp_company_search import dispatch
+            return dispatch(name, arguments, store=self._store, principal=principal,
+                            call=lambda child, args: self.dispatch(child, args, principal=principal))
+        if name.startswith("userio.messenger.question."):
+            if (principal.read_only or principal.meeting_recorder
+                    or (principal.messenger_grants is not None
+                        and not any(g.get("access") == "read_write"
+                                    for g in principal.messenger_grants))):
+                return {"ok": False, "error": "question_scope_denied"}
+            if not self._store.capability_enabled("send", user_id=principal.user_id):
+                return {"ok": False, "error": "send_capability_disabled"}
+            runtime = getattr(self._service, "question_runtime", None)
+            if runtime is None:
+                return {"ok": False, "error": "question_runtime_unavailable"}
+            try:
+                return {"ok": True, "question": runtime.dispatch(
+                    principal, name.removeprefix("userio.messenger.question."), arguments)}
+            except (PermissionError, ValueError, KeyError) as error:
+                return {"ok": False, "error": str(error).strip("'")}
         if principal.messenger_grants is not None:
             from .scoped_permissions import enforce, dispatch_scoped
             try:
@@ -80,7 +100,7 @@ class UserIOToolDispatcher:
                 return payload
         if principal.meeting_recorder and name not in MEETING_RECORDING_TOOLS:
             return {'ok': False, 'error': 'meeting_recording_scope_only'}
-        if principal.messenger_accounts is not None and not name.startswith(('userio.messenger.','userio.calls.telegram.')):
+        if principal.messenger_accounts is not None and not name.startswith(('userio.messenger.','userio.calls.telegram.','userio.calls.dion.')):
             return {'ok':False,'error':'messenger_scope_only'}
         if principal.read_only and name not in READ_ONLY_TOOLS:
             return {"ok": False, "error": "read_only_token"}
@@ -213,6 +233,23 @@ class UserIOToolDispatcher:
                     call = calls.stop(self._required(arguments,'call_id'),user_id)
                 else: raise KeyError('unknown call operation')
                 return {'ok':True,'call':call}
+            if name.startswith('userio.calls.dion.'):
+                from .dion_calls import calls_for
+                calls = calls_for(self._service)
+                if principal.messenger_accounts is not None:
+                    account_ref = (arguments.get('account_ref') if name == 'userio.calls.dion.start'
+                        else calls.get(self._required(arguments,'call_id'),user_id)['account_ref'])
+                    if account_ref not in principal.messenger_accounts:
+                        raise PermissionError('account_scope_denied')
+                if name == 'userio.calls.dion.start':
+                    call = calls.start(user_id=user_id, **arguments)
+                elif name == 'userio.calls.dion.get':
+                    call = calls.get(self._required(arguments,'call_id'),user_id)
+                elif name == 'userio.calls.dion.stop':
+                    call = calls.stop(self._required(arguments,'call_id'),user_id)
+                else:
+                    raise KeyError('unknown call operation')
+                return {'ok':True,'call':call}
             if name.startswith('userio.calls.telegram.'):
                 from .telegram_calls import calls_for
                 calls = calls_for(self._service)
@@ -239,18 +276,18 @@ class UserIOToolDispatcher:
                     include_images=arguments.get('include_images',True)
                     if type(include_images) is not bool: raise ValueError('include_images_must_be_boolean')
                     channel,separator,provider_ref=file_ref.partition(':')
-                    if not separator or channel not in {'telegram','max'}:
-                        raise ValueError('mcp_resource_mode_requires_telegram_or_max')
-                    from .mcp_files import MAX_MCP_FILE_BYTES, mcp_attachment
+                    if not separator or channel not in {'telegram','max','dion'}:
+                        raise ValueError('mcp_resource_mode_requires_supported_channel')
+                    from .mcp_files import MAX_MCP_FILE_BYTES, indexed_download
                     if channel=='telegram':
                         download_args={'file_ref':provider_ref,'max_bytes':MAX_MCP_FILE_BYTES}
                         if attachment_index:
                             download_args['attachment_index']=attachment_index
-                        file=channels.adapter('telegram').download_for_ai(**download_args)
+                        download=lambda: channels.adapter('telegram').download_for_ai(**download_args)
                     else:
-                        file=channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                               max_bytes=MAX_MCP_FILE_BYTES)
-                    metadata,blocks=mcp_attachment(file,include_images=include_images)
+                        download=lambda: channels.download(file_ref=file_ref,attachment_index=attachment_index,
+                                                          max_bytes=MAX_MCP_FILE_BYTES)
+                    metadata,blocks=indexed_download(self._store,principal,channel,provider_ref,attachment_index,download,include_images)
                     return {'ok':True,'file':metadata,'_mcp_content_blocks':blocks}
                 if mode!='base64': raise ValueError('invalid_download_mode')
                 from .mcp_files import MAX_MCP_FILE_BYTES

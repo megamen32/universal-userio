@@ -83,7 +83,8 @@ def test_same_healthy_digest_is_a_noop_for_primary(monkeypatch,tmp_path):
         return {'Id':'existing','Image':image_id,
                 'Config':{'Labels':{module.LABEL:'1','com.userio.role':'calls-primary'},
                           'Env':['USERIO_VOICE_ROLE=calls-primary','USERIO_VOICE_PORT=9092']},
-                'HostConfig':{'Binds':['/etc/config:/etc/userio-voice:ro','/var/lib/data:/var/lib/agentcall','/run/agentcall:/run/agentcall']},
+                'HostConfig':{'Binds':['/etc/config:/etc/userio-voice:ro','/var/lib/data:/var/lib/agentcall',
+                                       '/run/agentcall:/run/agentcall','/run/asterisk:/run/asterisk:ro']},
                 'State':{'Running':True,'Health':{'Status':'healthy'}}}
     monkeypatch.setattr(module,'api',api)
     assert module.install(IMAGE,'calls-primary','userio-voice','/etc/config','/var/lib/data',9092)['status']=='unchanged'
@@ -126,7 +127,7 @@ def test_stopped_component_is_replaced_without_repeating_stop(monkeypatch):
     assert not any('/stop?' in path for _,path in calls)
 
 
-def test_only_owned_stopped_older_rollback_retires_after_health(monkeypatch):
+def test_older_rollback_is_preserved_after_health(monkeypatch):
     module=load();calls=[];reads=0
     def api(method,path,body=None,**kwargs):
         nonlocal reads
@@ -140,8 +141,10 @@ def test_only_owned_stopped_older_rollback_retires_after_health(monkeypatch):
             return {'Id':'candidate','State':{'Running':True,'Health':{'Status':'healthy'}}}
         return {}
     monkeypatch.setattr(module,'api',api)
-    assert module.install(IMAGE,'standby','userio-voice-check','/etc/config','/var/lib/data',19095)['status']=='installed'
-    assert calls[-1]==('DELETE','/containers/userio-voice-check-previous-older0123456')
+    result=module.install(IMAGE,'standby','userio-voice-check','/etc/config','/var/lib/data',19095)
+    assert result['status']=='installed'
+    assert result['preserved_rollback']=='userio-voice-check-previous-older0123456'
+    assert not any(method=='DELETE' for method,_ in calls)
 
 
 def test_primary_exports_existing_typed_gateway_ipc_but_standby_does_not():
@@ -151,6 +154,19 @@ def test_primary_exports_existing_typed_gateway_ipc_but_standby_does_not():
     assert '/run/agentcall' not in primary['HostConfig']['Tmpfs']
     standby=module.create_spec(IMAGE,'standby','/etc/config','/var/lib/data',19095)
     assert '/run/agentcall:/run/agentcall' not in standby['HostConfig']['Binds']
+
+
+def test_portable_gsm_primary_has_native_cli_and_standby_has_no_pbx_access():
+    module = load()
+    primary = module.create_spec(IMAGE, 'calls-primary', '/etc/config', '/var/lib/data', 9092)
+    standby = module.create_spec(IMAGE, 'standby', '/etc/config', '/var/lib/data', 19095)
+    pbx = '/run/asterisk:/run/asterisk:ro'
+    assert pbx in primary['HostConfig']['Binds']
+    assert pbx not in standby['HostConfig']['Binds']
+    dockerfile = (Path(__file__).resolve().parents[1] / 'Dockerfile').read_text()
+    portable = dockerfile.split('AS portable-voice\n', 1)[1].split('\nFROM ', 1)[0]
+    assert 'COPY deploy/containers/external/asterisk ' in portable
+    assert '/usr/sbin/asterisk' in portable
 
 
 def test_incoming_health_checks_actual_host_gid_and_mode():
@@ -195,7 +211,9 @@ def test_primary_keeps_its_binds_when_no_supervised_state_exists(monkeypatch,tmp
     missing=tmp_path/'absent'
     _isolate_host_paths(monkeypatch, tmp_path)
     primary=module.create_spec(IMAGE,'calls-primary','/etc/config','/var/lib/data',9092)
-    assert primary['HostConfig']['Binds']==['/etc/config:/etc/userio-voice:ro','/var/lib/data:/var/lib/agentcall','/run/agentcall:/run/agentcall']
+    assert primary['HostConfig']['Binds']==['/etc/config:/etc/userio-voice:ro',
+                                          '/var/lib/data:/var/lib/agentcall',
+                                          '/run/agentcall:/run/agentcall','/run/asterisk:/run/asterisk:ro']
 
 
 def test_primary_mounts_the_fast_agent_home_of_the_incident_brain(monkeypatch,tmp_path):
@@ -221,7 +239,9 @@ def test_primary_keeps_its_binds_without_a_fast_agent_home(monkeypatch,tmp_path)
     module=load()
     _isolate_host_paths(monkeypatch, tmp_path)
     primary=module.create_spec(IMAGE,'calls-primary','/etc/config','/var/lib/data',9092)
-    assert primary['HostConfig']['Binds']==['/etc/config:/etc/userio-voice:ro','/var/lib/data:/var/lib/agentcall','/run/agentcall:/run/agentcall']
+    assert primary['HostConfig']['Binds']==['/etc/config:/etc/userio-voice:ro',
+                                          '/var/lib/data:/var/lib/agentcall',
+                                          '/run/agentcall:/run/agentcall','/run/asterisk:/run/asterisk:ro']
 
 
 def test_primary_mounts_the_fast_agent_tool_and_its_interpreter(monkeypatch,tmp_path):
@@ -262,3 +282,22 @@ def test_primary_mounts_the_mcp_servers_of_the_incident_brain(monkeypatch,tmp_pa
     assert f'{home}:{home}:ro' in primary['HostConfig']['Binds']
     assert f'{mesh}:{mesh}:rw' in primary['HostConfig']['Binds']
     assert f'{env_file}:{env_file}:ro' in primary['HostConfig']['Binds']
+
+
+def test_portable_gateway_supervises_and_stops_transcription_worker(monkeypatch,tmp_path):
+    module=load(); processes=[]
+    class Process:
+        def __init__(self, args): self.args=args; self.pid=123; self.returncode=None; processes.append(self)
+        def poll(self): return self.returncode
+        def wait(self, timeout=None):
+            if self.args[-1]=='transcriptions' and self.returncode is None:
+                raise module.subprocess.TimeoutExpired(self.args, timeout)
+            return self.returncode if self.returncode is not None else 0
+        def terminate(self): self.returncode=-15
+    monkeypatch.setattr(module.subprocess,'Popen',lambda args: Process(args))
+    monkeypatch.setattr(module.signal,'signal',lambda *_:None)
+    monkeypatch.setattr(module,'TRANSCRIPTION_PID',tmp_path/'worker.pid')
+    assert module.supervise_gateway(['gateway']) == 0
+    assert processes[0].args[-1] == 'transcriptions'
+    assert processes[1].args == ['gateway']
+    assert processes[0].returncode == -15

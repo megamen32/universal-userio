@@ -29,6 +29,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Mapping
 
 from . import chatgpt_sessions
+from .chatgpt_request_trace import CHATGPT_REQUEST_TRACE, classify_endpoint, retry_after_seconds
 from .channels.core import AdapterNotSupported
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 from .contracts import ChannelFile, ContactResolutionUnavailable, DeliveryNotSubmittedError, InboxMessage, ReplyDraft
@@ -47,7 +48,7 @@ def inbox_message_from_envelope(payload: Mapping[str, Any], *, received_at: floa
     sender = str(payload.get("sender") or "").strip()
     body = str(payload.get("body") or "").strip()
     if (
-        source not in {"telegram", "matrix", "whatsapp", "vk", "phone", "sms", "email", "gmail", "chatgpt", "max", "yandex"}
+        source not in {"telegram", "matrix", "whatsapp", "vk", "phone", "sms", "email", "gmail", "chatgpt", "max", "yandex", "dion"}
         and not source.startswith("gmail:")
         and not source.startswith("email:")
         and not source.startswith("matrix:")
@@ -890,10 +891,18 @@ class HimalayaGmailOutbox:
         failure here cannot undo the send. It is reported as an explicit
         reason so no consumer believes a Sent copy exists when it does not.
         """
+        # Discover the provider's native Sent folder, which may be localized.
+        # A discovery failure preserves legacy behavior and never retries SMTP.
+        native_mailbox = self._sent_mailbox
+        try:
+            from .gmail_sent_reconciliation import resolve_native_sent_mailbox
+            native_mailbox = resolve_native_sent_mailbox(self, account) or self._sent_mailbox
+        except (RuntimeError, OSError, ValueError):
+            pass
         try:
             completed = self._runner(
                 [self._binary, "--config", self._config, "--account", account,
-                 "message", "add", "--mailbox", self._sent_mailbox],
+                 "message", "add", "--mailbox", native_mailbox],
                 input=raw, text=True, capture_output=True, timeout=30, check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -995,6 +1004,17 @@ class StoredChannelAdapter:
         if self.channel == "matrix":
             return source == "matrix" or source.startswith("matrix:")
         return source == self.channel
+
+
+class DionChannelAdapter(StoredChannelAdapter):
+    channel = "dion"
+
+    def download(self, *, file_ref: str, attachment_index: int = 0,
+                 max_bytes: int | None = None) -> ChannelFile:
+        from .dion_chat import download_owned_attachment
+        return download_owned_attachment(self._service, self._user_id, file_ref,
+                                         attachment_index=attachment_index,
+                                         max_bytes=max_bytes)
 
 
 class YandexChannelAdapter(StoredChannelAdapter):
@@ -1264,6 +1284,13 @@ class TelegramChannelAdapter(StoredChannelAdapter):
             raise AdapterNotSupported(
                 f"Telegram attachment {attachment_index} for message {original_file_ref!r} is not available locally"
             )
+        bridge_context = None
+        if '|' not in file_ref:
+            chat = self._store.conversation(str(message.get('conversation_id') or ''), user_id=self._user_id) or {}
+            account_ref = str(chat.get('account_ref') or '')
+            peer_id = str(chat.get('peer_id') or '')
+            if re.fullmatch(r'telegram:[0-9]+', account_ref) and file_ref.rsplit(':', 1)[0] == peer_id:
+                bridge_context = {'account_id': account_ref}
         return _download_via_bridge(
             channel="telegram",
             message=message,
@@ -1275,6 +1302,7 @@ class TelegramChannelAdapter(StoredChannelAdapter):
             message_field="message_id",
             runner=self._runner,
             max_bytes=max_bytes,
+            bridge_context=bridge_context,
         )
 
     def download_for_ai(self, *, file_ref: str, max_bytes: int,
@@ -1658,19 +1686,29 @@ class ChatGPTCDPMcpClient:
         self._lock = threading.Lock()
 
     def call(self, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            self._start()
-            result = self._request("tools/call", {"name": name, "arguments": dict(arguments)})
-        content = result.get("content")
-        if not isinstance(content, list) or not content or not isinstance(content[0], Mapping):
-            raise RuntimeError("chatgpt-cdp-mcp returned an invalid tool result")
-        text = content[0].get("text")
-        if not isinstance(text, str):
-            raise RuntimeError("chatgpt-cdp-mcp returned a non-text tool result")
-        value = json.loads(text)
-        if not isinstance(value, dict):
-            raise RuntimeError("chatgpt-cdp-mcp returned a non-object tool result")
-        return value
+        started = time.perf_counter()
+        try:
+            with self._lock:
+                self._start()
+                result = self._request("tools/call", {"name": name, "arguments": dict(arguments)})
+            content = result.get("content")
+            if not isinstance(content, list) or not content or not isinstance(content[0], Mapping):
+                raise RuntimeError("chatgpt-cdp-mcp returned an invalid tool result")
+            text = content[0].get("text")
+            if not isinstance(text, str):
+                raise RuntimeError("chatgpt-cdp-mcp returned a non-text tool result")
+            value = json.loads(text)
+            if not isinstance(value, dict):
+                raise RuntimeError("chatgpt-cdp-mcp returned a non-object tool result")
+            return value
+        finally:
+            try:
+                CHATGPT_REQUEST_TRACE.record(
+                    initiator="userio_cdp", executor="cdp_sidecar", kind="delegated",
+                    operation=name if name in {"list_chats", "export_chat", "send_message"} else "other",
+                    endpoint="cdp_sidecar", latency_ms=(time.perf_counter()-started)*1000)
+            except Exception:
+                pass  # A failed observer must not change the MCP delivery receipt.
 
     def _start(self) -> None:
         if self._process is not None and self._process.poll() is None:
@@ -1731,6 +1769,48 @@ def _configured_chatgpt_cdp_client() -> ChatGPTCDPMcpClient:
         return _chatgpt_cdp_client
 
 
+def _chatgpt_stage_draft(
+    *, service: Any, user_id: str, chat_ref: str, chat: Mapping[str, Any],
+    text: str, account_ref: str = "",
+) -> ReplyDraft:
+    """Prepare a ChatGPT draft without a provider send or automatic AI listener."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 16_000:
+        raise ValueError("ChatGPT draft text must be nonempty and at most 16000 characters")
+    if not isinstance(chat_ref, str) or not chat_ref or len(chat_ref) > 256:
+        raise ValueError("ChatGPT chat reference is invalid")
+    if not isinstance(chat, Mapping) or str(chat.get("id") or chat.get("chatRef") or "") != chat_ref:
+        raise ValueError("ChatGPT chat identity mismatch")
+    messages = chat.get("messages")
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("ChatGPT conversation has no verified message for a draft anchor")
+    latest = next(
+        (m for m in reversed(messages) if isinstance(m, Mapping)
+         and m.get("role") in {"user", "assistant"} and isinstance(m.get("text"), str)
+         and m["text"].strip()), None,
+    )
+    if latest is None:
+        raise ValueError("ChatGPT conversation has no valid draft anchor")
+    native_ref = str(latest.get("node_id") or latest.get("messageRef") or latest.get("id") or "")
+    if not native_ref or len(native_ref) > 256:
+        raise ValueError("ChatGPT latest message reference is unavailable")
+    source = "chatgpt:" + account_ref if account_ref else "chatgpt"
+    ingress = InboxMessage(
+        source, native_ref, chat_ref, latest["text"], time.time(),
+        reconciliation=True, peer_id=chat_ref,
+    )
+    conversation_id, _ = service.receive(ingress, route_id="chatgpt", user_id=user_id)
+    create = getattr(service, "create_manual_draft", None)
+    if callable(create):
+        return create(conversation_id, body=text, user_id=user_id)
+    # The current service exposes canonical persistence, not the legacy helper.
+    persist = getattr(service, "_persist_reply_draft", None)
+    if not callable(persist):
+        raise AdapterNotSupported("UserIO draft staging is unavailable")
+    draft = ReplyDraft("draft_" + uuid.uuid4().hex, conversation_id, text, "proposed")
+    persist(draft, user_id=user_id)
+    return draft
+
+
 class ChatGPTCDPChannelAdapter:
     """Read page-visible ChatGPT chats via one explicitly configured CDP MCP sidecar."""
 
@@ -1763,6 +1843,13 @@ class ChatGPTCDPChannelAdapter:
         if not isinstance(chat, dict):
             raise RuntimeError("chatgpt-cdp-mcp returned an invalid chat export")
         return {"chat": chat}
+
+    def send(self, *, chat_id: str, text: str) -> ReplyDraft:
+        data = self.read(chat_id=chat_id)
+        return _chatgpt_stage_draft(
+            service=self._service, user_id=self._user_id,
+            chat_ref=chat_id, chat=data["chat"], text=text,
+        )
 
     def download(self, *, file_ref: str) -> ChannelFile:
         del file_ref
@@ -1808,8 +1895,55 @@ class ChatGPTWebOutbox:
             agent_id = str(record.get("agent_id") or "")
             if not agent_id:
                 raise RuntimeError(f"account {slug!r} has no browser agent registered for delivery") from error
+            from . import agent_channel
+            status = agent_channel.status(user=user)
+            entry = next((item for item in status.get("agents", []) if item.get("agent_id") == agent_id), None)
+            if entry is None:
+                raise RuntimeError("browser agent route is not registered for delivery") from error
+            if entry.get("identity_conflict"):
+                if entry.get("legacy_unaddressable"):
+                    raise RuntimeError("browser identity conflict cannot be verified") from error
+                instances = entry.get("instances")
+                try:
+                    target = chatgpt_sessions.resolve_agent_instance(
+                        slug, agent_id, instances, user=user, challenge=uuid.uuid4().hex,
+                        probe=lambda instance, nonce: agent_channel.call(
+                            instance, "gpt_session_proof", {"nonce": nonce}, user=user, timeout_sec=30.0),
+                    )
+                except (KeyError, ValueError, RuntimeError) as probe_error:
+                    raise RuntimeError("browser identity conflict cannot be verified") from probe_error
+                if not target:
+                    raise RuntimeError("browser identity conflict cannot be verified") from error
+                agent_id = target
             result = agent_fallback(agent_id=agent_id, text=body, chat_ref=chat_ref)
             return str(result.get("assistant_id") or f"chatgpt-agent-sent:{draft_id}")
+
+    @staticmethod
+    def _read_delivery_by_message_id(user: str, slug: str, chat_ref: str,
+                                     message_id: str, *, body: str = "") -> dict[str, Any]:
+        """Confirm delivery only from the selected account's original history.
+
+        Missing data or an unreadable conversation is UNKNOWN, never evidence
+        that a potentially accepted POST can safely be retried.
+        """
+        if not chat_ref:
+            return {"state": "unknown"}
+        try:
+            chat = _chatgpt_conversation(user, slug, chat_ref)
+        except (RuntimeError, KeyError, ValueError):
+            return {"state": "unknown"}
+        for node in (chat.get("mapping") or {}).values():
+            message = node.get("message") if isinstance(node, Mapping) else None
+            if not isinstance(message, Mapping):
+                continue
+            if (str(message.get("id") or "") != message_id
+                    or str((message.get("author") or {}).get("role") or "") != "user"):
+                continue
+            parts = (message.get("content") or {}).get("parts") or []
+            if body and body not in [part for part in parts if isinstance(part, str)]:
+                return {"state": "unknown"}
+            return {"state": "delivered", "assistant_id": ""}
+        return {"state": "unknown"}
 
     def _send_web(self, *, chat_ref: str, draft_id: str, body: str, account_ref: str = "", user: str) -> str:
         _chatgpt_require_configured(user)
@@ -1818,29 +1952,67 @@ class ChatGPTWebOutbox:
             slug = account_ref
         else:
             # Unknown chat refs (fresh UserIO conversations) ride the first
-            # real account; _send tolerates the stale ref and starts anew.
+            # real account. A supplied ref is still verified below before any
+            # mutation; an unavailable requested account is never silently
+            # replaced with an empty/default account session.
+            if account_ref:
+                raise AdapterNotSupported(f"ChatGPT account is not registered: {account_ref}")
             slug = next(iter(accounts))
         parent = str(uuid.uuid4())
-        conversation_payload: dict[str, Any] = {
-            "action": "next",
-            "messages": [{
-                "id": str(uuid.uuid4()),
-                "author": {"role": "user"},
-                "content": {"content_type": "text", "parts": [body]},
-            }],
-            "model": "auto",
-            "parent_message_id": parent,
-        }
         if chat_ref:
             try:
                 chat = _chatgpt_conversation(user, slug, chat_ref)
+            except RuntimeError as error:
+                # A transient read failure (especially 429) is not proof that
+                # the caller supplied a stale chat ref. Never turn a reply
+                # into a new conversation merely because history was unreadable.
+                raise RuntimeError("ChatGPT original conversation could not be verified") from error
+            except KeyError:
+                pass  # unknown/stale chat ref: start a fresh conversation
+            else:
                 last = _chatgpt_last_message(chat.get("mapping") or {})
                 if last:
-                    conversation_payload["parent_message_id"] = str(last.get("node_id") or parent)
-                conversation_payload["conversation_id"] = chat_ref
-            except (RuntimeError, KeyError):
-                pass  # unknown/stale chat ref: start a fresh conversation
-        stream = _chatgpt_raw(user, slug, "https://chatgpt.com/backend-api/conversation", bearer_needed=True, json_body=conversation_payload)
+                    parent = str(last.get("node_id") or parent)
+        else:
+            chat = None
+
+        def payload_for(message_id: str) -> dict[str, Any]:
+            payload: dict[str, Any] = {
+                "action": "next",
+                "messages": [{
+                    "id": message_id,
+                    "author": {"role": "user"},
+                    "content": {"content_type": "text", "parts": [body]},
+                }],
+                "model": "auto",
+                "parent_message_id": parent,
+            }
+            if chat is not None and chat_ref:
+                payload["conversation_id"] = chat_ref
+            return payload
+
+        message_id = str(uuid.uuid4())
+        conversation_payload = payload_for(message_id)
+        try:
+            stream = _chatgpt_raw(user, slug, "https://chatgpt.com/backend-api/conversation",
+                                  bearer_needed=True, json_body=conversation_payload)
+        except RuntimeError as error:
+            if not _is_unknown_chatgpt_post(error):
+                raise
+            outcome = self._read_delivery_by_message_id(
+                user, slug, chat_ref, message_id, body=body,
+            ) if chat_ref else {"state": "unknown"}
+            if outcome.get("state") == "delivered":
+                return str(outcome.get("assistant_id") or f"chatgpt-sent:{draft_id}")
+            if outcome.get("state") != "absent":
+                raise RuntimeError("ChatGPT delivery outcome unknown; refusing to retry") from error
+            # The selected account history has proved absence for the exact
+            # original message id. One corrected attempt is now safe; it keeps
+            # the same chat and parent but uses a fresh id to distinguish it.
+            message_id = str(uuid.uuid4())
+            conversation_payload = payload_for(message_id)
+            stream = _chatgpt_raw(user, slug, "https://chatgpt.com/backend-api/conversation",
+                                  bearer_needed=True, json_body=conversation_payload)
         assistant_id = ""
         for line in stream.splitlines():
             line = line.strip()
@@ -1856,7 +2028,6 @@ class ChatGPTWebOutbox:
             if (message.get("author") or {}).get("role") == "assistant":
                 assistant_id = str(message.get("id") or assistant_id)
         return assistant_id or f"chatgpt-sent:{draft_id}"
-
 
 class ChatGPTWebChannelAdapter:
     """Read ChatGPT chats headlessly for every registered account.
@@ -1923,6 +2094,14 @@ class ChatGPTWebChannelAdapter:
         _chatgpt_require_configured(self._username)
         slug = _chatgpt_resolve_account(self._username, chat_id or "")
         return {"chat": _chatgpt_conversation(self._username, slug, chat_id or ""), "account": slug}
+
+    def send(self, *, chat_id: str, text: str) -> ReplyDraft:
+        data = self.read(chat_id=chat_id)
+        return _chatgpt_stage_draft(
+            service=self._service, user_id=self._user_id,
+            chat_ref=chat_id, chat=data["chat"], text=text,
+            account_ref=str(data.get("account") or ""),
+        )
 
     def download(self, *, file_ref: str) -> ChannelFile:
         del file_ref
@@ -2026,7 +2205,7 @@ def _chatgpt_bearer(user: str, slug: str) -> str:
     token = str(session.get("accessToken") or "")
     if not token:
         raise RuntimeError(
-            f"ChatGPT session cookie rejected for account {slug!r}: no accessToken; re-register the session"
+            "ChatGPT session cookie rejected: no accessToken; re-register the session"
         )
     _chatgpt_tokens[key] = (token, time.time() + 600)
     return token
@@ -2037,6 +2216,15 @@ def _chatgpt_request(
 ) -> dict[str, Any]:
     text = _chatgpt_raw(user, slug, url, bearer_needed=bearer_needed, json_body=json_body)
     return json.loads(text)
+
+
+def _is_unknown_chatgpt_post(error: RuntimeError) -> bool:
+    """Only transport failures have an unknown mutation outcome.
+
+    Explicit HTTP responses (including 429) are not retried here; their
+    status is known and must remain visible to the caller.
+    """
+    return str(error).startswith("ChatGPT transport failed:")
 
 
 def _chatgpt_raw(
@@ -2050,32 +2238,78 @@ def _chatgpt_raw(
     for chunk in _chatgpt_accounts(user).get(slug, []):
         if chunk["name"] == "oai-did":
             headers["OAI-Device-Id"] = chunk["value"]
+    # Cache hit means an existing, unexpired *local auth bearer* was reused.
+    # It does NOT mean the conversation HTTP call was avoided.
+    auth_cache_hit = False
+    post_headers: dict[str, str] | None = None
     if bearer_needed:
-        headers["Authorization"] = f"Bearer {_chatgpt_bearer(user, slug)}"
+        cached = _chatgpt_tokens.get((user, slug))
+        auth_cache_hit = bool(cached and cached[0] and time.time() < cached[1])
+        if json_body is None:
+            headers["Authorization"] = f"Bearer {_chatgpt_bearer(user, slug)}"
+        else:
+            post_headers = dict(headers)
     if json_body is not None:
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "text/event-stream"
     response = None
     last_error: Exception | None = None
-    for _ in range(3):  # chatgpt.com occasionally closes connections mid-transfer
+    operation, endpoint = classify_endpoint(url, method="POST" if json_body is not None else "GET")
+    attempts = 1 if json_body is not None else 3
+    for attempt in range(attempts):  # Each physical attempt gets one upstream record.
+        if json_body is not None and post_headers is not None:
+            # A transport-unknown POST is reconciled by history before the
+            # mutation is ever replayed. Obtain a bearer via a separate GET,
+            # outside the POST exception classifier.
+            cached_token = _chatgpt_tokens.get((user, slug))
+            if cached_token and cached_token[0] and time.time() < cached_token[1]:
+                post_headers["Authorization"] = f"Bearer {cached_token[0]}"
+            else:
+                # Session mint remains a GET and precedes the mutation. Keep
+                # it outside the POST transport-unknown retry boundary.
+                post_headers["Authorization"] = f"Bearer {_chatgpt_bearer(user, slug)}"
         client = _chatgpt_client(user, slug)
+        started = time.perf_counter()
         try:
-            response = client.post(url, headers=headers, json=json_body) if json_body is not None \
+            response = client.post(url, headers=post_headers or headers, json=json_body) if json_body is not None \
                 else client.get(url, headers=headers)
-            break
         except Exception as error:  # curl_cffi raises its own hierarchy
             last_error = error
-            time.sleep(1)
+            try:
+                CHATGPT_REQUEST_TRACE.record(
+                    initiator="userio_web", executor="curl_cffi", kind="upstream_http",
+                    operation=operation, endpoint=endpoint, latency_ms=(time.perf_counter()-started)*1000,
+                    retry_attempt=attempt, backoff_ms=1000,
+                    cache_hit=auth_cache_hit)
+            except Exception:
+                pass  # Telemetry must never change delivery outcomes.
+            if json_body is None:
+                time.sleep(1)
+            continue
+        try:
+            retry_header = getattr(getattr(response, "headers", None), "get", lambda _key: None)("Retry-After")
+            CHATGPT_REQUEST_TRACE.record(
+                initiator="userio_web", executor="curl_cffi", kind="upstream_http",
+                operation=operation, endpoint=endpoint, status=int(response.status_code),
+                latency_ms=(time.perf_counter()-started)*1000,
+                retry_attempt=attempt, retry_after_s=retry_after_seconds(retry_header),
+                cache_hit=auth_cache_hit)
+        except Exception:
+            pass  # Only local metadata; no body/headers/URLs ever logged.
+        break
     if response is None:
-        raise RuntimeError(f"ChatGPT transport failed: {last_error}")
+        # Provider exceptions may embed URLs, query parameters, or header values.
+        # Return the exception class only; never interpolate the raw exception.
+        raise RuntimeError(
+            f"ChatGPT transport failed: {type(last_error).__name__ if last_error else 'unknown'}")
     if response.status_code in (401, 403):
         _chatgpt_tokens.pop((user, slug), None)
         raise RuntimeError(
-            f"ChatGPT rejected the request for account {slug!r} "
+            "ChatGPT rejected the request "
             f"(HTTP {response.status_code}); the session cookie likely expired"
         )
     if response.status_code != 200:
-        raise RuntimeError(f"ChatGPT returned HTTP {response.status_code} for {url.split('?')[0]}")
+        raise RuntimeError(f"ChatGPT returned HTTP {response.status_code} for {endpoint}")
     return response.text
 
 
@@ -2174,6 +2408,7 @@ class UnifiedChannels(StoredChannelAdapter):
         "sms": AndroidSmsChannelAdapter,
         "max": MaxChannelAdapter,
         "yandex": YandexChannelAdapter,
+        "dion": DionChannelAdapter,
         "chatgpt": ChatGPTCDPChannelAdapter,
     }
 
@@ -2193,7 +2428,7 @@ class UnifiedChannels(StoredChannelAdapter):
         channel, separator, provider_ref = file_ref.partition(":")
         if separator and channel in self._types:
             adapter = self.adapter(channel)
-            if channel == "telegram":
+            if channel in {"telegram", "dion"}:
                 return adapter.download(file_ref=provider_ref, attachment_index=attachment_index,
                                         max_bytes=max_bytes)
             if channel == "max":
