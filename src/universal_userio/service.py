@@ -112,6 +112,11 @@ class UserIOService:
             from .messenger_max import MaxMessengerProvider
             self.messenger_providers['max'] = MaxMessengerProvider(self)
 
+        # A single dispatcher hook per service; independent of AI triage.
+        from .auto_replies import AutoReplyRules
+        self.auto_reply_rules = AutoReplyRules(self)
+        self.add_inbound_listener(self.auto_reply_rules.on_inbound)
+
     def qualify_task_contact(
         self, *, issuer, task_id: str, actor_id: str,
         contact_ref: str, account_ref: str,
@@ -363,13 +368,18 @@ class UserIOService:
             }.items() if value is not None
         }
 
-    def _chatgpt_agent_fallback(self, *, agent_id: str, text: str, chat_ref: str) -> dict:
-        """Deliver through the user's real browser when the server POST is blocked."""
+    def _chatgpt_agent_fallback(self, *, agent_id: str, text: str, chat_ref: str,
+                                user: str) -> dict:
+        """Deliver through this user's real browser when the server POST is blocked.
+
+        The agent queue is keyed by (user, agent_id): addressing it with any
+        identity other than the sending principal would hand the command to
+        a different user's browser when both registered the same agent id.
+        """
         from . import agent_channel
-        username = self._store.owner().username
         return agent_channel.call(
             agent_id, "gpt_send", {"text": text, "chat_ref": chat_ref},
-            user=username, timeout_sec=115.0,
+            user=user, timeout_sec=115.0,
         )
 
     def add_inbound_listener(self, listener: object) -> None:
@@ -1162,6 +1172,10 @@ class UserIOService:
         conversation_id, accepted = self.receive(message, route_id=route_id, user_id=user_id)
         if not accepted:
             return conversation_id, False, None
+        # A matched opt-in rule already has a durable exclusive claim.
+        # Do not also generate/auto-send an AI draft for that event.
+        if self.auto_reply_rules.claimed_for(user_id, conversation_id, message.message_id):
+            return conversation_id, True, None
         draft = self.propose(conversation_id, message, user_id=user_id)
         conversation = self._store.conversation(conversation_id, user_id=user_id)
         if (
@@ -1631,6 +1645,12 @@ class UserIOService:
                 reconcile_vk_receipt(self,conversation,receipt,user_id=user_id)
             except Exception as error:
                 _LOG.warning('Accepted VK receipt mirror is pending: %s',type(error).__name__)
+        if conversation and conversation['source']=='dion' and str(conversation.get('account_ref') or '').startswith('dion:'):
+            try:
+                from .dion_chat import reconcile_dion_receipt
+                reconcile_dion_receipt(self,conversation,receipt,user_id=user_id)
+            except Exception as error:
+                _LOG.warning('Accepted DION receipt mirror is pending: %s',type(error).__name__)
         if conversation and (str(conversation["source"]) == "gmail"
                              or str(conversation["source"]).startswith("gmail:")):
             try:
@@ -1777,8 +1797,37 @@ class UserIOService:
         conversation = self._store.conversation(draft.conversation_id, user_id=resolved_user_id)
         if conversation is None:
             raise KeyError("conversation not found")
-        if str(conversation.get("source")) != "telegram":
-            raise DeliveryUnavailableError("Сверка доставки доступна только для Telegram.")
+        source = str(conversation.get("source") or "")
+        if source != "telegram":
+            if (source not in {"vk", "yandex", "matrix", "gmail", "max", "whatsapp", "sms", "chatgpt"}
+                    and not source.startswith(("matrix:", "gmail:"))):
+                raise DeliveryUnavailableError("У этого канала нет подтверждённого метода сверки.")
+            from .provider_readback import original_provider_receipt
+            receipt = original_provider_receipt(self, draft, conversation, user_id=resolved_user_id)
+            if receipt is None:
+                return {"resolution":"unknown", "draft_id":draft.id, "status":draft.status,
+                        "reason":"provider_readback_no_exact_match", "retry_allowed":False,
+                        "evidence":{"attempt_id":draft.id, "channel":source}}
+            applied = self._store.approve_reconciled_delivery(
+                draft.id, receipt, user_id=resolved_user_id,
+                expected_generation=expected_generation,
+                expected_lease_owner=expected_lease_owner,
+                expected_text=draft.body,
+                expected_conversation_id=draft.conversation_id)
+            resolution = "delivered" if applied["applied"] else "unknown"
+            return {"resolution":resolution, "draft_id":draft.id,
+                    "status":applied["status"],
+                    "receipt":applied["receipt"] if resolution=="delivered" else None,
+                    "reason":("smtp_accepted_sent_copy_verified" if source == "gmail"
+                               or source.startswith("gmail:") else
+                               "android_sms_sent_callback" if source == "sms"
+                               else "cdp_page_observed" if source == "chatgpt"
+                               else "exact_native_provider_receipt")
+                              if resolution=="delivered" else "stale_generation_or_lease",
+                    "delivery_confirmed":False if source in {"gmail", "sms", "chatgpt"}
+                        or source.startswith("gmail:") else resolution=="delivered",
+                    "retry_allowed":False,
+                    "evidence":{"attempt_id":draft.id, "channel":source}}
         outbox = getattr(self.telegram_outbox, "send_attempt", None)
         if not callable(outbox):
             raise DeliveryUnavailableError("Сверка доставки Telegram недоступна.")
@@ -1811,6 +1860,17 @@ class UserIOService:
                         "reason": "provider_peer_mismatch", "retry_allowed": False,
                         "evidence": self._delivery_evidence(record, draft.id)}
             receipt = f"telegram-qr:{slot}:{message_id}:{draft.id}"
+            if str(record.get("kind") or "send") == "reply":
+                anchor = self._store.draft_reply_anchor(draft.id, user_id=resolved_user_id)
+                reply_to = str(record.get("reply_to_id") or "")
+                topic_id = str(record.get("thread_id") or "")
+                if not (anchor and reply_to.isdigit()
+                        and str(anchor.get("provider_message_id") or "") == reply_to
+                        and str(anchor.get("thread_id") or "") == topic_id):
+                    return {"resolution":"unknown", "draft_id":draft.id,
+                            "status":draft.status, "reason":"reply_source_binding_missing",
+                            "retry_allowed":False, "evidence":self._delivery_evidence(record, draft.id)}
+                receipt += f":reply_to:{reply_to}:thread:{topic_id}"
             applied = self._store.approve_reconciled_delivery(
                 draft.id, receipt, user_id=resolved_user_id,
                 expected_generation=expected_generation,
@@ -1921,6 +1981,9 @@ class UserIOService:
         if source=='vk' and str(conversation.get('account_ref') or '').startswith('vk:'):
             from .account_connections import prepare_vk_reply
             return prepare_vk_reply(self,conversation,draft,user_id=user_id)
+        if source=='dion' and str(conversation.get('account_ref') or '').startswith('dion:'):
+            from .dion_chat import prepare_dion_reply
+            return prepare_dion_reply(self,conversation,draft,user_id=user_id)
         if source == "gmail" or source.startswith("gmail:"):
             if self.gmail_outbox is None:
                 raise DeliveryUnavailableError("Gmail delivery is not configured")
@@ -1958,7 +2021,8 @@ class UserIOService:
                 send = partial(self.chatgpt_outbox.send_reply,
                     chat_ref=str(conversation["sender"]), draft_id=draft.id, body=draft.body,
                     account_ref=account_ref, user=principal.username,
-                    agent_fallback=self._chatgpt_agent_fallback,
+                    agent_fallback=partial(self._chatgpt_agent_fallback,
+                                           user=principal.username),
                 )
             else:
                 send_chatgpt_reply = getattr(self._outbox, "send_chatgpt_reply", None)
@@ -1986,7 +2050,8 @@ class UserIOService:
             else:
                 if user_id != self.sms_user_id:
                     raise ValueError('Android SMS adapter is not configured for this UserIO user')
-                send = partial(self.sms_gateway.send, to=str(conversation["sender"]), body=draft.body)
+                send = partial(self.sms_gateway.send, to=str(conversation["sender"]),
+                               body=draft.body, idempotency_key=draft.id)
         elif conversation["source"] == "max":
             self.require_max_reply_account(conversation,user_id)
             max_client=self.max_client_for(conversation,user_id)
@@ -1995,8 +2060,17 @@ class UserIOService:
             if file:return partial(files.send_file,max_client,conversation,draft,file)
             chat_id = str(conversation.get("peer_id") or conversation.get("sender") or "")
 
-            def _send_max(client=max_client, chat_id=chat_id, body=draft.body) -> str:
-                receipt = client.send(chat_id=chat_id, text=body)
+            # The same native CID as the existing MAX file sender. Persist it
+            # inside this approved draft claim before any provider write. A
+            # historical UNKNOWN with no pinned CID cannot be reconciled by
+            # retroactively deriving one from its draft ID.
+            cid = int(hashlib.sha256(draft.id.encode()).hexdigest()[:13], 16)
+            self._store.pin_native_delivery_request(draft.id, user_id=user_id,
+                source='max', account_ref=str(conversation.get('account_ref') or 'max'),
+                peer_id=chat_id, native_id=str(cid))
+
+            def _send_max(client=max_client, chat_id=chat_id, body=draft.body, cid=cid) -> str:
+                receipt = client.send(chat_id=chat_id, text=body, cid=cid)
                 if isinstance(receipt, dict):
                     return str(receipt.get("message_id") or receipt.get("receipt") or "max-sent")
                 return str(receipt)
@@ -2063,7 +2137,8 @@ class UserIOService:
                 raise DeliveryUnavailableError('Ваш аккаунт WhatsApp недоступен для отправки')
             send = partial(self.whatsapp_outbox.send,
                 chat_id=str(conversation.get('peer_id') or conversation["sender"]), text=draft.body,
-                **({'user_id':user_id,'account_ref':account_ref} if personal else {})
+                **({'user_id':user_id,'account_ref':account_ref,
+                    'attempt_id':draft.id} if personal else {})
             )
         else:
             send = partial(self._outbox.send_reply,

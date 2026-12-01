@@ -30,6 +30,7 @@ from . import call_audio
 from .account_connections import (
     ConnectorSecrets, connect_matrix, connect_imap, connect_vk_community, connect_vk_personal,
 )
+from .dion_auth import DionGenerationConflict, connect_dion, dion_account_states
 from .adapters import inbox_message_from_envelope
 from .channels.core import AdapterNotSupported
 from .contracts import UserPrincipal
@@ -99,7 +100,7 @@ def _account_disconnect_reason(account: Mapping[str, object], credential_ref: st
         return ""
     if provider == "gmail" and credential_ref.startswith("himalaya:"):
         return ""
-    if provider in {"matrix", "email", "vk", "yandex", "max"} and credential_ref.startswith("connector:"):
+    if provider in {"matrix", "email", "vk", "yandex", "max", "dion"} and credential_ref.startswith("connector:"):
         return ""
     if provider == "whatsapp" and ":account-" in account_id:
         return ""
@@ -136,6 +137,13 @@ def handler(
     trusted_proxy_token: str = "", runtime_identity: Mapping[str, object] | None = None,
     login_service: LoginCodeService | None = None,
 ) -> Type[BaseHTTPRequestHandler]:
+    from .question_runtime import QuestionRuntime
+    service.question_runtime = (
+        QuestionRuntime(
+            service._store,
+            key=hashlib.sha256(("userio-question-lease:" + token).encode()).digest(),
+        ) if token else None
+    )
     surface = UserIOMcpSurface(service._store, service)
     oauth = OAuthProvider(service._store)
     personal_tokens = PersonalTokens(service._store)
@@ -152,8 +160,49 @@ def handler(
         "verified": supplied_identity.get("verified", False),
     }
     service.add_inbound_listener(lambda user_id, _conversation_id, _message: subscriptions.publish(user_id, "userio://inbox/unread"))
+    auto_account_hosts = frozenset(
+        value.strip().lower().rstrip(".")
+        for value in os.environ.get("USERIO_AUTO_ACCOUNT_HOSTS", "").split(",")
+        if value.strip()
+    )
+    auto_account_cookie_name = "userio_visitor"
+    auto_account_cookie_lifetime = 365 * 24 * 60 * 60
 
     class UserIOHandler(BaseHTTPRequestHandler):
+        def _request_hostname(self) -> str:
+            raw_host = self.headers.get("Host", "")
+            try:
+                hostname = urlparse("//" + raw_host).hostname or ""
+            except ValueError:
+                hostname = ""
+            return hostname.rstrip(".").lower()
+
+        def _auto_account_enabled(self) -> bool:
+            return self._request_hostname() in auto_account_hosts
+
+        def _auto_account_principal(self) -> UserPrincipal | None:
+            if not self._auto_account_enabled():
+                return None
+            cached = getattr(self, "_auto_account_principal_value", None)
+            if cached is not None:
+                return cached
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get("Cookie", ""))
+            except (CookieError, ValueError):
+                cookie = SimpleCookie()
+            morsel = cookie.get(auto_account_cookie_name)
+            visitor_token = morsel.value if morsel is not None else ""
+            if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", visitor_token):
+                visitor_token = secrets.token_urlsafe(32)
+                self._auto_account_cookie = self._session_cookie(
+                    auto_account_cookie_name, visitor_token,
+                    max_age=auto_account_cookie_lifetime, path="/",
+                )
+            principal, _created = service._store.create_anonymous_visitor(visitor_token)
+            self._auto_account_principal_value = principal
+            return principal
+
         def _principal(self, *, allow_proxy: bool = False) -> UserPrincipal | None:
             presented = self.headers.get("Authorization", "")
             if token and hmac.compare_digest(presented, f"Bearer {token}"):
@@ -163,6 +212,9 @@ def handler(
                 if principal is not None:
                     return principal
             principal = self._cookie_principal("userio_web_session")
+            if principal is not None:
+                return principal
+            principal = self._auto_account_principal()
             if principal is not None:
                 return principal
             if (
@@ -176,6 +228,11 @@ def handler(
                 return UserPrincipal(owner.user_id, owner.username, owner.role)
             return None
 
+        def _send_auto_account_cookie(self) -> None:
+            cookie = getattr(self, "_auto_account_cookie", None)
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+
         def _reply(self, status: int, payload: dict, headers: dict[str, str] | None = None) -> None:
             encoded = json.dumps(payload, ensure_ascii=False).encode()
             self.send_response(status)
@@ -183,6 +240,7 @@ def handler(
             self.send_header("Content-Length", str(len(encoded)))
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
+            self._send_auto_account_cookie()
             self.end_headers()
             self.wfile.write(encoded)
 
@@ -194,6 +252,7 @@ def handler(
             self.send_header("Connection", "close")
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("Content-Length", str(len(encoded)))
+            self._send_auto_account_cookie()
             self.end_headers()
             self.wfile.write(encoded)
 
@@ -203,6 +262,7 @@ def handler(
             self.send_header("Content-Length", str(len(body)))
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
+            self._send_auto_account_cookie()
             self.end_headers()
             self.wfile.write(body)
 
@@ -218,6 +278,7 @@ def handler(
             self.send_header("Content-Disposition", disposition)
             self.send_header("X-Content-SHA256", hashlib.sha256(body).hexdigest())
             self.send_header("Cache-Control", "private, max-age=0")
+            self._send_auto_account_cookie()
             self.end_headers()
             self.wfile.write(body)
 
@@ -232,6 +293,7 @@ def handler(
             self.send_response(200)
             self.send_header("Content-Type", mimetypes.guess_type(str(candidate))[0] or "application/octet-stream")
             self.send_header("Content-Length", str(len(body)))
+            self._send_auto_account_cookie()
             self.end_headers()
             self.wfile.write(body)
             return True
@@ -360,11 +422,15 @@ def handler(
                 {"WWW-Authenticate": f'Bearer resource_metadata="{metadata}"'},
             )
 
-        def _redirect(self, location: str, *, cookie: str | None = None) -> None:
+        def _redirect(self, location: str, *, cookie: str | None = None,
+                      cookies: tuple[str, ...] = ()) -> None:
             self.send_response(302)
             self.send_header("Location", location)
             if cookie is not None:
                 self.send_header("Set-Cookie", cookie)
+            for extra_cookie in cookies:
+                self.send_header("Set-Cookie", extra_cookie)
+            self._send_auto_account_cookie()
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -380,6 +446,29 @@ def handler(
                 self._reply(403, {"error": "origin_not_allowed"})
                 return
             restricted = self._principal()
+            if path == "/v1/questions/operation":
+                # The existing service token plus saved dot account binding
+                # identifies the dot holder. No send API or new credentials.
+                if restricted is None or not restricted.service_account:
+                    self._reply(403, {"error": "bound_service_principal_required"})
+                    return
+                payload = self._json()
+                if not isinstance(payload, dict) or set(payload) != {"operation", "arguments"}:
+                    self._reply(400, {"error": "exact_question_operation_required"})
+                    return
+                runtime = getattr(service, "question_runtime", None)
+                if runtime is None:
+                    self._reply(503, {"error": "question_runtime_unavailable"})
+                    return
+                try:
+                    outcome = runtime.dispatch(
+                        restricted, payload["operation"], payload["arguments"])
+                except (PermissionError, ValueError, KeyError) as error:
+                    self._reply(409, {"error": str(error).strip("'")})
+                    return
+                self._reply(200, {"ok": True, "question": outcome},
+                            {"Cache-Control": "no-store"})
+                return
             if restricted is not None and restricted.meeting_recorder and not meeting_recorder_http_allowed(self.command, urlparse(self.path).path):
                 self._reply(403, {'error': 'meeting_recording_scope_only'})
                 return
@@ -389,18 +478,49 @@ def handler(
             if restricted is not None and restricted.read_only and not read_only_http_allowed(self.command, path):
                 self._reply(403, {"error": "read_only_token"})
                 return
+            if path == "/auth/bridge/redeem":
+                # The proxy redeems a one-use PKCE ticket server-to-server.
+                # No OAuth access token or website password is sent to the browser.
+                try:
+                    payload = self._json()
+                    audience = str(payload.get("audience") or "")
+                    if audience != "https://userio.dmo.airlockrun.ru":
+                        self._reply(403, {"error": "web_session_audience_not_allowed"})
+                        return
+                    user_id = service._store.redeem_web_session_ticket(
+                        ticket=str(payload.get("ticket") or ""),
+                        code_verifier=str(payload.get("code_verifier") or ""),
+                        audience=audience,
+                    )
+                except (ValueError, TypeError, json.JSONDecodeError, AttributeError):
+                    self._reply(400, {"error": "invalid_request"})
+                    return
+                if user_id is None:
+                    self._reply(401, {"error": "invalid_or_expired_ticket"})
+                    return
+                session = service._store.create_oauth_session(
+                    user_id, lifetime=_DASHBOARD_SESSION_LIFETIME
+                )
+                self._reply(200, {"ok": True}, {
+                    "Set-Cookie": self._session_cookie(
+                        "userio_web_session", session,
+                        max_age=_DASHBOARD_SESSION_LIFETIME, path="/",
+                    ),
+                    "Cache-Control": "private, no-store",
+                })
+                return
             if path == "/auth/session":
                 values = self._form()
                 principal = service._store.authenticate_credentials(
                     values.get("username", ""), values.get("password", "")
                 )
                 if principal is None:
-                    self._html(401, _dashboard_login_page(invalid=True).encode())
+                    self._html(401, _dashboard_login_page(invalid=True, next_path=values.get("next", "")).encode())
                     return
                 session = service._store.create_oauth_session(
                     principal.user_id, lifetime=_DASHBOARD_SESSION_LIFETIME
                 )
-                self._redirect("/", cookie=self._session_cookie(
+                self._redirect(_safe_next(values.get("next", "")), cookie=self._session_cookie(
                     "userio_web_session", session,
                     max_age=_DASHBOARD_SESSION_LIFETIME, path="/",
                 ))
@@ -415,8 +535,8 @@ def handler(
                     # endpoint cannot be used to discover who has an account.
                     self._reply(202, {"status": "accepted"})
                     return
-                self._redirect(_with_notice(
-                    _safe_next(values.get("next") or self._query_value("next")), "code_sent=1"))
+                target = _safe_next(values.get("next") or self._query_value("next"))
+                self._redirect(_with_notice("/login?" + urlencode({"next": target}), "code_sent=1"))
                 return
             if path == "/auth/session/code":
                 values = self._values()
@@ -425,7 +545,7 @@ def handler(
                     str(values.get("code") or ""))
                 if principal is None:
                     self._html(401, _dashboard_login_page(
-                        invalid=True, code=True, login_options=self._login_options("/login")).encode())
+                        invalid=True, code=True, login_options=self._login_options(values.get("next") or "/"), next_path=values.get("next", "")).encode())
                     return
                 session = service._store.create_oauth_session(
                     principal.user_id, lifetime=_DASHBOARD_SESSION_LIFETIME)
@@ -454,7 +574,7 @@ def handler(
                 principal = login_codes.verify_telegram_login(values)
                 if principal is None:
                     self._html(401, _dashboard_login_page(
-                        invalid=True, code=True, login_options=self._login_options("/login")).encode())
+                        invalid=True, code=True, login_options=self._login_options(values.get("next") or self._query_value("next") or "/"), next_path=values.get("next") or self._query_value("next")).encode())
                     return
                 session = service._store.create_oauth_session(
                     principal.user_id, lifetime=_DASHBOARD_SESSION_LIFETIME)
@@ -468,7 +588,7 @@ def handler(
                 values = self._form()
                 password = values.get("password", "")
                 if not hmac.compare_digest(password, values.get("password_confirm", "")):
-                    self._html(400, _dashboard_signup_page("Пароли не совпадают.").encode())
+                    self._html(400, _dashboard_signup_page("Пароли не совпадают.", values.get("next", "/")).encode())
                     return
                 try:
                     principal = service._store.register_user(values.get("username", ""), password)
@@ -479,20 +599,23 @@ def handler(
                         else "Логин должен содержать 3–64 безопасных символа, а пароль — минимум 8."
                     )
                     self._html(409 if "already exists" in str(error) else 400,
-                               _dashboard_signup_page(message).encode())
+                               _dashboard_signup_page(message, values.get("next", "/")).encode())
                     return
                 session = service._store.create_oauth_session(
                     principal.user_id, lifetime=_DASHBOARD_SESSION_LIFETIME
                 )
-                self._redirect("/", cookie=self._session_cookie(
+                self._redirect(_safe_next(values.get("next") or "/"), cookie=self._session_cookie(
                     "userio_web_session", session,
                     max_age=_DASHBOARD_SESSION_LIFETIME, path="/",
                 ))
                 return
             if path == "/auth/logout":
-                self._redirect("/login", cookie=self._session_cookie(
-                    "userio_web_session", "", max_age=0, path="/",
-                ))
+                self._redirect(
+                    "/" if self._auto_account_enabled() else "/login",
+                    cookie=self._session_cookie(
+                        "userio_web_session", "", max_age=0, path="/",
+                    ),
+                )
                 return
             if path == "/register":
                 try:
@@ -640,6 +763,46 @@ def handler(
                         self._reply(200, response)
                     return
                 user_id = principal.user_id
+                if path == "/v1/profile-shares/call":
+                    if not self._mcp_origin_allowed() or self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                        self._reply(403, {"error": "origin_or_content_type_denied"}); return
+                    payload = self._json()
+                    if not isinstance(payload, dict) or set(payload) != {"share_id", "operation", "arguments"} or payload.get("operation") not in {"userio.channels.list", "userio.messenger.history", "userio.messenger.propose", "userio.messenger.approve", "userio.messenger.get"}:
+                        self._reply(400, {"error": "invalid_share_request"}); return
+                    result = surface.dispatch("userio.profile_share.call", payload, principal=principal)
+                    self._reply(200 if result.get("ok") else 403, result, {"Cache-Control": "no-store"}); return
+                if path in {"/v1/auto-replies", "/v1/auto-replies/preview"}:
+                    if principal.service_account:
+                        self._reply(403, {"error": "personal_login_required"})
+                        return
+                    payload = self._json()
+                    manager = service.auto_reply_rules
+                    try:
+                        if path.endswith("/preview"):
+                            result = manager.preview(user_id, payload)
+                        else:
+                            action = payload.get("action")
+                            if action == "create":
+                                result = {"rule": manager.create(user_id, payload)}
+                            elif action == "update":
+                                result = {"rule": manager.update(user_id, str(payload.get("id") or ""), payload)}
+                            elif action == "toggle":
+                                result = {"rule": manager.toggle(user_id, str(payload.get("id") or ""), payload.get("enabled"))}
+                            elif action == "delete":
+                                manager.delete(user_id, str(payload.get("id") or ""))
+                                result = {"deleted": True}
+                            elif action == "move":
+                                result = {"rules": manager.move(user_id, str(payload.get("id") or ""), payload.get("direction"))}
+                            else:
+                                raise ValueError("invalid_action")
+                    except KeyError as exc:
+                        self._reply(404, {"error": str(exc.args[0])})
+                        return
+                    except (ValueError, TypeError) as exc:
+                        self._reply(400, {"error": str(exc)})
+                        return
+                    self._reply(200, result, headers={"Cache-Control": "no-store"})
+                    return
                 if path == "/v1/webhooks/incoming":
                     if principal.service_account or principal.read_only or not service._store.capability_enabled("read", user_id=user_id):
                         self._reply(403, {"error": "Войдите в личный кабинет с правом чтения"}); return
@@ -964,7 +1127,7 @@ def handler(
                     payload = self._json()
                     source = str(payload.get("source") or "").strip().lower()
                     sender = str(payload.get("sender") or "").strip()
-                    if source not in {"telegram", "matrix", "whatsapp", "vk", "phone", "sms", "max", "email", "gmail", "yandex"} and not source.startswith("gmail:"):
+                    if source not in {"telegram", "matrix", "whatsapp", "vk", "phone", "sms", "max", "email", "gmail", "yandex", "dion"} and not source.startswith("gmail:"):
                         raise ValueError("unsupported conversation source")
                     if not sender:
                         raise ValueError("sender is required")
@@ -1498,6 +1661,22 @@ def handler(
                         mode = "vkid_identity_only"
                     self._reply(202, {"accepted": True, "account_id": f"vk:{external_id}", "mode": mode})
                     return
+                if path == "/v1/dion/accounts":
+                    if principal.service_account or not service._store.capability_enabled("read", user_id=user_id):
+                        self._reply(403, {"error": "нужна авторизация пользователя с правом чтения"})
+                        return
+                    try:
+                        account = connect_dion(
+                            service, user_id, self._json(), vault=ConnectorSecrets(),
+                        )
+                    except DionGenerationConflict as error:
+                        self._reply(409, {
+                            "error": "stale_dion_auth_generation",
+                            "current_generation": error.current_generation,
+                        }, {"Cache-Control": "no-store"})
+                        return
+                    self._reply(201, {"accepted": True, **account}, {"Cache-Control": "no-store"})
+                    return
                 if path in {"/v1/matrix/accounts", "/v1/imap/accounts"}:
                     if principal.service_account or not service._store.capability_enabled("read", user_id=user_id):
                         self._reply(403, {"error": "нужна авторизация пользователя с правом чтения"})
@@ -1560,13 +1739,16 @@ def handler(
                         credential_ref=f"chatgpt-session:{slug}", enabled=True,
                         user_id=user_id,
                     )
+                    service._store.bind_channel_route(
+                        user_id=user_id, source=f"chatgpt:{slug}", route_id="chatgpt",
+                    )
                     self._reply(202, {"accepted": True, "account_id": f"chatgpt:{slug}", "slug": slug})
                     return
                 if path == "/v1/agent/commands":
-                    self._reply(202, agent_channel.enqueue(self._json(), user=principal.username))
+                    self._reply(202, agent_channel.enqueue(self._json(), user=principal.username, principal_id=user_id))
                     return
                 if path == "/v1/agent/results":
-                    agent_channel.push_result(self._json(), user=principal.username)
+                    agent_channel.push_result(self._json(), user=principal.username, principal_id=user_id)
                     self._reply(202, {"accepted": True})
                     return
                 if path.startswith("/v1/vault/sessions/"):
@@ -1708,6 +1890,7 @@ def handler(
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "close")
                 self.send_header("X-Accel-Buffering", "no")
+                self._send_auto_account_cookie()
                 self.end_headers()
                 ready = {"jsonrpc": "2.0", "method": "userio/ready", "params": {"endpoint": "/mcp", "username": principal.username}}
                 self.wfile.write(sse_message(ready)); self.wfile.flush()
@@ -1716,18 +1899,27 @@ def handler(
                     self.wfile.write(sse_message(event)); self.wfile.flush()
                 return
             if requested_path == "/login":
-                if self._cookie_principal("userio_web_session") is not None:
-                    self._redirect("/")
+                if self._auto_account_enabled() or self._cookie_principal("userio_web_session") is not None:
+                    self._redirect(_safe_next(self._query_value("next")))
                     return
                 self._html(200, _dashboard_login_page(
-                    login_options=self._login_options("/login"),
-                    notice=self._query_value("code_sent")).encode())
+                    login_options=self._login_options(self._query_value("next") or "/"),
+                    notice=self._query_value("code_sent"), next_path=self._query_value("next")).encode())
+                return
+            if requested_path.startswith("/app-assets/") and self._static("/assets/" + requested_path.removeprefix("/app-assets/")):
+                return
+            if requested_path == "/app" or requested_path.startswith("/app/"):
+                target = requested_path + (f"?{urlparse(self.path).query}" if urlparse(self.path).query else "")
+                if self._principal(allow_proxy=True) is None:
+                    self._redirect("/login?" + urlencode({"next": target}))
+                    return
+                self._html(200, (_STATIC_ROOT / "index.html").read_bytes().replace(b'/assets/', b'/app-assets/'))
                 return
             if requested_path == "/signup":
-                if self._cookie_principal("userio_web_session") is not None:
+                if self._auto_account_enabled() or self._cookie_principal("userio_web_session") is not None:
                     self._redirect("/")
                     return
-                self._html(200, _dashboard_signup_page().encode())
+                self._html(200, _dashboard_signup_page(next_path=self._query_value("next")).encode())
                 return
             if requested_path == '/telemost':
                 self._static('/telemost.html');return
@@ -1786,6 +1978,19 @@ def handler(
                 self._reply(403, {"error": "read_only_token"})
                 return
             user_id = principal.user_id
+            if path == "/v1/profile-shares":
+                result = surface.dispatch("userio.profile_share.list", {}, principal=principal)
+                if result.get("ok"):
+                    result["shares"] = [row for row in result["shares"] if row["grantee_id"] == user_id and row["revoked_at"] is None]
+                self._reply(200 if result.get("ok") else 403, result, {"Cache-Control": "no-store"}); return
+            if path == "/v1/auto-replies":
+                if principal.service_account:
+                    self._reply(403, {"error": "personal_login_required"})
+                    return
+                self._reply(200, {"rules": service.auto_reply_rules.list(user_id),
+                                  "capabilities": service.auto_reply_rules.capabilities()},
+                            headers={"Cache-Control": "no-store"})
+                return
             if path.startswith('/v1/exports/'):
                 name = path.removeprefix('/v1/exports/')
                 if not re.fullmatch(r'[A-Za-z0-9._-]{1,120}\.md', name):
@@ -2076,6 +2281,14 @@ def handler(
                     "last_error": str(settings.get("last_error") or "") if settings else "",
                 }, {"Cache-Control": "no-store"})
                 return
+            if path == "/v1/dion/accounts":
+                if principal.service_account or not service._store.capability_enabled("read", user_id=user_id):
+                    self._reply(403, {"error": "нужна авторизация пользователя с правом чтения"})
+                    return
+                self._reply(200, {"accounts": dion_account_states(
+                    service, user_id, vault=ConnectorSecrets(),
+                )}, {"Cache-Control": "no-store"})
+                return
             if path == "/v1/accounts":
                 accounts = service._store.accounts(user_id=user_id)
                 caps = service._store.user_capabilities(user_id=user_id)
@@ -2245,6 +2458,8 @@ def handler(
                         query.get("agent_id", [""])[0],
                         query.get("wait", ["20"])[0],
                         user=principal.username,
+                        instance_id=query.get("instance_id", [""])[0],
+                        connection_id=query.get("connection_id", [""])[0],
                     ))
                 except ValueError as error:
                     self._reply(400, {"error": str(error)})
@@ -2254,6 +2469,7 @@ def handler(
                     self._reply(200, agent_channel.read_results(
                         user=principal.username,
                         agent_id=query.get("agent_id", [""])[0].strip(),
+                        connection_id=query.get("connection_id", [""])[0].strip(),
                         limit=query.get("limit", ["20"])[0],
                     ))
                 except ValueError as error:
@@ -2365,6 +2581,24 @@ def handler(
                 if message is None or str(message.get("conversation_id") or "") != real_id:
                     self._reply(404, {"error": "message not found"})
                     return
+                if source_hint == 'dion':
+                    from .dion_chat import download_owned_attachment, DionChatError, DionReauthRequired, DionAuthError
+                    if not service._store.capability_enabled('download', user_id=user_id):
+                        self._reply(403, {'error':'DION download capability disabled'}); return
+                    try:
+                        file = download_owned_attachment(service, user_id, message_id,
+                            attachment_index=attachment_index)
+                    except KeyError:
+                        self._reply(404, {'error':'DION attachment not found'}); return
+                    except PermissionError:
+                        self._reply(403, {'error':'DION attachment access denied'}); return
+                    except DionReauthRequired:
+                        self._reply(401, {'error':'DION reauthentication required'}); return
+                    except (DionChatError, DionAuthError, OSError):
+                        self._reply(502, {'error':'DION attachment unavailable or changed'}); return
+                    except ValueError:
+                        self._reply(400, {'error':'DION invalid attachment request'}); return
+                    self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
                 if source_hint=='max':
                     from .matrix_max_media import download as max_binary
                     attachments=service._store.attachments_for_message(
@@ -2459,6 +2693,25 @@ def handler(
                         for a in attachments
                     ],
                 }
+                if source_hint == 'dion' and attachments:
+                    if not service._store.capability_enabled('download', user_id=user_id):
+                        self._reply(403, {'error':'DION download capability disabled'}); return
+                    account = next((a for a in service._store.accounts(user_id=user_id)
+                        if a['id'] == conv.get('account_ref') and a['provider'] == 'dion'
+                        and a['enabled'] and 'read' in a['capabilities']), None)
+                    selected = next((a for a in payload['attachments'] if a['idx'] == attachment_index), None)
+                    if selected is None:
+                        self._reply(404, {'error':'DION attachment not found'}); return
+                    base = f'/v1/conversations/{quote(real_id,safe="")}/media/{quote(message_id,safe="")}/raw'
+                    for a in payload['attachments']:
+                        size = a.get('size')
+                        supported = bool(account and a.get('attachment_id') and a['idx'] < 8
+                            and (size is None or 0 <= size <= 20*1024*1024))
+                        a.update(available=supported,
+                            download_url=f"{base}?attachment_index={a['idx']}" if supported else None)
+                    payload.update({k:selected[k] for k in ('kind','filename','content_type','size','available','download_url')})
+                    payload['reason'] = '' if selected['available'] else 'DION attachment unavailable'
+                    self._reply(200,payload); return
                 if source_hint=='max' and attachments:
                     from .matrix_max_media import metadata as max_metadata
                     if attachment_index >= len(attachments):
@@ -2582,7 +2835,7 @@ def handler(
                     if service.whatsapp_outbox is not None:
                         try:service.whatsapp_outbox.disconnect(user_id=principal.user_id,account_ref=account_id)
                         except (OSError,ValueError):pass # Disabled account also refuses ingress after restart.
-                if deleted and existing and existing["provider"] in {"matrix", "email", "vk", "max", "yandex"}:
+                if deleted and existing and existing["provider"] in {"matrix", "email", "vk", "max", "yandex", "dion"}:
                     ref = str(existing.get("credential_ref") or "")
                     if ref.startswith("connector:"):
                         if existing['provider']=='max':
@@ -2713,7 +2966,7 @@ def _safe_next(value: str) -> str:
     """Only same-site relative paths survive as a redirect target."""
 
     candidate = str(value or "").strip()
-    if not candidate.startswith("/") or candidate.startswith("//") or "\\" in candidate:
+    if not candidate.startswith("/") or candidate.startswith("//") or "\\" in candidate or any(ord(c) < 32 or ord(c) == 127 for c in candidate):
         return "/"
     parsed = urlparse(candidate)
     if parsed.scheme or parsed.netloc:
@@ -2758,7 +3011,7 @@ def _login_code_html(options: Mapping[str, object] | None) -> str:
 
 def _dashboard_login_page(*, invalid: bool = False, code: bool = False,
                            login_options: Mapping[str, object] | None = None,
-                           notice: str = "") -> str:
+                           notice: str = "", next_path: str = "") -> str:
     error = (
         '<p class="userio-error" role="alert">Неверный логин или пароль.</p>' if invalid and not code else
         ('<p class="userio-error" role="alert">Код не подошёл. Запросите новый и попробуйте снова.</p>'
@@ -2781,7 +3034,7 @@ def _dashboard_login_page(*, invalid: bool = False, code: bool = False,
   <main class="userio-setup-shell">
     <header class="userio-setup-header">
       <a class="userio-brand" href="/"><span class="userio-brand-mark" aria-hidden="true">U</span>UserIO</a>
-      <nav class="userio-setup-nav"><a href="/signup">Регистрация</a></nav>
+      <nav class="userio-setup-nav"><a href="/signup?{html.escape(urlencode({'next': _safe_next(next_path)}), quote=True)}">Регистрация</a></nav>
     </header>
     <div class="userio-setup-main">
       <section class="userio-setup-panel">
@@ -2789,20 +3042,20 @@ def _dashboard_login_page(*, invalid: bool = False, code: bool = False,
         <p class="userio-setup-lead">Войдите, чтобы открыть свои каналы и аккаунты.</p>
         {error}
         {sent}
-        <form method="post" action="/auth/session">
+        <form method="post" action="/auth/session"><input type="hidden" name="next" value="{html.escape(_safe_next(next_path), quote=True)}">
           <label>Логин<input name="username" autocomplete="username" required autofocus></label>
           <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
           <button type="submit">Войти</button>
         </form>
         {_login_code_html(login_options)}
-        <p>Нет аккаунта? <a href="/signup">Зарегистрироваться</a></p>
+        <p>Нет аккаунта? <a href="/signup?{html.escape(urlencode({'next': _safe_next(next_path)}), quote=True)}">Зарегистрироваться</a></p>
       </section>
     </div>
   </main>
 </body>
 </html>"""
 
-def _dashboard_signup_page(error: str = "") -> str:
+def _dashboard_signup_page(error: str = "", next_path: str = "/") -> str:
     error_html = f'<p class="userio-error" role="alert">{error}</p>' if error else ""
     return f"""<!doctype html>
 <html lang="ru">
@@ -2817,20 +3070,20 @@ def _dashboard_signup_page(error: str = "") -> str:
   <main class="userio-setup-shell">
     <header class="userio-setup-header">
       <a class="userio-brand" href="/"><span class="userio-brand-mark" aria-hidden="true">U</span>UserIO</a>
-      <nav class="userio-setup-nav"><a href="/login">Войти</a></nav>
+      <nav class="userio-setup-nav"><a href="/login?{html.escape(urlencode({'next': _safe_next(next_path)}), quote=True)}">Войти</a></nav>
     </header>
     <div class="userio-setup-main">
       <section class="userio-setup-panel">
         <h1 class="userio-setup-title">Создать аккаунт</h1>
         <p class="userio-setup-lead">Ваши каналы и сообщения будут изолированы от других пользователей.</p>
         {error_html}
-        <form method="post" action="/auth/signup">
+        <form method="post" action="/auth/signup"><input type="hidden" name="next" value="{html.escape(_safe_next(next_path))}">
           <label>Логин<input name="username" autocomplete="username" minlength="3" maxlength="64" required autofocus></label>
           <label>Пароль<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
           <label>Повторите пароль<input name="password_confirm" type="password" autocomplete="new-password" minlength="8" required></label>
           <button type="submit">Зарегистрироваться</button>
         </form>
-        <p>Уже есть аккаунт? <a href="/login">Войти</a></p>
+        <p>Уже есть аккаунт? <a href="/login?{html.escape(urlencode({'next': _safe_next(next_path)}), quote=True)}">Войти</a></p>
       </section>
     </div>
   </main>

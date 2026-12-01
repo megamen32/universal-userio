@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from .service import UserIOService
 
 log = logging.getLogger("userio.account_connections")
-_PROVIDER_TYPES = frozenset({"matrix", "email", "vk", "max", "yandex", "webhook"})
+_PROVIDER_TYPES = frozenset({"matrix", "email", "vk", "max", "yandex", "dion", "webhook"})
 _ID_RE = re.compile(r"^[a-z0-9]{24,64}$")
 _HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,249}[a-z0-9]$")
 _MX_ID = re.compile(r"^@[^\s:]{1,255}:[a-zA-Z0-9.-]+(?::\d+)?$")
@@ -283,6 +283,7 @@ class UserAccountPoller:
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
         self._account_cursor = 0
+        self._max_retry_after: dict[tuple[str, str], float] = {}
 
     def start(self) -> None:
         self.thread = threading.Thread(target=self.run, name="userio-connected-accounts", daemon=True)
@@ -297,7 +298,7 @@ class UserAccountPoller:
                         accounts = [dict(r) for r in self.service._store._connection.execute(
                             """SELECT user_id,id,provider,credential_ref
                                FROM provider_accounts WHERE enabled=1
-                                 AND provider IN ('matrix','email','vk','max','yandex')
+                                 AND provider IN ('matrix','email','vk','max','yandex','dion')
                                  AND credential_ref LIKE 'connector:%'
                                ORDER BY user_id,id""",
                         )]
@@ -320,6 +321,9 @@ class UserAccountPoller:
                 self.stop.wait(15)
 
     def poll_registered(self, account: Mapping[str, str]) -> None:
+        retry_key = (account["user_id"], account["id"])
+        if account["provider"] == "max" and time.monotonic() < self._max_retry_after.get(retry_key, 0):
+            return
         try:
             secret = self.vault.load(
                 str(account["credential_ref"]),
@@ -330,6 +334,7 @@ class UserAccountPoller:
             if account["provider"] == "max":
                 from .max_accounts import poll_personal_max
                 poll_personal_max(self.service,secret)
+                self._max_retry_after.pop(retry_key, None)
             elif account["provider"] == "matrix":
                 self.poll_matrix(secret)
             elif account["provider"] == "email":
@@ -337,11 +342,16 @@ class UserAccountPoller:
             elif account["provider"] == "yandex":
                 from .yandex.sync import poll
                 poll(self.service, secret)
+            elif account["provider"] == "dion":
+                from .dion_chat import poll_dion
+                poll_dion(self.service, secret)
             elif account["provider"] == "vk" and secret.get("kind") == "community":
                 self.poll_vk_community(secret)
             elif account["provider"] == "vk" and secret.get("kind") == "personal":
                 self.poll_vk_personal(secret)
         except Exception as exc:
+            if account["provider"] == "max":
+                self._max_retry_after[retry_key] = time.monotonic() + 60
             # Never log exception bodies: providers can echo submitted credentials.
             log.warning("connected %s account sync failed: %s",
                         account["provider"], type(exc).__name__)

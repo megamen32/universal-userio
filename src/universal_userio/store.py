@@ -206,6 +206,21 @@ class SQLiteUserIOStore:
                 user_id TEXT NOT NULL,
                 expires_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS web_session_tickets (
+                ticket_hash BLOB PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                audience TEXT NOT NULL,
+                code_challenge TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS visitor_sessions (
+                visitor_hash BLOB PRIMARY KEY,
+                user_id TEXT UNIQUE NOT NULL,
+                created_at REAL NOT NULL,
+                last_seen REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS visitor_sessions_user_idx
+                ON visitor_sessions(user_id);
             CREATE TABLE IF NOT EXISTS login_challenges (
                 id TEXT PRIMARY KEY,
                 channel TEXT NOT NULL,
@@ -386,6 +401,8 @@ class SQLiteUserIOStore:
             );
             CREATE INDEX IF NOT EXISTS messages_conversation_idx
                 ON messages(user_id,conversation_id,received_at);
+            CREATE INDEX IF NOT EXISTS messages_source_freshness_idx
+                ON messages(user_id,source,received_at DESC,conversation_id);
             CREATE TABLE IF NOT EXISTS workspace_events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id TEXT NOT NULL,source TEXT NOT NULL,
@@ -1307,15 +1324,21 @@ class SQLiteUserIOStore:
         return token
 
     def authenticate_token(self, token: str) -> UserPrincipal | None:
+        return self._authenticate_token('t.token_hash', self._token_hash(token))
+
+    def authenticate_token_id(self, token_id: str) -> UserPrincipal | None:
+        return self._authenticate_token('t.id', token_id)
+
+    def _authenticate_token(self, field: str, value: str) -> UserPrincipal | None:
         with self._lock:
             row = self._connection.execute(
-                """
-                SELECT u.id,u.username,u.role,t.kind,t.scope,t.account_refs FROM api_tokens t JOIN users u ON u.id=t.user_id
-                WHERE t.token_hash=? AND t.revoked_at IS NULL AND t.token_type='access'
+                f"""
+                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.account_refs FROM api_tokens t JOIN users u ON u.id=t.user_id
+                WHERE {field}=? AND t.revoked_at IS NULL AND t.token_type='access'
                   AND t.kind<>'task_mandate'
                   AND (t.expires_at IS NULL OR t.expires_at>?)
                 """,
-                (self._token_hash(token), time.time()),
+                (value, time.time()),
             ).fetchone()
         return None if row is None else UserPrincipal(
             str(row["id"]), str(row["username"]), str(row["role"]),
@@ -1326,6 +1349,7 @@ class SQLiteUserIOStore:
                                 if row['scope'] in {'messenger_actions','telegram_admin'} else tuple(g['account_ref'] for g in json.loads(row['account_refs'] or '[]')) if row['scope']=='scoped_messenger' else None),
             meeting_recorder=row['kind']=='personal' and row['scope']=='meeting_recording',
             messenger_grants=tuple(json.loads(row['account_refs'] or '[]')) if row['scope']=='scoped_messenger' else None,
+            token_id=str(row['token_id']),
         )
 
     def register_oauth_client(
@@ -1376,6 +1400,51 @@ class SQLiteUserIOStore:
             "token_endpoint_auth_method": method,
         }
 
+    def create_anonymous_visitor(self, visitor_token: str) -> tuple[UserPrincipal, bool]:
+        """Return the durable personal principal bound to one opaque visitor token.
+
+        Anonymous users deliberately have no usable password or API token. The
+        mapping is only enabled by the HTTP layer for an explicitly allowlisted
+        host, and the token itself is stored only as a SHA-256 digest.
+        """
+        token = str(visitor_token or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+            raise ValueError("invalid visitor token")
+        visitor_hash = self._token_hash(token)
+        now = time.time()
+        with self._lock, self._connection:
+            row = self._connection.execute(
+                "SELECT u.id,u.username,u.role FROM visitor_sessions v "
+                "JOIN users u ON u.id=v.user_id WHERE v.visitor_hash=?",
+                (visitor_hash,),
+            ).fetchone()
+            if row is not None:
+                self._connection.execute(
+                    "UPDATE visitor_sessions SET last_seen=? WHERE visitor_hash=?",
+                    (now, visitor_hash),
+                )
+                return UserPrincipal(str(row["id"]), str(row["username"]), str(row["role"])), False
+
+            user_id = "user_" + uuid.uuid4().hex
+            username = "guest_" + uuid.uuid4().hex
+            salt = secrets.token_bytes(16)
+            # The random digest is intentionally not derived from a password.
+            # authenticate_credentials() rejects auth_kind=anonymous first.
+            digest = secrets.token_bytes(32)
+            self._connection.execute(
+                """
+                INSERT INTO users
+                (id,username,password_salt,password_hash,password_iterations,role,created_at,updated_at,auth_kind)
+                VALUES (?,?,?,?,?,?,?,?,'anonymous')
+                """,
+                (user_id, username, salt, digest, _ITERATIONS, "user", now, now),
+            )
+            self._connection.execute(
+                "INSERT INTO visitor_sessions(visitor_hash,user_id,created_at,last_seen) VALUES (?,?,?,?)",
+                (visitor_hash, user_id, now, now),
+            )
+        return UserPrincipal(user_id, username, "user"), True
+
     def create_oauth_session(self, user_id: str, *, lifetime: int = 600) -> str:
         session = secrets.token_urlsafe(32)
         with self._lock, self._connection:
@@ -1384,6 +1453,43 @@ class SQLiteUserIOStore:
                 (self._token_hash(session), user_id, time.time() + lifetime),
             )
         return session
+
+    def issue_web_session_ticket(self, *, user_id: str, audience: str, code_challenge: str) -> str:
+        if audience != "https://userio.dmo.airlockrun.ru":
+            raise ValueError("web_session_audience_not_allowed")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", code_challenge):
+            raise ValueError("web_session_challenge_invalid")
+        ticket = secrets.token_urlsafe(40)
+        with self._lock, self._connection:
+            self._connection.execute("DELETE FROM web_session_tickets WHERE expires_at<=?", (time.time(),))
+            self._connection.execute(
+                "INSERT INTO web_session_tickets VALUES (?,?,?,?,?)",
+                (self._token_hash(ticket), user_id, audience, code_challenge, time.time() + 45),
+            )
+        return ticket
+
+    def redeem_web_session_ticket(self, *, ticket: str, code_verifier: str, audience: str) -> str | None:
+        import base64
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{40,128}", ticket)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", code_verifier)):
+            return None
+        proof = base64.urlsafe_b64encode(
+            hashlib.sha256(code_verifier.encode("ascii")).digest()
+        ).decode("ascii").rstrip("=")
+        with self._lock, self._connection:
+            row = self._connection.execute(
+                "SELECT user_id,code_challenge FROM web_session_tickets "
+                "WHERE ticket_hash=? AND audience=? AND expires_at>?",
+                (self._token_hash(ticket), audience, time.time()),
+            ).fetchone()
+            if row is None or not hmac.compare_digest(str(row["code_challenge"]), proof):
+                return None
+            if self._connection.execute(
+                "DELETE FROM web_session_tickets WHERE ticket_hash=?",
+                (self._token_hash(ticket),),
+            ).rowcount != 1:
+                return None
+            return str(row["user_id"])
 
     def oauth_session_user(self, session: str) -> UserPrincipal | None:
         with self._lock:
@@ -3158,6 +3264,20 @@ class SQLiteUserIOStore:
                 return draft
             if draft.status != "proposed":
                 raise ValueError("draft is not approvable")
+            # An exact question-level claim owns this original incoming
+            # message. The legacy draft route must not bypass the server send
+            # fence, but neighboring messages in the same chat stay usable.
+            if self._table_exists("question_coordination"):
+                coordinated = self._connection.execute("""
+                    SELECT 1 FROM draft_reply_origins o
+                    JOIN question_coordination q
+                      ON q.user_id=o.user_id AND q.account_ref=o.account_ref
+                     AND q.conversation_id=o.conversation_id
+                     AND q.message_id=o.message_key AND q.tenant='userio'
+                    WHERE o.user_id=? AND o.draft_id=? LIMIT 1
+                """, (user_id, draft_id)).fetchone()
+                if coordinated is not None:
+                    raise PermissionError("question_requires_original_fenced_messenger_action")
             self._connection.execute(
                 "UPDATE drafts SET status='sending',sending_at=?,delivery_state='claimed',"
                 "delivery_attempt_generation=delivery_attempt_generation+1,delivery_attempts=0,"
@@ -3288,6 +3408,45 @@ class SQLiteUserIOStore:
         return {"status": str(final["status"]),
                 "generation": int(final["delivery_attempt_generation"] or 0), "applied": applied}
 
+    def pin_native_delivery_request(self, draft_id: str, *, user_id: str, source: str,
+                                    account_ref: str, peer_id: str,
+                                    native_id: str) -> None:
+        """Bind a source-native nonce BEFORE the first possible provider write.
+
+        Durable source identity is required for future positive reconciliation.
+        Historical UNKNOWN attempts without this binding must not be inferred
+        from matching message bodies or a derived nonce invented afterward.
+        """
+        if (source != 'max' or not account_ref or not peer_id or not native_id
+                or not native_id.isdecimal() or not native_id.isascii()):
+            raise ValueError('MAX native operation identity is invalid')
+        user = self._user(user_id)
+        claim = {'version': 1, 'source':source, 'account_ref':account_ref,
+                 'peer_id':peer_id, 'native_id':native_id}
+        with self._lock, self._connection:
+            self._connection.execute('BEGIN IMMEDIATE')
+            row = self._connection.execute(
+                """SELECT d.status,d.delivery_evidence_json,c.source,c.account_ref,c.peer_id
+                   FROM drafts d JOIN conversations c ON c.user_id=d.user_id
+                   AND c.id=d.conversation_id WHERE d.user_id=? AND d.id=?""",
+                (user,draft_id)).fetchone()
+            if (not row or row['status'] != 'sending' or row['source'] != source
+                    or str(row['account_ref'] or '') != account_ref
+                    or str(row['peer_id'] or '') != peer_id):
+                raise ValueError('MAX original sending claim or account changed')
+            current = json.loads(row['delivery_evidence_json'] or '{}')
+            if not isinstance(current, dict):
+                raise ValueError('Invalid original delivery evidence')
+            prior = current.get('native_claim')
+            if prior is not None and prior != claim:
+                raise ValueError('MAX original nonce already bound to another operation')
+            current['native_claim'] = claim
+            encoded = json.dumps(current, ensure_ascii=False, sort_keys=True,
+                                 separators=(',', ':'))
+            self._connection.execute(
+                "UPDATE drafts SET delivery_evidence_json=? WHERE user_id=? AND id=? AND status='sending'",
+                (encoded,user,draft_id))
+
     def draft_delivery_state(self, draft_id: str, *, user_id: str | None = None) -> dict[str, object]:
         """Read the durable delivery bookkeeping of one draft."""
         with self._lock:
@@ -3346,7 +3505,7 @@ class SQLiteUserIOStore:
                      ON c.user_id=d.user_id AND c.id=d.conversation_id
                    LEFT JOIN draft_delivery_reconciliation_leases l
                      ON l.user_id=d.user_id AND l.draft_id=d.id
-                   WHERE d.status IN ('sending','delivery_unknown') AND c.source='telegram'
+                   WHERE d.status IN ('sending','delivery_unknown') AND (c.source IN ('telegram','vk','yandex','matrix','gmail','max','whatsapp','sms','chatgpt') OR c.source LIKE 'matrix:%' OR c.source LIKE 'gmail:%')
                      AND (d.delivery_next_check_at IS NULL OR d.delivery_next_check_at<=?)
                      AND (l.lease_until IS NULL OR l.lease_until<=?)
                    ORDER BY COALESCE(d.delivery_next_check_at,0),d.sending_at LIMIT ?""",
@@ -3384,16 +3543,19 @@ class SQLiteUserIOStore:
         user = self._user(user_id)
         now = time.time()
         payload = evidence or {}
-        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         reason = str(result.get("reason") or result.get("resolution") or "provider_state_unreported")
         with self._lock, self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._connection.execute(
-                "SELECT status,delivery_state,delivery_attempts,delivery_attempt_generation,outbox_receipt FROM drafts WHERE user_id=? AND id=?",
+                "SELECT status,delivery_state,delivery_attempts,delivery_attempt_generation,outbox_receipt,delivery_evidence_json FROM drafts WHERE user_id=? AND id=?",
                 (user, draft_id),
             ).fetchone()
             if row is None:
                 raise KeyError("draft not found")
+            previous_evidence = json.loads(row["delivery_evidence_json"] or "{}")
+            if isinstance(previous_evidence, dict) and isinstance(previous_evidence.get("native_claim"), dict):
+                payload = dict(payload, native_claim=previous_evidence["native_claim"])
+            encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             prior_status = previous_status or str(row["status"])
             prior_state = previous_delivery_state if previous_delivery_state is not None else str(row["delivery_state"] or "")
             generation_matches = (expected_generation is None or
@@ -5956,26 +6118,19 @@ class SQLiteUserIOStore:
                            NULLIF(trim(COALESCE(sp.first_name,'')||' '||COALESCE(sp.last_name,'')),''),
                            NULLIF('@'||sp.username,'@'), NULLIF(sp.phone,''),
                            NULLIF(c.sender,'')) END AS display_name,
-                       activity.account_last_at AS account_last_at
+                       (SELECT MAX(m.received_at) FROM messages m
+                        WHERE m.user_id=c.user_id AND m.source=c.source) AS account_last_at
                 FROM conversations c LEFT JOIN telegram_read_state trs
                   ON trs.user_id=c.user_id AND trs.account_ref=c.account_ref
                   AND trs.peer_id=c.peer_id AND c.source='telegram'
                 LEFT JOIN search_profiles sp ON sp.user_id=c.user_id AND sp.conversation_id=c.id
                 LEFT JOIN provider_accounts linked ON linked.user_id=c.user_id
                   AND linked.provider='telegram' AND linked.id='telegram:'||c.peer_id
-                -- Aggregate once per account source. The old scalar MAX() was
-                -- executed for every chat row (many full source scans) and
-                -- made switching accounts take several seconds.
-                LEFT JOIN (
-                    SELECT user_id, source, MAX(received_at) AS account_last_at
-                    FROM messages WHERE user_id=?
-                    GROUP BY user_id, source
-                ) AS activity ON activity.user_id=c.user_id AND activity.source=c.source
                 WHERE c.user_id=? {source_sql}
                   AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)
                 ORDER BY last_at DESC, c.updated_at DESC LIMIT ?
                 """,
-                [self._user(user_id), self._user(user_id), *values, limit],
+                [self._user(user_id), *values, limit],
             ).fetchall()
         return [dict(row) for row in rows]
 

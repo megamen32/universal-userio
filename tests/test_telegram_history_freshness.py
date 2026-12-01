@@ -73,8 +73,9 @@ def test_default_refresh_returns_truthful_cached_status_at_two_second_budget():
         coordinator.shutdown()
 
 
-def test_completed_refresh_exception_returns_failed_state_and_releases_singleflight():
-    coordinator = HistoryRefreshCoordinator(wait_seconds=0.2)
+def test_completed_refresh_exception_is_reused_until_ttl_then_retried():
+    now = [0.0]
+    coordinator = HistoryRefreshCoordinator(wait_seconds=0.2, monotonic_clock=lambda: now[0])
     calls = []
 
     def fail():
@@ -88,6 +89,15 @@ def test_completed_refresh_exception_returns_failed_state_and_releases_singlefli
             "refreshing": False, "error": "OSError",
         }
 
+        reused = coordinator.refresh(
+            ("user", "account", "peer", None, 50),
+            lambda: calls.append("unexpected-retry") or {"fresh": True},
+        )
+        assert reused["status"] == "failed"
+        assert reused["fresh"] is False
+        assert reused["reused"] is True
+        assert calls == ["failed"]
+        now[0] = 10.0
         recovered = coordinator.refresh(
             ("user", "account", "peer", None, 50),
             lambda: calls.append("recovered") or {"status": "refreshed", "fresh": True},
@@ -295,3 +305,32 @@ def test_mcp_returns_cached_history_after_budget_and_joins_background_refresh(hi
         assert len(requests) == 1
     finally:
         release.set()
+
+
+def test_refresh_failure_between_polls_does_not_start_second_provider_fetch():
+    coordinator = HistoryRefreshCoordinator(wait_seconds=0.01)
+    release = threading.Event()
+    completed = threading.Event()
+    calls = []
+    key = ("user", "account", "peer", None, 50)
+
+    def provider():
+        calls.append("provider")
+        release.wait(1)
+        completed.set()
+        return {"status": "failed", "fresh": False, "error": "OSError"}
+
+    try:
+        first = coordinator.refresh(key, provider)
+        assert first["refreshing"] is True
+        release.set()
+        assert completed.wait(1)
+        second = coordinator.refresh(key, provider)
+        assert second["status"] == "failed"
+        assert second["fresh"] is False
+        third = coordinator.refresh(key, provider)
+        assert third["status"] == "failed"
+        assert calls == ["provider"]
+    finally:
+        release.set()
+        coordinator.shutdown()

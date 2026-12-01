@@ -10,7 +10,7 @@ import pytest
 def load():
     import sys
     path = Path(__file__).resolve().parents[1] / "src/universal_userio/matrix_inbound_calls.py"
-    spec = importlib.util.spec_from_file_location("matrix_inbound_calls", path)
+    spec = importlib.util.spec_from_file_location("universal_userio.matrix_inbound_calls", path)
     module = importlib.util.module_from_spec(spec)
     # A dataclass with slots resolves its module through sys.modules.
     sys.modules[spec.name] = module
@@ -494,3 +494,46 @@ def test_the_reader_answers_the_call_form_of_a_real_client():
     # The call of a real client is admitted in a one-to-one room.
     assert module.admit_call(call, own_user_id=OWN, allowed_accounts=(OWN,),
                              now=1793138323) is None
+
+
+def test_a_new_call_of_the_same_device_is_not_the_previous_call():
+    """The state key of a device is constant; the session identifies a call."""
+    module = load()
+    membership = {
+        "type": "org.matrix.msc3401.call.member", "event_id": "$m2",
+        "state_key": "_" + CALLER + "_DEV_m.call", "sender": CALLER,
+        "origin_server_ts": 1700000100000,
+        "content": {"application": "m.call", "call_id": "", "device_id": "DEV",
+                    "expires": 14400000, "membershipID": "session-2",
+                    "foci_preferred": [{"type": "livekit",
+                                        "livekit_service_url": "https://rtc.example/sfu/get"}]},
+    }
+    payload = {"next_batch": "s2", "rooms": {"join": {ROOM: {
+        "state": {"events": [membership]}, "timeline": {"events": []}}}}}
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps(self.payload).encode()
+
+    def runner(request, timeout):
+        if request.full_url.endswith("/state"):
+            return Response([membership])
+        if request.full_url.endswith("/joined_members"):
+            return Response({"joined": {OWN: {}, CALLER: {}}})
+        return Response(payload)
+
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)
+    calls, _ = reader.poll("s1")
+    assert len(calls) == 1
+    # The same device with a new session is a new call.
+    assert calls[0].membership_id == "session-2"
+    assert module._call_identity(membership) == "session-2"

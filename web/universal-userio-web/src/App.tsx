@@ -1,3 +1,4 @@
+import { SharedChats } from "./shared-chats"
 import { conversationDrafts, conversationTimeline } from "./conversation-drafts"
 import { groupMatrixChatRows } from "./matrix-chat-groups"
 import { messageAuthor } from './message-author'
@@ -21,6 +22,7 @@ import { accountConnectHref } from "./account-connect.mjs"
 import { inInboxFolder, type InboxFolder } from "./inbox-folders"
 import { ContextSettingsDialog } from "@/components/context-settings-dialog"
 import { WebhookSettingsDialog } from "@/components/webhook-settings-dialog"
+import { AutoReplySettingsDialog } from "@/components/auto-reply-settings-dialog"
 
 type Account = { id: string; provider: string; source?: string; display_name: string; capabilities: string[]; last_message_at?: number; enabled?: boolean }
 type AnalysisPolicy = { conversation_id: string; conversation_kind: string; allowed: boolean; action: string }
@@ -74,7 +76,7 @@ const channelIcon = (source: string) => {
 }
 const displayChannel = (source: string) => {
   const provider = providerForSource(source)
-  return ({ telegram: "Telegram", whatsapp: "WhatsApp", gmail: "Почта", max: "MAX", vk: "VK", matrix: "Matrix", sms: "СМС", phone: "Звонки", telemost: "Яндекс Телемост", yandex: "Яндекс Телемост", chatgpt: "ChatGPT" } as Record<string, string>)[provider] || provider[0]?.toUpperCase() + provider.slice(1)
+  return ({ telegram: "Telegram", whatsapp: "WhatsApp", gmail: "Почта", max: "MAX", vk: "VK", matrix: "Matrix", sms: "СМС", phone: "Звонки", telemost: "Яндекс Телемост", yandex: "Яндекс Телемост", chatgpt: "ChatGPT", dion: "DION" } as Record<string, string>)[provider] || provider[0]?.toUpperCase() + provider.slice(1)
 }
 const matrixAccountDetails = (chat: Chat, accounts: Account[]) => (chat.account_refs || [])
   .map(id => {
@@ -208,9 +210,9 @@ const mediaLabel = (body: string) => {
 const MessageBody = ({ message, conversationId, onAttachmentClick }: { message: Message; conversationId?: string; onAttachmentClick: (m: Message, index?: number, download?: boolean) => void }) => {
   const attachments = messageAttachments(message.attachments)
   if (attachments.length) return <div className="min-w-0 max-w-full space-y-2 [overflow-wrap:anywhere]">
-    {message.body.trim() && !MEDIA_PLACEHOLDER.test(message.body.trim()) && message.body !== '[Вложение VK]' && <p className="whitespace-pre-wrap">{message.body}</p>}
+    {message.body.trim() && !MEDIA_PLACEHOLDER.test(message.body.trim()) && !['[Вложение VK]', '[Вложение DION]'].includes(message.body) && <p className="whitespace-pre-wrap">{message.body}</p>}
     {attachments.map(attachment => {
-      const available = message.source === 'max' || message.source === 'telegram' || attachment.index === 0
+      const available = message.source === 'max' || message.source === 'telegram' || message.source === 'dion' || attachment.index === 0
       const unavailable = 'Это вложение пока нельзя скачать'
       return <div key={attachment.index} data-attachment-index={attachment.index} className="w-full min-w-0 max-w-sm rounded-xl border border-current/15 p-2.5">
       {attachment.kind === 'sticker' && attachment.src
@@ -239,6 +241,7 @@ const MessageBody = ({ message, conversationId, onAttachmentClick }: { message: 
 }
 
 export function App() {
+  const [sharedChatsOpen, setSharedChatsOpen] = useState(false)
   const [accounts, setAccounts] = useState<Account[]>([])
   const [chats, setChats] = useState<Chat[]>([])
   const [conversation, setConversation] = useState<Conversation | null>(null)
@@ -293,6 +296,7 @@ export function App() {
   const selectFolder = (id: string) => { setSearch(""); inboxFolders.select(id); setSelectedAccount("all"); setSelectedChannel("all"); setMobilePane("chats"); if (window.innerWidth < 768) setSidebarOpen(false) }
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [webhookOpen, setWebhookOpen] = useState(false)
+  const [autoReplyOpen, setAutoReplyOpen] = useState(false)
   const [mobilePane, setMobilePane] = useState<"chats" | "chat">("chats")
   const [expandedHtml, setExpandedHtml] = useState<{ body: string; title: string } | null>(null)
   const [attachmentPreview, setAttachmentPreview] = useState<{ message: Message; meta: { kind: string | null; available: boolean; reason?: string; download_url?: string; filename?: string; content_type?: string; size?: number } | null; loading: boolean } | null>(null)
@@ -347,7 +351,7 @@ export function App() {
   const activeConversation = useRef("")
   const telegramHistoryRead = useRef(0)
   const deepLinkFetch = useRef("")
-  const [deepLinkHash, setDeepLinkHash] = useState(window.location.hash)
+  const [deepLinkHash, setDeepLinkHash] = useState(window.location.hash || `${window.location.pathname}${window.location.search}`)
   const secretaryRequest = useRef(new SecretaryRequests())
   const notify = (message: string) => {
     setToast(message)
@@ -419,6 +423,7 @@ export function App() {
     return (order.indexOf(a) < 0 ? 99 : order.indexOf(a)) - (order.indexOf(b) < 0 ? 99 : order.indexOf(b)) || a.localeCompare(b)
   }), [accounts, chats])
 
+  const chatsRef = useRef<Chat[]>([])
   const refreshChats = useCallback(async () => {
     const request = chatsRequest.current.begin()
     const sourceFilter = account ? sourceForAccount(account) : activeChannel
@@ -434,11 +439,12 @@ export function App() {
     const suffix = params.size ? `?${params.toString()}` : ""
     const data = await api<{ conversations: Chat[] }>(`/v1/conversations${suffix}`)
     if (!chatsRequest.current.isCurrent(request)) return
+    chatsRef.current = data.conversations
     setChats(data.conversations)
     // A source may belong to an old chat outside this recent-list page.
     // Its conversation API, not presence in the sidebar, determines access.
     setSelectedChat((current) => current && (data.conversations.some((item) => item.id === current)
-      || parseDeepLink(window.location.hash)?.conversationId === current) ? current : "")
+      || parseDeepLink(window.location.hash || `${window.location.pathname}${window.location.search}`)?.conversationId === current) ? current : "")
   }, [account, activeChannel, inboxFolders.active, inboxFolders.folders])
 
   useEffect(() => {
@@ -499,20 +505,30 @@ export function App() {
   const loadConversation = useCallback(async (id: string) => {
     if (activeConversation.current !== id) return
     const request = conversationRequest.current.begin()
-    let result = await api<Conversation>(`/v1/conversations/${encodeURIComponent(id)}`)
+    const telegramHistory = () => api<{ result?: { isError?: boolean; structuredContent?: { chat?: Conversation; sync?: HistorySync } }; error?: string }>(`/mcp`, {
+      method: "POST",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: `web-chat-history-${++telegramHistoryRead.current}`,
+        method: "tools/call",
+        params: { name: "userio.channels.read", arguments: {
+          channel: "telegram", chat_id: id, history_limit: 50, include_images: false,
+        } },
+      }),
+    })
+    const knownTelegram = chatsRef.current.find(chat => chat.id === id)?.source === "telegram"
+    const loadedPromise = api<Conversation>(`/v1/conversations/${encodeURIComponent(id)}`)
+    const historyPromise = knownTelegram ? telegramHistory() : Promise.resolve(null)
+    const [loadedResult, historyResult] = await Promise.allSettled([loadedPromise, historyPromise])
+    if (loadedResult.status === "rejected") throw loadedResult.reason
+    const loaded = loadedResult.value
+    const prefetchedHistory: Awaited<ReturnType<typeof telegramHistory>> | null = historyResult.status === "fulfilled"
+      ? historyResult.value
+      : { error: "history_read_failed" }
+    let result = loaded
     if (result.source === "telegram") {
       try {
-        const history = await api<{ result?: { isError?: boolean; structuredContent?: { chat?: Conversation; sync?: HistorySync } }; error?: string }>("/mcp", {
-          method: "POST",
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: `web-chat-history-${++telegramHistoryRead.current}`,
-            method: "tools/call",
-            params: { name: "userio.channels.read", arguments: {
-              channel: "telegram", chat_id: result.id, history_limit: 50, include_images: false,
-            } },
-          }),
-        })
+        const history = prefetchedHistory || await telegramHistory()
         const chat = history.result?.structuredContent?.chat
         const sync = history.result?.structuredContent?.sync
         if (history.error || history.result?.isError || !chat || chat.id !== result.id || !sync) {
@@ -536,7 +552,7 @@ export function App() {
         } }
       }
     }
-    const target = parseDeepLink(window.location.hash)
+    const target = parseDeepLink(window.location.hash || `${window.location.pathname}${window.location.search}`)
     if (target?.conversationId === result.id && target.messageId
         && !result.messages.some(message => message.message_id === target.messageId)) {
       // The latest page omits old sources. Re-read the exact source on refresh
@@ -592,7 +608,7 @@ export function App() {
       return
     }
     if (conversation?.source === 'phone' && phoneHistoryWindow.current === conversation.id && !phoneFollowLatest.current) return
-    const source = parseDeepLink(window.location.hash)
+    const source = parseDeepLink(window.location.hash || `${window.location.pathname}${window.location.search}`)
     if (source?.conversationId === conversation?.id && source?.messageId) return
     bottomRef.current?.scrollIntoView({ block: "end" })
   }, [conversation?.id, conversation?.messages.length, conversation?.drafts.length])
@@ -602,9 +618,11 @@ export function App() {
     setAccounts(data.accounts.filter(item => item.enabled !== false))
   }, [])
   const loadCapabilities = useCallback(async () => {
-    const reading = await api<{auto_read:boolean}>('/v1/preferences/reading')
+    const [reading, data] = await Promise.all([
+      api<{auto_read:boolean}>('/v1/preferences/reading'),
+      api<{ capabilities: UserCapabilities }>("/v1/preferences/capabilities"),
+    ])
     setAutoRead(reading.auto_read)
-    const data = await api<{ capabilities: UserCapabilities }>("/v1/preferences/capabilities")
     setUserCapabilities(data.capabilities)
     return data.capabilities
   }, [])
@@ -756,12 +774,18 @@ export function App() {
   // Hash changes include a second search hit in the same conversation. Wait
   // for that conversation's real data before loading a source outside its page.
   useEffect(() => {
-    const changed = () => { deepLinkFetch.current = ""; setDeepLinkHash(window.location.hash) }
+    const changed = () => { deepLinkFetch.current = ""; setDeepLinkHash(window.location.hash || `${window.location.pathname}${window.location.search}`) }
     window.addEventListener("hashchange", changed)
-    return () => window.removeEventListener("hashchange", changed)
+    window.addEventListener("popstate", changed)
+    return () => { window.removeEventListener("hashchange", changed); window.removeEventListener("popstate", changed) }
   }, [])
   useEffect(() => {
     const target = parseDeepLink(deepLinkHash)
+    if (target && window.location.hash.startsWith("#/chat/")) {
+      const query = target.messageId ? `?m=${encodeURIComponent(target.messageId)}` : ""
+      window.history.replaceState({}, "", `/app/chat/${encodeURIComponent(target.conversationId)}${query}`)
+      setDeepLinkHash(`${window.location.pathname}${window.location.search}`)
+    }
     if (target && userCapabilities.read) openChat(target.conversationId)
   }, [deepLinkHash, userCapabilities.read])
   useEffect(() => {
@@ -781,7 +805,7 @@ export function App() {
         })
         const message = result.result?.structuredContent?.message
         if (!message || message.conversation_id !== target.conversationId || message.message_id !== target.messageId
-            || window.location.hash !== deepLinkHash || activeConversation.current !== target.conversationId) return
+            || (window.location.hash || `${window.location.pathname}${window.location.search}`) !== deepLinkHash || activeConversation.current !== target.conversationId) return
         setConversation(current => current?.id === message.conversation_id ? { ...current,
           messages: current.messages.some(entry => entry.message_id === message.message_id) ? current.messages
             : [...current.messages, message].sort((a, b) => a.received_at - b.received_at) } : current)
@@ -1329,6 +1353,7 @@ export function App() {
       <Button className="min-h-11 w-full justify-start" variant="ghost" size="sm" onClick={() => { void loadAiRuns(); setSelectedRun(null); setRunsOpen(true) }}><ChartLine className="size-4" /> Прогон / кошелёк</Button>
       <Button className="min-h-11 w-full justify-start" variant="ghost" size="sm" onClick={() => { void loadByok(); void loadPresets(); setByokOpen(true) }}><Sparkles className="size-4" /> Свой ИИ {byokMine ? "· активен" : ""}</Button>
       <Button className="min-h-11 w-full justify-start" variant="ghost" size="sm" onClick={openContextSettings}><SlidersHorizontal className="size-4" /> Контекст ИИ</Button>
+      <Button className="min-h-11 w-full justify-start" variant="ghost" size="sm" onClick={() => setAutoReplyOpen(true)}>Автоответы · правила</Button>
       <Button className="min-h-11 w-full justify-start" variant="ghost" size="sm" title="Настроить передачу новых сообщений в Agent Herder или другую систему" onClick={() => setWebhookOpen(true)}>Передача новых сообщений</Button>
       <Button className="min-h-11 w-full justify-start" variant="ghost" size="sm" onClick={() => setSearchOpen(true)}><SearchIcon className="size-4" /> Смысловой поиск</Button>
       <details className="rounded-lg px-2 py-1 text-xs text-muted-foreground"><summary className="cursor-pointer py-1 font-medium text-foreground">Настройки чтения</summary><label className="flex cursor-pointer items-center justify-between gap-2 py-2"><span>Режим скрытности</span><input aria-label="Режим скрытности" type="checkbox" checked={!autoRead} onChange={event => void setStealth(event.target.checked)} /></label><p className="pb-2">В режиме скрытности просмотр не отмечает сообщения прочитанными. Без него открытый диалог отмечается прочитанным в UserIO и, для Telegram, у собеседника.</p></details><details className="rounded-lg px-2 py-1 text-xs text-muted-foreground"><summary className="cursor-pointer py-1 font-medium text-foreground">Права пользователя</summary><div className="space-y-1 py-1">{([["read", "Чтение"], ["subscribe", "Push"], ["download", "Вложения"], ["send", "Отправка"]] as [keyof UserCapabilities, string][]).map(([name, label]) => <label key={name} className="flex cursor-pointer items-center justify-between gap-2 py-1"><span>{label}</span><input type="checkbox" checked={userCapabilities[name]} onChange={(event) => void setCapability(name, event.target.checked)} /></label>)}</div></details>
@@ -1340,7 +1365,10 @@ export function App() {
     </div>
   </>
 
+  if (sharedChatsOpen) return <SharedChats onClose={() => setSharedChatsOpen(false)} />
+
   return <main className="userio-inbox relative flex h-svh min-h-0 overflow-hidden bg-background text-foreground">
+    <button className="absolute right-3 top-2 z-20 rounded border bg-card px-3 py-1 text-sm" onClick={() => setSharedChatsOpen(true)}>Общие чаты</button>
     <InboxNavigation accounts={accounts} platforms={platforms} selectedAccount={selectedAccount} selectedChannel={selectedChannel} provider={providerForSource} label={displayChannel} icon={channelIcon} unread={unreadByPlatform}
       onSelect={(channel, accountId) => { setSelectedChannel(channel); setSelectedAccount(accountId); inboxFolders.select("all"); setMobilePane("chats") }}
       expanded={sidebarOpen} onExpand={() => setSidebarOpen(open => !open)} mobileChat={mobilePane === "chat" && !!selectedChat} onSettings={() => setDrawerOpen(true)}
@@ -1557,6 +1585,7 @@ export function App() {
     {searchOpen && <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={() => setSearchOpen(false)}><div className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl border bg-card p-5 shadow-xl" onClick={(event) => event.stopPropagation()}><header className="mb-3 flex items-center justify-between gap-2"><h2 className="font-semibold">Смысловой поиск по истории</h2><Button variant="ghost" size="icon" onClick={() => setSearchOpen(false)} title="Закрыть"><X /></Button></header><p className="mb-3 text-xs text-muted-foreground">Поиск работает по тексту всегда. Смысловой поиск включается отдельно, индекс хранится в вашей коллекции Qdrant и пополняется в фоне.</p><SemanticSearchPanel session={semanticSearch} /><div className="mt-4 flex justify-end"><Button variant="outline" size="sm" onClick={() => setSearchOpen(false)}>Закрыть</Button></div></div></div>}
     {contextOpen && <ContextSettingsDialog settings={contextSession.draft} loading={contextSession.status === "loading"} ready={contextSession.status === "ready"} loadError={contextSession.loadError} saving={contextSaving} onChange={(draft) => setContextSession((current) => ({ ...current, draft }))} onClose={closeContextSettings} onRetry={requestContextSettings} onSave={() => void saveContextSettings()} />}
     <WebhookSettingsDialog open={webhookOpen} onClose={() => setWebhookOpen(false)} />
+    <AutoReplySettingsDialog open={autoReplyOpen} onClose={() => setAutoReplyOpen(false)} chats={chats} />
     {newChatOpen && <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" onClick={() => setNewChatOpen(false)}><div className="w-full max-w-sm rounded-2xl border bg-card p-5 shadow-xl" onClick={(event) => event.stopPropagation()}><h2 className="font-semibold">Новое сообщение</h2><p className="mt-1 text-xs text-muted-foreground">Канал: {displayChannel(newChatSource)}. Ваш текст отправляется сразу кнопкой отправки.</p><Input className="mt-3" value={newChatPhone} onChange={(event) => setNewChatPhone(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void createChat() }} placeholder={newChatSource === "sms" || newChatSource === "phone" ? "+79XXXXXXXXX" : "Получатель или идентификатор"} autoFocus /><div className="mt-4 flex justify-end gap-2"><Button variant="outline" size="sm" onClick={() => setNewChatOpen(false)}>Отмена</Button><Button size="sm" onClick={() => void createChat()}>Создать</Button></div></div></div>}
   </main>
 }

@@ -45,21 +45,14 @@
       .finally(() => { running = false; });
   };
 
+  const loops = new Map();
   async function runLoop() {
     for (;;) {
       try {
         chrome.runtime.getPlatformInfo(() => {});
-        const command = await pollOnce();
-        if (command) {
-          const result = await execute(command)
-            .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
-          handled += 1;
-          await root.UserIO.call("POST", "/v1/agent/results", {
-            id: command.id,
-            agent_id: command.agent_id,
-            action: command.action,
-            result,
-          });
+        const connections = await root.UserIOConnections.list();
+        for (const connection of connections.filter(c=>c.enabled!==false)) if (!loops.has(connection.id)) {
+          const task=connectionLoop(connection.id).finally(()=>loops.delete(connection.id)); loops.set(connection.id,task);
         }
         lastOkAt = Date.now();
         lastError = "";
@@ -68,19 +61,52 @@
         await sleep(5000);
       }
       await saveState();
+      await sleep(5000);
     }
   }
 
-  async function pollOnce() {
-    const s = await root.UserIO.settings();
+  async function connectionLoop(connectionId) {
+    while ((await root.UserIOConnections.get(connectionId))?.enabled) {
+      try { const context=await root.UserIO.settings(connectionId); const principal=await root.UserIO.call('GET','/v1/connection-principal',null,connectionId); if(!principal?.user_id)throw new Error('principal_unavailable');
+        const command=await pollOnce(connectionId); if(command)await processCommand(command,{connectionId,agentInstanceId:context.agentInstanceId,principalId:principal.user_id});
+      } catch(e) { lastError=String(e?.message||e); await sleep(5000); }
+    }
+  }
+
+  async function processCommand(command,context) {
+    if(!command?.id || !context?.connectionId || !context?.principalId || !context?.agentInstanceId) throw new Error('invalid_command_context');
+    if(command.connection_id && command.connection_id!==context.connectionId || command.agent_instance_id && command.agent_instance_id!==context.agentInstanceId || command.principal_id && command.principal_id!==context.principalId) throw new Error('command_context_mismatch');
+    const key='userioCommandReceipt:'+JSON.stringify([context.connectionId,context.principalId,context.agentInstanceId,String(command.id)]);
+    const prior=(await chrome.storage.local.get(key))[key]; if(prior) return {ok:false,error:'command_already_seen',phase:prior.phase};
+    await chrome.storage.local.set({[key]:{phase:'started'}});
+    const metadata=new Set(['ping','gpt_identity','gpt_scope','zai_scope','gpt_session_proof']);
+    const allowed={gpt_list:'chatgpt',gpt_read:'chatgpt',gpt_send:'chatgpt',gpt_first_send:'chatgpt',gpt_archive:'chatgpt',zai_list:'zai',zai_read:'zai',zai_send:'zai',zai_raw:'zai',zai_first_send:'zai',zai_archive:'zai',dot_profile_probe:'chatgpt',dot_action:'chatgpt',dot_media:'chatgpt',dot_media_read:'chatgpt',dot_draft_backup:'chatgpt',dot_draft_recover:'chatgpt',dot_draft_inspect:'chatgpt',dot_composer_inspect:'chatgpt',dot_inspect:'chatgpt'};
+    let result;
+    if(!metadata.has(command.action)) {const provider=allowed[command.action],scope=command.args?.expected_account_scope;
+      const selected=provider && scope ? await root.UserIOConnections.subscriptionsForScope(provider,scope) : [];
+      if(!selected.some(c=>c.id===context.connectionId)) result={ok:false,error:'account_not_authorized'};
+    }
+    if(!result) result=await execute(command).catch(e=>({ok:false,error:String(e?.message||e)}));
+    const receipt={phase:'executed',result}; await chrome.storage.local.set({[key]:receipt}); handled++;
+    await root.UserIO.call('POST','/v1/agent/results',{id:command.id,agent_id:command.agent_id,action:command.action,connection_id:context.connectionId,agent_instance_id:context.agentInstanceId,principal_id:context.principalId,result},context.connectionId);
+    await chrome.storage.local.set({[key]:{...receipt,phase:'delivered'}}); return result;
+  }
+  lib.processCommand=processCommand;
+
+  async function pollOnce(connectionId) {
+    const s = await root.UserIO.settings(connectionId);
     const base = s.endpoint.replace(/\/+$/, "");
-    const url = `${base}/v1/agent/poll?agent_id=${encodeURIComponent(s.agentId)}&wait=${POLL_WAIT_SEC}`;
+    const url = `${base}/v1/agent/poll?agent_id=${encodeURIComponent(s.agentId)}&instance_id=${encodeURIComponent(s.agentInstanceId)}&connection_id=${encodeURIComponent(connectionId || "legacy-default")}&wait=${POLL_WAIT_SEC}`;
     const headers = {};
-    if (s.token) headers["Authorization"] = "Bearer " + s.token;
+    const token = await root.UserIO.accessToken(connectionId);
+    if (token) headers["Authorization"] = "Bearer " + token;
     const res = await fetch(url, { headers });
     if (!res.ok) throw new Error(`poll HTTP ${res.status}`);
     const data = await res.json().catch(() => ({}));
-    return data && data.command;
+    if (data && data.identity_conflict) throw new Error('agent_identity_conflict');
+    const command=data && data.command;
+    if (command && (command.connection_id && command.connection_id!==connectionId || command.agent_instance_id && command.agent_instance_id!==s.agentInstanceId)) return null;
+    return command;
   }
 
   async function saveState() {
@@ -103,10 +129,28 @@
     return tabs.find((t) => (t.url || "").startsWith(prefix)) || null;
   }
 
+  function serviceForUrl(url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.hostname === "chat.z.ai") return "zai";
+      if (parsed.hostname === "chatgpt.com" && parsed.pathname.startsWith("/dots/")) return "dots";
+      if (parsed.hostname === "chatgpt.com") return "chatgpt";
+    } catch (_) {}
+    return null;
+  }
+
   async function ensureTab(url) {
-    let tab = await findTab(url.split("?")[0]);
+    const service = serviceForUrl(url);
+    let tab = null;
+    if (service && root.UserIOTabGroups?.acquire) {
+      const managed = await root.UserIOTabGroups.acquire(service,{slot:"navigate",url,active:false,retarget:true,match:t=>String(t.url||"").split("?")[0]===String(url).split("?")[0]});
+      if (managed?.ok) tab = managed.tab;
+      else if (managed?.error && managed.error !== "tab_groups_unavailable") return managed;
+    }
+    if (!tab) tab = await findTab(url.split("?")[0]);
     if (!tab) {
       tab = await chrome.tabs.create({ url, active: false });
+      if (service) await root.UserIOTabGroups?.assign(service,tab.id);
     } else if (tab.url !== url) {
       await chrome.tabs.update(tab.id, { url, active: true });
     } else {
@@ -217,22 +261,30 @@
     const text = String(args.text || "");
     if (!text) return { ok: false, error: "text required" };
     const mode = String(args.mode || "auto");
-    let tab = await findTab("https://chatgpt.com");
-    if (!tab) {
-      tab = await chrome.tabs.create({ url: "https://chatgpt.com/", active: false });
-      await waitForComplete(tab.id, 30000);
-      await sleep(3000);
-    }
-    if (mode === "ui") return cmdGptSendUi(tab, text, args.chat_ref);
+    if (!root.UserIOScopedChatGPT?.validRef(args.chat_ref)) return {ok:false,error:"invalid_chat_ref"};
+    if (!["auto","ui","api"].includes(mode)) return {ok:false,error:"invalid_mode"};
+    const exact = await root.UserIOScopedChatGPT.exactTab(args.chat_ref);
+    if (!exact.ok) return exact;
+    const tab = exact.tab;
+    // Auto must never try an uncertain API POST and then repeat via UI.
+    if (mode === "ui" || mode === "auto")
+      return cmdGptSendUi(tab, text, args.chat_ref, args.expected_account_scope);
     // "api" or "auto": try the in-page API first (sentinel requirements
     // token), fall back to the real composer unless mode forces api.
     const [api] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       world: "MAIN",
-      func: async (body, chatRef) => {
+      func: async (body, chatRef, scope) => {
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         try {
+          if (location.origin !== "https://chatgpt.com" || location.pathname !== "/c/" + chatRef)
+            return {ok:false,error:"chat_ref_mismatch"};
           const session = await fetch("/api/auth/session", { credentials: "include" }).then((r) => r.json());
+          if (!/^[a-f0-9]{64}$/.test(scope || "") || typeof session?.user?.id !== "string" || !session.user.id)
+            return {ok:false,error:"account_scope_unavailable"};
+          const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify({provider:"chatgpt",user_id:session.user.id,account_id:String(session.account?.id||"")})));
+          const actual = Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,"0")).join("");
+          if(actual!==scope)return {ok:false,error:"account_scope_mismatch"};
           const token = String(session.accessToken || "");
           if (!token) return { ok: false, error: "no accessToken (logged out?)", status: 401 };
           const did = (document.cookie.match(/oai-did=([^;]+)/) || [])[1];
@@ -304,72 +356,106 @@
           return { ok: false, error: String(e && e.message || e) };
         }
       },
-      args: [text, args.chat_ref ? String(args.chat_ref) : ""],
+      args: [text, args.chat_ref ? String(args.chat_ref) : "", args.expected_account_scope],
     });
     const apiResult = (api && api.result) || { ok: false };
     if (apiResult.ok || mode === "api") return apiResult;
-    // auto: API was rejected (Cloudflare/sentinel) — native composer.
-    const ui = await cmdGptSendUi(tab, text, args.chat_ref);
-    return { ...ui, transport: "ui", api_error: apiResult.error || null };
+    // A failed API POST has unknown admission; never replay through the UI.
+    return apiResult.ok ? apiResult : {ok:false,error:"api_submission_outcome_unknown"};
   }
 
-  async function cmdGptSendUi(tab, text, chatRef) {
+  async function cmdGptSendUi(tab, text, chatRef, expectedScope = "") {
     const url = chatRef
       ? `https://chatgpt.com/c/${encodeURIComponent(String(chatRef))}`
       : "https://chatgpt.com/";
-    if (!tab.url.startsWith(url.split("?")[0])) {
-      await chrome.tabs.update(tab.id, { url });
-    }
+    if (!root.UserIOScopedChatGPT?.validRef(chatRef)) return {ok:false,error:"invalid_chat_ref"};
+    const exact = await root.UserIOScopedChatGPT.exactTab(chatRef);
+    if (!exact.ok || exact.tab.id !== tab.id) return {ok:false,error:"chat_ref_mismatch"};
+    if(!/^[a-f0-9]{64}$/.test(expectedScope))return {ok:false,error:"invalid_account_scope"};
+    const baseline=await root.UserIOScopedChatGPT.read({chat_ref:chatRef,expected_account_scope:expectedScope});
+    if(!baseline.ok||baseline.chat_ref!==chatRef||baseline.account_scope!==expectedScope||!Array.isArray(baseline.messages))return {ok:false,error:"send_preflight_unavailable"};
+    const previousIds=new Set(baseline.messages.map(m=>m?.id).filter(id=>typeof id==='string'));
     await waitForComplete(tab.id, 30000);
     await sleep(3000);
     const [injection] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       world: "MAIN",
-      func: async (body) => {
+      func: async (body, ref, scope) => {
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        let clicked=false;
         try {
+          if (location.origin !== "https://chatgpt.com" || location.pathname !== "/c/" + ref)
+            return {ok:false,error:"chat_ref_mismatch"};
+          if(scope){
+            if(!/^[a-f0-9]{64}$/.test(scope))return {ok:false,error:"invalid_account_scope"};
+            const auth=await fetch("/api/auth/session",{credentials:"include"});
+            if(!auth.ok)return {ok:false,error:"authentication_required"};
+            const session=await auth.json();
+            if(typeof session?.user?.id!=="string")return {ok:false,error:"account_scope_unavailable"};
+            const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify({provider:"chatgpt",user_id:session.user.id,account_id:String(session.account?.id||"")})));
+            const actual=Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("");
+            if(actual!==scope)return {ok:false,error:"account_scope_mismatch"};
+          }
+          const getComposer=()=>{
+            const exact=document.querySelector("#prompt-textarea");if(exact)return exact;
+            const matches=[...document.querySelectorAll('[contenteditable="true"].ProseMirror')].filter(e=>e.getClientRects().length>0);
+            return matches.length===1?matches[0]:null;
+          };
+          const getSend=()=>{
+            const exact=document.querySelector('[data-testid="send-button"]');if(exact)return exact;
+            const matches=[...document.querySelectorAll('button[aria-label="Send"]')].filter(e=>e.getClientRects().length>0);
+            return matches.length===1?matches[0]:null;
+          };
           let composer = null;
           for (let i = 0; i < 40; i += 1) {
-            composer = document.querySelector("#prompt-textarea");
+            composer = getComposer();
             if (composer) break;
             await sleep(500);
           }
           if (!composer) return { ok: false, error: "composer not found (logged out?)" };
+          if((composer.textContent||"").trim())return {ok:false,error:"composer_not_empty"};
           composer.focus();
+          if(getComposer()!==composer||(composer.textContent||"").trim()||location.pathname!=="/c/"+ref)return {ok:false,error:"composer_changed"};
           document.execCommand("insertText", false, body);
-          await sleep(500);
-          const before = document.querySelectorAll('[data-message-author-role="assistant"]').length;
-          let send = document.querySelector('[data-testid="send-button"]');
-          if (!send) {
-            composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
-          } else {
-            send.click();
+          let send = null;
+          for(let i=0;i<40;i++){
+            if(getComposer()!==composer||(composer.textContent||"").trim()!==body.trim()||location.pathname!=="/c/"+ref)return {ok:false,error:"composer_changed"};
+            send=getSend();if(send&&!send.disabled)break;send=null;await sleep(250);
           }
-          let lastText = "";
-          let stable = 0;
-          for (let i = 0; i < 120; i += 1) {
-            await sleep(1000);
-            const replies = document.querySelectorAll('[data-message-author-role="assistant"]');
-            if (replies.length <= before) continue;  // only the NEW reply counts
-            const last = replies[replies.length - 1];
-            const t = last ? (last.textContent || "").trim() : "";
-            if (t && t === lastText) {
-              stable += 1;
-              if (stable >= 3) break;
-            } else {
-              stable = 0;
-              lastText = t;
-            }
+          if (!send || send.disabled || (composer.textContent||"").trim()!==body.trim() || location.pathname!=="/c/"+ref) return {ok:false,error:"composer_changed"};
+          if(scope){
+            const check=await fetch("/api/auth/session",{credentials:"include"});
+            if(!check.ok)return {ok:false,error:"authentication_required"};
+            const current=await check.json();
+            if(typeof current?.user?.id!=="string"||!current.user.id)return {ok:false,error:"account_scope_unavailable"};
+            const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify({provider:"chatgpt",user_id:current.user.id,account_id:String(current.account?.id||"")})));
+            if(Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("")!==scope)return {ok:false,error:"account_scope_mismatch"};
           }
-          if (!lastText) return { ok: false, error: "no assistant reply detected" };
-          return { ok: true, reply: lastText.slice(0, 4000), chat_url: location.href };
+          send=getSend();
+          if(location.origin!=="https://chatgpt.com"||location.pathname!=="/c/"+ref||getComposer()!==composer||(composer.textContent||"").trim()!==body.trim()||!send||send.disabled)return {ok:false,error:"composer_changed"};
+          clicked=true;send.click();
+          return {ok:true,clicked:true};
         } catch (e) {
-          return { ok: false, error: String(e && e.message || e) };
+          return { ok: false, error: clicked ? "send_outcome_unknown" : String(e && e.message || e) };
         }
       },
-      args: [text],
+      args: [text, chatRef, expectedScope],
     });
-    return (injection && injection.result) || { ok: false, error: "no injection result" };
+    const result=(injection && injection.result) || { ok: false, error: "no injection result" };
+    if(!result.clicked)return result;
+    const deadline=Date.now()+60000;
+    while(Date.now()<deadline){
+      const current=await chrome.tabs.get(tab.id);if(current.url!==url)return {ok:false,error:"send_outcome_unknown"};
+      const snapshot=await root.UserIOScopedChatGPT.read({chat_ref:chatRef,expected_account_scope:expectedScope});
+      const again=await chrome.tabs.get(tab.id);if(again.url!==url)return {ok:false,error:"send_outcome_unknown"};
+      if(snapshot.ok&&snapshot.chat_ref===chatRef&&snapshot.account_scope===expectedScope&&Array.isArray(snapshot.messages)){
+        const matches=snapshot.messages.filter(m=>m?.role==='user'&&typeof m.text==='string'&&m.text.trim()===text.trim()&&!previousIds.has(m.id)&&root.UserIOScopedChatGPT.validRef(m.id));
+        if(matches.length===1)return {ok:true,admission:'confirmed',native_user_message_id:matches[0].id,chat_ref:chatRef,chat_url:url};
+        if(matches.length>1)return {ok:false,error:"send_outcome_unknown"};
+      }
+      await sleep(500);
+    }
+    return {ok:false,error:"send_outcome_unknown"};
   }
 
   async function cmdGptSendLegacyUnused(args) {
@@ -434,6 +520,39 @@
     return (injection && injection.result) || { ok: false, error: "no injection result" };
   }
 
+  async function verifyDotTabScope(tabId, expectedScope) {
+    if (!expectedScope) return { ok: true };
+    if (!/^[a-f0-9]{64}$/.test(String(expectedScope || "")))
+      return { ok: false, error: "invalid_account_scope" };
+    try {
+      const [entry] = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: async (scope) => {
+          try {
+            if (location.origin !== "https://chatgpt.com") return { ok: false, error: "origin_mismatch" };
+            const response = await fetch("/api/auth/session", { credentials: "include" });
+            if (!response.ok) return { ok: false, error: "authentication_required" };
+            const session = await response.json();
+            const userId = session?.user?.id;
+            if (typeof userId !== "string" || !userId) return { ok: false, error: "account_scope_unavailable" };
+            const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({
+              provider: "chatgpt", user_id: userId, account_id: String(session.account?.id || ""),
+            })));
+            const actual = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
+            return actual === scope ? { ok: true, account_scope: actual } : { ok: false, error: "account_scope_mismatch" };
+          } catch (_) {
+            return { ok: false, error: "account_scope_unavailable" };
+          }
+        },
+        args: [String(expectedScope)],
+      });
+      return entry?.result || { ok: false, error: "account_scope_unavailable" };
+    } catch (_) {
+      return { ok: false, error: "account_scope_unavailable" };
+    }
+  }
+
   async function execute(command) {
     const args = command.args || {};
     switch (command.action) {
@@ -460,9 +579,11 @@
       }
       case "settings_get": {
         const state = await chrome.storage.local.get(null);
+        for(const key of Object.keys(state))if(key.startsWith('dot_draft_backup:'))delete state[key];
         return { ok: true, settings: state };
       }
       case "settings_set": {
+        if(Object.keys(args.patch||{}).some(key=>key.startsWith('dot_draft_backup:')))return {ok:false,error:'reserved_setting'};
         await chrome.storage.local.set(args.patch || {});
         return { ok: true };
       }
@@ -511,16 +632,174 @@
         if (!root.Vault) return { ok: false, error: "vault module missing" };
         return root.Vault.del(String(args.name || ""));
       }
+      case "dot_inspect": {
+        const tabs = (await chrome.tabs.query({})).filter(t => t.url === args.url);
+        if (!args.url || !/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~_-]+$/.test(args.url) || tabs.length !== 1)
+          return {ok:false,error:"dot_tab_not_unique"};
+        const scopeCheck = await verifyDotTabScope(tabs[0].id, args.expected_account_scope);
+        if (!scopeCheck.ok) return scopeCheck;
+        const [r] = await chrome.scripting.executeScript({target:{tabId:tabs[0].id},world:"MAIN",func:()=>({url:location.href,ids:[...document.querySelectorAll("article.message-row[data-message-id]")].filter(e=>!e.closest(".reply-chain-panel[role=dialog]")).map(e=>e.dataset.messageId),composers:[...document.querySelectorAll('[contenteditable="true"][data-composer-markdown]')].filter(e=>e.getClientRects().length).length, last_user_structure:(()=>{const a=[...document.querySelectorAll('article.message-row.self[data-message-id]')];const e=a.at(-1);return e?[e,...e.querySelectorAll('*')].slice(0,80).map(n=>({tag:n.tagName,classes:typeof n.className==='string'?n.className:'',text_length:(n.textContent||'').length,inner_length:(n.innerText||'').length})):[]})()})});
+        return {ok:true,tab_id:tabs[0].id,...r.result};
+      }
+      case "dot_composer_inspect": {
+        if(!root.UserIODot?.inspectComposer||typeof args.room!=="string"||!args.room||typeof args.url!=="string"||!/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~_-]+$/.test(args.url))return {ok:false,error:'invalid_dot_request'};
+        const tabs=(await chrome.tabs.query({})).filter(t=>t.url===args.url);
+        if(tabs.length!==1)return {ok:false,error:'dot_tab_not_unique'};
+        const scopeCheck = await verifyDotTabScope(tabs[0].id, args.expected_account_scope);
+        if (!scopeCheck.ok) return scopeCheck;
+        await root.UserIOTabGroups?.assign("dots",tabs[0].id);
+        const [result]=await chrome.scripting.executeScript({target:{tabId:tabs[0].id},world:'MAIN',func:root.UserIODot.inspectComposer,args:[args.url,args.room]});
+        return result?.result||{ok:false,error:'inspection_failed'};
+      }
+      case "dot_draft_recover": {
+        if(!root.UserIODot?.recoverDraft||typeof args.room!=="string"||!args.room||typeof args.url!=="string"||!/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~_-]+$/.test(args.url)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(args.backup_id||"")||!['clear','restore'].includes(args.operation))return {ok:false,error:'invalid_dot_request'};
+        if(args.confirm!==(args.operation==='clear'?'preserve_then_clear':'restore_preserved_draft'))return {ok:false,error:'confirmation_required'};
+        const tabs=(await chrome.tabs.query({})).filter(t=>t.url===args.url);
+        if(tabs.length!==1)return {ok:false,error:'dot_tab_not_unique'};
+        const scopeCheck = await verifyDotTabScope(tabs[0].id, args.expected_account_scope);
+        if (!scopeCheck.ok) return scopeCheck;
+        await root.UserIOTabGroups?.assign("dots",tabs[0].id);
+        const key='dot_draft_backup:'+args.backup_id, saved=(await chrome.storage.local.get(key))[key];
+        if(!saved||saved.url!==args.url||saved.room!==args.room||typeof saved.text!=='string'||typeof saved.html!=='string')return {ok:false,error:'backup_not_found'};
+        if((args.operation==='clear'&&!['saved','restored',undefined].includes(saved.phase))||(args.operation==='restore'&&saved.phase!=='cleared'))return {ok:false,error:'recovery_requires_review'};
+        saved.phase=args.operation+'_started';await chrome.storage.local.set({[key]:saved});
+        const [result]=await chrome.scripting.executeScript({target:{tabId:tabs[0].id},world:'MAIN',func:root.UserIODot.recoverDraft,args:[args.url,args.room,args.operation,saved.text,saved.html]});
+        if(!result?.result?.ok)return {ok:false,error:result?.result?.error||'recovery_outcome_unknown'};
+        saved.phase=args.operation==='clear'?'cleared':'restored';await chrome.storage.local.set({[key]:saved});
+        return {ok:true,phase:saved.phase,backup_id:args.backup_id};
+      }
+      case "dot_draft_backup": {
+        if(!root.UserIODot?.captureDraft||typeof args.room!=="string"||!args.room||typeof args.url!=="string"||!/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~_-]+$/.test(args.url)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(args.backup_id||""))return {ok:false,error:"invalid_dot_request"};
+        const tabs=(await chrome.tabs.query({})).filter(t=>t.url===args.url);
+        if(tabs.length!==1)return {ok:false,error:"dot_tab_not_unique"};
+        const scopeCheck = await verifyDotTabScope(tabs[0].id, args.expected_account_scope);
+        if (!scopeCheck.ok) return scopeCheck;
+        const key='dot_draft_backup:'+args.backup_id;
+        if(args.purpose==='automatic'){
+          const all=await chrome.storage.local.get(null);
+          if(Object.entries(all).some(([k,v])=>k.startsWith('dot_draft_backup:')&&v?.purpose==='automatic'&&v.url===args.url&&v.room===args.room&&v.phase!=='restored'))return {ok:false,error:'unresolved_draft_backup'};
+        }
+        if((await chrome.storage.local.get(key))[key])return {ok:false,error:'backup_exists'};
+        const [result]=await chrome.scripting.executeScript({target:{tabId:tabs[0].id},world:"MAIN",func:root.UserIODot.captureDraft,args:[args.url,args.room]});
+        const draft=result?.result;
+        if(!draft?.ok)return {ok:false,error:draft?.error||'dot_result_unknown'};
+        if(typeof draft.text!=='string'||typeof draft.html!=='string'||!/^[a-f0-9]{64}$/.test(draft.hash||''))return {ok:false,error:'invalid_draft_snapshot'};
+        const value={version:1,url:args.url,room:args.room,text:draft.text,html:draft.html,hash:draft.hash,created:Date.now(),...(args.purpose==='automatic'?{purpose:'automatic'}:{})};
+        await chrome.storage.local.set({[key]:value});
+        const saved=(await chrome.storage.local.get(key))[key];
+        if(!saved||saved.text!==value.text||saved.html!==value.html||saved.hash!==value.hash)return {ok:false,error:'backup_verify_failed'};
+        return {ok:true,backup_id:args.backup_id,hash:value.hash,length:value.text.length};
+      }
+      case "dot_draft_inspect": {
+        if(!root.UserIODot?.inspectDraft||typeof args.room!=="string"||!args.room||typeof args.url!=="string"||!/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~_-]+$/.test(args.url)||!/^[a-f0-9]{64}$/.test(args.expected_hash||""))return {ok:false,error:"invalid_dot_request"};
+        const tabs=(await chrome.tabs.query({})).filter(t=>t.url===args.url);
+        if(tabs.length!==1)return {ok:false,error:"dot_tab_not_unique"};
+        const scopeCheck = await verifyDotTabScope(tabs[0].id, args.expected_account_scope);
+        if (!scopeCheck.ok) return scopeCheck;
+        const [r]=await chrome.scripting.executeScript({target:{tabId:tabs[0].id},world:"MAIN",func:root.UserIODot.inspectDraft,args:[args.url,args.room,args.expected_hash]});
+        return r?.result||{ok:false,error:"dot_result_unknown"};
+      }
+      case "dot_profile_probe": {
+        if (!root.UserIODot || typeof args.room!=="string" || !args.room || typeof args.url!=="string" || !/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~_-]+$/.test(args.url)) return {ok:false,error:"invalid_dot_request"};
+        const tabs = (await chrome.tabs.query({})).filter(t=>t.url===args.url);
+        if (!tabs.length) return {ok:true,matches:false};
+        if (tabs.length!==1) return {ok:false,error:"dot_tab_not_unique"};
+        const scopeCheck = await verifyDotTabScope(tabs[0].id, args.expected_account_scope);
+        if (!scopeCheck.ok) return scopeCheck;
+        const [r]=await chrome.scripting.executeScript({target:{tabId:tabs[0].id},world:"MAIN",func:root.UserIODot.pageAction,args:[args.url,args.room,null,null,null,[]]});
+        if (!r?.result?.ok || r.result.room!==args.room || !r.result.cursor) return {ok:false,error:"dot_probe_unverified"};
+        // Only return the binding check; do not persist the snapshot in the command audit.
+        return {ok:true,matches:true};
+      }
+      case "dot_action": {
+        if (!root.UserIODot || !["snapshot","send"].includes(args.operation) || typeof args.room!=="string" || !args.room || typeof args.url!=="string" || !/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~_-]+$/.test(args.url)) return {ok:false,error:"invalid_dot_request"};
+        const tabs = (await chrome.tabs.query({})).filter(t=>t.url===args.url);
+        if(tabs.length!==1)return {ok:false,error:"dot_tab_not_unique"};
+        const scopeCheck = await verifyDotTabScope(tabs[0].id, args.expected_account_scope);
+        if (!scopeCheck.ok) return scopeCheck;
+        const text=args.operation==="snapshot"?null:args.text;
+        if(args.operation==="send"&&(typeof text!=="string"||!text.trim()||text.length>16000))return {ok:false,error:"invalid_dot_text"};
+        const [r]=await chrome.scripting.executeScript({target:{tabId:tabs[0].id},world:"MAIN",func:root.UserIODot.pageAction,args:[args.url,args.room,text,args.after||null,args.reply_to||null,args.entities||[]]});
+        return r?.result || {ok:false,error:"dot_result_unknown"};
+      }
+      case "dot_media": {
+        if(!root.UserIODot?.mediaAction||!["start","chunk","finish","upload","inspect","send"].includes(args.operation)||typeof args.room!=="string"||!args.room||typeof args.url!=="string"||!/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~_-]+$/.test(args.url))return {ok:false,error:"invalid_dot_request"};
+        const tabs=(await chrome.tabs.query({})).filter(t=>t.url===args.url);
+        if(tabs.length!==1)return {ok:false,error:"dot_tab_not_unique"};
+        const scopeCheck = await verifyDotTabScope(tabs[0].id, args.expected_account_scope);
+        if (!scopeCheck.ok) return scopeCheck;
+        const [r]=await chrome.scripting.executeScript({target:{tabId:tabs[0].id},world:"MAIN",func:root.UserIODot.mediaAction,args:[args.url,args.room,args.operation,args]});
+        return r?.result||{ok:false,error:"dot_result_unknown"};
+      }
+      case "dot_media_read": {
+        if(!root.UserIODotRead?.pageAction||!["start","chunk","finish"].includes(args.operation)||typeof args.room!=="string"||!args.room||typeof args.url!=="string"||!/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~_-]+$/.test(args.url))return {ok:false,error:"invalid_dot_request"};
+        const tabs=(await chrome.tabs.query({})).filter(t=>t.url===args.url);
+        if(tabs.length!==1)return {ok:false,error:"dot_tab_not_unique"};
+        const scopeCheck = await verifyDotTabScope(tabs[0].id, args.expected_account_scope);
+        if (!scopeCheck.ok) return scopeCheck;
+        const [r]=await chrome.scripting.executeScript({target:{tabId:tabs[0].id},world:"MAIN",func:root.UserIODotRead.pageAction,args:[args.url,args.room,args.operation,args]});
+        return r?.result||{ok:false,error:"dot_result_unknown"};
+      }
       case "gpt_identity": {
         if (!root.ChatGPT) return { ok: false, error: "chatgpt module missing" };
-        return root.ChatGPT.identity();
+        const identity=await root.ChatGPT.identity();
+        return {ok:identity.ok,...(identity.error?{error:identity.error}:{}),account_id:identity.account_id||'',email:identity.email||'',name:identity.name||''};
+      }
+      case "gpt_session_proof": {
+        if (!root.ChatGPT?.sessionProof) return {ok:false,error:"chatgpt_module_missing"};
+        return root.ChatGPT.sessionProof(args.nonce);
+      }
+      case "gpt_capture_status": {
+        return root.ChatGPT?.passiveStatus ? root.ChatGPT.passiveStatus() : {ok:false,error:'passive_capture_unavailable'};
       }
       case "gpt_register": {
         if (!root.ChatGPT) return { ok: false, error: "chatgpt module missing" };
         return root.ChatGPT.register();
       }
+      case "zai_send": {
+        return root.UserIOZaiSend?.send(args) ?? {ok:false,error:"zai_send_unavailable"};
+      }
+      case "zai_raw": {
+        return root.UserIOZai?.raw(args) ?? {ok:false,error:"zai_module_missing"};
+      }
+      case "zai_first_send": {
+        return root.UserIOZaiLifecycle?.firstSend(args) ?? {ok:false,error:"zai_lifecycle_unavailable"};
+      }
+      case "zai_archive": {
+        return root.UserIOZai?.archive(args) ?? {ok:false,error:"zai_module_missing"};
+      }
+      case "zai_judge": {
+        return root.UserIOZaiJudge?.infer(args) ?? {ok:false,error:"zai_judge_unavailable"};
+      }
+      case "zai_judge_status": {
+        return root.UserIOZaiJudge?.status(args) ?? {ok:false,error:"zai_judge_unavailable"};
+      }
+      case "zai_scope": {
+        return root.UserIOZai?.scope() ?? {ok:false,error:"zai_module_missing"};
+      }
+      case "zai_list": {
+        return root.UserIOZai?.list(args) ?? {ok:false,error:"zai_module_missing"};
+      }
+      case "zai_read": {
+        return root.UserIOZai?.read(args) ?? {ok:false,error:"zai_module_missing"};
+      }
+      case "gpt_scope": {
+        return root.UserIOScopedChatGPT?.accountScope() ?? {ok:false,error:"scoped_chatgpt_unavailable"};
+      }
+      case "gpt_list": {
+        return root.UserIOScopedChatGPT?.list(args) ?? {ok:false,error:"scoped_chatgpt_unavailable"};
+      }
+      case "gpt_read": {
+        return root.UserIOScopedChatGPT?.read(args) ?? {ok:false,error:"scoped_chatgpt_unavailable"};
+      }
       case "gpt_send": {
         return cmdGptSend(args);
+      }
+      case "gpt_first_send": {
+        return root.UserIOScopedChatGPT?.firstSend(args) ?? {ok:false,error:'scoped_chatgpt_unavailable'};
+      }
+      case "gpt_archive": {
+        return root.UserIOScopedChatGPT?.archive(args) ?? {ok:false,error:'scoped_chatgpt_unavailable'};
       }
       case "gpt_sync": {
         if (!root.ChatGPT) return { ok: false, error: "chatgpt module missing" };

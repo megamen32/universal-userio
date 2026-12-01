@@ -220,10 +220,10 @@ class MatrixCallReader:
                 member = self._call_member(room_id, room, ring, caller)
                 if member is None:
                     continue
-                key = str(member.get("state_key") or "")
-                if key in signalled:
+                identity = _call_identity(member)
+                if identity in signalled:
                     continue
-                signalled.add(key)
+                signalled.add(identity)
                 signals.append((caller, ring, member))
             delta_members = self._delta_members(room)
             for member in delta_members.values():
@@ -234,10 +234,10 @@ class MatrixCallReader:
                 if not content.get("foci_preferred"):
                     # A cleared membership is the end of a call, not a call.
                     continue
-                key = str(member.get("state_key") or "")
-                if key in signalled:
+                identity = _call_identity(member)
+                if identity in signalled:
                     continue
-                signalled.add(key)
+                signalled.add(identity)
                 signals.append((caller, member, member))
             if not signals:
                 continue
@@ -265,6 +265,19 @@ class MatrixCallReader:
             if len(calls) >= limit:
                 break
         return [call for call in calls if call.event_id and call.caller], next_batch
+
+
+def _call_identity(member: Mapping[str, Any]) -> str:
+    """The identity of one call of a caller.
+
+    The state key of the membership is the same for every call of a device, so
+    the identity of a call is the session it belongs to.
+    """
+    content = member.get("content") or {}
+    session = str(content.get("membershipID") or "")
+    if session:
+        return session
+    return str(member.get("state_key") or "") + ":" + str(content.get("call_id") or "")
 
 
 def _caller_device(state_key: str, caller: str) -> str:

@@ -7,13 +7,16 @@ The original units and deployment files remain available for rollback.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import io
 import json
 import os
+import pwd
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -66,20 +69,35 @@ VOICE = {
 }
 PLATFORM_DROPIN = Path('/etc/systemd/system/agentcall-gatewayd.service.d/userio-container-platform.conf')
 BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
-    'messenger.py', 'mcp_catalog.py', 'mcp_surface.py', 'service.py', 'http_api.py',
+    'messenger.py', 'mcp_catalog.py', 'mcp_surface.py', 'service.py', 'http_api.py', 'agent_channel.py',
     'messenger_max.py', 'messenger_vk.py', 'scoped_permissions.py',
-    'delivery_reconciliation.py', 'store.py', 'adapters.py', 'runtime.py',
+    'dion_auth.py', 'dion_chat.py', 'dion_calls.py', 'messenger_dion.py', 'source_projection.py',
+    'delivery_reconciliation.py', 'provider_readback.py', 'gmail_sent_reconciliation.py', 'channels/max_client.py', 'channels/whatsapp.py', 'channels/sms_gateway.py', 'store.py', 'adapters.py', 'runtime.py',
     'voice/agentcall_phone_tts.py', 'messenger_telegram_mirror.py',
     'relay_account_bridge.py', 'contact_start.py', 'mcp_dispatch.py',
     'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html')) + tuple(
-    'deploy/telegram-qr-connector/' + f for f in ('server.mjs', 'account-card.mjs'))
+    'deploy/telegram-qr-connector/' + f for f in ('server.mjs', 'account-card.mjs', 'session-lock.mjs')) + (
+    'deploy/whatsapp-qr-connector/server.mjs',
+    'deploy/whatsapp-qr-connector/whatsapp-send-recovery.mjs',
+)
+
+
+
+def backend_source_target(path: str) -> str:
+    if path.startswith('src/universal_userio/'):
+        return '/opt/universal-userio/' + path
+    if path.startswith('deploy/telegram-qr-connector/'):
+        return '/opt/userio-telegram-qr/' + path.rsplit('/', 1)[1]
+    if path.startswith('deploy/whatsapp-qr-connector/'):
+        return '/opt/userio-whatsapp-qr/' + path.rsplit('/', 1)[1]
+    raise ValueError('unrecognized backend source path')
 
 
 def install_platform_helper():
     if PLATFORM_DROPIN.exists():
         raise RuntimeError('platform helper already installed; reconcile before cutover')
-    payload = subprocess.check_output(['git', '-C', ROOT, 'show',
-        'HEAD:src/universal_userio/container_platform.py'])
+    payload = subprocess.check_output(repo_git_argv(ROOT, 'show',
+        'HEAD:src/universal_userio/container_platform.py'))
     helper = Path('/usr/local/lib/userio-container-platform.py')
     if helper.exists():
         raise RuntimeError('unexpected existing platform helper')
@@ -100,6 +118,27 @@ def command(argv, **kwargs):
 
 def output(argv) -> str:
     return command(argv, capture_output=True, text=True).stdout.strip()
+
+
+def repo_git_argv(repository: Path, *arguments: str) -> list[str]:
+    """Run immutable Git reads as the installed owner, never as privileged root.
+
+    Docker, locks and receipts still use root. Do not weaken Git trust, change
+    repository ownership, or permit Git modifications in this preflight.
+    """
+    if not arguments or arguments[0] not in {
+        'rev-parse', 'cat-file', 'merge-base', 'show', 'archive',
+    }:
+        raise ValueError('only read-only Git source preflight is permitted')
+    repo = Path(repository).resolve(strict=True)
+    argv = ['git', '-C', str(repo), *arguments]
+    if os.geteuid() != 0:
+        return argv
+    # ssh_args already uses this documented owner executor for SSH reads.
+    owner = pwd.getpwnam('roomhacker')
+    if repo.stat().st_uid != owner.pw_uid or (repo / '.git').stat().st_uid != owner.pw_uid:
+        raise RuntimeError('repository owner differs from supported Git executor')
+    return ['runuser', '-u', 'roomhacker', '--', *argv]
 
 
 def ssh_args(remote_command):
@@ -310,7 +349,7 @@ def assert_idle():
     # the max_seconds + 240s transport deadline and 70s consumer shutdown grace.
     call_statuses = {'accepted', 'ringing', 'active', 'unknown'}
     now = time.time()
-    for name in ('telegram-calls', 'matrix-calls'):
+    for name in ('telegram-calls', 'matrix-calls', 'dion-calls'):
         for path in (Path('/var/lib/universal-userio') / name).glob('*/call.json'):
             try:
                 record = json.loads(path.read_text())
@@ -324,7 +363,8 @@ def assert_idle():
                     max_seconds = 120
                 else:
                     max_seconds = int(record['max_seconds'])
-                if not 30 <= max_seconds <= 600 or now < started_at:
+                upper_bound = 3600 if name == 'dion-calls' else 600
+                if not 30 <= max_seconds <= upper_bound or now < started_at:
                     raise ValueError('call deadline is invalid')
                 if now - started_at <= max_seconds + 310:
                     raise RuntimeError('active or unresolved RTC call prevents cutover')
@@ -338,7 +378,7 @@ def assert_idle():
 
 def _published_tip() -> str:
     """The fetched published main tip of the canonical repository."""
-    return output(['git', '-C', ROOT, 'rev-parse', 'origin/main'])
+    return output(repo_git_argv(ROOT, 'rev-parse', 'origin/main'))
 
 
 def _resolve_published_revision(revision):
@@ -351,13 +391,13 @@ def _resolve_published_revision(revision):
     older commit can reach the release.
     """
     if revision is None:
-        head = output(['git', '-C', ROOT, 'rev-parse', 'HEAD'])
+        head = output(repo_git_argv(ROOT, 'rev-parse', 'HEAD'))
         if head != _published_tip():
             raise RuntimeError('build requires published main')
         return head, False
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
         raise RuntimeError('revision must be an immutable commit id')
-    if output(['git', '-C', ROOT, 'cat-file', '-t', revision]) != 'commit':
+    if output(repo_git_argv(ROOT, 'cat-file', '-t', revision)) != 'commit':
         raise RuntimeError('revision must name a commit object')
     if revision != _published_tip():
         raise RuntimeError('revision must equal the published origin/main tip')
@@ -374,31 +414,25 @@ def _dispatcher_input():
     """The current published standalone dispatcher, as a pinned input."""
     foreign = Path('/home/roomhacker/agents-projects/hermes-unified-inbox')
     script = 'scripts/userio_hermes_dispatcher.py'
-    payload = subprocess.check_output(['git', '-C', foreign, 'show', 'HEAD:' + script])
+    payload = subprocess.check_output(repo_git_argv(foreign, 'show', 'HEAD:' + script))
     if payload != (foreign / script).read_bytes():
         raise RuntimeError('dispatcher has uncommitted changes; its owner must supply a published input')
-    return payload, output(['git', '-C', foreign, 'rev-parse', 'HEAD'])
+    return payload, output(repo_git_argv(foreign, 'rev-parse', 'HEAD'))
 
 
 def _host_additions():
     """Host binaries the image carries next to the published source."""
-    additions = {
+    from voice_container import asterisk_client_inputs
+
+    return {
         'deploy/containers/external/himalaya': Path('/home/roomhacker/.cargo/bin/himalaya').read_bytes(),
-        'deploy/containers/external/asterisk': Path('/usr/sbin/asterisk').read_bytes(),
+        **asterisk_client_inputs(),
     }
-    # Preserve only the installed host PBX CLI, not another PBX daemon.
-    for row in output(['ldd', '/usr/sbin/asterisk']).splitlines():
-        parts = row.split()
-        if len(parts) > 2 and parts[1] == '=>' and parts[2].startswith('/'):
-            path = Path(parts[2])
-            if path.name.split('.so')[0] not in {'libc', 'libm', 'libpthread', 'librt', 'libdl'}:
-                additions['deploy/containers/external/asterisk-libs/' + path.name] = path.read_bytes()
-    return additions
 
 
 def build_context(destination: Path, *, portable_voice=False, revision=None):
     revision, pinned = _resolve_published_revision(revision)
-    archive = subprocess.check_output(['git', '-C', ROOT, 'archive', '--format=tar', revision])
+    archive = subprocess.check_output(repo_git_argv(ROOT, 'archive', '--format=tar', revision))
     if portable_voice:
         from voice_container import build_context as portable_context
         if pinned:
@@ -420,7 +454,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/')) or member.name in ('pyproject.toml', 'Dockerfile', '.dockerignore'):
+            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/')) or member.name in ('pyproject.toml', 'Dockerfile', '.dockerignore'):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
             info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o755 if name.endswith('/himalaya') else 0o644
@@ -563,6 +597,235 @@ def replace_backend(*, image: str, revision: str, expected_container: str, recei
             raise RuntimeError('another routine backend replacement is active') from error
         _replace_backend_locked(image=image, revision=revision, expected_container=expected_container,
                                 receipt_directory=receipt_directory)
+
+
+
+def _backend_resume_snapshot_proof(*, baseline: dict, intent: dict,
+                                   candidate: dict, current: dict,
+                                   revision: str, expected_container: str,
+                                   current_accounts: list[str],
+                                   current_others: dict,
+                                   original_compose: bytes,
+                                   current_compose: bytes) -> dict:
+    """Pure fail-closed proof of a partially installed but healthy backend.
+
+    No Docker, network, shell or file mutation is performed here.
+    """
+    if not all(isinstance(row, dict) for row in (baseline, intent, candidate, current)):
+        raise RuntimeError('backend recovery evidence is malformed')
+    old = baseline.get('backend')
+    others = baseline.get('others')
+    if not isinstance(old, dict) or not isinstance(others, dict):
+        raise RuntimeError('backend recovery baseline is incomplete')
+    if (intent.get('revision') != revision
+            or intent.get('expected_container') != old.get('Id')
+            or baseline.get('image_id') != intent.get('image_id')
+            or candidate.get('Id') != expected_container
+            or current.get('Id') != expected_container
+            or candidate.get('Image') != intent.get('image_id')
+            or current.get('Image') != intent.get('image_id')
+            or not current.get('State', {}).get('Running')):
+        raise RuntimeError('backend recovery candidate or target changed')
+    image = candidate.get('Config', {}).get('Image')
+    if not isinstance(image, str) or not image.startswith('universal-userio-backend:sha-'):
+        raise RuntimeError('backend recovery image identity unavailable')
+    expected = _backend_replacement_config(old['Config'], image=image, revision=revision)
+    def normalized_host(value):
+        node = dict(value)
+        if node.get('OomKillDisable') is None:
+            node['OomKillDisable'] = False
+        return node
+    if (current.get('Config') != expected
+            or candidate.get('Config') != expected
+            or normalized_host(current.get('HostConfig') or {}) != normalized_host(old['HostConfig'])
+            or sorted(current.get('Mounts') or [], key=lambda item: item['Destination'])
+               != sorted(old.get('Mounts') or [], key=lambda item: item['Destination'])):
+        raise RuntimeError('backend recovery configuration or mounts changed')
+    if sorted(current_accounts) != sorted(baseline.get('account_ids') or []):
+        raise RuntimeError('backend recovery account identity differs')
+    if not isinstance(current_others, dict) or set(current_others) != set(others):
+        raise RuntimeError('backend recovery unrelated-container inventory changed')
+    for name, prior in others.items():
+        now = current_others[name]
+        if any(now.get(k) != prior.get(k) for k in ('Id', 'Image', 'Config', 'HostConfig')):
+            raise RuntimeError('backend recovery unrelated-container configuration changed')
+    configured = json.loads(original_compose)
+    configured.setdefault('services', {}).setdefault('backend', {})['image'] = image
+    installed = json.dumps(configured, indent=2).encode()
+    if current_compose not in (original_compose, installed):
+        raise RuntimeError('backend recovery compose differs from both permitted versions')
+    return {'image': image, 'image_id': intent['image_id'],
+            'container_id': current['Id'],
+            'previous_image_id': old['Image'],
+            'installed_compose': installed,
+            'compose_update_needed': current_compose == original_compose}
+
+
+def reconcile_backend(*, revision: str, expected_container: str,
+                      receipt_directory: Path, dry_run: bool = False):
+    """Finish a verified interrupted backend replacement without another restart.
+
+    The supported recovery takes exactly the prior intent/backup/created candidate
+    and verifies source, all original runtime identities, health and accounts.
+    It never replays a send, touches the UserIO DB or substitutes a new image.
+    """
+    import fcntl
+    import urllib.request
+    import tempfile
+    if os.getuid() != 0:
+        raise RuntimeError('backend recovery requires root')
+    with open('/run/lock/userio-backend-release.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError('another routine backend replacement is active') from error
+        source_root = Path('/var/backups/universal-userio').resolve(strict=True)
+        if receipt_directory.is_symlink():
+            raise RuntimeError('backend recovery directory cannot be a symlink')
+        directory = receipt_directory.resolve(strict=True)
+        if directory == source_root or not directory.is_relative_to(source_root):
+            raise RuntimeError('backend recovery path is outside protected backup root')
+        info = directory.stat()
+        if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+            raise RuntimeError('backend recovery backup directory owner/mode is unsafe')
+        documents = {}
+        for name in ('baseline.json', 'compose.host.json', 'intent.json', 'candidate.json'):
+            item = directory / name
+            if item.is_symlink() or not item.is_file():
+                raise RuntimeError('backend recovery artifact missing or symlinked')
+            entry = item.stat()
+            if entry.st_uid != 0 or stat.S_IMODE(entry.st_mode) != 0o600:
+                raise RuntimeError('backend recovery artifact owner/mode is unsafe')
+            documents[name] = item.read_bytes()
+        if (directory / 'receipt.json').exists():
+            raise RuntimeError('release already has a receipt; use the normal idempotent verification')
+        base = json.loads(documents['baseline.json'])
+        intent = json.loads(documents['intent.json'])
+        candidate = json.loads(documents['candidate.json'])
+        if not re.fullmatch(r'[a-f0-9]{40}', revision):
+            raise RuntimeError('backend recovery revision must be an immutable commit')
+        if not re.fullmatch(r'[a-f0-9]{64}', expected_container):
+            raise RuntimeError('backend recovery candidate container ID invalid')
+        if output(repo_git_argv(ROOT, 'cat-file', '-t', revision)) != 'commit':
+            raise RuntimeError('backend recovery source object not a commit')
+        command(repo_git_argv(ROOT, 'merge-base', '--is-ancestor', revision, 'origin/main'))
+        image = str(candidate.get('Config', {}).get('Image') or '')
+        inspected = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', image],
+                                   capture_output=True, text=True, timeout=12, check=True).stdout.strip()
+        if inspected != intent.get('image_id'):
+            raise RuntimeError('backend recovery image tag no longer matches intent')
+        # Reprove the image bytes against the original published immutable source.
+        expected_hashes = {}
+        for source in BACKEND_SOURCE_HASH_PATHS:
+            blob = subprocess.check_output(repo_git_argv(ROOT, 'show', revision + ':' + source), timeout=12)
+            target = backend_source_target(source)
+            expected_hashes[target] = hashlib.sha256(blob).hexdigest()
+        recorded = base.get('candidate') or {}
+        if (recorded.get('hashes') != expected_hashes
+                or (recorded.get('release') or {}).get('commit') != revision):
+            raise RuntimeError('backend recovery source provenance differs from baseline')
+        def docker_inspect(name):
+            process = subprocess.run(['docker', 'inspect', name], capture_output=True,
+                                     timeout=15, check=True)
+            entries = json.loads(process.stdout)
+            if len(entries) != 1:
+                raise RuntimeError('backend recovery Docker identity unavailable')
+            return entries[0]
+        current = docker_inspect('userio-backend')
+        active_others = {name: docker_inspect(name) for name in base['others']}
+        # Hash the actual installed sources in the already running container.
+        code = ('import hashlib,pathlib,json;paths=' + repr(list(expected_hashes))
+                + ';print(json.dumps({p:hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest() for p in paths}))')
+        process = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-c', code],
+                                 capture_output=True, text=True, timeout=25, check=True)
+        if json.loads(process.stdout) != expected_hashes:
+            raise RuntimeError('backend recovery installed source hash mismatch')
+        marker = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-c',
+                                 'import pathlib;print(pathlib.Path("/opt/universal-userio/.userio-release.json").read_text())'],
+                                capture_output=True, text=True, timeout=15, check=True)
+        if json.loads(marker.stdout) != recorded['release']:
+            raise RuntimeError('backend recovery installed manifest differs from baseline')
+        health = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-m',
+                                 'universal_userio.container_runtime', '--health'],
+                                capture_output=True, timeout=25, check=False)
+        if health.returncode:
+            raise RuntimeError('backend recovery supervisor is unhealthy')
+        processes = json.loads((CONFIG / 'processes.json').read_text())['processes']
+        telegram = next(row for row in processes if row['name'] == 'telegram')
+        environment = telegram.get('environment', telegram.get('env', {}))
+        req = urllib.request.Request('http://127.0.0.1:18093/v1/accounts',
+            headers={'Authorization': 'Bearer ' + environment['USERIO_API_TOKEN']})
+        with urllib.request.urlopen(req, timeout=20) as response:
+            accounts_payload = json.load(response)
+        rows = accounts_payload['accounts'] if isinstance(accounts_payload, dict) else accounts_payload
+        account_ids = sorted(row['id'] for row in rows)
+        current_compose = (CONFIG / 'compose.host.json').read_bytes()
+        proof = _backend_resume_snapshot_proof(baseline=base, intent=intent,
+            candidate=candidate, current=current, revision=revision,
+            expected_container=expected_container, current_accounts=account_ids,
+            current_others=active_others,
+            original_compose=documents['compose.host.json'],
+            current_compose=current_compose)
+        public = {'status': 'ready' if dry_run else 'installed', 'revision': revision,
+            'image': proof['image'], 'image_id': proof['image_id'],
+            'container_id': proof['container_id'],
+            'previous_image_id': proof['previous_image_id'],
+            'compose_sha256': hashlib.sha256(proof['installed_compose']).hexdigest(),
+            'supervisor_healthy': True, 'account_ids_unchanged': True,
+            'frontend_voice_configuration_unchanged': True,
+            'backup': str(directory)}
+        if dry_run:
+            print(json.dumps(dict(public, source_hashes_verified=len(expected_hashes),
+                compose_update_needed=proof['compose_update_needed'])))
+            return
+        # Compare-and-swap the old config: no other config owner may intervene.
+        if (CONFIG / 'compose.host.json').read_bytes() != current_compose:
+            raise RuntimeError('backend recovery compose changed after preflight')
+        # The lease is a coordination fence, not a substitute for a fresh
+        # in-process Docker CAS before committing the persistent service pointer.
+        final_container = docker_inspect('userio-backend')
+        if (final_container.get('Id') != current.get('Id')
+                or final_container.get('Image') != current.get('Image')
+                or final_container.get('Config') != current.get('Config')
+                or not final_container.get('State', {}).get('Running')):
+            raise RuntimeError('backend recovery canonical container changed after proof')
+        if proof['compose_update_needed']:
+            fd, temp = tempfile.mkstemp(prefix='.compose.backend-recovery-', dir=CONFIG)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(proof['installed_compose'])
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temp, CONFIG / 'compose.host.json')
+                folder = os.open(CONFIG, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(folder)
+                finally:
+                    os.close(folder)
+            finally:
+                if os.path.exists(temp):
+                    os.unlink(temp)
+        # Atomic private receipt; retries after interruption are safe to inspect.
+        fd, temp = tempfile.mkstemp(prefix='.receipt.backend-recovery-', dir=directory)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                json.dump(public, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if (directory / 'receipt.json').exists():
+                raise RuntimeError('backend recovery receipt appeared concurrently')
+            os.replace(temp, directory / 'receipt.json')
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            if os.path.exists(temp):
+                os.unlink(temp)
+        print(json.dumps(public))
 
 
 def _backend_replacement_config(previous: dict, *, image: str, revision: str) -> dict:
@@ -1154,6 +1417,57 @@ def _archive_voice_locked(receipt_directory: Path):
         raise
 
 
+def _backend_listeners(container_id):
+    """Snapshot TCP listeners owned by the running host-network container."""
+    rows = output(['docker', 'top', container_id, '-eo', 'pid']).splitlines()[1:]
+    pids = {int(row.strip()) for row in rows if row.strip()}
+    if not pids:
+        raise RuntimeError('backend listener discovery found no processes')
+    lines = output(['ss', '-H', '-ltnp']).splitlines()
+    listeners = set()
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 4:
+            raise RuntimeError('backend listener discovery received malformed socket data')
+        owners = {int(pid) for pid in re.findall(r'pid=(\d+)', line)}
+        if not owners.intersection(pids):
+            continue
+        address, port = fields[3].rsplit(':', 1)
+        address = address.strip('[]')
+        if address == '*':
+            address = '::'
+        listeners.add((address, int(port)))
+    if not listeners:
+        raise RuntimeError('backend listener discovery found no TCP listeners')
+    return sorted(listeners)
+
+
+def _stop_backend_for_replacement(api, listeners, *, timeout=30):
+    """Stop, wait for precisely the old TCP endpoints, then remove the old container."""
+    api('POST', 'containers/userio-backend/stop?t=40')
+    deadline = time.monotonic() + timeout
+    while True:
+        busy = []
+        for address, port in listeners:
+            family = socket.AF_INET6 if ':' in address else socket.AF_INET
+            try:
+                with socket.socket(family, socket.SOCK_STREAM) as probe:
+                    if family == socket.AF_INET6:
+                        probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    probe.bind((address, port))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                busy.append((address, port))
+        if not busy:
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError('backend listener remains busy after stop: ' + repr(busy))
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+    api('DELETE', 'containers/userio-backend')
+
+
 def _replace_backend_locked(*, image: str, revision: str, expected_container: str, receipt_directory: Path):
     """Routine replacement of the canonical backend; never replay migration cutover."""
     import http.client
@@ -1243,8 +1557,8 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
 
     if os.getuid() != 0:
         raise RuntimeError('replace-backend requires root')
-    full_revision = output(['git', '-C', ROOT, 'rev-parse', revision])
-    command(['git', '-C', ROOT, 'merge-base', '--is-ancestor', full_revision, 'origin/main'])
+    full_revision = output(repo_git_argv(ROOT, 'rev-parse', revision))
+    command(repo_git_argv(ROOT, 'merge-base', '--is-ancestor', full_revision, 'origin/main'))
     image_id = api('GET', 'images/' + urllib.parse.quote(image, safe='') + '/json')['Id']
     receipt_file = receipt_directory / 'receipt.json'
     if receipt_file.exists():
@@ -1262,11 +1576,10 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
     paths = BACKEND_SOURCE_HASH_PATHS
     expected_hashes = {}
     for path in paths:
-        pinned = subprocess.check_output(['git', '-C', ROOT, 'show', full_revision + ':' + path])
-        if pinned != subprocess.check_output(['git', '-C', ROOT, 'show', 'origin/main:' + path]):
+        pinned = subprocess.check_output(repo_git_argv(ROOT, 'show', full_revision + ':' + path))
+        if pinned != subprocess.check_output(repo_git_argv(ROOT, 'show', 'origin/main:' + path)):
             raise RuntimeError('candidate source changed since pin: ' + path)
-        destination = ('/opt/universal-userio/' + path if path.startswith('src/')
-                       else '/opt/userio-telegram-qr/' + path.rsplit('/', 1)[1])
+        destination = backend_source_target(path)
         expected_hashes[destination] = hashlib.sha256(pinned).hexdigest()
     code = ('import pathlib,hashlib,json; print(json.dumps({"release":json.loads(pathlib.Path('
             '"/opt/universal-userio/.userio-release.json").read_text()),"hashes":{p:hashlib.sha256('
@@ -1288,6 +1601,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
     account_ids = accounts()
     health()
     assert_idle()
+    listeners = _backend_listeners(old['Id'])
     receipt_directory.mkdir(parents=True, mode=0o700, exist_ok=False)
     save(receipt_directory / 'baseline.json', {'backend': old, 'others': others,
         'account_ids': account_ids, 'candidate': candidate, 'image_id': image_id,
@@ -1303,8 +1617,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
         raise RuntimeError('baseline changed after preflight; no replacement attempted')
     removed = False
     try:
-        api('POST', 'containers/userio-backend/stop?t=40')
-        api('DELETE', 'containers/userio-backend')
+        _stop_backend_for_replacement(api, listeners)
         removed = True
         expected_config = _backend_replacement_config(old['Config'], image=image, revision=full_revision)
         body = dict(expected_config, HostConfig=old['HostConfig'])
@@ -1363,7 +1676,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('prepare', 'prepare_voice', 'context', 'cutover', 'rollback', 'finalize', 'replace-backend', 'archive-voice', 'install-voice'))
+    parser.add_argument('action', choices=('prepare', 'prepare_voice', 'context', 'cutover', 'rollback', 'finalize', 'replace-backend', 'reconcile-backend', 'archive-voice', 'install-voice'))
     parser.add_argument('--portable-voice', action='store_true')
     parser.add_argument('--role', choices=('standby', 'calls-primary'))
     parser.add_argument('--name', default='userio-voice')
@@ -1374,8 +1687,18 @@ def main():
     parser.add_argument('--image')
     parser.add_argument('--revision')
     parser.add_argument('--expected-container')
+    parser.add_argument('--check-primary-handoff', action='store_true')
     parser.add_argument('--receipt-directory', type=Path)
+    parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
+    if args.check_primary_handoff:
+        if args.action != 'install-voice' or args.role != 'calls-primary' or not args.expected_container or args.dry_run:
+            parser.error('--check-primary-handoff requires install-voice --role calls-primary --expected-container')
+        from voice_container import check_primary_handoff
+        print(json.dumps(check_primary_handoff(args.name, args.expected_container), sort_keys=True))
+        return
+    if args.dry_run and args.action != 'reconcile-backend':
+        parser.error('--dry-run is supported only for reconcile-backend')
     if args.action == 'install-voice':
         from voice_container import install
         if not args.role or not args.image:
@@ -1386,6 +1709,13 @@ def main():
         if not args.receipt_directory:
             parser.error('archive-voice requires --receipt-directory')
         print(json.dumps(archive_voice(args.receipt_directory), sort_keys=True))
+        return
+    if args.action == 'reconcile-backend':
+        if not all((args.revision, args.expected_container, args.receipt_directory)):
+            parser.error('reconcile-backend requires --revision, --expected-container and --receipt-directory')
+        reconcile_backend(revision=args.revision,
+                          expected_container=args.expected_container,
+                          receipt_directory=args.receipt_directory, dry_run=args.dry_run)
         return
     if args.action == 'replace-backend':
         if not all((args.image, args.revision, args.expected_container, args.receipt_directory)):
