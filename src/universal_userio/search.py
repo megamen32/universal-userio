@@ -11,6 +11,8 @@ from .semantic_index import body_hash
 from urllib.parse import quote
 from functools import lru_cache
 
+SEARCH_BACKFILL_BATCH = 1_000
+
 
 def normalize(value: object) -> str:
     text = unicodedata.normalize('NFKC', str(value or '')).casefold().replace('ё', 'е')
@@ -82,6 +84,9 @@ def _initialize_search(store: Any) -> None:
         user_id TEXT NOT NULL,conversation_id TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',
         first_name TEXT NOT NULL DEFAULT '',last_name TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',
         PRIMARY KEY(user_id,conversation_id))''')
+    db.execute("""CREATE TABLE IF NOT EXISTS search_index_state (
+        key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+    db.execute("INSERT OR IGNORE INTO search_index_state(key,value) VALUES ('text_backfill_complete','0')")
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='search_documents'").fetchone():
         return
     _execute_schema(db, '''
@@ -125,9 +130,60 @@ def _initialize_search(store: Any) -> None:
           SELECT new.user_id,new.conversation_id,'message',new.rowid,userio_search_text(new.body||' '||new.sender) WHERE new.deleted_at IS NULL;'''
         _execute_schema(db, f'''CREATE TRIGGER search_message_{suffix} AFTER {event} ON messages BEGIN
           DELETE FROM search_documents WHERE message_rowid={ref}.rowid; {insert} END;''')
-    db.execute('INSERT INTO search_documents(user_id,conversation_id,kind,text) '+contact_select)
-    db.execute('''INSERT INTO search_documents(user_id,conversation_id,kind,message_rowid,text)
-        SELECT user_id,conversation_id,'message',rowid,userio_search_text(body||' '||sender) FROM messages WHERE deleted_at IS NULL''')
+    # Existing rows are deliberately backfilled by the bounded maintenance
+    # worker below. Keeping startup schema creation separate from FTS population
+    # prevents one multi-gigabyte WAL transaction on a populated database.
+
+def backfill_search(store: Any, *, limit: int = SEARCH_BACKFILL_BATCH) -> dict[str, int | bool]:
+    """Populate legacy search rows in bounded, restartable transactions."""
+    db = store._connection
+    limit = max(1, min(int(limit), 10_000))
+    state = db.execute(
+        "SELECT value FROM search_index_state WHERE key='text_backfill_complete'"
+    ).fetchone()
+    if state is not None and str(state[0]) == "1":
+        return {"inserted": 0, "complete": True}
+    contact_select = """SELECT c.user_id,c.id,'contact',userio_search_text(
+        c.sender||' '||COALESCE(c.identity_id,'')||' '||COALESCE(n.name,'')||' '||
+        COALESCE(p.username,'')||' '||COALESCE(p.first_name,'')||' '||
+        COALESCE(p.last_name,'')||' '||COALESCE(p.phone,''))
+        FROM conversations c LEFT JOIN contact_names n
+          ON n.user_id=c.user_id AND n.source=c.source AND n.sender=
+          CASE WHEN c.source IN ('max','phone','vk','yandex') AND c.account_ref!='' AND c.peer_id!=''
+            THEN 'chat:'||c.account_ref||':'||c.peer_id ELSE c.sender END
+        LEFT JOIN search_profiles p
+          ON p.user_id=c.user_id AND p.conversation_id=c.id"""
+    db.execute(
+        "INSERT INTO search_documents(user_id,conversation_id,kind,text) " + contact_select
+        + " WHERE NOT EXISTS (SELECT 1 FROM search_documents d WHERE d.user_id=c.user_id "
+          "AND d.conversation_id=c.id AND d.kind='contact') LIMIT ?",
+        (limit,),
+    )
+    inserted = int(db.execute("SELECT changes()").fetchone()[0])
+    remaining = limit - inserted
+    if remaining:
+        db.execute(
+            """INSERT INTO search_documents(
+                user_id,conversation_id,kind,message_rowid,text)
+            SELECT m.user_id,m.conversation_id,'message',m.rowid,
+                   userio_search_text(m.body||' '||m.sender)
+              FROM messages m
+             WHERE m.deleted_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM search_documents d
+                    WHERE d.message_rowid=m.rowid)
+             ORDER BY m.rowid
+             LIMIT ?""",
+            (remaining,),
+        )
+        inserted += int(db.execute("SELECT changes()").fetchone()[0])
+    complete = inserted < limit
+    if complete:
+        db.execute(
+            "UPDATE search_index_state SET value='1' WHERE key='text_backfill_complete'"
+        )
+    db.commit()
+    return {"inserted": inserted, "complete": complete}
 
 
 def save_profile(store: Any, user_id: str, conversation_id: str, profile: dict) -> None:

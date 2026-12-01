@@ -123,31 +123,45 @@ def test_exact_and_fuzzy_pages_are_independent(tmp_path):
     assert not search_conversations(store,'архипелаг',match_type='exact',source='telegram')
 
 
-def test_interrupted_initial_index_rolls_back_and_retries(tmp_path):
-    """Fast unit expected2s/max20s: interrupted migration must never leave an empty index marked ready."""
-    import pytest
-    from universal_userio.search import initialize_search
-    store=SQLiteUserIOStore(tmp_path/'atomic.sqlite3');service=UserIOService(store,Generator(),Outbox())
-    service.receive(InboxMessage('sms','old','person','архипелаг',1),route_id='sms')
-    db=store._connection
+def test_initial_search_backfill_is_bounded_and_resumable(tmp_path):
+    """Legacy FTS rows are populated in restartable transactions."""
+    from universal_userio.search import backfill_search
+
+    store = SQLiteUserIOStore(tmp_path / "backfill.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    for index in range(5):
+        service.receive(
+            InboxMessage("sms", str(index), "person-" + str(index), "архипелаг", index + 1),
+            route_id="sms",
+        )
+
+    db = store._connection
     with db:
-        for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'search_%'").fetchall():
-            db.execute('DROP TRIGGER '+name)
-        db.execute('DROP TABLE search_fts');db.execute('DROP TABLE search_documents');db.execute('DROP TABLE search_profiles')
-    class Interrupted:
-        def create_function(self,*args,**kwargs):return db.create_function(*args,**kwargs)
-        def execute(self,sql,*args):
-            if sql.startswith('INSERT INTO search_documents(user_id,conversation_id,kind,message_rowid,text)'):
-                raise RuntimeError('simulated interruption')
-            return db.execute(sql,*args)
-    store._connection=Interrupted()
-    try:
-        with pytest.raises(RuntimeError,match='simulated interruption'):initialize_search(store)
-    finally:store._connection=db
-    assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='search_documents'").fetchone()
-    initialize_search(store)
-    assert search_conversations(store,'архипелаг',match_type='exact')
+        db.execute("DELETE FROM search_documents")
+        db.execute(
+            "UPDATE search_index_state SET value='0' "
+            "WHERE key='text_backfill_complete'"
+        )
+
+    first = backfill_search(store, limit=1)
+    assert first == {"inserted": 1, "complete": False}
+    assert db.execute(
+        "SELECT value FROM search_index_state WHERE key='text_backfill_complete'"
+    ).fetchone()[0] == "0"
+
+    for _ in range(20):
+        result = backfill_search(store, limit=1)
+        if result["complete"]:
+            break
+    else:
+        raise AssertionError("search backfill did not finish")
+
+    assert search_conversations(store, "архипелаг", match_type="exact")
     store.close()
-    reopened=SQLiteUserIOStore(tmp_path/'atomic.sqlite3')
-    assert search_conversations(reopened,'архипелаг',match_type='exact')
+
+    reopened = SQLiteUserIOStore(tmp_path / "backfill.sqlite3")
+    assert reopened._connection.execute(
+        "SELECT value FROM search_index_state WHERE key='text_backfill_complete'"
+    ).fetchone()[0] == "1"
+    assert search_conversations(reopened, "архипелаг", match_type="exact")
     reopened.close()
