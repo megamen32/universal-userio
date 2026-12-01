@@ -88,11 +88,13 @@ async def finish_rtc_audio(source, should_stop=None, *, interrupted=False):
             await asyncio.gather(playing,return_exceptions=True)
 
 
-async def run(request):
+async def run(request, stage):
     from livekit import rtc
+    stage["name"] = "voice_adapter_import"
     sys.path.insert(0,'/usr/local/lib/agentcall')  # Installed Exmanager brain adapter.
     sys.path.insert(0,str(Path(__file__).with_name('voice')))
     import agentcall_realtime_bridge as voice
+    stage["name"] = "voice_configuration"
     record, account, identity = request['call'],request['account'],request['identity']
     config = voice_config_for_request(
         voice_config_for_record(server_voice_config(voice.BackendConfig.from_environment()), record),
@@ -104,6 +106,7 @@ async def run(request):
     room_path = '/_matrix/client/v3/rooms/'+quote(room_id,safe='')
     async def api(method,path,payload=None):
         return await asyncio.to_thread(request_json,server+path,token,payload,method)
+    stage["name"] = "matrix_room_preflight"
     events = await api('GET',room_path+'/state')
     crypto = None
     if any(e.get('type')=='m.room.encryption' for e in events):
@@ -122,7 +125,9 @@ async def run(request):
     device = identity.get('device_id')
     if not device: raise ValueError('caller device identity unavailable')
     prior = {e.get('event_id') for e in events if e.get('type')==MEMBER}
+    stage["name"] = "matrix_openid"
     openid = await api('POST','/_matrix/client/v3/user/'+quote(account['matrix_user_id'],safe='')+'/openid/request_token',{})
+    stage["name"] = "matrix_sfu_auth"
     sfu = await asyncio.to_thread(request_json,rtc_url+'/sfu/get','',
         {'room':room_id,'openid_token':openid,'device_id':device},'POST')
     media = rtc.Room(); source = rtc.AudioSource(48000,1,queue_size_ms=200)
@@ -191,11 +196,13 @@ async def run(request):
         current_id=call_id
         print(json.dumps({'event':'prepared','callId':call_id}),flush=True)
         prepared[call_id]=bind_prepared(prepared[call_id],record)
+        stage["name"] = "matrix_rtc_join"
         await media.connect(sfu['url'],sfu['jwt'],crypto.options(rtc) if crypto else rtc.RoomOptions(connect_timeout=15))
         if not crypto:
             await media.local_participant.publish_track(rtc.LocalAudioTrack.create_audio_track('ИИ',source),
                 rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
         started=int(time.time()*1000)
+        stage["name"] = "matrix_membership_publish"
         result=await api('PUT',state_path,{'application':'m.call','call_id':'','device_id':device,
             'expires':(record['max_seconds']+90)*1000,'foci_preferred':[{'type':'livekit',
                 'livekit_service_url':rtc_url,'livekit_alias':room_id}],
@@ -206,11 +213,13 @@ async def run(request):
             await crypto.start(media, terminate)
             await media.local_participant.publish_track(rtc.LocalAudioTrack.create_audio_track('ИИ',source),
                 rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
+        stage["name"] = "matrix_ring_publish"
         await api('PUT',room_path+'/send/'+RING+'/'+record['call_id'],{
             'm.mentions':{'user_ids':[target]},'notification_type':'ring',
             'm.relates_to':{'event_id':result['event_id'],'rel_type':'m.reference'},
             'sender_ts':started,'lifetime':60000,'m.call.intent':'audio'})
         await broker.emit({'event':'ringing','callId':call_id})
+        stage["name"] = "matrix_wait_answer"
         deadline=time.monotonic()+60
         while not ended.is_set() and time.monotonic()<deadline:
             if fresh_answer(await api('GET',room_path+'/state'),target,started,prior,rtc_url):break
@@ -222,12 +231,14 @@ async def run(request):
             await crypto.wait_ready()
         reader.feed_data(voice.pack_audiosocket_frame(voice.UUID_KIND,uuid.UUID(call_id).bytes))
         transport_ready.set()
+        stage["name"] = "voice_conversation"
         engine_task=asyncio.create_task(voice.handle_call(reader,writer,broker,config,prepared,
             hangup=matrix_hangup,answer_gate=matrix_answer))
 
     controller=voice.CallController(config,prepared,originate=originate)
     try:
         # This is the same production preparation and conversation path as GSM.
+        stage["name"] = "voice_prepare"
         await controller.prepare(record['greeting'] or record['purpose'],context=record['purpose'],repeat=1,
             agent_context=dict(record.get('agent_context') or {}, voice_transport='matrix', voice_target=record['target']))
         if engine_task:
@@ -253,9 +264,14 @@ async def run(request):
 
 
 def main():
-    try: asyncio.run(run(json.loads(sys.stdin.readline(65537))))
+    stage = {"name": "request_decode"}
+    try:
+        request = json.loads(sys.stdin.readline(65537))
+        stage["name"] = "worker_start"
+        asyncio.run(run(request, stage))
     except Exception as error:
-        print(json.dumps({'event':'error','reason':type(error).__name__}),flush=True)
+        print(json.dumps({'event':'error','reason':type(error).__name__,
+                          'phase':stage['name']}),flush=True)
         raise SystemExit(1) from None
     finally:
         # Release callback cycles while LiveKit's native client still exists.
