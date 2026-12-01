@@ -1235,7 +1235,11 @@ async function lockSavedTelegramSession(client, slot) {
   const deadline = Date.now() + 60_000;
   let slotRelease;
   while (!(slotRelease = acquireSlotLock(sessionLockDir, slot))) {
-    if (Date.now() >= deadline) throw new Error("telegram_slot_owned_by_another_worker");
+    if (Date.now() >= deadline) {
+      const error = new Error("telegram_slot_owned_by_another_worker");
+      error.slotLeaseTerminal = true;
+      throw error;
+    }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   const keyRelease = acquireSessionLock(sessionLockDir, client.session.authKey?.getKey());
@@ -1342,7 +1346,7 @@ async function syncAccount(slot) {
     } catch (error) {
       if (disconnectedSlots.has(slot)) break;
       const authFailure = classifyAuthError(error);
-      authTerminal ||= authFailure.terminal;
+      authTerminal ||= authFailure.terminal || error?.slotLeaseTerminal === true;
       setSync(slot, { status: authTerminal ? "relogin-required" : "retrying",
         lastError: String((error && error.message) || error),
         authCode: (error && error.authCode) || (authFailure.terminal ? authFailure.code : "") });
