@@ -88,6 +88,14 @@ const syncDialogs = Number(process.env.TG_SYNC_DIALOGS || 20);
 const syncPerDialog = Number(process.env.TG_SYNC_PER_DIALOG || 5);
 const unreadDialogLimit = Math.min(200, Math.max(20, Number(process.env.TG_UNREAD_DIALOGS || 100)));
 const syncRetrySeconds = Number(process.env.TG_SYNC_RETRY_SECONDS || 30);
+const syncOperationTimeoutMs = Math.max(10_000, Number(process.env.USERIO_TELEGRAM_SYNC_TIMEOUT_SECONDS || 45) * 1000);
+
+async function syncWithTimeout(operation, label) {
+  return Promise.race([
+    operation(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`telegram_sync_timeout:${label}`)), syncOperationTimeoutMs)),
+  ]);
+}
 const slots = new Map();
 const syncs = new Map();
 const unreadRefreshTimers = new Map();
@@ -1243,11 +1251,11 @@ async function syncAccount(slot) {
       client = newSyncClient(readFileSync(file, "utf8"));
       releaseSession = await lockSavedTelegramSession(client);
       setSync(slot, { status: "connecting" });
-      await client.connect();
+      await syncWithTimeout(() => client.connect(), `${slot}:connect`);
       // A revoked auth key and a slow network both make the GramJS boolean
       // false. Classify the real provider answer so the owner gets a relogin
       // instruction instead of an endless "not connected" retry loop.
-      const auth = await probeAuthorization(client, Api);
+      const auth = await syncWithTimeout(() => probeAuthorization(client, Api), `${slot}:authorization`);
       if (!auth.authorized) {
         setSync(slot, { status: auth.terminal ? "relogin-required" : "connecting",
           lastError: `auth ${auth.code}`, authCode: auth.code });
@@ -1257,7 +1265,7 @@ async function syncAccount(slot) {
         authTerminal = auth.terminal;
         throw failure;
       }
-      const me = await client.getMe();
+      const me = await syncWithTimeout(() => client.getMe(), `${slot}:identity`);
       if (disconnectedSlots.has(slot)) break;
       const accountId = `telegram:${me.id}`;
       saveSlotProfile(slot, accountId);
@@ -1286,9 +1294,9 @@ async function syncAccount(slot) {
       let chats = 0;
       // Bots receive push updates but cannot enumerate user dialogs/contacts.
       if (!me.bot) {
-        await syncContactProfiles(client, accountId, postUserIO).catch(error => console.error("contact index failed"));
-        chats = await backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me);
-        await refreshUnreadSnapshot(client, accountId).catch(error => console.error("unread snapshot failed"));
+        await syncWithTimeout(() => syncContactProfiles(client, accountId, postUserIO), `${slot}:contacts`).catch(error => console.error("contact index failed"));
+        chats = await syncWithTimeout(() => backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me), `${slot}:dialogs`);
+        await syncWithTimeout(() => refreshUnreadSnapshot(client, accountId), `${slot}:unread`).catch(error => console.error("unread snapshot failed"));
       }
       if (disconnectedSlots.has(slot)) break;
       setSync(slot, { status: "live", chats, lastError: "", lastSyncAt: Date.now() });
