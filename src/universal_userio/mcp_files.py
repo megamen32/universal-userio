@@ -4,10 +4,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
-from pathlib import PurePath
+from pathlib import Path, PurePath
 import subprocess
 import threading
 
+from .ocr_task import Completed, configuration, run_ocr
 from .contracts import ChannelFile
 
 MAX_MCP_FILE_BYTES = 4 * 1024 * 1024
@@ -42,7 +43,7 @@ def indexed_download(store, principal, channel, provider_ref, attachment_index, 
             version = store._connection.execute('SELECT revision FROM attachment_search_revision WHERE user_id=? AND source=? AND message_id=? AND idx=?', key).fetchone()[0]
     file = download()
     metadata, blocks = mcp_attachment(file, include_images=include_images)
-    if before and metadata.get('extraction') in {'oar-ocr', 'firecrawl-anydoc', 'utf8'} and metadata.get('text'):
+    if before and metadata.get('extraction') in {'oar-ocr', 'mesh-ocr', 'external-ocr', 'firecrawl-anydoc', 'utf8'} and metadata.get('text'):
         metadata['search_index'] = 'skipped_concurrent_change'
         with store._lock, store._connection:
             # Acquire SQLite's write lock before rechecking to close the download/update race.
@@ -193,25 +194,18 @@ def mcp_attachment(file: ChannelFile, *, include_images: bool = True) -> tuple[d
         metadata.update(text=extracted, text_truncated=truncated, extraction="utf8")
         blocks.append({"type": "text", "text": f"Содержимое {filename} (SHA-256 {sha256}):\n{extracted}"})
     elif is_image:
-        try:
-            if not _OCR_SLOT.acquire(blocking=False):
-                raise OSError("ocr_busy")
-            try:
-                result = subprocess.run(
-                    [os.environ.get("USERIO_OCR_BINARY", "/opt/userio-ocr/userio-ocr"),
-                     os.environ.get("USERIO_OCR_MODELS", "/opt/userio-ocr/models")],
-                    input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    timeout=60, check=True,
-                )
-            finally:
-                _OCR_SLOT.release()
-            extracted = result.stdout.decode("utf-8", errors="replace")
+        config = configuration(os.environ, Path.home() / ".local/share/mesh-core/run/core.sock")
+        result = run_ocr(config, data, mime, _OCR_SLOT)
+        if isinstance(result, Completed):
+            extracted = result.text
+            if result.served_by:
+                metadata["served_by"] = result.served_by
             metadata.update(text=extracted[:MAX_MCP_TEXT_CHARS],
                             text_truncated=len(extracted) > MAX_MCP_TEXT_CHARS,
-                            extraction="oar-ocr")
+                            extraction=result.extraction)
             if extracted:
                 blocks.append({"type": "text", "text": f"Текст изображения {filename} (SHA-256 {sha256}):\n{extracted[:MAX_MCP_TEXT_CHARS]}"})
-        except (OSError, subprocess.SubprocessError):
+        else:
             metadata.update(extraction="unavailable", extraction_error="ocr_unavailable")
     elif is_video:
         video, video_blocks = _video_blocks(data, include_images=include_images)
