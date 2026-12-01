@@ -177,10 +177,22 @@ async function profileState(browserOwner) {
   rows.push(...raw.filter(row => !row.accountId && !["connected", "connected-unregistered"].includes(row.status)));
   return rows.sort((a, b) => (a.profileNumber || 999999) - (b.profileNumber || 999999));
 }
+const profileOwner = new Map();
+for (const [slot, accountId] of Object.entries(slotProfiles)) {
+  if (!accountId) continue;
+  const previous = profileOwner.get(accountId);
+  if (!previous || Number(slot.slice(8)) > Number(previous.slice(8))) profileOwner.set(accountId, slot);
+}
 for (const file of readdirSync(sessionsDir)) {
   const match = /^account-(\d+)\.session$/.exec(file);
   if (!match) continue;
   const id = `account-${match[1]}`;
+  const knownAccount = slotProfiles[id] || "";
+  if (knownAccount && profileOwner.get(knownAccount) !== id) {
+    slots.set(id, { status: "reconnect-required", sync: "duplicate-account-slot", accountId: knownAccount });
+    console.warn(`sync ${id}: duplicate account slot retained for re-login`);
+    continue;
+  }
   slots.set(id, { status: "connected", accountId: slotProfiles[id] || "" });
   nextSlot = Math.max(nextSlot, Number(match[1]) + 1);
   void syncAccount(id);
