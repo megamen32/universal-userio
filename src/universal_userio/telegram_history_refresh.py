@@ -53,12 +53,12 @@ class HistoryRefreshCoordinator:
             if self._in_flight.get(key) is not future:
                 return
             self._in_flight.pop(key, None)
-            # Keep a successful result briefly so a polling read arriving just
-            # after background completion observes freshness instead of
-            # immediately launching an identical provider read.
+            # Keep every terminal result briefly so a polling read arriving after
+            # completion observes the same result, including provider failure,
+            # instead of silently launching an identical provider request.
             now = self._clock()
             self._prune_completed(now)
-            if result.get("fresh") is True and self._completed_result_ttl_seconds:
+            if self._completed_result_ttl_seconds:
                 self._completed_results[key] = (now, result)
                 self._prune_completed(now)
 
