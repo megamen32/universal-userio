@@ -52,7 +52,7 @@ import { readDialogFolders } from './dialog-folders.mjs';
 import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
 import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
-import { acquireSessionLock } from "./session-lock.mjs";
+import { acquireSessionLock, acquireSlotLock } from "./session-lock.mjs";
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
@@ -1230,11 +1230,20 @@ async function ingestLive(slot, client, accountId, dialogLabels, self, event, is
   console.log(`sync ${slot}: ${isEdit ? "live edit" : "live"} ${label} msg ${message.id}`);
 }
 
-async function lockSavedTelegramSession(client) {
+async function lockSavedTelegramSession(client, slot) {
   await client.session.load();
-  const release = acquireSessionLock(sessionLockDir, client.session.authKey?.getKey());
-  if (!release) throw new Error("telegram_session_owned_by_another_worker");
-  return release;
+  const deadline = Date.now() + 60_000;
+  let slotRelease;
+  while (!(slotRelease = acquireSlotLock(sessionLockDir, slot))) {
+    if (Date.now() >= deadline) throw new Error("telegram_slot_owned_by_another_worker");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  const keyRelease = acquireSessionLock(sessionLockDir, client.session.authKey?.getKey());
+  if (!keyRelease) {
+    slotRelease();
+    throw new Error("telegram_session_owned_by_another_worker");
+  }
+  return () => { keyRelease(); slotRelease(); };
 }
 
 async function disconnectAndRelease(client, release) {
@@ -1261,7 +1270,7 @@ async function syncAccount(slot) {
     let authTerminal = false;
     try {
       client = newSyncClient(readFileSync(file, "utf8"));
-      releaseSession = await lockSavedTelegramSession(client);
+      releaseSession = await lockSavedTelegramSession(client, slot);
       setSync(slot, { status: "connecting" });
       await syncWithTimeout(() => client.connect(), `${slot}:connect`);
       // A revoked auth key and a slow network both make the GramJS boolean
@@ -1625,7 +1634,7 @@ const boardDotHandler = createBoardDotNodeMount({
   },
 });
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   if (await boardDotHandler(req, res)) return;
   const url = new URL(req.url, `http://${req.headers.host}`);
   const slot = url.searchParams.get("slot");
@@ -1893,7 +1902,7 @@ http.createServer(async (req, res) => {
       inProgressSessionImports.add(session);
       reservedSession=session;
       importedClient=newSyncClient(session);
-      releaseSession = await lockSavedTelegramSession(importedClient);
+      releaseSession = await lockSavedTelegramSession(importedClient, slot);
       await importedClient.connect();
       const auth=await probeAuthorization(importedClient,Api);
       if (!auth.authorized) throw new Error("Telegram session is not authorized");
@@ -2981,7 +2990,23 @@ http.createServer(async (req, res) => {
   if (url.pathname === "/" && slot) restoreSlot(slot);
   res.setHeader("content-type", "text/html; charset=utf-8");
   return res.end(pageShell.split("__PREFIX__").join(publicPrefix));
-}).listen(port, "127.0.0.1");
+});
+
+const httpServer = server.listen(port, "127.0.0.1");
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Telegram connector shutting down on ${signal}`);
+  httpServer.close();
+  const clients = new Set();
+  for (const entry of liveSlots.values()) if (entry.client) clients.add(entry.client);
+  for (const state of slots.values()) if (state.client) clients.add(state.client);
+  await Promise.all([...clients].map((client) => client.disconnect().catch(() => {})));
+  process.exit(0);
+}
+process.once("SIGTERM", () => { void shutdown("SIGTERM"); });
+process.once("SIGINT", () => { void shutdown("SIGINT"); });
 
 // One observer loop for all explicitly bound rooms; no extra provider client.
 setInterval(()=>{void tickDotMirror();void tickGroupMirror();void extraDots.tick().catch(()=>console.error('additional dot mirror requires review'));},15000).unref();
