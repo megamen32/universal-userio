@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, replace
 from typing import Any, Sequence
+from universal_userio.mesh_task import MeshTaskConfig, run_task
 
 CHUNK_CHARS = 1200
 CHUNKS_PER_REQUEST = 8
@@ -230,6 +231,19 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
     request_timeout = settings.embedding_timeout if timeout is None else timeout
     url = embeddings_endpoint(settings.embedding_url)
     payload = {"model": settings.embedding_model, "input": list(texts)}
+    mesh_socket = os.environ.get("USERIO_MESH_CORE_SOCKET")
+    if mesh_socket:
+        remote = run_task(MeshTaskConfig(mesh_socket), "embed:" + settings.embedding_model,
+                          json.dumps({"input": list(texts)}, ensure_ascii=False,
+                                     separators=(",", ":")).encode(), 180,
+                          request_timeout)
+        if remote is not None:
+            try:
+                data = json.loads(remote.result)
+            except (TypeError, ValueError):
+                data = None
+            if isinstance(data, dict):
+                return _vectors_from_response(data, texts, settings.dimensions)
     request = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode(), method="POST",
         headers={"Content-Type": "application/json",
@@ -242,6 +256,10 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
         raise SemanticUnavailable(f"embeddings http {error.code}") from None
     except (OSError, urllib.error.URLError, ValueError) as error:
         raise SemanticUnavailable("embeddings unreachable") from error
+    return _vectors_from_response(data, texts, settings.dimensions)
+
+
+def _vectors_from_response(data: dict[str, Any], texts: Sequence[str], dimensions: int) -> list[list[float]]:
     rows = sorted(data.get("data") or [], key=lambda row: int(row.get("index", 0)))
     if len(rows) != len(texts):
         raise SemanticUnavailable("embeddings returned an incomplete batch")
@@ -249,10 +267,10 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
     for row in rows:
         vector = [float(value) for value in (row.get("embedding") or [])
                   if isinstance(value, (int, float))]
-        if len(vector) != settings.dimensions:
+        if len(vector) != dimensions:
             raise SemanticUnavailable("embeddings dimension mismatch")
         norm = math.sqrt(sum(value * value for value in vector))
-        vectors.append([value / norm for value in vector] if norm else [0.0] * settings.dimensions)
+        vectors.append([value / norm for value in vector] if norm else [0.0] * dimensions)
     return vectors
 
 

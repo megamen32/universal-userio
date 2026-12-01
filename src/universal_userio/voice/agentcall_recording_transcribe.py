@@ -15,6 +15,7 @@ import time
 import urllib.request
 import uuid
 import wave
+from universal_userio.mesh_task import MeshTaskConfig, run_task
 
 CHUNK_SECONDS=60
 JOB_SECONDS=1100
@@ -103,6 +104,19 @@ def post_stt(pcm, rate):
     wav=io.BytesIO()
     with wave.open(wav,'wb') as w:
         w.setparams((1,2,rate,0,'NONE','not compressed'));w.writeframes(pcm)
+    mesh_input=json.dumps({'language':config.language,'vad_filter':True,'filename':'rec.wav',
+                           'audio_base64':__import__('base64').b64encode(wav.getvalue()).decode('ascii')},
+                          separators=(',',':')).encode()
+    mesh_socket=os.environ.get('USERIO_MESH_CORE_SOCKET')
+    if mesh_socket:
+        remote=run_task(MeshTaskConfig(mesh_socket),'stt:whisper-1',mesh_input,120,
+                        min(120,config.request_timeout))
+        if remote is not None:
+            raw=remote.result
+            if len(raw)>1048576: raise ValueError('STT response capacity')
+            result=json.loads(raw); text=result.get('text')
+            if not isinstance(text,str): raise ValueError('STT response missing text')
+            return result
     boundary='phone-recording-'+uuid.uuid4().hex
     body=bytearray()
     for key,value in {'model':'whisper-1','language':config.language,
