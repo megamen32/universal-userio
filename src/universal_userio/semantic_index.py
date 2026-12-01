@@ -23,6 +23,7 @@ import urllib.request
 from dataclasses import dataclass, replace
 from typing import Any, Sequence
 from universal_userio.mesh_task import MeshTaskConfig, run_task
+from universal_userio.limits import Limits, limits_from_sources
 
 CHUNK_CHARS = 1200
 CHUNKS_PER_REQUEST = 8
@@ -55,6 +56,7 @@ class SemanticSettings:
     embedding_token: str = ""
     dimensions: int = POINT_HASH
     embedding_timeout: int = EMBEDDING_TIMEOUT_SECONDS
+    limits: Limits = Limits()
 
     def configured(self) -> bool:
         return bool(self.qdrant_url and self.qdrant_collection
@@ -70,6 +72,7 @@ class SemanticSettings:
             "embedding_timeout": self.embedding_timeout,
             "has_qdrant_key": bool(self.qdrant_token),
             "has_embedding_key": bool(self.embedding_token),
+            "limits": {name: getattr(self.limits, name) for name in self.limits.__dataclass_fields__},
         }
 
 
@@ -123,6 +126,7 @@ def resolve_settings(store: Any, *, user_id: str | None = None,
         embedding_token=pick("embedding_token", "USERIO_SEARCH_EMBEDDING_TOKEN"),
         dimensions=dimensions if dimensions > 0 else POINT_HASH,
         embedding_timeout=embedding_timeout,
+        limits=limits_from_sources(environment, saved),
     )
     return settings if settings.configured() else replace(settings, enabled=False)
 
@@ -235,7 +239,7 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
     if mesh_socket:
         remote = run_task(MeshTaskConfig(mesh_socket), "embed:" + settings.embedding_model,
                           json.dumps({"input": list(texts)}, ensure_ascii=False,
-                                     separators=(",", ":")).encode(), 180,
+                                     separators=(",", ":")).encode(), settings.limits.embedding_deadline_seconds,
                           request_timeout)
         if remote is not None:
             try:

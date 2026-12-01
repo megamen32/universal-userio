@@ -11,8 +11,7 @@ import threading
 from .ocr_task import Completed, configuration, run_ocr
 from .contracts import ChannelFile
 
-MAX_MCP_FILE_BYTES = 4 * 1024 * 1024
-MAX_MCP_TEXT_CHARS = 64_000
+from .limits import Limits, limits_from_sources
 _OCR_SLOT = threading.BoundedSemaphore(1)
 
 
@@ -153,15 +152,18 @@ def _video_blocks(data: bytes, *, include_images: bool) -> tuple[dict, list[dict
     return result, blocks
 
 
-def mcp_attachment(file: ChannelFile, *, include_images: bool = True) -> tuple[dict, list[dict]]:
+def mcp_attachment(file: ChannelFile, *, include_images: bool = True, limits: Limits | None = None) -> tuple[dict, list[dict]]:
+    limits = limits or limits_from_sources(os.environ)
     """Return extracted text and MCP media blocks without exceeding byte caps."""
     if type(include_images) is not bool:
         raise ValueError("include_images_must_be_boolean")
     data = file.data
     mime = str(file.content_type or "application/octet-stream").split(";", 1)[0].lower()
     filename = str(file.filename or "attachment")[:256]
-    if not isinstance(data, bytes) or not data or len(data) > MAX_MCP_FILE_BYTES:
-        raise ValueError("attachment_empty_or_exceeds_mcp_limit")
+    if not isinstance(data, bytes) or not data:
+        raise ValueError("attachment_empty")
+    if len(data) > limits.mcp_file_bytes:
+        raise ValueError(f"attachment exceeds MAX_MCP_FILE_BYTES={limits.mcp_file_bytes}; change MAX_MCP_FILE_BYTES")
 
     suffix = PurePath(filename).suffix.lower()
     is_pdf = mime == "application/pdf" or suffix == ".pdf"
@@ -189,8 +191,8 @@ def mcp_attachment(file: ChannelFile, *, include_images: bool = True) -> tuple[d
 
     if is_text:
         extracted = data.decode("utf-8-sig", errors="replace")
-        truncated = len(extracted) > MAX_MCP_TEXT_CHARS
-        extracted = extracted[:MAX_MCP_TEXT_CHARS]
+        truncated = len(extracted) > limits.ocr_output_chars
+        extracted = extracted[:limits.ocr_output_chars]
         metadata.update(text=extracted, text_truncated=truncated, extraction="utf8")
         blocks.append({"type": "text", "text": f"Содержимое {filename} (SHA-256 {sha256}):\n{extracted}"})
     elif is_image:
@@ -200,11 +202,11 @@ def mcp_attachment(file: ChannelFile, *, include_images: bool = True) -> tuple[d
             extracted = result.text
             if result.served_by:
                 metadata["served_by"] = result.served_by
-            metadata.update(text=extracted[:MAX_MCP_TEXT_CHARS],
-                            text_truncated=len(extracted) > MAX_MCP_TEXT_CHARS,
+            metadata.update(text=extracted[:limits.ocr_output_chars],
+                            text_truncated=len(extracted) > limits.ocr_output_chars,
                             extraction=result.extraction)
             if extracted:
-                blocks.append({"type": "text", "text": f"Текст изображения {filename} (SHA-256 {sha256}):\n{extracted[:MAX_MCP_TEXT_CHARS]}"})
+                blocks.append({"type": "text", "text": f"Текст изображения {filename} (SHA-256 {sha256}):\n{extracted[:limits.ocr_output_chars]}"})
         else:
             metadata.update(extraction="unavailable", extraction_error="ocr_unavailable")
     elif is_video:
@@ -214,8 +216,8 @@ def mcp_attachment(file: ChannelFile, *, include_images: bool = True) -> tuple[d
     elif is_document:
         try:
             extracted = _extract_anydoc(data, filename)
-            truncated = len(extracted) > MAX_MCP_TEXT_CHARS
-            extracted = extracted[:MAX_MCP_TEXT_CHARS]
+            truncated = len(extracted) > limits.ocr_output_chars
+            extracted = extracted[:limits.ocr_output_chars]
             metadata.update(text=extracted, text_truncated=truncated, extraction="firecrawl-anydoc")
             if extracted:
                 blocks.append({"type": "text", "text": f"Текст документа {filename} (SHA-256 {sha256}):\n{extracted}"})
