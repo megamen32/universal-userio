@@ -705,6 +705,7 @@ class SQLiteUserIOStore:
                 embedding_token TEXT NOT NULL DEFAULT '',
                 dimensions INTEGER NOT NULL DEFAULT 2048,
                 priority_conversations TEXT NOT NULL DEFAULT '',
+                limits_json TEXT NOT NULL DEFAULT '',
                 updated_at REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS user_preferences (
@@ -754,6 +755,9 @@ class SQLiteUserIOStore:
                 self._connection.execute(
                     f"ALTER TABLE {table} ADD COLUMN endpoint_id TEXT NOT NULL DEFAULT ''",
                 )
+        columns = {str(row["name"]) for row in self._connection.execute("PRAGMA table_info(user_search_settings)")}
+        if "limits_json" not in columns:
+            self._connection.execute("ALTER TABLE user_search_settings ADD COLUMN limits_json TEXT NOT NULL DEFAULT ''")
         self._connection.execute("""
             CREATE TRIGGER IF NOT EXISTS task_mandates_immutable_update
             BEFORE UPDATE ON task_mandates
@@ -4784,6 +4788,7 @@ class SQLiteUserIOStore:
         row = self._connection.execute(
             "SELECT enabled,qdrant_url,qdrant_collection,qdrant_token,embedding_url,"
             "embedding_model,embedding_token,dimensions,priority_conversations"
+            ",limits_json"
             " FROM user_search_settings WHERE user_id=?",
             (self._user(user_id),),
         ).fetchone()
@@ -4795,14 +4800,14 @@ class SQLiteUserIOStore:
         """Owner-facing settings: presence of a key, never the key itself."""
         row = self._connection.execute(
             "SELECT enabled,qdrant_url,qdrant_collection,qdrant_token,embedding_url,embedding_model,"
-            "embedding_token,dimensions,priority_conversations FROM user_search_settings"
+            "embedding_token,dimensions,priority_conversations,limits_json FROM user_search_settings"
             " WHERE user_id=?",
             (self._user(user_id),),
         ).fetchone()
         if row is None:
             return {"enabled": False, "qdrant_url": "", "qdrant_collection": "", "embedding_url": "",
                     "embedding_model": "", "dimensions": 0, "priority_conversations": [],
-                    "has_qdrant_key": False, "has_embedding_key": False}
+                    "has_qdrant_key": False, "has_embedding_key": False, "limits": {}}
         return {
             "enabled": str(row["enabled"]) in {"1", "true", "True"},
             "qdrant_url": str(row["qdrant_url"] or ""),
@@ -4814,6 +4819,7 @@ class SQLiteUserIOStore:
                                         str(row["priority_conversations"] or "").split(",") if value],
             "has_qdrant_key": bool(row["qdrant_token"]),
             "has_embedding_key": bool(row["embedding_token"]),
+            "limits": json.loads(row["limits_json"] or "{}"),
         }
 
     def set_user_search_settings(self, values: dict[str, Any], *,
@@ -4850,6 +4856,7 @@ class SQLiteUserIOStore:
             if len(token) > 4096:
                 raise ValueError("token is too long")
         priority = values.get("priority_conversations")
+        limits_json = json.dumps(values.get("limits", current.get("limits_json", "{}")), separators=(",", ":"))
         if priority is None:
             priority = [item for item in str(current.get("priority_conversations", "")).split(",") if item]
         if isinstance(priority, str):
@@ -4869,10 +4876,10 @@ class SQLiteUserIOStore:
             self._connection.execute(
                 "INSERT OR REPLACE INTO user_search_settings(user_id,enabled,qdrant_url,qdrant_collection,"
                 "qdrant_token,embedding_url,embedding_model,embedding_token,dimensions,"
-                "priority_conversations,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "priority_conversations,limits_json,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (self._user(user_id), "1" if enabled.strip().lower() in {"1", "true", "yes", "on"} else "0",
                  url, collection, qdrant_token, embedding_url, embedding_model, embedding_token,
-                 dimensions, ",".join(clean), time.time()))
+                 dimensions, ",".join(clean), limits_json, time.time()))
         return self.user_search_settings_public(user_id=user_id)
 
     def clear_user_search_settings(self, *, user_id: str | None = None) -> bool:
