@@ -13,12 +13,22 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATIC_DIR="${USERIO_STATIC_DIR:-${ROOT}/../../src/universal_userio/static}"
+CHAT_KIT_ROOT="${BROWSER_CHAT_KIT_ROOT:-${ROOT}/../../../browser-chat-kit}"
+CHAT_KIT_COMMIT="${BROWSER_CHAT_KIT_COMMIT:-b4badbd}"
 
 if [[ ! -d "${STATIC_DIR}" ]]; then
     echo "Static dir not found: ${STATIC_DIR}" >&2
     exit 1
 fi
 if ! command -v python3 >/dev/null; then echo "python3 not found" >&2; exit 1; fi
+if [[ ! -d "${CHAT_KIT_ROOT}/.git" ]]; then
+    echo "browser-chat-kit checkout not found: ${CHAT_KIT_ROOT}" >&2
+    exit 1
+fi
+if ! git -C "${CHAT_KIT_ROOT}" cat-file -e "${CHAT_KIT_COMMIT}^{commit}"; then
+    echo "browser-chat-kit pin not found: ${CHAT_KIT_COMMIT}" >&2
+    exit 1
+fi
 
 cd "${ROOT}"
 python3 -c "import json; json.load(open('manifest.json'))" >/dev/null || { echo "manifest.json invalid" >&2; exit 1; }
@@ -33,6 +43,13 @@ PKG="${WORK}/pkg"
 mkdir -p "${PKG}"
 cp manifest.json background.js popup.html popup.css popup.js options.html options.js README.md "${PKG}/"
 cp -r lib content "${PKG}/"
+# Consume the pinned shared driver sources. The remaining UserIO-specific files
+# stay in this extension, while site layout code comes from one repository.
+for file in chatgpt-core.js chatgpt-passive.js chatgpt-state.js chatgpt.js scoped-chatgpt.js zai.js zai-send.js zai-lifecycle.js zai-judge.js zai-judge-page.js; do
+    cp "${CHAT_KIT_ROOT}/lib/${file}" "${PKG}/lib/${file}"
+done
+cp "${CHAT_KIT_ROOT}/content/chatgpt-fetch-hook.js" "${PKG}/content/chatgpt-fetch-hook.js"
+cp "${CHAT_KIT_ROOT}/content/chatgpt-passive-bridge.js" "${PKG}/content/chatgpt-passive-bridge.js"
 
 # Bake public configuration into the package only. The shared ZIP must never
 # contain a deployment token; users connect their account through OAuth after installation.
