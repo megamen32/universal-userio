@@ -58,6 +58,7 @@ import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
 import { telegramTransportOptions } from './transport-options.mjs';
 import { logoutTelegramClient } from './account-disconnect.mjs';
+import { chooseLoginSlot } from './login-slot.mjs';
 import { entityLabel, entityName, resolveDialogLabel } from "./dialog-label.mjs";
 import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin } from "./telegram-admin.mjs";
 import { assertDeclaredMediaWithinLimit, boundedMediaLimit } from "./media-download-limit.mjs";
@@ -476,9 +477,24 @@ function errorLogger() {
   };
 }
 
-async function finishLogin(slot, client, user) {
+async function finishLogin(loginSlot, client, user) {
   const accountId = `telegram:${user.id}`;
-  const owner = enrollmentOwners.owner(slot);
+  const owner = enrollmentOwners.owner(loginSlot);
+  // Re-login of a known identity reuses its slot instead of allocating a new one.
+  const known = new Map(Object.entries(slotProfiles));
+  for (const [id, state] of slots) known.set(id, liveSlots.get(id)?.accountId || state.accountId || known.get(id) || "");
+  const slot = chooseLoginSlot({ slot: loginSlot, accountId, owner,
+    candidates: [...known].map(([id, acc]) => ({ id, accountId: acc })),
+    allowed: (id, o) => enrollmentOwners.allowed(id, o) });
+  if (slot !== loginSlot) {
+    console.log(`telegram login ${loginSlot}: ${accountId} already owns ${slot}; reusing it`);
+    const auth = enrollmentOwners.auth.get(loginSlot);
+    if (auth) enrollmentOwners.auth.set(slot, auth);
+    // Drop the live client holding the old key so the slot's loop picks up the new session file.
+    if (!syncs.get(slot)?.running) disconnectedSlots.delete(slot);
+    const oldLive = liveSlots.get(slot);
+    if (oldLive?.client) await oldLive.client.disconnect().catch(() => {});
+  }
   const key = `${owner}:${accountId}`;
   const previousRegistration = accountRegistrations.get(key) || Promise.resolve();
   const pending = previousRegistration.catch(() => {}).then(async () => {
@@ -506,6 +522,7 @@ async function finishLogin(slot, client, user) {
       enrollmentOwners.registered(slot);
       rememberProfile(slot, accountId, displayName);
       slots.set(slot, { status: "connected", name: displayName, accountId });
+      if (slot !== loginSlot) clearSlot(loginSlot);
       // Registration is the commit point. A failed/unknown request keeps both
       // sessions and the previous binding available for reconciliation.
       for (const id of retire) {
