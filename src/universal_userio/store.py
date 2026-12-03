@@ -73,6 +73,7 @@ SQLITE_JOURNAL_SIZE_LIMIT_BYTES = _sqlite_env_int(
     minimum=1 * 1024 * 1024,
     maximum=4 * 1024 * 1024 * 1024,
 )
+SQLITE_SCHEMA_VERSION = 1
 
 
 def _estimated_tokens(value: str) -> int:
@@ -137,6 +138,7 @@ class SQLiteUserIOStore:
             if self._is_legacy() or self._table_exists("legacy_conversations"):
                 self._migrate_legacy()
             self._data_schema()
+            self._sqlite_index_overhead_migration()
             self._contact_names_migration()
             self._conversation_secretary_jobs_migration()
             self._workspace_policy_migration()
@@ -275,8 +277,6 @@ class SQLiteUserIOStore:
                 created_at REAL NOT NULL,
                 last_seen REAL NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS visitor_sessions_user_idx
-                ON visitor_sessions(user_id);
             CREATE TABLE IF NOT EXISTS login_challenges (
                 id TEXT PRIMARY KEY,
                 channel TEXT NOT NULL,
@@ -686,8 +686,6 @@ class SQLiteUserIOStore:
                 transcription_status TEXT,transcription_model TEXT,
                 PRIMARY KEY(user_id,source,message_id,idx)
             );
-            CREATE INDEX IF NOT EXISTS message_attachments_msg_idx
-                ON message_attachments(user_id,source,message_id);
             CREATE TABLE IF NOT EXISTS user_ai_settings (
                 user_id TEXT PRIMARY KEY,
                 endpoint TEXT NOT NULL,
@@ -871,6 +869,15 @@ class SQLiteUserIOStore:
                 )
             except sqlite3.OperationalError:  # column already exists
                 pass
+
+    def _sqlite_index_overhead_migration(self) -> None:
+        """Remove indexes made redundant by table constraints."""
+        current = int(self._connection.execute("PRAGMA user_version").fetchone()[0])
+        if current >= SQLITE_SCHEMA_VERSION:
+            return
+        self._connection.execute("DROP INDEX IF EXISTS message_attachments_msg_idx")
+        self._connection.execute("DROP INDEX IF EXISTS visitor_sessions_user_idx")
+        self._connection.execute(f"PRAGMA user_version={SQLITE_SCHEMA_VERSION}")
 
     def _conversation_secretary_jobs_migration(self) -> None:
         """Replace the pre-retry table whose event uniqueness erased attempt history."""
