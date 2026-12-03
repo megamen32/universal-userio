@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from .contact_keys import peer_conversation_id, peer_conversation_key
@@ -72,6 +73,7 @@ SQLITE_JOURNAL_SIZE_LIMIT_BYTES = _sqlite_env_int(
     minimum=1 * 1024 * 1024,
     maximum=4 * 1024 * 1024 * 1024,
 )
+SQLITE_SCHEMA_VERSION = 1
 
 
 def _estimated_tokens(value: str) -> int:
@@ -136,6 +138,7 @@ class SQLiteUserIOStore:
             if self._is_legacy() or self._table_exists("legacy_conversations"):
                 self._migrate_legacy()
             self._data_schema()
+            self._sqlite_index_overhead_migration()
             self._contact_names_migration()
             self._conversation_secretary_jobs_migration()
             self._workspace_policy_migration()
@@ -274,8 +277,6 @@ class SQLiteUserIOStore:
                 created_at REAL NOT NULL,
                 last_seen REAL NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS visitor_sessions_user_idx
-                ON visitor_sessions(user_id);
             CREATE TABLE IF NOT EXISTS login_challenges (
                 id TEXT PRIMARY KEY,
                 channel TEXT NOT NULL,
@@ -685,8 +686,6 @@ class SQLiteUserIOStore:
                 transcription_status TEXT,transcription_model TEXT,
                 PRIMARY KEY(user_id,source,message_id,idx)
             );
-            CREATE INDEX IF NOT EXISTS message_attachments_msg_idx
-                ON message_attachments(user_id,source,message_id);
             CREATE TABLE IF NOT EXISTS user_ai_settings (
                 user_id TEXT PRIMARY KEY,
                 endpoint TEXT NOT NULL,
@@ -870,6 +869,15 @@ class SQLiteUserIOStore:
                 )
             except sqlite3.OperationalError:  # column already exists
                 pass
+
+    def _sqlite_index_overhead_migration(self) -> None:
+        """Remove indexes made redundant by table constraints."""
+        current = int(self._connection.execute("PRAGMA user_version").fetchone()[0])
+        if current >= SQLITE_SCHEMA_VERSION:
+            return
+        self._connection.execute("DROP INDEX IF EXISTS message_attachments_msg_idx")
+        self._connection.execute("DROP INDEX IF EXISTS visitor_sessions_user_idx")
+        self._connection.execute(f"PRAGMA user_version={SQLITE_SCHEMA_VERSION}")
 
     def _conversation_secretary_jobs_migration(self) -> None:
         """Replace the pre-retry table whose event uniqueness erased attempt history."""
@@ -2201,26 +2209,31 @@ class SQLiteUserIOStore:
         user_id, now = self._user(user_id), time.time()
         message_kind = self._message_kind(message)
         with self._lock, self._connection:
-            conversation_inserted = self._connection.execute(
-                """
-                INSERT OR IGNORE INTO conversations
-                (user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,
-                 conversation_kind,peer_id,account_ref)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    user_id, conversation_id, conversation_key or message.conversation_key, policy.route_id,
-                    message.source, message.sender, policy.identity_id, policy.mode, now,
-                    message_kind, message.peer_id or (
-                        message.message_id.split(":", 1)[0] if message.source == "telegram" else ""),
-                    account_ref,
-                ),
-            ).rowcount == 1
+            conversation_inserted = False
+            if self._connection.execute(
+                    "SELECT 1 FROM conversations WHERE user_id=? AND id=?",
+                    (user_id, conversation_id)).fetchone() is None:
+                conversation_inserted = self._connection.execute(
+                    """
+                    INSERT OR IGNORE INTO conversations
+                    (user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,
+                     conversation_kind,peer_id,account_ref)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        user_id, conversation_id, conversation_key or message.conversation_key, policy.route_id,
+                        message.source, message.sender, policy.identity_id, policy.mode, now,
+                        message_kind, message.peer_id or (
+                            message.message_id.split(":", 1)[0] if message.source == "telegram" else ""),
+                        account_ref,
+                    ),
+                ).rowcount == 1
             if message_kind != "unknown":
                 if message.source == 'yandex' and account_ref.startswith('yandex:'):
                     self._connection.execute("""UPDATE conversations SET conversation_kind=?
-                        WHERE user_id=? AND id=? AND source='yandex' AND account_ref=?""",
-                        (message_kind,user_id,conversation_id,account_ref))
+                        WHERE user_id=? AND id=? AND source='yandex' AND account_ref=?
+                          AND conversation_kind!=?""",
+                        (message_kind,user_id,conversation_id,account_ref,message_kind))
                 if message_kind == "telegram_bot":
                     changed_to_bot = self._connection.execute("""UPDATE conversations
                         SET conversation_kind='telegram_bot'
@@ -2229,9 +2242,14 @@ class SQLiteUserIOStore:
                     if changed_to_bot:
                         self._invalidate_workspace_events_for_chat(user_id, conversation_id)
                 else:
-                    self._connection.execute("""UPDATE conversations SET conversation_kind=?
-                        WHERE user_id=? AND id=? AND conversation_kind='unknown'""",
-                        (message_kind, user_id, conversation_id))
+                    current_kind = self._connection.execute(
+                        "SELECT conversation_kind FROM conversations WHERE user_id=? AND id=?",
+                        (user_id, conversation_id),
+                    ).fetchone()
+                    if current_kind is not None and current_kind["conversation_kind"] == "unknown":
+                        self._connection.execute("""UPDATE conversations SET conversation_kind=?
+                            WHERE user_id=? AND id=? AND conversation_kind='unknown'""",
+                            (message_kind, user_id, conversation_id))
             # Old Telegram rows did not always record the account. Never let a
             # previously ignored peer become allowed merely because the first
             # account-aware arrival receives a new conversation identity. Copy
@@ -2281,6 +2299,7 @@ class SQLiteUserIOStore:
                     from dataclasses import replace
                     message = replace(message,provider_read=True)
             previous = self._connection.execute("""SELECT body,direction,received_at,edited_at,provider_read
+                ,sender_is_bot,provider_reply_to,provider_thread_id
                 FROM messages WHERE user_id=? AND source=? AND message_id=? AND conversation_id=?""",
                 (user_id, message.source, message.message_id, conversation_id)).fetchone()
             if previous is not None:
@@ -2293,34 +2312,48 @@ class SQLiteUserIOStore:
                         or previous["edited_at"] != edited_at
                         or (message.source=='sms' and message.reconciliation and previous['body']!=message.body)):
                     self._invalidate_message_summary(user_id, message.source, message.message_id)
-                self._connection.execute("""UPDATE messages SET direction=?,received_at=?,
-                    provider_read=CASE WHEN provider_read=1 THEN 1 ELSE COALESCE(?,provider_read) END,sender_is_bot=?,edited_at=COALESCE(?,edited_at),
-                    provider_reply_to=CASE WHEN provider_reply_to='' THEN ? ELSE provider_reply_to END,
-                    provider_thread_id=CASE WHEN provider_thread_id='' THEN ? ELSE provider_thread_id END
-                    WHERE user_id=? AND source=? AND message_id=? AND conversation_id=?""",
-                    (message.direction, message.received_at, message.provider_read, int(message.sender_is_bot),
-                     edited_at, message.provider_reply_to, message.provider_thread_id,
-                     user_id, message.source, message.message_id, conversation_id))
+                provider_read = (1 if previous["provider_read"] == 1 else
+                                 message.provider_read if message.provider_read is not None
+                                 else previous["provider_read"])
+                provider_reply_to = (previous["provider_reply_to"]
+                                     if previous["provider_reply_to"] else message.provider_reply_to)
+                provider_thread_id = (previous["provider_thread_id"]
+                                      if previous["provider_thread_id"] else message.provider_thread_id)
+                values = (message.direction, message.received_at, provider_read,
+                          int(message.sender_is_bot), edited_at or previous["edited_at"],
+                          provider_reply_to, provider_thread_id)
+                old_values = (previous["direction"], previous["received_at"],
+                              previous["provider_read"], previous["sender_is_bot"],
+                              previous["edited_at"], previous["provider_reply_to"],
+                              previous["provider_thread_id"])
+                if values != old_values:
+                    self._connection.execute("""UPDATE messages SET direction=?,received_at=?,provider_read=?,
+                        sender_is_bot=?,edited_at=?,provider_reply_to=?,provider_thread_id=?
+                        WHERE user_id=? AND source=? AND message_id=? AND conversation_id=?""",
+                        (*values, user_id, message.source, message.message_id, conversation_id))
                 if message.source=='sms' and message.reconciliation and message.message_id.startswith('sms-native:'):
-                    self._connection.execute("UPDATE messages SET body=? WHERE user_id=? AND source='sms' AND message_id=? AND conversation_id=?", (message.body,user_id,message.message_id,conversation_id))
+                    if previous["body"] != message.body:
+                        self._connection.execute("UPDATE messages SET body=? WHERE user_id=? AND source='sms' AND message_id=? AND conversation_id=?", (message.body,user_id,message.message_id,conversation_id))
                 if message.direction != "incoming" or (message.sender_is_bot
                         and not self.workspace_policy(user_id=user_id)["defaults"]["telegram_bot"]):
                     self._connection.execute("""UPDATE workspace_events SET eligible=0
                         WHERE user_id=? AND source=? AND message_id=?""",
                         (user_id, message.source, message.message_id))
-            inserted = self._connection.execute(
-                """
-                INSERT OR IGNORE INTO messages
-                (user_id,source,message_id,conversation_id,sender,body,direction,received_at,sender_is_bot,edited_at,provider_read,outbox_receipt,provider_reply_to,provider_thread_id)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    user_id, message.source, message.message_id, conversation_id,
-                    message.sender, message.body, message.direction, message.received_at,
-                    int(message.sender_is_bot), message.edited_at or None, message.provider_read, message.outbox_receipt,
-                    message.provider_reply_to, message.provider_thread_id,
-                ),
-            ).rowcount == 1
+            inserted = False
+            if previous is None:
+                inserted = self._connection.execute(
+                    """
+                    INSERT OR IGNORE INTO messages
+                    (user_id,source,message_id,conversation_id,sender,body,direction,received_at,sender_is_bot,edited_at,provider_read,outbox_receipt,provider_reply_to,provider_thread_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        user_id, message.source, message.message_id, conversation_id,
+                        message.sender, message.body, message.direction, message.received_at,
+                        int(message.sender_is_bot), message.edited_at or None, message.provider_read, message.outbox_receipt,
+                        message.provider_reply_to, message.provider_thread_id,
+                    ),
+                ).rowcount == 1
             if message.source=='sms' and message.provider_read is True:
                 self._connection.execute("UPDATE messages SET seen_at=COALESCE(seen_at,?) WHERE user_id=? AND source='sms' AND message_id=?", (message.received_at,user_id,message.message_id))
             if message.source=='sms' and message.outbox_receipt:
@@ -2366,29 +2399,40 @@ class SQLiteUserIOStore:
                 from .search import save_profile
                 save_profile(self, user_id, conversation_id, message.peer_profile)
             if getattr(message, "sender_name", ""):
-                self._connection.execute(
-                    """
-                    INSERT INTO contact_names
-                    (user_id,source,sender,name,updated_at,is_explicit) VALUES (?,?,?,?,?,0)
-                    ON CONFLICT(user_id,source,sender) DO UPDATE SET
-                      name=excluded.name,updated_at=excluded.updated_at
-                    WHERE contact_names.is_explicit=0
-                    """,
-                    (user_id, message.source, message.sender, message.sender_name, now),
-                )
+                contact = self._connection.execute(
+                    "SELECT name,is_explicit FROM contact_names WHERE user_id=? AND source=? AND sender=?",
+                    (user_id, message.source, message.sender),
+                ).fetchone()
+                if contact is None or (not contact["is_explicit"] and contact["name"] != message.sender_name):
+                    self._connection.execute(
+                        """
+                        INSERT INTO contact_names
+                        (user_id,source,sender,name,updated_at,is_explicit) VALUES (?,?,?,?,?,0)
+                        ON CONFLICT(user_id,source,sender) DO UPDATE SET
+                          name=excluded.name,updated_at=excluded.updated_at
+                        WHERE contact_names.is_explicit=0
+                        """,
+                        (user_id, message.source, message.sender, message.sender_name, now),
+                    )
             if message.source in {"max", "phone", "vk", "yandex"} and message.conversation_title and account_ref and message.peer_id:
-                self._connection.execute(
-                    "INSERT OR REPLACE INTO contact_names (user_id,source,sender,name,updated_at) VALUES (?,?,?,?,?)",
-                    (user_id, message.source, f"chat:{account_ref}:{message.peer_id}", message.conversation_title, now),
-                )
+                contact_sender = f"chat:{account_ref}:{message.peer_id}"
+                contact = self._connection.execute(
+                    "SELECT name FROM contact_names WHERE user_id=? AND source=? AND sender=?",
+                    (user_id, message.source, contact_sender),
+                ).fetchone()
+                if contact is None or contact["name"] != message.conversation_title:
+                    self._connection.execute(
+                        "INSERT OR REPLACE INTO contact_names (user_id,source,sender,name,updated_at) VALUES (?,?,?,?,?)",
+                        (user_id, message.source, contact_sender, message.conversation_title, now),
+                    )
+            max_attachment_rows = {}
             if message.source == "max" and (inserted or previous is not None):
-                # MAX projects the complete provider attachment snapshot. An
-                # edited URL can replace or remove SHARE; upsert-only retained
-                # the old preview after the native message no longer had it.
-                self._connection.execute(
-                    "DELETE FROM message_attachments WHERE user_id=? AND source='max' AND message_id=?",
-                    (user_id, message.message_id),
-                )
+                max_attachment_rows = {
+                    int(row["idx"]): row for row in self._connection.execute(
+                        "SELECT idx FROM message_attachments WHERE user_id=? AND source='max' AND message_id=?",
+                        (user_id, message.message_id),
+                    )
+                }
             for att in (message.attachments or ()):
                 if (message.reconciliation and att.get("kind") in {"voice", "audio"}
                         and att.get("transcription_status") == "not_requested"):
@@ -2411,15 +2455,30 @@ class SQLiteUserIOStore:
                         message = replace(message, body=enriched)
                 self.upsert_attachment(
                     source=message.source, message_id=message.message_id, attachment=att,
-                    user_id=user_id,
+                    user_id=user_id, skip_unchanged=True,
                 )
+            if message.source == "max" and max_attachment_rows:
+                incoming_indices = {int(att.get("idx") or 0) for att in (message.attachments or ())}
+                stale_indices = set(max_attachment_rows) - incoming_indices
+                if stale_indices:
+                    placeholders = ",".join("?" for _ in stale_indices)
+                    self._connection.execute(
+                        f"DELETE FROM message_attachments WHERE user_id=? AND source='max' "
+                        f"AND message_id=? AND idx IN ({placeholders})",
+                        (user_id, message.message_id, *sorted(stale_indices)),
+                    )
             # A title is presentation metadata, never policy identity. Keep the
             # latest display label while the account+peer conversation key and
             # its rules remain stable across Telegram renames.
-            self._connection.execute(
-                "UPDATE conversations SET sender=? WHERE user_id=? AND id=?",
-                (message.sender, user_id, conversation_id),
-            )
+            conversation_sender = self._connection.execute(
+                "SELECT sender FROM conversations WHERE user_id=? AND id=?",
+                (user_id, conversation_id),
+            ).fetchone()
+            if conversation_sender is not None and conversation_sender["sender"] != message.sender:
+                self._connection.execute(
+                    "UPDATE conversations SET sender=? WHERE user_id=? AND id=?",
+                    (message.sender, user_id, conversation_id),
+                )
             if inserted:
                 self._connection.execute(
                     "UPDATE conversations SET updated_at=? WHERE user_id=? AND id=?",
@@ -2543,24 +2602,28 @@ class SQLiteUserIOStore:
         missing: list[int] = []
         history_status: dict[str, object] | None = None
         with self._lock, self._connection:
-            self._connection.execute("""INSERT INTO telegram_read_state
-                (user_id,account_ref,peer_id,inbox_max,outbox_max,unread_count,unread_observed_at)
-                VALUES (?,?,?,?,?,?,?)
-                ON CONFLICT(user_id,account_ref,peer_id) DO UPDATE SET
-                  inbox_max=MAX(inbox_max,excluded.inbox_max),
-                  outbox_max=MAX(outbox_max,excluded.outbox_max),
-                  unread_count=CASE
-                    WHEN excluded.unread_count IS NOT NULL AND
-                      (telegram_read_state.unread_observed_at IS NULL OR
-                       excluded.unread_observed_at >= telegram_read_state.unread_observed_at)
-                    THEN excluded.unread_count ELSE telegram_read_state.unread_count END,
-                  unread_observed_at=CASE
-                    WHEN excluded.unread_count IS NOT NULL AND
-                      (telegram_read_state.unread_observed_at IS NULL OR
-                       excluded.unread_observed_at >= telegram_read_state.unread_observed_at)
-                    THEN excluded.unread_observed_at ELSE telegram_read_state.unread_observed_at END""",
-                (user_id,account_ref,peer_id,read_inbox_max_id or 0,read_outbox_max_id or 0,
-                 unread_count, unread_observed_at))
+            read_state = self._connection.execute("""SELECT inbox_max,outbox_max,unread_count,unread_observed_at
+                FROM telegram_read_state WHERE user_id=? AND account_ref=? AND peer_id=?""",
+                (user_id, account_ref, peer_id)).fetchone()
+            next_inbox = max(int(read_state["inbox_max"]) if read_state else 0, read_inbox_max_id or 0)
+            next_outbox = max(int(read_state["outbox_max"]) if read_state else 0, read_outbox_max_id or 0)
+            next_unread = read_state["unread_count"] if read_state else None
+            next_observed = read_state["unread_observed_at"] if read_state else None
+            if unread_count is not None and (
+                    read_state is None or next_observed is None or unread_observed_at >= next_observed):
+                next_unread, next_observed = unread_count, unread_observed_at
+            next_state = (next_inbox, next_outbox, next_unread, next_observed)
+            current_state = None if read_state is None else (
+                int(read_state["inbox_max"]), int(read_state["outbox_max"]),
+                read_state["unread_count"], read_state["unread_observed_at"])
+            if current_state != next_state:
+                self._connection.execute("""INSERT INTO telegram_read_state
+                    (user_id,account_ref,peer_id,inbox_max,outbox_max,unread_count,unread_observed_at)
+                    VALUES (?,?,?,?,?,?,?)
+                    ON CONFLICT(user_id,account_ref,peer_id) DO UPDATE SET
+                      inbox_max=excluded.inbox_max,outbox_max=excluded.outbox_max,
+                      unread_count=excluded.unread_count,unread_observed_at=excluded.unread_observed_at""",
+                    (user_id,account_ref,peer_id,*next_state))
             conversation = self._connection.execute("""SELECT id FROM conversations
                 WHERE user_id=? AND source='telegram' AND account_ref=? AND peer_id=?""",
                 (user_id, account_ref, peer_id)).fetchone()
@@ -2573,9 +2636,14 @@ class SQLiteUserIOStore:
             params = (user_id, cid, f"{peer_id}:%", f"{account_ref}|{peer_id}:%")
             for direction, watermark in (("incoming", read_inbox_max_id), ("outgoing", read_outbox_max_id)):
                 if watermark is not None:
-                    changed += self._connection.execute(f"""UPDATE messages SET provider_read=1
+                    candidate = self._connection.execute(f"""SELECT 1 FROM messages
                         WHERE {scope} AND direction=? AND {locator}<=? AND {locator}>0
-                        AND COALESCE(provider_read,0)=0""", (*params, direction, watermark)).rowcount
+                        AND COALESCE(provider_read,0)=0 LIMIT 1""",
+                        (*params, direction, watermark)).fetchone()
+                    if candidate is not None:
+                        changed += self._connection.execute(f"""UPDATE messages SET provider_read=1
+                            WHERE {scope} AND direction=? AND {locator}<=? AND {locator}>0
+                            AND COALESCE(provider_read,0)=0""", (*params, direction, watermark)).rowcount
             if deleted_ids:
                 placeholders = ','.join('?' for _ in deleted_ids)
                 changed += self._connection.execute(f"""UPDATE messages SET deleted_at=?
@@ -2605,14 +2673,20 @@ class SQLiteUserIOStore:
                     previous_count = int(existing_history["fetched_count"]) if existing_history else 0
                     next_oldest = scan_oldest_id or (
                         int(existing_history["oldest_id"]) if existing_history else 0)
-                    self._connection.execute("""INSERT INTO telegram_history_state
-                        (user_id,account_ref,peer_id,oldest_id,complete,fetched_count,updated_at)
-                        VALUES (?,?,?,?,?,?,?)
-                        ON CONFLICT(user_id,account_ref,peer_id) DO UPDATE SET
-                        oldest_id=excluded.oldest_id, complete=excluded.complete,
-                        fetched_count=excluded.fetched_count, updated_at=excluded.updated_at""",
-                        (user_id,account_ref,peer_id,next_oldest,int(not scan_has_more),
-                         previous_count + scan_fetched,time.time()))
+                    next_complete = int(not scan_has_more)
+                    next_count = previous_count + scan_fetched
+                    current_history = None if existing_history is None else (
+                        int(existing_history["oldest_id"]), int(existing_history["complete"]),
+                        int(existing_history["fetched_count"]))
+                    if current_history != (next_oldest, next_complete, next_count):
+                        self._connection.execute("""INSERT INTO telegram_history_state
+                            (user_id,account_ref,peer_id,oldest_id,complete,fetched_count,updated_at)
+                            VALUES (?,?,?,?,?,?,?)
+                            ON CONFLICT(user_id,account_ref,peer_id) DO UPDATE SET
+                            oldest_id=excluded.oldest_id, complete=excluded.complete,
+                            fetched_count=excluded.fetched_count, updated_at=excluded.updated_at""",
+                            (user_id,account_ref,peer_id,next_oldest,next_complete,
+                             next_count,time.time()))
                 status = self._connection.execute("""SELECT oldest_id,complete,fetched_count,updated_at
                     FROM telegram_history_state WHERE user_id=? AND account_ref=? AND peer_id=?""",
                     (user_id,account_ref,peer_id)).fetchone()
@@ -2982,7 +3056,7 @@ class SQLiteUserIOStore:
 
     def upsert_attachment(
         self, *, source: str, message_id: str, attachment: dict[str, object],
-        user_id: str | None = None,
+        user_id: str | None = None, skip_unchanged: bool = False,
     ) -> None:
         user_id = self._user(user_id)
         idx = int(attachment.get("idx") or 0)
@@ -3013,6 +3087,8 @@ class SQLiteUserIOStore:
                       str(transcription_model) if transcription_model is not None else None)
             keys = ("kind", "content_type", "filename", "size", "src", "attachment_id",
                     "provider_ref", "transcript", "transcription_status", "transcription_model")
+            if skip_unchanged and existing is not None and tuple(existing[key] for key in keys) == values:
+                return
             if existing is None or tuple(existing[key] for key in keys) != values:
                 self._invalidate_message_summary(user_id, source, message_id)
             self._connection.execute(
