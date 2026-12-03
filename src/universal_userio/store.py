@@ -2332,7 +2332,8 @@ class SQLiteUserIOStore:
                         WHERE user_id=? AND source=? AND message_id=? AND conversation_id=?""",
                         (*values, user_id, message.source, message.message_id, conversation_id))
                 if message.source=='sms' and message.reconciliation and message.message_id.startswith('sms-native:'):
-                    self._connection.execute("UPDATE messages SET body=? WHERE user_id=? AND source='sms' AND message_id=? AND conversation_id=?", (message.body,user_id,message.message_id,conversation_id))
+                    if previous["body"] != message.body:
+                        self._connection.execute("UPDATE messages SET body=? WHERE user_id=? AND source='sms' AND message_id=? AND conversation_id=?", (message.body,user_id,message.message_id,conversation_id))
                 if message.direction != "incoming" or (message.sender_is_bot
                         and not self.workspace_policy(user_id=user_id)["defaults"]["telegram_bot"]):
                     self._connection.execute("""UPDATE workspace_events SET eligible=0
@@ -2454,7 +2455,7 @@ class SQLiteUserIOStore:
                         message = replace(message, body=enriched)
                 self.upsert_attachment(
                     source=message.source, message_id=message.message_id, attachment=att,
-                    user_id=user_id,
+                    user_id=user_id, skip_unchanged=True,
                 )
             if message.source == "max" and max_attachment_rows:
                 incoming_indices = {int(att.get("idx") or 0) for att in (message.attachments or ())}
@@ -3055,7 +3056,7 @@ class SQLiteUserIOStore:
 
     def upsert_attachment(
         self, *, source: str, message_id: str, attachment: dict[str, object],
-        user_id: str | None = None,
+        user_id: str | None = None, skip_unchanged: bool = False,
     ) -> None:
         user_id = self._user(user_id)
         idx = int(attachment.get("idx") or 0)
@@ -3086,7 +3087,7 @@ class SQLiteUserIOStore:
                       str(transcription_model) if transcription_model is not None else None)
             keys = ("kind", "content_type", "filename", "size", "src", "attachment_id",
                     "provider_ref", "transcript", "transcription_status", "transcription_model")
-            if existing is not None and tuple(existing[key] for key in keys) == values:
+            if skip_unchanged and existing is not None and tuple(existing[key] for key in keys) == values:
                 return
             if existing is None or tuple(existing[key] for key in keys) != values:
                 self._invalidate_message_summary(user_id, source, message_id)

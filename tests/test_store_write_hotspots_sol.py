@@ -100,3 +100,20 @@ def test_max_attachment_diff_preserves_transcript_and_skips_unchanged_snapshot(t
     assert "durable transcript" in store.message(source="max", message_id="max:peer:1")["body"]
     assert _dml(trace, "message_attachments") == []
     store.close()
+
+
+def test_unchanged_sms_reconciliation_does_not_write_body(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "store.sqlite3")
+    message = InboxMessage(
+        source="sms", message_id="sms-native:1", sender="+70000000000",
+        body="same", received_at=10.0, reconciliation=True,
+        conversation_kind="direct",
+    )
+    _ingest(store, message, "sms:conversation")
+
+    trace: list[str] = []
+    store._connection.set_trace_callback(trace.append)
+    _ingest(store, message, "sms:conversation")
+
+    assert _dml(trace, "messages") == []
+    store.close()
