@@ -367,13 +367,27 @@ def _status_locked(store: Any, *, user_id: str | None,
 
 def _write_state(store: Any, uid: str, row: Any, chunks: int, digest: str, state: str,
                  error: str = "") -> None:
-    store._connection.execute(
+    db = store._connection
+    rowid = int(row["rowid"])
+    current = db.execute(
+        "SELECT user_id,conversation_id,message_id,body_sha256,chunks,state,error "
+        "FROM search_vector_state WHERE message_rowid=?", (rowid,)).fetchone()
+    if (current is not None
+            and str(current["user_id"]) == uid
+            and str(current["conversation_id"]) == str(row["conversation_id"])
+            and str(current["message_id"]) == str(row["message_id"])
+            and str(current["body_sha256"]) == digest
+            and int(current["chunks"]) == int(chunks)
+            and str(current["state"]) == state
+            and str(current["error"]) == error):
+        return
+    db.execute(
         "INSERT INTO search_vector_state(message_rowid,user_id,conversation_id,message_id,"
         "body_sha256,chunks,state,error,updated_at) VALUES(?,?,?,?,?,?,?,?,?)"
         " ON CONFLICT(message_rowid) DO UPDATE SET conversation_id=excluded.conversation_id,"
         "message_id=excluded.message_id,body_sha256=excluded.body_sha256,chunks=excluded.chunks,"
         "state=excluded.state,error=excluded.error,updated_at=excluded.updated_at",
-        (int(row["rowid"]), uid, str(row["conversation_id"]), str(row["message_id"]),
+        (rowid, uid, str(row["conversation_id"]), str(row["message_id"]),
          digest, int(chunks), state, error, time.time()))
 
 
