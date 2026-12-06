@@ -52,7 +52,7 @@ import { readDialogFolders } from './dialog-folders.mjs';
 import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
 import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
-import { acquireSessionLock } from "./session-lock.mjs";
+import { acquireSessionLock, acquireSlotLock } from "./session-lock.mjs";
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
@@ -89,6 +89,14 @@ const syncDialogs = Number(process.env.TG_SYNC_DIALOGS || 20);
 const syncPerDialog = Number(process.env.TG_SYNC_PER_DIALOG || 5);
 const unreadDialogLimit = Math.min(200, Math.max(20, Number(process.env.TG_UNREAD_DIALOGS || 100)));
 const syncRetrySeconds = Number(process.env.TG_SYNC_RETRY_SECONDS || 30);
+const syncOperationTimeoutMs = Math.max(10_000, Number(process.env.USERIO_TELEGRAM_SYNC_TIMEOUT_SECONDS || 45) * 1000);
+
+async function syncWithTimeout(operation, label) {
+  return Promise.race([
+    operation(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`telegram_sync_timeout:${label}`)), syncOperationTimeoutMs)),
+  ]);
+}
 const slots = new Map();
 const syncs = new Map();
 const unreadRefreshTimers = new Map();
@@ -170,10 +178,22 @@ async function profileState(browserOwner) {
   rows.push(...raw.filter(row => !row.accountId && !["connected", "connected-unregistered"].includes(row.status)));
   return rows.sort((a, b) => (a.profileNumber || 999999) - (b.profileNumber || 999999));
 }
+const profileOwner = new Map();
+for (const [slot, accountId] of Object.entries(slotProfiles)) {
+  if (!accountId) continue;
+  const previous = profileOwner.get(accountId);
+  if (!previous || Number(slot.slice(8)) > Number(previous.slice(8))) profileOwner.set(accountId, slot);
+}
 for (const file of readdirSync(sessionsDir)) {
   const match = /^account-(\d+)\.session$/.exec(file);
   if (!match) continue;
   const id = `account-${match[1]}`;
+  const knownAccount = slotProfiles[id] || "";
+  if (knownAccount && profileOwner.get(knownAccount) !== id) {
+    slots.set(id, { status: "reconnect-required", sync: "duplicate-account-slot", accountId: knownAccount });
+    console.warn(`sync ${id}: duplicate account slot retained for re-login`);
+    continue;
+  }
   slots.set(id, { status: "connected", accountId: slotProfiles[id] || "" });
   nextSlot = Math.max(nextSlot, Number(match[1]) + 1);
   void syncAccount(id);
@@ -1227,11 +1247,24 @@ async function ingestLive(slot, client, accountId, dialogLabels, self, event, is
   console.log(`sync ${slot}: ${isEdit ? "live edit" : "live"} ${label} msg ${message.id}`);
 }
 
-async function lockSavedTelegramSession(client) {
+async function lockSavedTelegramSession(client, slot) {
   await client.session.load();
-  const release = acquireSessionLock(sessionLockDir, client.session.authKey?.getKey());
-  if (!release) throw new Error("telegram_session_owned_by_another_worker");
-  return release;
+  const deadline = Date.now() + 60_000;
+  let slotRelease;
+  while (!(slotRelease = acquireSlotLock(sessionLockDir, slot))) {
+    if (Date.now() >= deadline) {
+      const error = new Error("telegram_slot_owned_by_another_worker");
+      error.slotLeaseTerminal = true;
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  const keyRelease = acquireSessionLock(sessionLockDir, client.session.authKey?.getKey());
+  if (!keyRelease) {
+    slotRelease();
+    throw new Error("telegram_session_owned_by_another_worker");
+  }
+  return () => { keyRelease(); slotRelease(); };
 }
 
 async function disconnectAndRelease(client, release) {
@@ -1258,13 +1291,13 @@ async function syncAccount(slot) {
     let authTerminal = false;
     try {
       client = newSyncClient(readFileSync(file, "utf8"));
-      releaseSession = await lockSavedTelegramSession(client);
+      releaseSession = await lockSavedTelegramSession(client, slot);
       setSync(slot, { status: "connecting" });
-      await client.connect();
+      await syncWithTimeout(() => client.connect(), `${slot}:connect`);
       // A revoked auth key and a slow network both make the GramJS boolean
       // false. Classify the real provider answer so the owner gets a relogin
       // instruction instead of an endless "not connected" retry loop.
-      const auth = await probeAuthorization(client, Api);
+      const auth = await syncWithTimeout(() => probeAuthorization(client, Api), `${slot}:authorization`);
       if (!auth.authorized) {
         setSync(slot, { status: auth.terminal ? "relogin-required" : "connecting",
           lastError: `auth ${auth.code}`, authCode: auth.code });
@@ -1274,7 +1307,7 @@ async function syncAccount(slot) {
         authTerminal = auth.terminal;
         throw failure;
       }
-      const me = await client.getMe();
+      const me = await syncWithTimeout(() => client.getMe(), `${slot}:identity`);
       if (disconnectedSlots.has(slot)) break;
       const accountId = `telegram:${me.id}`;
       saveSlotProfile(slot, accountId);
@@ -1303,9 +1336,9 @@ async function syncAccount(slot) {
       let chats = 0;
       // Bots receive push updates but cannot enumerate user dialogs/contacts.
       if (!me.bot) {
-        await syncContactProfiles(client, accountId, postUserIO).catch(error => console.error("contact index failed"));
-        chats = await backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me);
-        await refreshUnreadSnapshot(client, accountId).catch(error => console.error("unread snapshot failed"));
+        await syncWithTimeout(() => syncContactProfiles(client, accountId, postUserIO), `${slot}:contacts`).catch(error => console.error("contact index failed"));
+        chats = await syncWithTimeout(() => backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me), `${slot}:dialogs`);
+        await syncWithTimeout(() => refreshUnreadSnapshot(client, accountId), `${slot}:unread`).catch(error => console.error("unread snapshot failed"));
       }
       if (disconnectedSlots.has(slot)) break;
       setSync(slot, { status: "live", chats, lastError: "", lastSyncAt: Date.now() });
@@ -1330,7 +1363,7 @@ async function syncAccount(slot) {
     } catch (error) {
       if (disconnectedSlots.has(slot)) break;
       const authFailure = classifyAuthError(error);
-      authTerminal ||= authFailure.terminal;
+      authTerminal ||= authFailure.terminal || error?.slotLeaseTerminal === true;
       setSync(slot, { status: authTerminal ? "relogin-required" : "retrying",
         lastError: String((error && error.message) || error),
         authCode: (error && error.authCode) || (authFailure.terminal ? authFailure.code : "") });
@@ -1622,7 +1655,7 @@ const boardDotHandler = createBoardDotNodeMount({
   },
 });
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   if (await boardDotHandler(req, res)) return;
   const url = new URL(req.url, `http://${req.headers.host}`);
   const slot = url.searchParams.get("slot");
@@ -1890,7 +1923,7 @@ http.createServer(async (req, res) => {
       inProgressSessionImports.add(session);
       reservedSession=session;
       importedClient=newSyncClient(session);
-      releaseSession = await lockSavedTelegramSession(importedClient);
+      releaseSession = await lockSavedTelegramSession(importedClient, slot);
       await importedClient.connect();
       const auth=await probeAuthorization(importedClient,Api);
       if (!auth.authorized) throw new Error("Telegram session is not authorized");
@@ -2978,7 +3011,23 @@ http.createServer(async (req, res) => {
   if (url.pathname === "/" && slot) restoreSlot(slot);
   res.setHeader("content-type", "text/html; charset=utf-8");
   return res.end(pageShell.split("__PREFIX__").join(publicPrefix));
-}).listen(port, "127.0.0.1");
+});
+
+const httpServer = server.listen(port, "127.0.0.1");
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Telegram connector shutting down on ${signal}`);
+  httpServer.close();
+  const clients = new Set();
+  for (const entry of liveSlots.values()) if (entry.client) clients.add(entry.client);
+  for (const state of slots.values()) if (state.client) clients.add(state.client);
+  await Promise.all([...clients].map((client) => client.disconnect().catch(() => {})));
+  process.exit(0);
+}
+process.once("SIGTERM", () => { void shutdown("SIGTERM"); });
+process.once("SIGINT", () => { void shutdown("SIGINT"); });
 
 // One observer loop for all explicitly bound rooms; no extra provider client.
 setInterval(()=>{void tickDotMirror();void tickGroupMirror();void extraDots.tick().catch(()=>console.error('additional dot mirror requires review'));},15000).unref();

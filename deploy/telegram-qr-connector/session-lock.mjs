@@ -9,6 +9,14 @@ import { join } from "node:path";
 export function acquireSessionLock(directory, authKey) {
   if (!Buffer.isBuffer(authKey) || authKey.length !== 256) throw Error("telegram_session_key_invalid");
   const id = createHash("sha256").update(authKey).digest("hex");
+  return acquireNamedLock(directory, id);
+}
+
+export function acquireSlotLock(directory, slot) {
+  return acquireNamedLock(directory, `slot-${String(slot)}`);
+}
+
+function acquireNamedLock(directory, id) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const fd = openSync(join(directory, id + ".lock"), constants.O_CREAT | constants.O_RDONLY | constants.O_NOFOLLOW, 0o600);
   let held = false;
