@@ -39,6 +39,19 @@ def _read_transport_guard(fn):
         except ValueError:
             raise
         except urllib.error.HTTPError as error:
+            body = b''
+            try:
+                body = error.read(4096)
+            except Exception:
+                pass
+            try:
+                payload = json.loads(body.decode('utf-8'))
+            except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+                payload = {}
+            if payload.get('code') == 'AUTH_KEY_DUPLICATED':
+                raise ProviderReadUnavailable('provider_read_auth_key_duplicated') from None
+            if payload.get('code') == 'AUTH_KEY_UNREGISTERED':
+                raise ProviderReadUnavailable('provider_read_auth_key_unregistered') from None
             raise ProviderReadUnavailable(f'provider_read_http_{error.code}') from None
         except (TimeoutError, urllib.error.URLError, ConnectionError, OSError) as error:
             code = 'provider_read_timeout' if isinstance(error, TimeoutError) else 'provider_read_unavailable'

@@ -1333,7 +1333,13 @@ async function syncAccount(slot) {
       authTerminal ||= authFailure.terminal;
       setSync(slot, { status: authTerminal ? "relogin-required" : "retrying",
         lastError: String((error && error.message) || error),
-        authCode: (error && error.authCode) || (authFailure.terminal ? authFailure.code : "") });
+        authCode: (error && error.authCode) || (authFailure.terminal ? authFailure.code : ""),
+        providerCode: authFailure.provider_code || "" });
+      slots.set(slot, { ...(slots.get(slot) || {}),
+        status: authTerminal ? "relogin-required" : "retrying",
+        lastError: String((error && error.message) || error),
+        authCode: (error && error.authCode) || (authFailure.terminal ? authFailure.code : ""),
+        providerCode: authFailure.provider_code || "" });
       console.error(`sync ${slot} error:`, (error && error.message) || error);
       if (authTerminal) console.error(`sync ${slot}: saved session needs a fresh login; no send can use it`);
     } finally {
@@ -1481,6 +1487,19 @@ async function downloadTelegramMedia(payload) {
 
 function publicState() {
   return publicIngressState(slots, syncs, liveSlots);
+}
+
+function accountNotLiveError(accountId) {
+  const entry = [...slots.entries()].find(([, value]) => value.accountId === accountId);
+  const sync = entry ? syncs.get(entry[0]) || {} : {};
+  const providerCode = String(sync.providerCode || "").trim();
+  const error = new Error(providerCode
+    ? `requested account is not connected: ${providerCode}`
+    : "requested account is not connected");
+  error.providerCode = providerCode;
+  error.httpStatus = providerCode === "AUTH_KEY_DUPLICATED" || providerCode === "AUTH_KEY_UNREGISTERED"
+    ? 409 : 503;
+  return error;
 }
 
 function clearSlot(slotId, { preserveProfile = false } = {}) {
@@ -2116,8 +2135,10 @@ http.createServer(async (req, res) => {
       res.writeHead(200,{"content-type":"application/json"});
       return res.end(JSON.stringify(result));
     } catch(error) {
-      res.writeHead(400,{"content-type":"application/json"});
-      return res.end(JSON.stringify({error:String(error.message||"folder metadata unavailable")}));
+      const status = Number.isInteger(error.httpStatus) ? error.httpStatus : 400;
+      res.writeHead(status,{"content-type":"application/json"});
+      return res.end(JSON.stringify({error:String(error.message||"folder metadata unavailable"),
+        code:String(error.providerCode||"")}));
     }
   }
   if (url.pathname === "/reconcile" && req.method === "POST") {
@@ -2129,7 +2150,7 @@ http.createServer(async (req, res) => {
     try {
       const payload = await readJsonBody(req);
       const item = [...liveSlots.values()].find(v => v.accountId === payload.account_id);
-      if (!item) throw new Error("requested account is not connected");
+      if (!item) throw accountNotLiveError(String(payload.account_id || ""));
       const chatKey = String(payload.peer_id || "");
       if (!/^-?[0-9]+$/.test(chatKey)) throw new Error("exact peer_id required");
       const peer = item.labelPeers.idPeers.get(chatKey) || await item.client.getEntity(chatKey);
@@ -2159,8 +2180,10 @@ http.createServer(async (req, res) => {
             has_more:page.has_more, message_ids:page.message_ids, message_evidence:page.message_evidence,
             provider_read_acknowledged:false, scan}));
     } catch (error) {
-      res.writeHead(400, {"content-type":"application/json"});
-      return res.end(JSON.stringify({error:String(error.message || error)}));
+      const status = Number.isInteger(error.httpStatus) ? error.httpStatus : 400;
+      res.writeHead(status, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:String(error.message || error),
+        code:String(error.providerCode||"")}));
     }
   }
   if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute") && req.method === "POST") {
