@@ -112,6 +112,20 @@ def test_bridge_http_error_in_refresh_history_is_typed_not_unknown(tmp_path, mon
         api.history(REF, cid, refresh=True)
 
 
+def test_bridge_auth_key_duplication_is_typed_as_terminal_read_failure(tmp_path, monkeypatch):
+    class AuthKeyDuplicatedConnector:
+        def open(self, request, timeout=None):
+            raise urllib.error.HTTPError(
+                request.full_url, 409, 'auth key duplicated', {},
+                io.BytesIO(b'{"error":"requested account is not connected",'
+                           b'"code":"AUTH_KEY_DUPLICATED"}'))
+
+    store, service, cid = fresh_history_case(tmp_path, monkeypatch, AuthKeyDuplicatedConnector())
+    api = Messenger(store, service, store.owner())
+    with pytest.raises(ValueError, match='provider_read_auth_key_duplicated'):
+        api.history(REF, cid, refresh=True)
+
+
 def test_resolve_username_transport_failure_keeps_its_own_typed_receipt(tmp_path, monkeypatch):
     """Identity reads keep IdentityReadUnavailable; the guard must not override it."""
     store, service, cid = fresh_history_case(tmp_path, monkeypatch, UnreachableConnector())
