@@ -2128,8 +2128,12 @@ http.createServer(async (req, res) => {
       return res.end(JSON.stringify({error:"unauthorized"}));
     }
     try {
+      const accountId = String(url.searchParams.get("account_id") || "");
+      if (![...liveSlots.values()].some(value => value.accountId === accountId)) {
+        throw accountNotLiveError(accountId);
+      }
       const result=await readDialogFolders({slots:liveSlots,Api,
-        accountId:url.searchParams.get("account_id"),
+        accountId,
         folderIds:(url.searchParams.get("folder_ids")||"").split(",").map(Number),
         resolve:url.searchParams.get("resolve")==="1"});
       res.writeHead(200,{"content-type":"application/json"});
