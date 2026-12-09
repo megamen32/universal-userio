@@ -509,6 +509,11 @@ class UserIOToolDispatcher:
                 return self._reconcile_delivery(arguments, principal)
             if name == "userio.conversation.delete_local":
                 return self._delete_conversation(arguments, principal)
+            if name == "userio.accounts.add":
+                if principal.service_account:
+                    raise PermissionError("personal_login_required")
+                from .account_onboarding import account_add_link
+                return account_add_link(arguments, username=principal.username)
             if name == "userio.accounts.list":
                 accounts = self._store.accounts(user_id=user_id)
                 if principal.read_only:
