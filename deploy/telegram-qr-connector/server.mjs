@@ -1578,7 +1578,8 @@ function render(list){
   list.forEach(function(s){
     var account=accounts.get(s.accountId)||{};
     var target=s.sync==='relogin-required'&&!accounts.has(s.accountId)?oldBox:box;
-    var sig = [s.status,s.name,s.accountId,s.profileNumber,s.profileName,account.display_name,account.can_disconnect,(s.qr||" ").slice(0,80),s.passwordHint,s.phone,s.codeViaApp?1:0,s.promptSeq,s.mode,s.sync,s.syncChats,s.syncError].join("|");
+    // PNG headers can match across rotated QR codes; compare the whole image.
+    var sig = [s.status,s.name,s.accountId,s.profileNumber,s.profileName,account.display_name,account.can_disconnect,(s.qr||" "),s.passwordHint,s.phone,s.codeViaApp?1:0,s.promptSeq,s.mode,s.sync,s.syncChats,s.syncError].join("|");
     if (seen.get(s.id) === sig) return;
     seen.set(s.id, sig);
     var el = document.getElementById("card-"+s.id);

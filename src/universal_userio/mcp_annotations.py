@@ -38,6 +38,7 @@ PROVEN_READ_TOOLS = frozenset({
     "search",
     "fetch",
     "userio.accounts.list",
+    "userio.accounts.add",  # Only returns a link; authorization happens in the browser.
     "userio.calls.matrix.get",
     "userio.calls.telegram.get",
     "userio.calls.dion.get",

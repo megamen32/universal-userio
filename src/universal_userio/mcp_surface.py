@@ -232,8 +232,8 @@ TOOL_SPECS = (
 
 
 
-from .mcp_catalog import MESSENGER_SPECS, MESSAGE_PREPARE_SPECS, MESSAGE_SEND_SPECS
-TOOL_SPECS = (*TOOL_SPECS, *MESSENGER_SPECS, *MESSAGE_PREPARE_SPECS, *MESSAGE_SEND_SPECS,
+from .mcp_catalog import ACCOUNT_ADD_SPEC, MESSENGER_SPECS, MESSAGE_PREPARE_SPECS, MESSAGE_SEND_SPECS
+TOOL_SPECS = (*TOOL_SPECS, ACCOUNT_ADD_SPEC, *MESSENGER_SPECS, *MESSAGE_PREPARE_SPECS, *MESSAGE_SEND_SPECS,
     ToolSpec("userio.profile_share.create", "Grant one UserIO profile access to explicit peers in a live Telegram folder.", _schema({
         "grantee_id": {"type": "string"}, "account_ref": {"type": "string"},
         "folder_id": {"type": "integer"}, "peers": {"type": "array", "items": {"type": "string"}, "maxItems": 256},
@@ -299,6 +299,7 @@ TOOL_CAPABILITIES = {
     "userio.conversation.delete_local": "read",
     "userio.web_session.issue": "read",
     "userio.accounts.list": "read",
+    "userio.accounts.add": "read",
     "userio.ai.propose": "send",
 }
 
@@ -324,6 +325,7 @@ class UserIOMcpSurface:
         specs = tuple(
             spec for spec in TOOL_SPECS
             if (not principal.read_only or spec.name in READ_ONLY_TOOLS)
+            and (spec.name != "userio.accounts.add" or not principal.service_account)
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
                  or spec.name in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.approve'}
@@ -1012,6 +1014,11 @@ class UserIOMcpSurface:
                 return self._reconcile_delivery(arguments, principal)
             if name == "userio.conversation.delete_local":
                 return self._delete_conversation(arguments, principal)
+            if name == "userio.accounts.add":
+                if principal.service_account:
+                    raise PermissionError("personal_login_required")
+                from .account_onboarding import account_add_link
+                return account_add_link(arguments, username=principal.username)
             if name == "userio.accounts.list":
                 accounts = self._store.accounts(user_id=user_id)
                 if principal.read_only:

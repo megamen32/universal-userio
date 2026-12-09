@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .mcp_annotations import tool_annotations
+from .account_onboarding import ACCOUNT_ADD_PROVIDERS
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +51,19 @@ IGNORED_CHATS_SCHEMA = {
 }
 
 
+ACCOUNT_ADD_SPEC = ToolSpec(
+    "userio.accounts.add",
+    "Get a stable self-service link to add or reconnect an account. Show login_url to the user; "
+    "they sign in to their UserIO profile and finish provider authorization in the browser. "
+    "Telegram QR codes refresh on that page. Do not ask for passwords, login codes or session "
+    "tokens in chat. The tool does not connect an account by itself; use userio.accounts.list "
+    "after the user finishes. Omit provider to open the provider picker.",
+    schema({"provider": {"type": "string", "enum": list(ACCOUNT_ADD_PROVIDERS)}}),
+)
+
+
 TOOL_SPECS = (
+    ACCOUNT_ADD_SPEC,
     ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
     ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
     ToolSpec(
@@ -671,6 +684,7 @@ TOOL_CAPABILITIES = {
     "userio.draft.reconcile_delivery": "send",
     "userio.conversation.delete_local": "read",
     "userio.accounts.list": "read",
+    "userio.accounts.add": "read",
     "userio.ai.propose": "send",
 }
 
