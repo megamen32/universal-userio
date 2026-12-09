@@ -44,7 +44,7 @@ def setup(tmp_path):
 ])
 def test_add_returns_stable_login_link_without_changing_accounts(setup, dispatcher_type, provider, path):
     store, service = setup
-    principal = store.owner()
+    principal = replace(store.owner(), service_account=False)
     store.register_account(account_id="telegram:12345", provider="telegram",
         display_name="Existing profile", can_read=True, can_reply=True,
         credential_ref="telegram-qr:account-1")
@@ -71,7 +71,7 @@ def test_add_returns_stable_login_link_without_changing_accounts(setup, dispatch
 
 def test_add_is_discoverable_in_both_catalogs_and_returns_mcp_content(setup):
     store, service = setup
-    surface = UserIOMcpSurface(store, service)
+    surface = UserIOMcpSurface(store, service, principal=replace(store.owner(), service_account=False))
     descriptions = []
     for specs in (TOOL_SPECS, MODULAR_SPECS):
         found = [spec.as_dict() for spec in specs if spec.name == "userio.accounts.add"]
@@ -102,7 +102,7 @@ def test_add_is_discoverable_in_both_catalogs_and_returns_mcp_content(setup):
 @pytest.mark.parametrize("dispatcher_type", [UserIOMcpSurface, UserIOToolDispatcher])
 def test_add_respects_existing_token_scope(setup, restriction, error, dispatcher_type):
     store, service = setup
-    principal = replace(store.owner(), **restriction)
+    principal = replace(store.owner(), **dict(service_account=False) | restriction)
     surface = UserIOMcpSurface(store, service)
     assert "userio.accounts.add" not in {t["name"] for t in surface.tool_manifest(principal=principal)["tools"]}
     assert dispatcher_type(store, service).dispatch("userio.accounts.add", {}, principal=principal) == {
@@ -119,7 +119,7 @@ def test_add_respects_existing_token_scope(setup, restriction, error, dispatcher
 @pytest.mark.parametrize("dispatcher_type", [UserIOMcpSurface, UserIOToolDispatcher])
 def test_add_rejects_bad_provider_and_secrets(setup, arguments, dispatcher_type):
     store, service = setup
-    result = dispatcher_type(store, service).dispatch("userio.accounts.add", arguments, principal=store.owner())
+    result = dispatcher_type(store, service).dispatch("userio.accounts.add", arguments, principal=replace(store.owner(), service_account=False))
     assert result["ok"] is False
     assert result["error"] in {"unsupported_provider", "unexpected_account_add_arguments"}
     assert "do-not-accept" not in json.dumps(result)
@@ -127,8 +127,8 @@ def test_add_rejects_bad_provider_and_secrets(setup, arguments, dispatcher_type)
 
 def test_returned_link_preserves_provider_through_real_web_login(setup):
     store, service = setup
-    store.create_user("onboarding-test", "fixture-password-123")
-    surface = UserIOMcpSurface(store, service)
+    personal, _ = store.create_user("onboarding-test", "fixture-password-123")
+    surface = UserIOMcpSurface(store, service, principal=personal)
     result = surface.dispatch("userio.accounts.add", {"provider": "matrix"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler(service, token="fixture-service"))
     thread = threading.Thread(target=server.serve_forever)
@@ -159,6 +159,7 @@ def test_returned_link_preserves_provider_through_real_web_login(setup):
 def test_add_requires_account_read_capability(setup, monkeypatch, dispatcher_type):
     store, service = setup
     monkeypatch.setattr(store, "capability_enabled", lambda capability, **kwargs: capability != "read")
-    assert "userio.accounts.add" not in {t["name"] for t in UserIOMcpSurface(store, service).tool_manifest()["tools"]}
-    assert dispatcher_type(store, service).dispatch("userio.accounts.add", {}, principal=store.owner()) == {
+    personal = replace(store.owner(), service_account=False)
+    assert "userio.accounts.add" not in {t["name"] for t in UserIOMcpSurface(store, service).tool_manifest(principal=personal)["tools"]}
+    assert dispatcher_type(store, service).dispatch("userio.accounts.add", {}, principal=personal) == {
         "ok": False, "error": "read_capability_disabled"}

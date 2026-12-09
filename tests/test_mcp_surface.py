@@ -155,8 +155,8 @@ def test_channels_list_tool_documents_mcp_result_envelope_for_search_consumers(t
 
 def test_mcp_tool_annotations_mark_proven_reads_and_keep_catalog_stable(tmp_path) -> None:
     store = SQLiteUserIOStore(tmp_path / "annotations.sqlite3")
-    surface = UserIOMcpSurface(store, UserIOService(store, Generator(), Outbox()))
-    owner = store.owner()
+    owner = store.seed_owner("annotations-owner", "fixture-password-123")
+    surface = UserIOMcpSurface(store, UserIOService(store, Generator(), Outbox()), principal=owner)
     tools = surface.dispatch("tools/list", {}, principal=owner)["tools"]
     by_name = {tool["name"]: tool for tool in tools}
 
