@@ -57,7 +57,8 @@ ACCOUNT_ADD_SPEC = ToolSpec(
     "they sign in to their UserIO profile and finish provider authorization in the browser. "
     "Telegram QR codes refresh on that page. Do not ask for passwords, login codes or session "
     "tokens in chat. The tool does not connect an account by itself; use userio.accounts.list "
-    "after the user finishes. Omit provider to open the provider picker.",
+    "after the user finishes. Service credentials may obtain this public link; account management "
+    "still requires personal browser login. Omit provider to open the provider picker.",
     schema({"provider": {"type": "string", "enum": list(ACCOUNT_ADD_PROVIDERS)}}),
 )
 

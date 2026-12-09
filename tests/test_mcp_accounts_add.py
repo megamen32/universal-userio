@@ -95,7 +95,6 @@ def test_add_is_discoverable_in_both_catalogs_and_returns_mcp_content(setup):
 
 @pytest.mark.parametrize("restriction, error", [
     ({"read_only": True}, "read_only_token"),
-    ({"service_account": True}, "personal_login_required"),
     ({"meeting_recorder": True}, "meeting_recording_scope_only"),
     ({"messenger_accounts": ("telegram:12345",)}, "messenger_scope_only"),
 ])
@@ -163,3 +162,18 @@ def test_add_requires_account_read_capability(setup, monkeypatch, dispatcher_typ
     assert "userio.accounts.add" not in {t["name"] for t in UserIOMcpSurface(store, service).tool_manifest(principal=personal)["tools"]}
     assert dispatcher_type(store, service).dispatch("userio.accounts.add", {}, principal=personal) == {
         "ok": False, "error": "read_capability_disabled"}
+
+
+@pytest.mark.parametrize("dispatcher_type", [UserIOMcpSurface, UserIOToolDispatcher])
+def test_service_principal_can_return_public_link_without_account_management(setup, dispatcher_type):
+    store, service = setup
+    principal = store.owner()
+    assert principal.service_account is True
+    before = store.accounts()
+    manifest = UserIOMcpSurface(store, service).tool_manifest(principal=principal)
+    assert "userio.accounts.add" in {item["name"] for item in manifest["tools"]}
+    result = dispatcher_type(store, service).dispatch(
+        "userio.accounts.add", {"provider": "telegram"}, principal=principal)
+    assert result["ok"] is True and result["status"] == "awaiting_user"
+    assert result["login_url"] == "https://msg.bezrabotnyi.com/login?next=%2Ftelegram-qr%2F"
+    assert store.accounts() == before

@@ -325,7 +325,6 @@ class UserIOMcpSurface:
         specs = tuple(
             spec for spec in TOOL_SPECS
             if (not principal.read_only or spec.name in READ_ONLY_TOOLS)
-            and (spec.name != "userio.accounts.add" or not principal.service_account)
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
                  or spec.name in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.approve'}
@@ -1015,8 +1014,6 @@ class UserIOMcpSurface:
             if name == "userio.conversation.delete_local":
                 return self._delete_conversation(arguments, principal)
             if name == "userio.accounts.add":
-                if principal.service_account:
-                    raise PermissionError("personal_login_required")
                 from .account_onboarding import account_add_link
                 return account_add_link(arguments, username=principal.username)
             if name == "userio.accounts.list":
