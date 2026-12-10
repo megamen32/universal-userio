@@ -130,7 +130,7 @@ def post_stt(pcm, rate, *, limits: Limits | None = None):
     key=config.stt_api_key
     if key:headers['Authorization']='Bearer '+key
     request=urllib.request.Request(config.stt_url,data=body,headers=headers)
-    with urllib.request.urlopen(request,timeout=min(60,config.request_timeout)) as response:raw=response.read(1048577)
+    with urllib.request.urlopen(request,timeout=min(60,config.request_timeout)) as response:raw=response.read(limits.stt_response_bytes + 1)
     if len(raw)>limits.stt_response_bytes:raise ValueError(f'STT response exceeds USERIO_STT_MAX_RESPONSE_BYTES={limits.stt_response_bytes}; change USERIO_STT_MAX_RESPONSE_BYTES')
     result=json.loads(raw)
     text=result.get('text')

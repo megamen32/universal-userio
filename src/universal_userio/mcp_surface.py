@@ -823,7 +823,7 @@ class UserIOMcpSurface:
                     file=channels.adapter('telegram').download_for_ai(**download_args)
                 else:
                     file = channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                             max_bytes=MAX_MCP_FILE_BYTES)
+                                             max_bytes=max_file_bytes)
                 return {"ok": True, "file": {
                     "filename": file.filename, "content_type": file.content_type,
                     "size": len(file.data), "sha256": hashlib.sha256(file.data).hexdigest(),

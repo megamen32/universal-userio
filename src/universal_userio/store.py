@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .contact_keys import peer_conversation_id, peer_conversation_key
+from .limits import decode_saved_limits
 from .contracts import ConversationPolicy, InboxMessage, ReplyDraft, UserPrincipal
 
 
@@ -4764,7 +4765,7 @@ class SQLiteUserIOStore:
                                         str(row["priority_conversations"] or "").split(",") if value],
             "has_qdrant_key": bool(row["qdrant_token"]),
             "has_embedding_key": bool(row["embedding_token"]),
-            "limits": json.loads(row["limits_json"] or "{}"),
+            "limits": decode_saved_limits(row["limits_json"]),
         }
 
     def set_user_search_settings(self, values: dict[str, Any], *,
@@ -4801,7 +4802,10 @@ class SQLiteUserIOStore:
             if len(token) > 4096:
                 raise ValueError("token is too long")
         priority = values.get("priority_conversations")
-        limits_json = json.dumps(values.get("limits", current.get("limits_json", "{}")), separators=(",", ":"))
+        limits = values["limits"] if "limits" in values else decode_saved_limits(current.get("limits_json"))
+        if not isinstance(limits, dict):
+            raise ValueError("limits must be an object")
+        limits_json = json.dumps(limits, separators=(",", ":"))
         if priority is None:
             priority = [item for item in str(current.get("priority_conversations", "")).split(",") if item]
         if isinstance(priority, str):

@@ -1,4 +1,5 @@
 """Owner-configurable media and extraction limits."""
+import json
 from dataclasses import dataclass
 from typing import Mapping
 
@@ -14,6 +15,16 @@ class Limits:
     ocr_output_chars: int = 64000
     stt_deadline_seconds: int = 120
     embedding_deadline_seconds: int = 180
+
+def decode_saved_limits(raw: object) -> dict[str, object]:
+    """Read persisted limits, including legacy repeatedly JSON-encoded objects."""
+    while isinstance(raw, str) and raw:
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
 
 def limits_from_sources(env: Mapping[str, str], saved: Mapping[str, object] | None = None) -> Limits:
     saved = saved or {}

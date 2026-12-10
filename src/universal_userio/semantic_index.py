@@ -23,7 +23,7 @@ import urllib.request
 from dataclasses import dataclass, replace
 from typing import Any, Sequence
 from universal_userio.mesh_task import MeshTaskConfig, run_task
-from universal_userio.limits import Limits, limits_from_sources
+from universal_userio.limits import Limits, decode_saved_limits, limits_from_sources
 
 CHUNK_CHARS = 1200
 CHUNKS_PER_REQUEST = 8
@@ -128,8 +128,7 @@ def resolve_settings(store: Any, *, user_id: str | None = None,
         embedding_timeout=embedding_timeout,
         limits=limits_from_sources(
             environment,
-            json.loads(saved.get("limits_json", "{}") or "{}")
-            if isinstance(saved.get("limits_json", ""), str) else saved.get("limits_json"),
+            decode_saved_limits(saved.get("limits_json")),
         ),
     )
     return settings if settings.configured() else replace(settings, enabled=False)
