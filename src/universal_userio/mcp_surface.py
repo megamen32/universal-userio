@@ -1,6 +1,7 @@
 """Authenticated MCP surface for user-scoped UserIO operations."""
 
 from __future__ import annotations
+import os
 
 import base64
 import hashlib
@@ -799,28 +800,31 @@ class UserIOMcpSurface:
                     channel,separator,provider_ref=file_ref.partition(':')
                     if not separator or channel not in {'telegram','max','dion'}:
                         raise ValueError('mcp_resource_mode_requires_supported_channel')
-                    from .mcp_files import MAX_MCP_FILE_BYTES, indexed_download
+                    from .mcp_files import indexed_download
+                    from .limits import limits_from_sources
+                    max_file_bytes = limits_from_sources(os.environ).mcp_file_bytes
                     if channel=='telegram':
-                        download_args={'file_ref':provider_ref,'max_bytes':MAX_MCP_FILE_BYTES}
+                        download_args={'file_ref':provider_ref,'max_bytes':max_file_bytes}
                         if attachment_index:
                             download_args['attachment_index']=attachment_index
                         download=lambda: channels.adapter('telegram').download_for_ai(**download_args)
                     else:
                         download=lambda: channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                                          max_bytes=MAX_MCP_FILE_BYTES)
+                                                          max_bytes=max_file_bytes)
                     metadata,blocks=indexed_download(self._store,principal,channel,provider_ref,attachment_index,download,include_images)
                     return {'ok':True,'file':metadata,'_mcp_content_blocks':blocks}
                 if mode!='base64': raise ValueError('invalid_download_mode')
-                from .mcp_files import MAX_MCP_FILE_BYTES
+                from .limits import limits_from_sources
+                max_file_bytes = limits_from_sources(os.environ).mcp_file_bytes
                 channel,_,provider_ref=file_ref.partition(':')
                 if channel=='telegram':
-                    download_args={'file_ref':provider_ref,'max_bytes':MAX_MCP_FILE_BYTES}
+                    download_args={'file_ref':provider_ref,'max_bytes':max_file_bytes}
                     if attachment_index:
                         download_args['attachment_index']=attachment_index
                     file=channels.adapter('telegram').download_for_ai(**download_args)
                 else:
                     file = channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                             max_bytes=MAX_MCP_FILE_BYTES)
+                                             max_bytes=max_file_bytes)
                 return {"ok": True, "file": {
                     "filename": file.filename, "content_type": file.content_type,
                     "size": len(file.data), "sha256": hashlib.sha256(file.data).hexdigest(),

@@ -15,6 +15,8 @@ import time
 import urllib.request
 import uuid
 import wave
+from universal_userio.mesh_task import MeshTaskConfig, run_task
+from universal_userio.limits import Limits, limits_from_sources
 
 CHUNK_SECONDS=60
 JOB_SECONDS=1100
@@ -95,7 +97,8 @@ def submit_transcription(value):
     return job
 
 
-def post_stt(pcm, rate):
+def post_stt(pcm, rate, *, limits: Limits | None = None):
+    limits = limits or limits_from_sources(os.environ)
     # Use the gateway's exact supported STT configuration, including defaults.
     # Importing its configuration does not start a worker, model or call.
     from agentcall_realtime_bridge import BackendConfig
@@ -103,6 +106,19 @@ def post_stt(pcm, rate):
     wav=io.BytesIO()
     with wave.open(wav,'wb') as w:
         w.setparams((1,2,rate,0,'NONE','not compressed'));w.writeframes(pcm)
+    mesh_input=json.dumps({'language':config.language,'vad_filter':True,'filename':'rec.wav',
+                           'audio_base64':__import__('base64').b64encode(wav.getvalue()).decode('ascii')},
+                          separators=(',',':')).encode()
+    mesh_socket=os.environ.get('USERIO_MESH_CORE_SOCKET')
+    if mesh_socket:
+        remote=run_task(MeshTaskConfig(mesh_socket),'stt:whisper-1',mesh_input,limits.stt_deadline_seconds,
+                        min(120,config.request_timeout))
+        if remote is not None:
+            raw=remote.result
+            if len(raw)>limits.stt_response_bytes: raise ValueError(f'STT response exceeds USERIO_STT_MAX_RESPONSE_BYTES={limits.stt_response_bytes}; change USERIO_STT_MAX_RESPONSE_BYTES')
+            result=json.loads(raw); text=result.get('text')
+            if not isinstance(text,str): raise ValueError('STT response missing text')
+            return result
     boundary='phone-recording-'+uuid.uuid4().hex
     body=bytearray()
     for key,value in {'model':'whisper-1','language':config.language,
@@ -114,8 +130,8 @@ def post_stt(pcm, rate):
     key=config.stt_api_key
     if key:headers['Authorization']='Bearer '+key
     request=urllib.request.Request(config.stt_url,data=body,headers=headers)
-    with urllib.request.urlopen(request,timeout=min(60,config.request_timeout)) as response:raw=response.read(1048577)
-    if len(raw)>1048576:raise ValueError('STT response capacity')
+    with urllib.request.urlopen(request,timeout=min(60,config.request_timeout)) as response:raw=response.read(limits.stt_response_bytes + 1)
+    if len(raw)>limits.stt_response_bytes:raise ValueError(f'STT response exceeds USERIO_STT_MAX_RESPONSE_BYTES={limits.stt_response_bytes}; change USERIO_STT_MAX_RESPONSE_BYTES')
     result=json.loads(raw)
     text=result.get('text')
     if not isinstance(text,str):raise ValueError('STT response missing text')
