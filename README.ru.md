@@ -1,0 +1,24 @@
+# UserIO
+
+[English](README.md) · [简体中文](README.zh.md)
+
+Найдите договорённость в подключённых чатах и откройте исходное сообщение перед подготовкой ответа. Доступ зависит от подключённых аккаунтов и разрешений.
+
+```mermaid
+flowchart LR
+  A["Подключённые аккаунты"] --> B["Поиск UserIO"] --> C["Исходное сообщение"]
+```
+
+## Установка
+
+```sh
+python -m pip install 'universal-userio[fast-agent] @ git+https://github.com/megamen32/universal-userio.git'
+```
+
+## Первый запуск
+
+Для [своего сервера](docs/guide/self-host.md) нужны виртуальное окружение Python 3.12+ и Git. В [облачной версии](https://msg.bezrabotnyi.com/) установка не нужна. [Подключите канал](docs/guide/channels.md) и [авторизуйте MCP-клиент](docs/guide/connect-ai.md) через OAuth. Адрес облачной версии: `https://msg.bezrabotnyi.com/mcp`.
+
+Вызовите `userio.channels.search` с `{"query":"agreement"}`. В `structuredContent.results` сверьте `match_body` и откройте `deep_link`, если ссылка есть.
+
+[Все инструкции](docs/README.md) · [Поиск в истории](docs/history-search.md) · [Связь с Notice Place](docs/COMMUNICATIONS-ARCHITECTURE.md)
