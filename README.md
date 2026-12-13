@@ -32,6 +32,10 @@ Let your AI find agreements, explain what matters and prepare replies you can re
 Try: **“Find the latest agreement in this conversation. Show the source messages
 and prepare a reply.”**
 
+For a read-only MCP search, call `userio.channels.search` with
+`{"query":"agreement"}` and inspect `structuredContent.results`. Message hits
+include a `deep_link` to the source; preparing or sending a reply is separate.
+
 ## Run it yourself
 
 In a Python **3.12+** virtual environment:
