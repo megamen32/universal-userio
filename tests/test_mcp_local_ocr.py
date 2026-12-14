@@ -125,7 +125,7 @@ def test_network_mcp_ocr_does_not_duplicate_unknown_mesh_work(tmp_path, monkeypa
     if not socket_path:
         pytest.skip('isolated mesh OCR socket not supplied')
     mesh = UnixStreamServer(socket_path, Mesh) if mesh_outcome == 'drop' else None
-    mesh_thread = threading.Thread(target=mesh.handle_request) if mesh else None
+    mesh_thread = threading.Thread(target=mesh.serve_forever) if mesh else None
     if mesh_thread:
         mesh_thread.start()
     provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
@@ -163,5 +163,6 @@ def test_network_mcp_ocr_does_not_duplicate_unknown_mesh_work(tmp_path, monkeypa
         provider.server_close()
         provider_thread.join()
         if mesh:
+            mesh.shutdown()
             mesh_thread.join()
             mesh.server_close()

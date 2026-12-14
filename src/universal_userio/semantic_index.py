@@ -240,10 +240,13 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
     payload = {"model": settings.embedding_model, "input": list(texts)}
     mesh_socket = os.environ.get("USERIO_MESH_CORE_SOCKET")
     if mesh_socket:
-        remote = run_task(MeshTaskConfig(mesh_socket), "embed:" + settings.embedding_model,
-                          json.dumps({"input": list(texts)}, ensure_ascii=False,
-                                     separators=(",", ":")).encode(), settings.limits.embedding_deadline_seconds,
-                          request_timeout)
+        try:
+            remote = run_task(MeshTaskConfig(mesh_socket), "embed:" + settings.embedding_model,
+                              json.dumps({"input": list(texts)}, ensure_ascii=False,
+                                         separators=(",", ":")).encode(), settings.limits.embedding_deadline_seconds,
+                              request_timeout)
+        except MeshOutcomeUnknown as error:
+            raise SemanticUnavailable(str(error)) from error
         if remote is not None:
             try:
                 data = json.loads(remote.result)
@@ -251,7 +254,7 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
                 data = None
             if isinstance(data, dict):
                 return _vectors_from_response(data, texts, settings.dimensions)
-            raise MeshOutcomeUnknown(remote.task_id)
+            raise SemanticUnavailable(f'invalid mesh embedding result: {remote.task_id}')
     request = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode(), method="POST",
         headers={"Content-Type": "application/json",

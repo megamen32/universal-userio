@@ -53,8 +53,8 @@ export function loadWhisperApiKey(options) {
   options = options || {};
   const env = options.env || process.env;
   const spawn = options.spawn || spawnSync;
-  const explicit = String(env.USERIO_STT_API_KEY || env.USERIO_WHISPER_API_KEY ||
-    (!env.USERIO_STT_BACKEND && env.GREPMESH_STT_API_KEY) || "").trim();
+  const explicit = [env.USERIO_STT_API_KEY, env.USERIO_WHISPER_API_KEY,
+    !env.USERIO_STT_BACKEND && env.GREPMESH_STT_API_KEY].map(key => (key || '').trim()).find(Boolean) || '';
   if (explicit || env.USERIO_STT_BACKEND !== undefined) return explicit;
   const result = spawn(options.secretNode || DEFAULT_SECRET_NODE, [options.getter || DEFAULT_SECRET_GETTER, "KANBAN_WHISPER_API_KEY"], {
     encoding: "utf8",
@@ -129,7 +129,12 @@ export async function transcribeTelegramAudio(client, message, options) {
   options = options || {};
   const descriptor = telegramAudioDescriptor(message);
   if (!descriptor) return null;
-  const { model, requireKey } = selectStt(options);
+  let model, requireKey;
+  try {
+    ({ model, requireKey } = selectStt(options));
+  } catch {
+    return { ...descriptor, transcript: '', status: 'unavailable', model: '', error: 'invalid_stt_provider' };
+  }
   if (requireKey && !options.apiKey) return Object.assign({}, descriptor, { transcript: "", status: "unavailable", model: model, error: "whisper_api_key_unavailable" });
   let bytes;
   try {

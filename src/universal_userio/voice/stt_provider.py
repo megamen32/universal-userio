@@ -28,8 +28,10 @@ def select(env, *, voice=False):
         raise ValueError('explicit STT HTTP endpoint required')
     if backend != 'http' and parsed.hostname not in ('127.0.0.1', '::1', 'localhost'):
         raise ValueError('local and mesh-core STT require a loopback endpoint')
-    key = '' if override else (env.get('USERIO_STT_API_KEY') or env.get('USERIO_WHISPER_API_KEY')
-                                or (env.get('GREPMESH_STT_API_KEY') if 'USERIO_STT_BACKEND' not in env else '') or '')
+    keys = ['USERIO_STT_API_KEY', 'USERIO_WHISPER_API_KEY']
+    if 'USERIO_STT_BACKEND' not in env:
+        keys.append('GREPMESH_STT_API_KEY')
+    key = '' if override else next((env[k].strip() for k in keys if env.get(k, '').strip()), '')
     model = 'whisper-1' if override else (env.get('USERIO_STT_MODEL') or env.get('USERIO_WHISPER_MODEL') or 'whisper-1')
     if voice:
         key = env.get('AGENTCALL_STT_API_KEY', key)
@@ -40,10 +42,15 @@ def select(env, *, voice=False):
 
 
 def transcript_events(lines):
+    data = []
     for line in lines:
-        if not line.startswith(b'data:'):
+        line = line.rstrip(b'\r\n')
+        if line.startswith(b'data:'):
+            data.append(line[5:].lstrip(b' '))
+        if line or not data:
             continue
-        event = json.loads(line[5:])
+        event = json.loads(b'\n'.join(data))
+        data.clear()
         kind = event.get('type')
         if kind == 'transcript.text.delta' and isinstance(event.get('delta'), str):
             yield event

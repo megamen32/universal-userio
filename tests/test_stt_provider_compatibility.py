@@ -76,7 +76,7 @@ def test_voice_specific_provider_does_not_inherit_other_provider_key(monkeypatch
 
 def test_stream_requires_terminal_event():
     from universal_userio.voice.stt_provider import transcript_events
-    stream = transcript_events([b'data: {"type":"transcript.text.delta","delta":"partial"}\n'])
+    stream = transcript_events([b'data: {"type":"transcript.text.delta",\n', b'data: "delta":"partial"}\n', b'\n'])
     assert next(stream)['delta'] == 'partial'
     with pytest.raises(ValueError, match='incomplete'):
         next(stream)
