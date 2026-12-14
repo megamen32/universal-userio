@@ -36,12 +36,26 @@ export function telegramAudioDescriptor(message) {
   };
 }
 
+export function selectStt(options = {}, env = process.env) {
+  const backend = options.endpoint ? 'http' : (env.USERIO_STT_BACKEND ?? 'http');
+  if (!['http', 'local', 'mesh-core'].includes(backend)) throw new Error('invalid USERIO_STT_BACKEND');
+  const endpoint = new URL(options.endpoint || env.USERIO_STT_URL || env.USERIO_WHISPER_URL ||
+    (env.USERIO_STT_BACKEND === undefined ? DEFAULT_ENDPOINT : ''));
+  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+      (backend !== 'http' && !['127.0.0.1', '[::1]', 'localhost'].includes(endpoint.hostname))) {
+    throw new Error('invalid STT endpoint');
+  }
+  return { endpoint, model: options.model || env.USERIO_STT_MODEL || env.USERIO_WHISPER_MODEL || 'whisper-1',
+    requireKey: !options.endpoint && env.USERIO_STT_BACKEND === undefined };
+}
+
 export function loadWhisperApiKey(options) {
   options = options || {};
   const env = options.env || process.env;
   const spawn = options.spawn || spawnSync;
-  const explicit = String(env.USERIO_STT_API_KEY || env.USERIO_WHISPER_API_KEY || env.GREPMESH_STT_API_KEY || "").trim();
-  if (explicit) return explicit;
+  const explicit = [env.USERIO_STT_API_KEY, env.USERIO_WHISPER_API_KEY,
+    !env.USERIO_STT_BACKEND && env.GREPMESH_STT_API_KEY].map(key => (key || '').trim()).find(Boolean) || '';
+  if (explicit || env.USERIO_STT_BACKEND !== undefined) return explicit;
   const result = spawn(options.secretNode || DEFAULT_SECRET_NODE, [options.getter || DEFAULT_SECRET_GETTER, "KANBAN_WHISPER_API_KEY"], {
     encoding: "utf8",
     timeout: 20000,
@@ -74,9 +88,8 @@ function parseTranscript(contentType, body) {
 
 export function requestWhisper(bytes, descriptor, options) {
   options = options || {};
-  const endpoint = new URL(options.endpoint || process.env.USERIO_STT_URL || process.env.USERIO_WHISPER_URL || DEFAULT_ENDPOINT);
+  const { endpoint, model } = selectStt(options);
   const apiKey = String(options.apiKey || "");
-  const model = String(options.model || process.env.USERIO_STT_MODEL || process.env.USERIO_WHISPER_MODEL || "whisper-1");
   const timeoutMs = Number(options.timeoutMs || 600000);
   const boundary = "----userio-" + Date.now().toString(16) + Math.random().toString(16).slice(2);
   const body = multipartBody(bytes, descriptor, boundary, model);
@@ -85,7 +98,7 @@ export function requestWhisper(bytes, descriptor, options) {
     const request = transport.request(endpoint, {
       method: "POST",
       headers: {
-        Authorization: "Bearer " + apiKey,
+        ...(apiKey ? { Authorization: "Bearer " + apiKey } : {}),
         "Content-Type": "multipart/form-data; boundary=" + boundary,
         "Content-Length": String(body.length),
       },
@@ -116,8 +129,13 @@ export async function transcribeTelegramAudio(client, message, options) {
   options = options || {};
   const descriptor = telegramAudioDescriptor(message);
   if (!descriptor) return null;
-  const model = String(options.model || process.env.USERIO_STT_MODEL || process.env.USERIO_WHISPER_MODEL || "whisper-1");
-  if (!options.apiKey) return Object.assign({}, descriptor, { transcript: "", status: "unavailable", model: model, error: "whisper_api_key_unavailable" });
+  let model, requireKey;
+  try {
+    ({ model, requireKey } = selectStt(options));
+  } catch {
+    return { ...descriptor, transcript: '', status: 'unavailable', model: '', error: 'invalid_stt_provider' };
+  }
+  if (requireKey && !options.apiKey) return Object.assign({}, descriptor, { transcript: "", status: "unavailable", model: model, error: "whisper_api_key_unavailable" });
   let bytes;
   try {
     bytes = await client.downloadMedia(message, {});

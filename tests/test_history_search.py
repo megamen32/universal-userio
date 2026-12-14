@@ -27,6 +27,27 @@ class Generator:
         return "ответ"
 
 
+def test_unknown_embedding_stays_semantic_unavailable(tmp_path, monkeypatch):
+    import socket
+    from threading import Thread
+    path = str(tmp_path / 'e.sock')
+    monkeypatch.setenv('USERIO_MESH_CORE_SOCKET', path)
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(path)
+        server.listen()
+        server.settimeout(3)
+        def drop():
+            with server.accept()[0] as peer:
+                peer.recv(4096)
+        worker = Thread(target=drop)
+        worker.start()
+        try:
+            with pytest.raises(SemanticUnavailable, match='mesh task outcome unknown'):
+                embed(SemanticSettings(embedding_model='fixture', embedding_url='http://127.0.0.1:1'), ['test'])
+        finally:
+            worker.join()
+
+
 def _service(tmp_path, **kwargs):
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
     store.register_account(account_id="telegram:540308572", provider="telegram",

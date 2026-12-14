@@ -16,6 +16,9 @@ async function main() {
   let called = false;
   assert.strictEqual(loadWhisperApiKey({ env: { USERIO_WHISPER_API_KEY: "abc" }, spawn: function () { called = true; } }), "abc");
   assert.strictEqual(called, false);
+  const invalid = await transcribeTelegramAudio({}, voice(), { endpoint: 'bad-url' });
+  assert.strictEqual(invalid.status, 'unavailable');
+  assert.strictEqual(loadWhisperApiKey({env: { USERIO_STT_API_KEY: ' ', USERIO_WHISPER_API_KEY: 'abc' }}), 'abc');
   const success = await transcribeTelegramAudio({ downloadMedia: async function () { return Buffer.from("ogg"); } }, voice(), {
     apiKey: "secret",
     requestImpl: async function () { return { transcript: "Привет из голоса", error: "" }; },

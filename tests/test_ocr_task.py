@@ -8,7 +8,7 @@ from threading import BoundedSemaphore, Event, Thread
 
 import pytest
 
-from universal_userio.ocr_task import Completed, Config, Unavailable, plan_ocr, run_ocr
+from universal_userio.ocr_task import Completed, Config, Unavailable, Unknown, plan_ocr, run_ocr
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def test_plan(config):
 
 
 @pytest.mark.parametrize("outcome", ["completed", "unknown", "hang", "drop", "invalid"])
-def test_mesh_fail_open(config, outcome):
+def test_mesh_result_or_unknown(config, outcome):
     calls = []
     release = Event()
 
@@ -59,7 +59,8 @@ def test_mesh_fail_open(config, outcome):
         "task": {"task_id": hashlib.sha256(b"localocr:image").hexdigest(), "class": "ocr:image",
                  "deadline_s": 30, "max_attempts": 3},
         "input_base64": base64.b64encode(b"local").decode(), "mode": "auto"})]
-    expected = Completed("remote", "mesh-ocr", "worker") if outcome == "completed" else Completed("local", "oar-ocr")
+    expected = (Completed("remote", "mesh-ocr", "worker") if outcome == "completed"
+                else Unknown(hashlib.sha256(b"localocr:image").hexdigest()))
     assert result == expected
 
 

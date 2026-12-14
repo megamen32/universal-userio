@@ -36,6 +36,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
+try:
+    from universal_userio.voice.stt_provider import select as select_stt, transcript_events
+except ModuleNotFoundError:  # Native standalone voice payload ships sibling modules.
+    from stt_provider import select as select_stt, transcript_events
 
 # The native service executes this file as __main__. SDK wrappers import the
 # canonical module for shared exception/progress types; keep one identity.
@@ -260,9 +264,13 @@ class BackendConfig:
     # uses this deadline; every other path keeps the global one.
     voice_request_timeout: float = 120.0
     incoming_socket_gid: int | None = None
+    stt_model: str = 'whisper-1'
+    stt_stream: bool = False
+    stt_legacy_socket: str = ''
 
     @classmethod
     def from_environment(cls) -> "BackendConfig":
+        stt = select_stt(os.environ, voice=True)
         incoming_gid=os.environ.get('AGENTCALL_INCOMING_SOCKET_GID')
         if incoming_gid is not None and (not re.fullmatch(r'[1-9][0-9]{0,9}',incoming_gid)
                                           or int(incoming_gid)>2147483647):
@@ -292,11 +300,8 @@ class BackendConfig:
             llm_reasoning_effort=effort,
             llm_reasoning_deep_effort=deep_effort,
             fast_agent_home=os.getenv("AGENTCALL_FAST_AGENT_HOME", "/usr/local/lib/agentcall/fast-agent-home"),
-            stt_url=os.getenv(
-                "AGENTCALL_STT_URL",
-                "http://192.168.2.75:7653/v1/audio/transcriptions",
-            ),
-            stt_api_key=os.getenv("AGENTCALL_STT_API_KEY", ""),
+            stt_url=stt.url, stt_api_key=stt.key, stt_model=stt.model,
+            stt_stream=stt.streaming, stt_legacy_socket=stt.legacy_socket,
             llm_provider=os.getenv("AGENTCALL_LLM_PROVIDER", "ollama"),
             llm_url=os.getenv(
                 "AGENTCALL_LLM_URL", "http://192.168.2.5:11434/api/chat"
@@ -1827,7 +1832,7 @@ class LocalSpeechPipeline:
             if self.phone_tts is not None:
                 self.phone_tts.close();self.phone_tts=None
 
-    def transcribe(self, pcm: bytes) -> str:
+    def transcribe(self, pcm: bytes, *, on_delta=None) -> str:
         # Constant DC and one-quantum digital silence contain no speech.
         # Do not use a volume threshold: quiet varying caller speech is kept.
         if self.is_digital_silence(pcm):
@@ -1835,7 +1840,8 @@ class LocalSpeechPipeline:
         stt_pcm, _ = resample_pcm16(pcm, 8_000, STT_WAV_SAMPLE_RATE, None)
         body, content_type = _multipart(
             {
-                "model": "whisper-1",
+                "model": self.config.stt_model,
+                **({'stream': 'true'} if self.config.stt_stream else {}),
                 "language": self.config.language,
                 "response_format": "json",
                 "vad_filter": "true",
@@ -1848,6 +1854,16 @@ class LocalSpeechPipeline:
         headers = {"Content-Type": content_type}
         if self.config.stt_api_key:
             headers["Authorization"] = f"Bearer {self.config.stt_api_key}"
+        if on_delta and not self.config.stt_stream:
+            raise ValueError('streaming STT not enabled')
+        if self.config.stt_stream:
+            request = urllib.request.Request(self.config.stt_url, data=body, headers=headers)
+            with urllib.request.urlopen(request, timeout=self.config.request_timeout) as response:
+                for event in transcript_events(response):
+                    if event['type'] == 'transcript.text.done':
+                        return event['text'].strip()
+                    if on_delta:
+                        on_delta(event['delta'])
         raw, _ = _request(
             self.config.stt_url,
             data=body,

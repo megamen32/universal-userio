@@ -153,6 +153,7 @@ ARG USERIO_REVISION
 LABEL org.opencontainers.image.revision=$USERIO_REVISION
 COPY scripts/voice_container.py /opt/universal-userio/scripts/voice_container.py
 COPY src/universal_userio/voice/agentcall_recording_transcribe.py /opt/universal-userio/src/universal_userio/voice/agentcall_recording_transcribe.py
+COPY src/universal_userio/voice/agentcall_realtime_bridge.py src/universal_userio/voice/stt_provider.py /opt/universal-userio/src/universal_userio/voice/
 COPY deploy/containers/portable-release.json /opt/universal-userio/.userio-portable-release.json
 RUN python /opt/universal-userio/scripts/voice_container.py payload
 
@@ -161,6 +162,7 @@ FROM ghcr.io/megamen32/universal-userio-voice@sha256:cdea3f878124267aed2fce266a4
 ARG USERIO_REVISION
 LABEL org.opencontainers.image.revision=$USERIO_REVISION
 COPY src/universal_userio/voice/agentcall_realtime_bridge.py /opt/universal-userio/src/universal_userio/voice/agentcall_realtime_bridge.py
+COPY src/universal_userio/voice/agentcall_recording_transcribe.py src/universal_userio/voice/stt_provider.py /opt/universal-userio/src/universal_userio/voice/
 COPY scripts/voice_container.py /opt/universal-userio/scripts/voice_container.py
 COPY deploy/containers/portable-release.json /opt/universal-userio/.userio-portable-release.json
 RUN python /opt/universal-userio/scripts/voice_container.py payload
