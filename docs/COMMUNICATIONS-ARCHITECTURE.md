@@ -99,6 +99,8 @@ expiry, cancellation, human Stop and one-time exceptions remain explicit.
 
 ## Operation, documentation and migration
 
+- [Speech recognition and attachment OCR](operations/stt-ocr.md) documents
+  standalone and mesh routes, override precedence and isolated acceptance.
 - [Container deployment](container-deployment.md) owns UserIO runtime placement and
   safe update/rollback instructions. A historical host unit may be a lease adapter,
   not the owner of the current voice container. Check the actual process/container.
