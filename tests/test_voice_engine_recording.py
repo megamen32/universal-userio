@@ -25,7 +25,7 @@ bridge=importlib.import_module('agentcall_realtime_bridge')
 
 class RecordingTests(unittest.TestCase):
     def setUp(self):
-        directory=tempfile.TemporaryDirectory(dir=Path.cwd()/'.tmp')
+        directory=tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup);self.root=Path(directory.name);self.now=0.0
         self.recorder=recording.CallRecorder(str(uuid.uuid4()),'incoming',{'peerRef':'opaque'},self.root,clock=lambda:self.now)
         self.addCleanup(self.recorder.finish)
@@ -155,7 +155,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(packet[0]==bridge.AUDIO_KIND for packet in sent))
         self.assertEqual([str(call)],hangups)
     async def test_partial_received_frame_is_preserved_and_marked_incomplete(self):
-        with tempfile.TemporaryDirectory(dir=Path.cwd()/'.tmp') as directory:
+        with tempfile.TemporaryDirectory() as directory:
             sink=recording.CallRecorder(str(uuid.uuid4()),'incoming',{},directory,clock=lambda:0)
             reader=asyncio.StreamReader();queue=asyncio.Queue();closed=asyncio.Event()
             reader.feed_data(bridge.pack_audiosocket_frame(bridge.AUDIO_KIND,b'\x01\x01'*160)[:103]);reader.feed_eof()

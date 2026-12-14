@@ -14,6 +14,7 @@ import subprocess
 import urllib.parse
 import urllib.request
 import uuid
+from .voice.stt_provider import select as select_stt
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -49,14 +50,14 @@ def image_content(data, kind):
 
 def transcribe(data, mime, *, diarize=False, filename="voice.m4a"):
     # Same protected key loader as deploy/telegram-qr-connector/transcription.mjs.
-    key=next((os.environ.get(k,'').strip() for k in ('USERIO_STT_API_KEY','USERIO_WHISPER_API_KEY','GREPMESH_STT_API_KEY')
-              if os.environ.get(k,'').strip()),'')
-    if not key:
+    provider=select_stt(os.environ)
+    key=provider.key
+    if not key and provider.backend == 'http' and 'USERIO_STT_BACKEND' not in os.environ:
         result=subprocess.run(['/usr/local/bin/node','/home/roomhacker/agents-projects/simple-secret-storage/bin/sss-get.mjs',
                                'KANBAN_WHISPER_API_KEY'],capture_output=True,text=True,timeout=20)
         if result.returncode==0:key=result.stdout.strip()
-    if not key:raise ValueError('existing transcription credential unavailable')
-    model=os.environ.get('USERIO_STT_MODEL') or os.environ.get('USERIO_WHISPER_MODEL') or 'whisper-1'
+        if not key:raise ValueError('existing transcription credential unavailable')
+    model=provider.model
     response_format='verbose_json' if diarize else 'json'
     boundary='userio-'+uuid.uuid4().hex
     filename=str(filename).replace('"','').replace('\\','').replace('\r','').replace('\n','')[:128] or 'audio.bin'
@@ -66,9 +67,9 @@ def transcribe(data, mime, *, diarize=False, filename="voice.m4a"):
             f'Content-Type: {mime or "audio/mp4"}\r\n\r\n').encode()
     if diarize:
         prefix=(f'--{boundary}\r\nContent-Disposition: form-data; name="diarize"\r\n\r\ntrue\r\n').encode()+prefix
-    url=os.environ.get('USERIO_STT_URL') or os.environ.get('USERIO_WHISPER_URL') or 'http://192.168.2.75:7653/v1/audio/transcriptions'
+    url=provider.url
     req=urllib.request.Request(url,data=prefix+data+f'\r\n--{boundary}--\r\n'.encode(),
-         headers={'Authorization':'Bearer '+key,'Content-Type':'multipart/form-data; boundary='+boundary})
+         headers={**({'Authorization':'Bearer '+key} if key else {}),'Content-Type':'multipart/form-data; boundary='+boundary})
     with urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect()).open(req,timeout=45) as response:
         raw=response.read(131073)
     if len(raw)>131072:raise ValueError('transcription response exceeds limit')

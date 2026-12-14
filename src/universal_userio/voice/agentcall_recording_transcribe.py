@@ -109,7 +109,7 @@ def post_stt(pcm, rate, *, limits: Limits | None = None):
     mesh_input=json.dumps({'language':config.language,'vad_filter':True,'filename':'rec.wav',
                            'audio_base64':__import__('base64').b64encode(wav.getvalue()).decode('ascii')},
                           separators=(',',':')).encode()
-    mesh_socket=os.environ.get('USERIO_MESH_CORE_SOCKET')
+    mesh_socket=getattr(config, 'stt_legacy_socket', '')
     if mesh_socket:
         remote=run_task(MeshTaskConfig(mesh_socket),'stt:whisper-1',mesh_input,limits.stt_deadline_seconds,
                         min(120,config.request_timeout))
@@ -121,7 +121,7 @@ def post_stt(pcm, rate, *, limits: Limits | None = None):
             return result
     boundary='phone-recording-'+uuid.uuid4().hex
     body=bytearray()
-    for key,value in {'model':'whisper-1','language':config.language,
+    for key,value in {'model':getattr(config, 'stt_model', 'whisper-1'),'language':config.language,
                       'response_format':'verbose_json','vad_filter':'true','cache':'false'}.items():
         body.extend(('--'+boundary+'\r\nContent-Disposition: form-data; name="'+key+'"\r\n\r\n'+value+'\r\n').encode())
     body.extend(('--'+boundary+'\r\nContent-Disposition: form-data; name="file"; filename="recording.wav"\r\nContent-Type: audio/wav\r\n\r\n').encode())
