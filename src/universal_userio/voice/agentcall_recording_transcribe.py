@@ -15,7 +15,7 @@ import time
 import urllib.request
 import uuid
 import wave
-from universal_userio.mesh_task import MeshTaskConfig, run_task
+from universal_userio.mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_task
 from universal_userio.limits import Limits, limits_from_sources
 
 CHUNK_SECONDS=60
@@ -255,6 +255,8 @@ def transcribe_manifest(value, *, transcribe=None, timeline_revision=False):
         result['status']='COMPLETE' if result['recordingComplete'] else 'INCOMPLETE'
     except Exception as error:
         result.update(status='INCOMPLETE',error=type(error).__name__)
+        if isinstance(error, MeshOutcomeUnknown):
+            result['meshTaskId'] = error.task_id
     result['processingSeconds']=round(time.monotonic()-start,3)
     result['timeline']=timeline_rows(result['tracks'])
     result['timelineStatus']='UNAVAILABLE' if any(s.get('timingSource')!='provider_segment'

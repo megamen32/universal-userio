@@ -8,7 +8,7 @@ from pathlib import Path, PurePath
 import subprocess
 import threading
 
-from .ocr_task import Completed, configuration, run_ocr
+from .ocr_task import Completed, Unknown, configuration, run_ocr
 from .contracts import ChannelFile
 
 from .limits import Limits, limits_from_sources
@@ -207,6 +207,8 @@ def mcp_attachment(file: ChannelFile, *, include_images: bool = True, limits: Li
                             extraction=result.extraction)
             if extracted:
                 blocks.append({"type": "text", "text": f"Текст изображения {filename} (SHA-256 {sha256}):\n{extracted[:limits.ocr_output_chars]}"})
+        elif isinstance(result, Unknown):
+            metadata.update(extraction="unavailable", extraction_error="mesh_outcome_unknown", mesh_task_id=result.task_id)
         else:
             metadata.update(extraction="unavailable", extraction_error="ocr_unavailable")
     elif is_video:

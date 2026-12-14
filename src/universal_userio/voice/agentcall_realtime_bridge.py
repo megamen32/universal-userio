@@ -294,9 +294,12 @@ class BackendConfig:
             fast_agent_home=os.getenv("AGENTCALL_FAST_AGENT_HOME", "/usr/local/lib/agentcall/fast-agent-home"),
             stt_url=os.getenv(
                 "AGENTCALL_STT_URL",
-                "http://192.168.2.75:7653/v1/audio/transcriptions",
+                os.getenv("USERIO_STT_URL") or os.getenv("USERIO_WHISPER_URL")
+                or "http://192.168.2.75:7653/v1/audio/transcriptions",
             ),
-            stt_api_key=os.getenv("AGENTCALL_STT_API_KEY", ""),
+            stt_api_key=os.getenv("AGENTCALL_STT_API_KEY", "" if "AGENTCALL_STT_URL" in os.environ else
+                                  (os.getenv("USERIO_STT_API_KEY") or os.getenv("USERIO_WHISPER_API_KEY")
+                                   or os.getenv("GREPMESH_STT_API_KEY") or "")),
             llm_provider=os.getenv("AGENTCALL_LLM_PROVIDER", "ollama"),
             llm_url=os.getenv(
                 "AGENTCALL_LLM_URL", "http://192.168.2.5:11434/api/chat"

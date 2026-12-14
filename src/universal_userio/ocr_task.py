@@ -7,7 +7,7 @@ import subprocess
 from threading import BoundedSemaphore
 from typing import Literal, Mapping
 from urllib.request import Request, urlopen
-from .mesh_task import MeshTaskConfig, run_task
+from .mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_task
 
 
 @dataclass(frozen=True)
@@ -47,14 +47,23 @@ class Unavailable:
     pass
 
 
-def run_step(step: Step, config: Config, data: bytes, mime: str, slot: BoundedSemaphore) -> Completed | Unavailable:
+@dataclass(frozen=True)
+class Unknown:
+    task_id: str
+
+
+def run_step(step: Step, config: Config, data: bytes, mime: str, slot: BoundedSemaphore) -> Completed | Unavailable | Unknown:
     try:
         if step == "mesh":
             result = run_task(MeshTaskConfig(config.socket_path), "ocr:image", data, 30, config.timeout,
                               legacy_task_id=data + b"ocr:image")
             if result is None:
                 return Unavailable()
-            return Completed(result.result.decode(), "mesh-ocr", result.served_by)
+            try:
+                text = result.result.decode()
+            except UnicodeDecodeError:
+                return Unknown(result.task_id)
+            return Completed(text, "mesh-ocr", result.served_by)
         if step == "external":
             request = Request(config.url, data=data, headers={"Content-Type": mime})
             with urlopen(request, timeout=config.timeout) as response:
@@ -67,13 +76,15 @@ def run_step(step: Step, config: Config, data: bytes, mime: str, slot: BoundedSe
             return Completed(result.stdout.decode("utf-8", errors="replace"), "oar-ocr")
         finally:
             slot.release()
+    except MeshOutcomeUnknown as error:
+        return Unknown(error.task_id)
     except (OSError, ValueError, subprocess.SubprocessError):
         return Unavailable()
 
 
-def run_ocr(config: Config, data: bytes, mime: str, slot: BoundedSemaphore) -> Completed | Unavailable:
+def run_ocr(config: Config, data: bytes, mime: str, slot: BoundedSemaphore) -> Completed | Unavailable | Unknown:
     for step in plan_ocr(config):
         result = run_step(step, config, data, mime, slot)
-        if isinstance(result, Completed):
+        if not isinstance(result, Unavailable):
             return result
     return Unavailable()

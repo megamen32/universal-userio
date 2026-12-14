@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, replace
 from typing import Any, Sequence
-from universal_userio.mesh_task import MeshTaskConfig, run_task
+from universal_userio.mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_task
 from universal_userio.limits import Limits, decode_saved_limits, limits_from_sources
 
 CHUNK_CHARS = 1200
@@ -251,6 +251,7 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
                 data = None
             if isinstance(data, dict):
                 return _vectors_from_response(data, texts, settings.dimensions)
+            raise MeshOutcomeUnknown(remote.task_id)
     request = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode(), method="POST",
         headers={"Content-Type": "application/json",

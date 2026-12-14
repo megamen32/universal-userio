@@ -19,6 +19,13 @@ class MeshTaskConfig:
 class TaskResult:
     result: bytes
     served_by: str
+    task_id: str
+
+
+class MeshOutcomeUnknown(RuntimeError):
+    def __init__(self, task_id: str):
+        super().__init__(f"mesh task outcome unknown: {task_id}")
+        self.task_id = task_id
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
@@ -53,17 +60,21 @@ def run_task(config: MeshTaskConfig, task_class: str, input_bytes: bytes,
             "deadline_s": deadline_s, "max_attempts": max_attempts}
     body = json.dumps({"task": task, "input_base64": base64.b64encode(input_bytes).decode("ascii"),
                        "mode": "auto"})
-    try:
-        with closing(UnixHTTPConnection(config.socket_path, timeout)) as conn:
+    with closing(UnixHTTPConnection(config.socket_path, timeout)) as conn:
+        try:
+            conn.connect()
+        except OSError:
+            return None
+        try:
             conn.request("POST", "/v1/task/run", body, {"Content-Type": "application/json"})
             with conn.getresponse() as response:
                 if response.status != 200:
-                    return None
+                    raise MeshOutcomeUnknown(digest)
                 reply = json.load(response)
-        if (not isinstance(reply, dict) or reply.get("status") != "completed"
-                or not isinstance(reply.get("served_by"), str)
-                or not reply["served_by"] or not isinstance(reply.get("result_base64"), str)):
-            return None
-        return TaskResult(base64.b64decode(reply["result_base64"], validate=True), reply["served_by"])
-    except (OSError, ValueError, http.client.HTTPException, json.JSONDecodeError):
-        return None
+            if (not isinstance(reply, dict) or reply.get("status") != "completed"
+                    or not isinstance(reply.get("served_by"), str)
+                    or not reply["served_by"] or not isinstance(reply.get("result_base64"), str)):
+                raise MeshOutcomeUnknown(digest)
+            return TaskResult(base64.b64decode(reply["result_base64"], validate=True), reply["served_by"], digest)
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            raise MeshOutcomeUnknown(digest) from error
