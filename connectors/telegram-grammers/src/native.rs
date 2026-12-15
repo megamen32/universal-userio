@@ -137,21 +137,21 @@ impl PreparedClient {
         let session=self.session.as_ref().ok_or("session unavailable")?;
         let dc=session.home_dc_id().map_err(|_| "session unavailable")?;
         if expected!=123 || session.dc_option(dc).map_err(|_| "session unavailable")?.and_then(|v|v.auth_key)!=Some([42;256]) { return Err("synthetic session required"); }
-        crate::verify::remote(&FixtureVerifier,expected).await?;
+        crate::verify::remote(&FixtureVerifier("recover"),expected).await?;
         let owner=VerifiedIncomingOwner { guard:&self.guard, session:self.session.as_ref().ok_or("session unavailable")?.as_ref(), expected };
         crate::incoming::record_gap(owner.guard().directory(), &owner.account()).map_err(|_| "gap persistence failed")?;
         crate::incoming::consume_ordered(&owner,peer,conversation,port,token_file,update).await
     }
     #[cfg(feature="offline-fixture")]
-    pub async fn offline_fixture_recover(self, conversation:&str, port:&str, token_file:&str, update:grammers_session::updates::UpdatesLike)->Result<(), &'static str> {
+    pub async fn offline_fixture_recover(self, conversation:&str, port:&str, token_file:&str, update:grammers_session::updates::UpdatesLike, mode:&str)->Result<(), &'static str> {
         let expected=self.expected.ok_or("confirmed session required")?;
         let session=self.session.as_ref().ok_or("session unavailable")?;
         let dc=session.home_dc_id().map_err(|_| "session unavailable")?;
         if expected!=123 || session.dc_option(dc).map_err(|_| "session unavailable")?.and_then(|v|v.auth_key)!=Some([42;256]) { return Err("synthetic session required"); }
-        crate::verify::remote(&FixtureVerifier,expected).await?;
+        crate::verify::remote(&FixtureVerifier(mode),expected).await?;
         let owner=VerifiedIncomingOwner { guard:&self.guard, session:session.as_ref(), expected };
         crate::incoming::record_gap(owner.guard().directory(), &owner.account()).map_err(|_| "gap persistence failed")?;
-        crate::incoming::recover_ordered(&owner,&FixtureVerifier,"1",conversation,port,token_file,update).await
+        crate::incoming::recover_ordered(&owner,&FixtureVerifier(mode),"1",conversation,port,token_file,update).await
     }
     pub async fn resume(profile: &ApiProfile, locks: &std::path::Path, account: &str, path: &std::path::Path) -> Result<Self, &'static str> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -228,9 +228,9 @@ impl PreparedClient {
 }
 
 #[cfg(feature="offline-fixture")]
-struct FixtureVerifier;
+struct FixtureVerifier<'a>(&'a str);
 #[cfg(feature="offline-fixture")]
-impl opentele2_grammers::client::Invoker for FixtureVerifier {
+impl opentele2_grammers::client::Invoker for FixtureVerifier<'_> {
     async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self, req:&R)->Result<R::Return,grammers_mtsender::InvocationError> {
         use grammers_tl_types::{Deserializable,Identifiable,Serializable,enums as e,functions as f,types as t};
         let bytes=req.to_bytes();
@@ -244,11 +244,17 @@ impl opentele2_grammers::client::Invoker for FixtureVerifier {
         } else if id==f::updates::GetDifference::CONSTRUCTOR_ID {
             let new_messages=(3..=3).map(|id| {
                 let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
-                id.serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+                id.serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:if self.0=="recover-scope" {99} else {1} }).serialize(&mut bytes);
                 0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
                 e::Message::from_bytes(&bytes).unwrap()
             }).collect();
-            e::updates::Difference::Difference(t::updates::Difference { new_messages,new_encrypted_messages:vec![],other_updates:vec![],chats:vec![],users:vec![],state:e::updates::State::State(t::updates::State { pts:11,qts:1,date:101,seq:2,unread_count:0 }) }).to_bytes()
+            let state=e::updates::State::State(t::updates::State { pts:11,qts:if self.0=="recover-state" {2} else {1},date:101,seq:2,unread_count:0 });
+            match self.0 {
+                "recover-partial" => e::updates::Difference::Slice(t::updates::DifferenceSlice { new_messages,new_encrypted_messages:vec![],other_updates:vec![],chats:vec![],users:vec![],intermediate_state:state }),
+                "recover-too-long" => e::updates::Difference::TooLong(t::updates::DifferenceTooLong { pts:99 }),
+                "recover-unsupported" => e::updates::Difference::Difference(t::updates::Difference { new_messages:vec![],new_encrypted_messages:vec![],other_updates:vec![],chats:vec![],users:vec![],state }),
+                _ => e::updates::Difference::Difference(t::updates::Difference { new_messages,new_encrypted_messages:vec![],other_updates:vec![],chats:vec![],users:vec![],state }),
+            }.to_bytes()
         } else { return Err(grammers_mtsender::InvocationError::Dropped("unsupported fixture request")); };
         R::Return::from_bytes(&response).map_err(Into::into)
     }

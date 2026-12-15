@@ -134,6 +134,13 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 assert run_fixture('sequence-seed',recovery_root).returncode == 0
                 baseline=run_fixture('sequence-inspect',recovery_root)
                 assert 'stream_pts=10' in baseline.stdout and 'stream_qts=1' in baseline.stdout
+                for mode in ('recover-partial', 'recover-too-long', 'recover-state', 'recover-scope', 'recover-unsupported'):
+                    before=len(observed)
+                    rejected=run_fixture(mode,recovery_root)
+                    assert rejected.returncode != 0 and 'fixture rejection confirmed' in rejected.stderr
+                    assert len(observed)==before
+                    state=run_fixture('sequence-inspect',recovery_root).stdout
+                    assert 'stream_pts=10' in state and 'stream_qts=1' in state and 'gap_incomplete=true' in state
                 before=len(observed)
                 substitute[0]='lost'
                 assert run_fixture('recover',recovery_root).returncode != 0
