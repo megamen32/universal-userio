@@ -169,12 +169,11 @@ impl PreparedClient {
         let (requests, receiver) = tokio::sync::mpsc::channel(8);
         let task = tokio::spawn(async move {
             let guard = guard;
-            let _updates = updates;
             let runner_future = runner.run();
             tokio::pin!(runner_future);
             if let Some(id) = expected.filter(|_| verify_remote) {
                 tokio::select! {
-                    _ = crate::lifecycle::serve(client,id,&guard,session,receiver,verified) => { task_quit.quit(); runner_future.await; },
+                    _ = crate::lifecycle::serve(client,id,&guard,session,receiver,verified,updates,None) => { task_quit.quit(); runner_future.await; },
                     _ = &mut runner_future => {},
                 }
             } else {
