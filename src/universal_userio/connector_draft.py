@@ -14,6 +14,14 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     account = next((item for item in store.accounts(user_id=user_id)
                     if item['id'] == account_ref), None)
     source = str(conversation.get('source') or '')
+    if source == 'sms' and not account_ref and not registry.has_account(user_id, 'sms'):
+        if any(item['provider'] == 'sms' for item in store.accounts(user_id=user_id)):
+            raise ValueError('sms_account_binding_ambiguous')
+        from .sms_reply_connector import SMSReplyConnector
+        from .connector_contract import ConnectorRegistry
+        registry = ConnectorRegistry({(user_id, 'sms'): [SMSReplyConnector(store, service, user_id, 'sms', legacy=True)]})
+        account_ref = 'sms'
+        account = {'enabled': True, 'capabilities': ['reply']}
     if source == 'chatgpt' or source.startswith('chatgpt:'):
         key = source if source.startswith('chatgpt:') else ''
         accounts = [item for item in store.accounts(user_id=user_id) if item['provider'] == 'chatgpt']
@@ -50,7 +58,7 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
             from .service import DeliveryUnavailableError
             raise DeliveryUnavailableError('Gmail account is not configured')
         raise ValueError('account_reply_unavailable')
-    peer = str(conversation.get('peer_id') or (conversation.get('sender') if source in ('gmail', 'chatgpt') or source.startswith(('gmail:', 'chatgpt:')) else '') or '')
+    peer = str(conversation.get('peer_id') or (conversation.get('sender') if source in ('gmail', 'chatgpt', 'sms') or source.startswith(('gmail:', 'chatgpt:')) else '') or '')
     if not peer:
         raise ValueError('connector_peer_missing')
     anchor = store.draft_reply_anchor(draft.id, user_id=user_id)
