@@ -1594,7 +1594,8 @@ class UserIOService:
         attempt_generation = int(self._store.draft_delivery_state(
             draft_id, user_id=resolved_user_id)["generation"])
         try:
-            send = self._prepare_claimed_draft(draft, user_id=resolved_user_id)
+            send = self._prepare_claimed_draft(draft, user_id=resolved_user_id,
+                                               expected_snapshot=expected_snapshot)
         except Exception:
             self._store.release_reconciled_delivery(
                 draft_id, user_id=resolved_user_id,
@@ -1793,7 +1794,7 @@ class UserIOService:
             raise DeliveryUnavailableError("Этот черновик не находится в отправке.")
         if expected_snapshot is not None and expected_snapshot != {
             "expected_text": draft.body, "expected_chat_id": draft.conversation_id,
-            "expected_attachments": [],
+            "expected_attachments": [item[0] for item in self._store.draft_attachment_snapshot(draft.id, user_id=resolved_user_id)],
         }:
             raise ValueError("draft_snapshot_conflict")
         conversation = self._store.conversation(draft.conversation_id, user_id=resolved_user_id)
@@ -1949,7 +1950,7 @@ class UserIOService:
             peer_id=peer_id, reader=outbox, user_id=resolved_user_id,
             expected_generation=expected_generation, expected_lease_owner=expected_lease_owner)
 
-    def _prepare_claimed_draft(self, draft: ReplyDraft, *, user_id: str):
+    def _prepare_claimed_draft(self, draft: ReplyDraft, *, user_id: str, expected_snapshot=None):
         conversation = self._store.conversation(draft.conversation_id, user_id=user_id)
         if conversation is None:
             raise KeyError("conversation not found")
@@ -1962,7 +1963,7 @@ class UserIOService:
         if source == 'diagnostic':
             raise DeliveryUnavailableError('Diagnostic chats never select an external outbox/provider.')
         from .connector_draft import prepare as prepare_connector_draft
-        connector_send = prepare_connector_draft(self, draft, conversation, user_id)
+        connector_send = prepare_connector_draft(self, draft, conversation, user_id, expected_snapshot)
         if connector_send is not None:
             return connector_send
         if source == 'matrix' or source.startswith('matrix:'):

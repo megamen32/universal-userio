@@ -1,11 +1,13 @@
 """Bind an already claimed draft to a trusted account connector."""
 from __future__ import annotations
 
+import base64
+
 from .connector_contract import ConnectorError
 from .contracts import DeliveryNotSubmittedError
 
 
-def prepare(service, draft, conversation, user_id):
+def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     store = service._store
     account_ref = str(conversation.get('account_ref') or '')
     registry = service.connector_registry
@@ -27,21 +29,23 @@ def prepare(service, draft, conversation, user_id):
             raise ValueError('connector_reply_anchor_missing')
         reply_to = {'message_ref': message, 'expected_text': text,
                     'thread_ref': str(anchor.get('thread_id') or '') or None}
-    attachments = []
-    if store._table_exists('max_web_files'):
-        from .max_web import MaxWeb
-        files = MaxWeb(service, user_id)
-        row = files.for_draft(draft.id, conversation)
-        if row:
-            # The existing draft approval snapshot accepts only an empty attachment list.
-            raise ValueError('draft_attachment_approval_unsupported')
-    target = {'kind': 'draft', 'conversation_id': draft.conversation_id,
-              'peer_ref': peer, 'text': draft.body, 'reply_to': reply_to,
-              'attachments': attachments}
     generation = store.draft_delivery_state(draft.id, user_id=user_id)['generation']
     request_id = f'{draft.id}:{generation}'
+    snapshot = store.draft_attachment_snapshot(draft.id, user_id=user_id)
+    identities = [item[0] for item in snapshot]
+    if identities and (not expected_snapshot or expected_snapshot.get('expected_attachments') != identities):
+        raise ValueError('draft_snapshot_conflict')
 
     def send():
+        current = store.draft_attachment_snapshot(draft.id, user_id=user_id)
+        if [item[0] for item in current] != identities:
+            raise DeliveryNotSubmittedError('draft attachment changed before submission')
+        attachments = [{**{key: metadata[key] for key in ('filename', 'mime_type', 'size', 'sha256')},
+                        'data_base64': base64.b64encode(data).decode('ascii')}
+                       for _, metadata, data in current]
+        target = {'kind': 'draft', 'conversation_id': draft.conversation_id,
+                  'peer_ref': peer, 'text': draft.body, 'reply_to': reply_to,
+                  'attachments': attachments}
         try:
             result = registry.execute(user_id, account_ref, 'reply', target, request_id=request_id)
         except ConnectorError as error:

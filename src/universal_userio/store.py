@@ -3383,6 +3383,34 @@ class SQLiteUserIOStore:
             raise KeyError("draft not found")
         return ReplyDraft(str(row["id"]), str(row["conversation_id"]), str(row["body"]), str(row["status"]), str(row["outbox_receipt"] or ""))
 
+    def draft_attachment_snapshot(self, draft_id: str, *, user_id: str):
+        from .messenger_uploads import MessengerUploads
+        user = self._user(user_id)
+        draft = self.draft(draft_id, user_id=user)
+        conversation = self.conversation(draft.conversation_id, user_id=user)
+        if not conversation:
+            raise ValueError('draft_conversation_missing')
+        result = []
+        for table in ('vk_web_files', 'max_web_files'):
+            if not self._table_exists(table):
+                continue
+            row = self._connection.execute(
+                f'SELECT upload_id FROM {table} WHERE user_id=? AND draft_id=?',
+                (user, draft_id)).fetchone()
+            if not row:
+                continue
+            uploads = MessengerUploads(self, user)
+            staged = uploads._row(row['upload_id'])
+            binding = {k: conversation[k] for k in ('id', 'account_ref', 'peer_id')}
+            if staged['action_id'] != draft_id or json.loads(staged['binding']) != binding:
+                raise ValueError('draft_attachment_binding_conflict')
+            metadata = json.loads(staged['metadata'])
+            identity = json.dumps([user, draft_id, row['upload_id'], metadata],
+                                  sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+            result.append(('attachment_' + hashlib.sha256(identity.encode()).hexdigest(),
+                           metadata, bytes(staged['data'])))
+        return result
+
     def claim_draft_send(self, draft_id: str, *, user_id: str,
                          expected_snapshot: dict[str, object] | None = None) -> ReplyDraft:
         # Commit the sending claim before provider IO. Other connections and
@@ -3393,7 +3421,7 @@ class SQLiteUserIOStore:
             draft = self.draft(draft_id, user_id=user_id)
             if expected_snapshot is not None and expected_snapshot != {
                 "expected_text": draft.body, "expected_chat_id": draft.conversation_id,
-                "expected_attachments": [],
+                "expected_attachments": [item[0] for item in self.draft_attachment_snapshot(draft_id, user_id=user_id)],
             }:
                 raise ValueError("draft_snapshot_conflict")
             if draft.status == "approved":

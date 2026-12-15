@@ -334,5 +334,6 @@ class ContactStarter:
         return {'ok':True, 'conversation_id':str(conversation['id']),
             'channel':str(conversation.get('source') or ''), 'peer':peer,
             'draft_id':draft.id, 'body':draft.body, 'status':draft.status,
+            'expected_attachments':[item[0] for item in self._store.draft_attachment_snapshot(draft.id, user_id=user_id)],
             'reply_to':anchor,
             'approval_required':draft.status=='proposed', **delivery_fields(draft.receipt or '')}
