@@ -43,6 +43,7 @@ jobs:
           TELEGRAM_OWNERSHIP_FIXTURE_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/ownership-fixture
           USERIO_HANDOVER_FIXTURE: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/handover_fixture
           USERIO_RUST_LOCK_FIXTURE: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/ownership_process
+          USERIO_CONNECTOR_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/userio-telegram-grammers
         run: |
           python tests/stored_consumer.py
           python tests/handover_consumer.py
