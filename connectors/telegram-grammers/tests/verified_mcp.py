@@ -79,6 +79,21 @@ with tempfile.TemporaryDirectory() as directory:
             duplicates=list(pool.map(lambda _: connector.execute(draft_request),range(8)))
         assert all(item['ok'] and item['result']==repeated['result'] for item in duplicates)
         assert draft_effects.read_text().splitlines()==['effect']
+        with sqlite3.connect(db) as conn:
+            conn.execute("INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,delivery_state,delivery_attempt_generation) VALUES(?,?,?,?,?,?,?,?)",(owner,'draft_lost',chat,'synthetic reply','sending',0,'claimed',1))
+        lost={**draft_request,'request_id':'draft_lost:1'}
+        process.terminate(); process.wait(timeout=5)
+        process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env={**env,'USERIO_TEST_DRAFT_EXIT':'after'})
+        connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token',timeout=3)
+        try: connector.execute(lost)
+        except Exception: pass
+        assert process.wait(timeout=5)==74
+        assert draft_effects.read_text().splitlines()==['effect','effect']
+        process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
+        connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token')
+        lost_retry=connector.execute(lost)
+        assert not lost_retry['ok'] and lost_retry['error']['code']=='unknown', lost_retry
+        assert draft_effects.read_text().splitlines()==['effect','effect']
         service.connector_registry=ConnectorRegistry({(owner,account):[connector]})
         reaction = json_rpc_response(surface, {'jsonrpc':'2.0','id':10,'method':'tools/call','params':{'name':'userio.messenger.safe_action','arguments':{'account_ref':account,'conversation_id':chat,'source_message_id':message_id,'action':'react','payload':{'emoji':'👍'},'request_id':'synthetic-react-00001'}}})['result']['structuredContent']
         assert reaction.get('action',{}).get('status')=='accepted', reaction  # exact independent readback proves state

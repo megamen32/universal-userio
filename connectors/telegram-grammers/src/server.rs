@@ -260,4 +260,16 @@ mod claim_tests {
         let mut db=rusqlite::Connection::open(dbpath).unwrap(); let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
         assert_eq!(claim(tx,"user","account","fresh","digest").unwrap(),Some(Some("receipt".into())));
     }
+    #[test]
+    fn killed_after_claim_stays_pending() {
+        let dir=tempfile::tempdir().unwrap(); let root=dir.path();
+        let dbpath=root.join("journal"); let ready=root.join("ready"); let release=root.join("release"); let effect=root.join("effect");
+        let db=rusqlite::Connection::open(&dbpath).unwrap();
+        db.execute_batch("CREATE TABLE claims(user TEXT,account TEXT,request TEXT,intent TEXT,receipt TEXT,PRIMARY KEY(user,account,request));").unwrap(); drop(db);
+        let spawn=|first:bool| { let mut cmd=std::process::Command::new(std::env::current_exe().unwrap()); cmd.args(["--exact","server::claim_tests::child_claim","--nocapture"]).env("CLAIM_TEST_DB",&dbpath).env("CLAIM_TEST_READY",&ready).env("CLAIM_TEST_RELEASE",&release).env("CLAIM_TEST_EFFECT",&effect); if first { cmd.env("CLAIM_TEST_FIRST","1"); } cmd.spawn().unwrap() };
+        let mut first=spawn(true);
+        for _ in 0..500 { if ready.exists() { break } std::thread::sleep(std::time::Duration::from_millis(10)); }
+        assert!(ready.exists()); first.kill().unwrap(); assert!(!first.wait().unwrap().success());
+        assert!(spawn(false).wait().unwrap().success()); assert!(!effect.exists());
+    }
 }
