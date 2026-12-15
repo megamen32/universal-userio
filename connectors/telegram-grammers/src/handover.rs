@@ -17,6 +17,12 @@ pub fn transition<T>(slot: &mut Option<T>, stop: impl FnOnce(T) -> Result<(), ()
     }
 }
 
+pub fn admit<T>(owner:T, read:impl FnOnce(&T)->bool, stop:impl FnOnce(T)->Result<(),()>) -> Result<T,StartFailure> {
+    if read(&owner) { Ok(owner) } else {
+        match stop(owner) { Ok(())=>Err(StartFailure::Stopped), Err(())=>Err(StartFailure::Unknown) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

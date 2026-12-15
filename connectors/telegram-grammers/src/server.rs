@@ -167,6 +167,7 @@ fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedOwner,&tokio
     json!({"version":1,"request_id":id,"ok":true,"result":result})
 }
 
+
 pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config = Config::from_environment()?;
     let address: std::net::SocketAddr = std::env::var("USERIO_CONNECTOR_ADDR")?.parse()?;
@@ -207,7 +208,13 @@ pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::ru
     unsafe { unsafe extern "C" { fn signal(sig:i32,handler:extern "C" fn(i32))->usize; } signal(2,stop); signal(15,stop); }
     println!("{}", server.server_addr());
     while !STOP.load(Ordering::Relaxed) {
-        let Some(mut request)=server.recv_timeout(std::time::Duration::from_millis(200))? else { continue };
+        let Some(request)=server.recv_timeout(std::time::Duration::from_millis(200))? else { continue };
+        handle_request(request,&config,owner);
+    }
+    Ok(())
+}
+
+fn handle_request(mut request:tiny_http::Request,config:&Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) {
         let token = std::fs::read_to_string(&config.token_file).ok();
         let authorized = token.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.chars().any(char::is_whitespace))
             .is_some_and(|token| request.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}")));
@@ -218,14 +225,13 @@ pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::ru
             let mut bytes = Vec::new();
             let read = request.as_reader().take(65537).read_to_end(&mut bytes);
             let body = if read.is_ok() && bytes.len() <= 65536 { serde_json::from_slice(&bytes).unwrap_or(Value::Null) } else { Value::Null };
-            (200, execute(&config, &body,owner))
+            (200, execute(config, &body,owner))
         } else { (404, json!({"error":"not_found"})) };
         let response = Response::from_string(body.to_string()).with_status_code(StatusCode(status))
             .with_header(Header::from_bytes("Content-Type", "application/json").unwrap());
         let _ = request.respond(response);
-    }
-    Ok(())
 }
+
 
 #[cfg(test)]
 mod claim_tests {

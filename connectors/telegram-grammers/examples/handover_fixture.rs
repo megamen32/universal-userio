@@ -1,10 +1,10 @@
-use std::{io::{self, BufRead, BufReader, Read, Write}, process::{Child, Command, Stdio}, sync::{Arc, Mutex}};
-use serde_json::{json, Value};
-use userio_telegram_grammers::handover::{transition, Outcome, StartFailure};
+use std::{io::{self, BufRead, BufReader, Read, Write}, net::TcpStream, process::{Child, Command, Stdio}, sync::{Arc, Mutex}};
+use serde_json::json;
+use userio_telegram_grammers::handover::{transition, admit, Outcome, StartFailure};
 
-struct Owner { child: Child, name: &'static str }
+struct Owner { child: Child, server: Child, address:String }
 
-fn start(root: &str, name: &'static str, fail: bool) -> Option<Owner> {
+fn start(root: &str, name: &'static str, database:&str, fail: bool) -> Option<Owner> {
     let mut command = if name == "old" {
         let mut c = Command::new("node");
         c.arg("tests/ownership_process.mjs");
@@ -17,33 +17,55 @@ fn start(root: &str, name: &'static str, fail: bool) -> Option<Owner> {
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     if line.trim() != "held" { child.wait().unwrap(); return None; }
-    Some(Owner { child, name })
+    let mut server=Command::new(std::env::var("USERIO_CONNECTOR_BINARY").unwrap())
+        .env("USERIO_CONNECTOR_DB",format!("{root}/{database}.sqlite"))
+        .env("USERIO_CONNECTOR_USER","synthetic").env("USERIO_CONNECTOR_ACCOUNT","telegram:123")
+        .env("USERIO_CONNECTOR_TOKEN_FILE",format!("{root}/token")).env("USERIO_CONNECTOR_ADDR","127.0.0.1:0")
+        .env_remove("USERIO_CONNECTOR_VERIFIED_OWNER").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut address=String::new();
+    BufReader::new(server.stdout.take().unwrap()).read_line(&mut address).unwrap();
+    if address.trim().is_empty() { server.wait().unwrap(); drop(child.stdin.take()); child.wait().unwrap(); return None; }
+    Some(Owner { child,server,address:address.trim().into() })
 }
 
 fn stop(mut owner: Owner) {
+    unsafe { unsafe extern "C" { fn kill(pid:i32, sig:i32)->i32; } assert_eq!(kill(owner.server.id() as i32,15),0); }
+    assert!(owner.server.wait().unwrap().success());
     drop(owner.child.stdin.take());
     assert!(owner.child.wait().unwrap().success());
 }
 
+fn guarded_start(root:&str, name:&'static str, database:&str) -> Result<Owner,StartFailure> {
+    let owner=start(root,name,database,false).ok_or(StartFailure::Stopped)?;
+    admit(owner, |owner| {
+        let body=json!({"version":1,"request_id":"admission","account_ref":"telegram:123","operation":"channels.read","input":{"message_id":"fixture"}}).to_string();
+        request(&owner.address,"POST","/v1/execute",&body).is_some_and(|v| v["ok"]==true && v["result"]["message"]["message_id"]=="fixture")
+    }, |owner| { stop(owner); Ok(()) })
+}
+
+fn request(address:&str,method:&str,path:&str,body:&str)->Option<serde_json::Value> {
+    let mut stream=TcpStream::connect(address).ok()?;
+    write!(stream,"{method} {path} HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer synthetic\r\nContent-Length: {}\r\n\r\n{body}",body.len()).ok()?;
+    let mut response=String::new(); stream.read_to_string(&mut response).ok()?;
+    serde_json::from_str(response.split_once("\r\n\r\n")?.1).ok()
+}
+
 fn main() {
     let root = std::env::args().nth(1).unwrap();
-    let active = Arc::new(Mutex::new(Some(start(&root, "old",false).unwrap())));
+    let active = Arc::new(Mutex::new(Some(start(&root, "old","old",false).unwrap())));
     let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
     let address = server.server_addr().to_string();
     let state = active.clone(); let listener = server.clone();
-    let thread = std::thread::spawn(move || while let Ok(request) = listener.recv() {
-        let mut request = request;
-        let body = if request.url() == "/v1/capabilities" {
-            json!({"version":1,"capabilities":["channels.read"]})
-        } else {
-            let mut data = String::new(); request.as_reader().read_to_string(&mut data).unwrap();
-            let input: Value = serde_json::from_str(&data).unwrap();
-            match state.lock().unwrap().as_ref() {
-                Some(owner) => json!({"version":1,"request_id":input["request_id"],"ok":true,"result":{"text":owner.name}}),
-                None => json!({"version":1,"request_id":input["request_id"],"ok":false,"error":{"code":"unavailable"}}),
-            }
-        };
-        let _ = request.respond(tiny_http::Response::from_string(body.to_string()));
+    let thread = std::thread::spawn(move || while let Ok(mut incoming) = listener.recv() {
+        match state.lock().unwrap().as_ref() {
+            Some(owner) => {
+                let method=incoming.method().as_str().to_owned(); let path=incoming.url().to_owned();
+                let mut body=String::new(); incoming.as_reader().read_to_string(&mut body).unwrap();
+                let value=request(&owner.address,&method,&path,&body).unwrap();
+                let _=incoming.respond(tiny_http::Response::from_string(value.to_string()));
+            },
+            None => { let _=incoming.respond(tiny_http::Response::empty(503)); },
+        }
     });
     println!("{}", json!({"url":format!("http://{address}")}));
     let mut releases=0;
@@ -51,19 +73,26 @@ fn main() {
         let command=line.unwrap();
         let mut owner=active.lock().unwrap();
         let result=match command.as_str() {
-            "contended" => { assert!(start(&root, "candidate",false).is_none()); "incumbent-retained" },
+            "contended" => { assert!(start(&root, "candidate","candidate",false).is_none()); "incumbent-retained" },
             "success" | "restore-old" => {
                 let next=if command == "success" { "candidate" } else { "old" };
                 let previous=if command == "success" { "old" } else { "candidate" };
                 let outcome=transition(&mut owner, |old| { stop(old); Ok(()) },
-                    || start(&root,next,false).ok_or(StartFailure::Stopped), || start(&root,previous,false).ok_or(()));
+                    || guarded_start(&root,next,next), || start(&root,previous,previous,false).ok_or(()));
                 releases+=1;
                 assert!(matches!(outcome, Outcome::Candidate)); next
             },
             "fail-candidate" => {
                 let outcome=transition(&mut owner, |old| { stop(old); Ok(()) }, || {
-                    start(&root,"candidate",true).ok_or(StartFailure::Stopped)
-                }, || start(&root,"old",false).ok_or(()));
+                    start(&root,"candidate","candidate",true).ok_or(StartFailure::Stopped)
+                }, || start(&root,"old","old",false).ok_or(()));
+                releases+=1;
+                match outcome { Outcome::RolledBack => "rolled-back", _ => "unavailable" }
+            },
+            "read-failure" => {
+                let outcome=transition(&mut owner, |old| { stop(old); Ok(()) }, || {
+                    guarded_start(&root,"candidate","bad")
+                }, || start(&root,"old","old",false).ok_or(()));
                 releases+=1;
                 match outcome { Outcome::RolledBack => "rolled-back", _ => "unavailable" }
             },
