@@ -90,16 +90,41 @@ def test_refusal_and_unknown_preserve_claim(tmp_path, effect, expected_status):
         assert len(calls) == 1
 
 
-def test_staged_attachment_review_is_bound_to_bytes(tmp_path):
+def test_staged_attachment_review_is_bound_to_bytes(tmp_path, request):
     from universal_userio.max_web import MaxWeb
+    from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+    calls = []
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def respond(self, value):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(value).encode())
+        def do_GET(self):
+            assert self.headers.get('Authorization') == 'Bearer synthetic-token'
+            self.respond({'version': 1, 'capabilities': ['reply']})
+        def do_POST(self):
+            assert self.headers.get('Authorization') == 'Bearer synthetic-token'
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            calls.append(request)
+            self.respond({'version': 1, 'request_id': request['request_id'], 'ok': True,
+                'result': {'status': 'sent', 'peer_ref': request['input']['peer_ref'],
+                           'message_ref': 'synthetic-message'}})
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    def cleanup():
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    request.addfinalizer(cleanup)
     store = SQLiteUserIOStore(tmp_path / 'store.sqlite3')
     user = store.default_user_id
     store.register_account(account_id='account', provider='max', display_name='Synthetic',
                            can_read=True, can_reply=True, credential_ref='synthetic', user_id=user)
     service = UserIOService(store, None, None)
-    registry = Registry()
-    registry.registrations = {(user, 'account'): [object()]}
-    service.connector_registry = registry
+    service.connector_registry = ConnectorRegistry({(user, 'account'): [
+        HttpConnector(f'http://127.0.0.1:{server.server_port}', token='synthetic-token')]})
     conversation, _ = service.receive(InboxMessage('max', '1', 'Peer', 'hello', 1,
         peer_id='peer-1'), route_id='max', account_ref='account', user_id=user)
     conv = store.conversation(conversation, user_id=user)
@@ -114,22 +139,28 @@ def test_staged_attachment_review_is_bound_to_bytes(tmp_path):
     preview = surface.dispatch('userio.messages.prepare', {'conversation_id': conversation,
         'text': 'reply', 'request_id': 'synthetic-draft-0003'})
     assert len(preview['expected_attachments']) == 1
+    other = web.uploads.stage(web.binding(conv), filename='other.txt', mime_type='text/plain',
+        data_base64=base64.b64encode(b'other').decode(), sha256=hashlib.sha256(b'other').hexdigest(),
+        request_id='synthetic-upload-0002')
+    with pytest.raises(ValueError):
+        web.bind(store.draft(preview['draft_id']), conv, other['upload_id'])
+    assert not calls
     args = {'draft_id': preview['draft_id'], 'confirm': True, 'expected_text': 'reply',
             'expected_chat_id': conversation, 'expected_attachments': []}
     assert not surface.dispatch('userio.messages.send', args)['ok']
-    assert not registry.calls
+    assert not calls
     args['expected_attachments'] = [preview['expected_attachments'][0] + 'stale']
     assert not surface.dispatch('userio.messages.send', args)['ok']
-    assert not registry.calls
+    assert not calls
     args['expected_attachments'] = preview['expected_attachments'] + ['extra']
     assert not surface.dispatch('userio.messages.send', args)['ok']
-    assert not registry.calls
+    assert not calls
     with store._lock, store._connection:
         store._connection.execute('UPDATE messenger_uploads SET action_id=? WHERE user_id=? AND id=?',
                                   ('another-draft', user, upload['upload_id']))
     args['expected_attachments'] = preview['expected_attachments']
     assert not surface.dispatch('userio.messages.send', args)['ok']
-    assert not registry.calls
+    assert not calls
     with store._lock, store._connection:
         store._connection.execute('UPDATE messenger_uploads SET action_id=? WHERE user_id=? AND id=?',
                                   (preview['draft_id'], user, upload['upload_id']))
@@ -138,14 +169,14 @@ def test_staged_attachment_review_is_bound_to_bytes(tmp_path):
                                   (b'tampered', user, upload['upload_id']))
     args['expected_attachments'] = preview['expected_attachments']
     assert not surface.dispatch('userio.messages.send', args)['ok']
-    assert not registry.calls
+    assert not calls
     with store._lock, store._connection:
         store._connection.execute('UPDATE messenger_uploads SET data=? WHERE user_id=? AND id=?',
                                   (data, user, upload['upload_id']))
     args['expected_attachments'] = preview['expected_attachments']
     result = surface.dispatch('userio.messages.send', args)
     assert result['sent'], result
-    assert registry.calls[0][3]['attachments'] == [{'filename': 'test.txt', 'mime_type': 'text/plain',
+    assert calls[0]['input']['attachments'] == [{'filename': 'test.txt', 'mime_type': 'text/plain',
         'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
         'data_base64': base64.b64encode(data).decode()}]
 
