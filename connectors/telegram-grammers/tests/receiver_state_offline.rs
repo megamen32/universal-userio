@@ -2,6 +2,26 @@ use grammers_session::{Session,storages::SqliteSession,types::{UpdateState,Updat
 use grammers_tl_types::{enums as e,types as t};
 mod fixtures;
 
+#[test]
+fn incoming_forum_replies_preserve_both_topic_and_parent() {
+    use grammers_tl_types::{Deserializable, Serializable};
+    for (forum, top, expected) in [(true, None, Some("77")), (true, Some(42i32), Some("42")), (false, None, None)] {
+        let e::Message::Message(mut message) = fixtures::raw_message_id(None, 78) else { unreachable!() };
+        let mut bytes = Vec::new();
+        let flags = (1i32 << 4) | ((forum as i32) << 3) | ((top.is_some() as i32) << 1);
+        flags.serialize(&mut bytes);
+        77i32.serialize(&mut bytes);
+        if let Some(id) = top { id.serialize(&mut bytes); }
+        message.reply_to = Some(e::MessageReplyHeader::Header(t::MessageReplyHeader::from_bytes(&bytes).unwrap()));
+        let event = e::Update::NewMessage(t::UpdateNewMessage {
+            message: e::Message::Message(message), pts: 10, pts_count: 1,
+        });
+        let body = userio_telegram_grammers::incoming::map_update("telegram:123", "1", &event).unwrap();
+        assert_eq!(body["message"]["provider_reply_to"], "77");
+        assert_eq!(body["message"]["provider_thread_id"].as_str(), expected);
+    }
+}
+
 fn batch(pts:i32,seq:i32)->UpdatesLike {
     UpdatesLike::Updates(e::Updates::Updates(t::Updates {
         updates:vec![e::Update::DeleteMessages(t::UpdateDeleteMessages { messages:vec![1],pts,pts_count:1 })],

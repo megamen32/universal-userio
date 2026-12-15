@@ -49,6 +49,29 @@ fn unpack(response: e::messages::Messages) -> Result<Vec<e::Message>,Error> {
     match response { e::messages::Messages::Messages(v) => Ok(v.messages), e::messages::Messages::Slice(v) => Ok(v.messages), e::messages::Messages::ChannelMessages(v) => Ok(v.messages), _ => Err(Error::Unavailable) }
 }
 
+pub(crate) fn add_reply_coordinates(value: &mut Value, message: &t::Message) {
+    let Some(e::MessageReplyHeader::Header(reply)) = &message.reply_to else { return };
+    if reply.reply_to_peer_id.as_ref().is_some_and(|peer| peer != &message.peer_id) { return; }
+    let parent = reply.reply_to_msg_id.filter(|id| *id > 0);
+    if let Some(id) = parent { value["provider_reply_to"] = json!(id.to_string()); }
+    let topic = reply.reply_to_top_id.filter(|id| *id > 0)
+        .or_else(|| if reply.forum_topic { parent } else { None });
+    if let Some(id) = topic { value["provider_thread_id"] = json!(id.to_string()); }
+}
+
+fn project_message(message: &t::Message) -> Value {
+    let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram"});
+    if let Some(poll) = message.media.as_ref().and_then(poll) { value["poll"] = poll; }
+    add_reply_coordinates(&mut value, message);
+    value
+}
+
+pub(crate) fn overlay(stored: &mut Value, native: &Value) {
+    for key in ["body", "received_at", "poll", "provider_reply_to", "provider_thread_id"] {
+        if let Some(value) = native.get(key) { stored[key] = value.clone(); }
+    }
+}
+
 pub async fn history<I: Invoker>(invoker: &I, scope: &Scope, account: &str, limit: i32) -> Result<Value,Error> {
     if !valid_scope(scope,account) { return Err(Error::Forbidden); }
     if !(1..=100).contains(&limit) { return Err(Error::Unsupported); }
@@ -58,9 +81,7 @@ pub async fn history<I: Invoker>(invoker: &I, scope: &Scope, account: &str, limi
     if items.len()>limit as usize { return Err(Error::Unavailable); }
     for item in items {
         let message = scoped(scope,account,&item)?;
-        let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram"});
-        if let Some(value_poll) = message.media.as_ref().and_then(poll) { value["poll"] = value_poll; }
-        messages.push(value);
+        messages.push(project_message(message));
     }
     Ok(json!({"messages":messages}))
 }
@@ -68,9 +89,7 @@ pub async fn history<I: Invoker>(invoker: &I, scope: &Scope, account: &str, limi
 pub async fn read<I: Invoker>(invoker: &I, scope: &Scope, account: &str, id: i32) -> Result<Value,Error> {
     let item = fetch(invoker,scope,account,id).await?;
     let message = scoped(scope,account,&item)?;
-    let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram"});
-    if let Some(value_poll) = message.media.as_ref().and_then(poll) { value["poll"] = value_poll; }
-    Ok(value)
+    Ok(project_message(message))
 }
 
 pub async fn fetch<I: Invoker>(invoker: &I, scope: &Scope, account: &str, id: i32) -> Result<e::Message,Error> {

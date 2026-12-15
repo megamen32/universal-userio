@@ -147,9 +147,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
     if let (Some((owner,runtime)),Some(message_id)) = (owner,input.get("message_id").and_then(Value::as_str)) {
         let Ok(native)=runtime.block_on(owner.read(config,message_id)) else { return error("unavailable") };
         let message=&mut result["message"];
-        message["body"]=native["body"].clone();
-        message["received_at"]=native["received_at"].clone();
-        if let Some(poll)=native.get("poll") { message["poll"]=poll.clone(); }
+        crate::provider::overlay(message, &native);
     }
     if let (Some((owner,runtime)),Some(chat_id)) = (owner,input.get("chat_id").and_then(Value::as_str)) {
         let Ok(native)=runtime.block_on(owner.history(config,chat_id)) else { return error("unavailable") };
@@ -161,9 +159,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         for item in items {
             let Some(id)=item["message_id"].as_str() else { return error("unavailable") };
             let Some(mut message)=stored.iter().find(|m| m["message_id"]==format!("{prefix}{id}")).cloned() else { return error("not_found") };
-            message["body"]=item["body"].clone();
-            message["received_at"]=item["received_at"].clone();
-            if let Some(poll)=item.get("poll") { message["poll"]=poll.clone(); }
+            crate::provider::overlay(&mut message, item);
             projected.push(message);
         }
         projected.reverse();

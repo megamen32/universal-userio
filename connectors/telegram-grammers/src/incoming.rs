@@ -169,10 +169,12 @@ pub fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Opt
         e::Peer::Channel(v) => PeerId::channel(v.channel_id),
     }?.bot_api_dialog_id()?.to_string();
     if peer != expected_peer { return None; }
-    Some(json!({"route_id":"telegram","account_id":account,"message":{
+    let mut payload = json!({"route_id":"telegram","account_id":account,"message":{
         "schema":"universal.inbox.message.v1","source":"telegram",
         "message_id":format!("{account}|{peer}:{}",message.id),"sender":peer,
-        "peer_id":peer,"body":message.message,"direction":"incoming"}}))
+        "peer_id":peer,"body":message.message,"direction":"incoming"}});
+    crate::provider::add_reply_coordinates(&mut payload["message"], message);
+    Some(payload)
 }
 
 fn post_loopback(binding:&Binding<'_>, payload: &Value) -> Result<ValidatedDelivery, &'static str> {

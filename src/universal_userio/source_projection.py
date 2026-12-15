@@ -73,16 +73,17 @@ def canonical_source(*, account_ref: str, conversation_id: str, peer_id: str,
                      thread_id: str = "", reply_to: str = "") -> dict[str, Any]:
     """The exact source coordinates of one message, as the messenger API reports them."""
     routing = dict(routing or {})
+    parent = reply_to or routing.get('reply_to_message_id') or routing.get('reply_to_msg_id') or ''
+    topic = thread_id or routing.get('reply_to_top_id') or routing.get('thread_id')
+    if not topic and channel == 'telegram' and routing.get('forum_topic') is True:
+        topic = parent
     return {
         "account_ref": account_ref, "conversation_id": conversation_id, "peer_id": peer_id,
         "conversation_kind": conversation_kind, "message_id": message_id,
         "provider_message_id": provider_message_id, "channel": channel,
         "direction": direction,
-        "thread_id": str(thread_id or routing.get("reply_to_top_id")
-                         or routing.get("thread_id") or ""),
-        "reply_to_provider_message_id": str(
-            reply_to or routing.get("reply_to_message_id")
-            or routing.get("reply_to_msg_id") or ""),
+        "thread_id": str(topic or ''),
+        "reply_to_provider_message_id": str(parent),
         "invocation": {"mention": routing.get("is_exact_account_mention") is True,
                        "reply": routing.get("is_reply_to_account") is True},
     }

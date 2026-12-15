@@ -75,6 +75,31 @@ def test_reaction_removal_uses_same_approved_path_without_whitespace(case):
         'action':'react','payload':{'emoji':' '},'request_id':'invalid-reaction-12345678'})['ok']
 
 
+def test_reaction_removal_requires_provider_support(case):
+    p, cid = case[2:4]
+    p.reaction_remove_supported = False
+    caps = dispatch(case, 'capabilities', {'account_ref': p.account_ref})['operations']['react']
+    assert caps['allowed'] and not caps['removal_supported']
+    result = dispatch(case, 'propose', {'account_ref': p.account_ref,
+        'conversation_id': cid, 'source_message_id': p.account_ref+'|-10042:77',
+        'action': 'react', 'payload': {'emoji': ''}, 'request_id': 'reaction-remove-unsupported-001'})
+    assert result == {'ok': False, 'error': 'reaction_removal_not_supported'}
+    assert p.calls == []
+
+
+@pytest.mark.parametrize('forum,expected', [(True, '77'), (False, ''), ('false', '')])
+def test_direct_forum_reply_uses_topic_root_only_for_forums(case, forum, expected):
+    _, service, provider, cid, source = case
+    routing = {'reply_to_msg_id': '77', 'forum_topic': forum}
+    service.receive(replace(source, message_id='-10042:78', received_at=78,
+        attachments=({'kind': 'telegram_routing', 'provider_ref': json.dumps(routing)},)),
+        route_id='telegram', account_ref=provider.account_ref)
+    page = dispatch(case, 'history', {'account_ref': provider.account_ref, 'conversation_id': cid})
+    message = next(m for m in page['messages'] if m['source']['provider_message_id'] == '78')
+    assert message['source']['thread_id'] == expected
+    assert message['source']['reply_to_provider_message_id'] == '77'
+
+
 def test_paged_history_exact_source_author_thread_and_opaque_id(case):
     store, service, provider, cid, source = case
     for n in range(78, 81): service.receive(replace(source, message_id=f'-10042:{n}', received_at=n),

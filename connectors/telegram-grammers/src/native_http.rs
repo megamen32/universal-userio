@@ -29,7 +29,7 @@ impl<I: Invoker, S: StoredProjection> NativeHttp<I, S> {
                             self.project(item);
                             let Some(id) = item["message_id"].as_str() else { return error("unavailable") };
                             let Some(mut stored) = chat["messages"].as_array().and_then(|ms| ms.iter().find(|m| m["message_id"]==id)).cloned() else { return error("not_found") };
-                            Self::overlay(&mut stored,item);
+                             provider::overlay(&mut stored,item);
                             projected.push(stored);
                         }
                         chat["messages"] = json!(projected);
@@ -39,7 +39,7 @@ impl<I: Invoker, S: StoredProjection> NativeHttp<I, S> {
             } else if let Some(message) = obj.get("message_id").and_then(Value::as_str) {
                 let Some(native) = self.message_id(message) else { return error("forbidden") };
                 let Some(mut stored) = self.stored.message(message).filter(|m| m["source"]=="telegram" && m["conversation_id"]==self.chat_id) else { return error("not_found") };
-                provider::read(&self.invoker,&self.scope,account,native).await.map(|v| { Self::overlay(&mut stored,&v); json!({"message":stored}) })
+                provider::read(&self.invoker,&self.scope,account,native).await.map(|v| { provider::overlay(&mut stored,&v); json!({"message":stored}) })
             } else { return error("not_found") }
         } else if operation == "download" {
             let source = &input["message"]["source"];
@@ -73,10 +73,5 @@ impl<I: Invoker, S: StoredProjection> NativeHttp<I, S> {
     fn project(&self, value: &mut Value) {
         if let Some(id) = value["message_id"].as_str() { value["message_id"] = json!(format!("{}|{}:{}",self.scope.account_ref,self.peer_id,id)); }
         value["conversation_id"] = json!(self.chat_id);
-    }
-    fn overlay(stored: &mut Value, native: &Value) {
-        stored["body"] = native["body"].clone();
-        stored["received_at"] = native["received_at"].clone();
-        if let Some(poll) = native.get("poll") { stored["poll"] = poll.clone(); }
     }
 }
