@@ -525,4 +525,9 @@ http.createServer(async (request, response) => {
   if(selected&&slots.get(selected)?.status==="idle")restore(selected);
   const cards = [...slots.entries()].filter(([id])=>owners.allowed(id,personal.principal.user_id)).map(([id, item]) => `<div class=card><b>${escape(id)}</b><p>${escape(item.status)}${item.name ? `: ${escape(item.name)}` : ""}</p>${item.qr ? `<img class=qr src="${item.qr}" alt="WhatsApp login QR"><p>WhatsApp → Настройки → Связанные устройства → Привязка устройства</p>` : ""}${item.status === "error" ? `<a href="${publicPrefix}/start?slot=${encodeURIComponent(id)}"><button>Повторить вход</button></a>` : ""}${["connecting", "waiting"].includes(item.status) ? `<a href="${publicPrefix}/cancel?slot=${encodeURIComponent(id)}"><button>Отменить вход</button></a><script>setTimeout(()=>location.reload(),3000)</script>` : ""}</div>`).join("");
   response.setHeader("content-type", "text/html; charset=utf-8"); response.end(page(`<a href="${publicPrefix}/new"><button>Показать QR-код</button></a>${cards}`));
+}).on('error', error => {
+  if (error.code === 'EADDRINUSE') {
+    try { console.error(JSON.stringify({event:'userio_whatsapp_bind_failure', phase:'bind_failure', port, timestamp:new Date().toISOString(), owner:'unknown'})); } catch {}
+  }
+  throw error;
 }).listen(port, "127.0.0.1");

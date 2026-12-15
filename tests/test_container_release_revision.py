@@ -220,6 +220,63 @@ def test_replacement_after_listener_released_installs_candidate(tmp_path, monkey
         holder.close()
 
 
+def test_failed_candidate_persists_bind_observation_after_removal(tmp_path, monkeypatch):
+    import pytest
+    import subprocess
+    from types import SimpleNamespace
+    release, state, holder, _, _ = _replacement_fixture(tmp_path, monkeypatch, busy=False)
+    event = json.dumps({'event': 'userio_whatsapp_bind_failure', 'port': 18096,
+                        'timestamp': '2026-12-15T14:55:00.000Z'})
+    health = 0
+    def run(argv, **kwargs):
+        nonlocal health
+        if argv[:2] == ['docker', 'logs']:
+            return SimpleNamespace(stdout=event, stderr='', returncode=0)
+        if argv[0] == 'ss':
+            return SimpleNamespace(stdout='', stderr='', returncode=0)
+        health += 1
+        return SimpleNamespace(returncode=1 if 2 <= health <= 31 else 0)
+    monkeypatch.setattr(subprocess, 'run', run)
+    try:
+        with pytest.raises(RuntimeError, match='backend supervisor readiness failed'):
+            release._replace_backend_locked(image='new', revision='revision', expected_container='old-id',
+                                            receipt_directory=tmp_path / 'receipt')
+        assert ('DELETE', 'containers/userio-backend') in state['operations']
+        evidence = json.loads((tmp_path / 'receipt/whatsapp-bind-observation.json').read_text())
+        assert evidence['phase'] == 'later_host_sample' and evidence['owner'] == 'unknown'
+        assert evidence['bind_timestamp'] == '2026-12-15T14:55:00.000Z'
+    finally:
+        holder.close()
+
+
+def test_final_capture_uses_exact_candidate_and_preserves_failure(tmp_path, monkeypatch):
+    import pytest
+    import subprocess
+    from types import SimpleNamespace
+    release, state, holder, _, _ = _replacement_fixture(tmp_path, monkeypatch, busy=False)
+    seen = []
+    health_calls = 0
+    def run(argv, **kwargs):
+        nonlocal health_calls
+        if argv[:2] == ['docker', 'logs']:
+            seen.append(argv[-1])
+            assert ('DELETE', 'containers/userio-backend') in state['operations']
+            return SimpleNamespace(stdout=json.dumps({'event':'userio_whatsapp_bind_failure','port':18096,'timestamp':'2026-12-15T14:55:00.000Z'}), stderr='', returncode=0)
+        if argv[0] == 'ss':
+            return SimpleNamespace(stdout='', stderr='', returncode=0)
+        health_calls += 1
+        return SimpleNamespace(stdout='', stderr='', returncode=0 if health_calls == 1 or health_calls > 31 else 1)
+    monkeypatch.setattr(subprocess, 'run', run)
+    try:
+        with pytest.raises(RuntimeError):
+            release._replace_backend_locked(image='new', revision='revision', expected_container='old-id',
+                                            receipt_directory=tmp_path / 'receipt')
+        assert seen == ['new-id']
+        assert (tmp_path / 'receipt/whatsapp-bind-observation.json').exists()
+    finally:
+        holder.close()
+
+
 def _voice_archive_fixture(tmp_path, monkeypatch):
     module = _load_release_module()
     archive_root = tmp_path / 'backups' / 'universal-userio'
