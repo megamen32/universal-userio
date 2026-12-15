@@ -17,10 +17,17 @@ pub fn transition<T>(slot: &mut Option<T>, stop: impl FnOnce(T) -> Result<(), ()
     }
 }
 
-pub fn admit<T>(owner:T, read:impl FnOnce(&T)->bool, stop:impl FnOnce(T)->Result<(),()>) -> Result<T,StartFailure> {
-    if read(&owner) { Ok(owner) } else {
+pub fn admit<T>(owner:T, expected_id:&str, read:impl FnOnce(&T)->Option<serde_json::Value>, stop:impl FnOnce(T)->Result<(),()>) -> Result<T,StartFailure> {
+    let valid=read(&owner).is_some_and(|v| v["version"]==1 && v["request_id"]=="admission" && v["ok"]==true && v["result"]["message"]["message_id"]==expected_id && v["result"]["message"]["body"].is_string());
+    if valid { Ok(owner) } else {
         match stop(owner) { Ok(())=>Err(StartFailure::Stopped), Err(())=>Err(StartFailure::Unknown) }
     }
+}
+
+pub fn transition_scoped<T>(slot:&mut Option<T>, stop:impl Fn(T)->Result<(),()> + Copy,
+    start:impl FnOnce()->Result<T,StartFailure>, read:impl FnOnce(&T)->Option<serde_json::Value>,
+    expected_id:&str, restore:impl FnOnce()->Result<T,()>) -> Outcome {
+    transition(slot,stop,|| admit(start()?,expected_id,read,stop),restore)
 }
 
 #[cfg(test)]

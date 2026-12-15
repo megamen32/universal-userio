@@ -1,6 +1,6 @@
 use std::{io::{self, BufRead, BufReader, Read, Write}, net::TcpStream, process::{Child, Command, Stdio}, sync::{Arc, Mutex}};
 use serde_json::json;
-use userio_telegram_grammers::handover::{transition, admit, Outcome, StartFailure};
+use userio_telegram_grammers::handover::{transition, transition_scoped, Outcome, StartFailure};
 
 struct Owner { child: Child, server: Child, address:String }
 
@@ -35,12 +35,9 @@ fn stop(mut owner: Owner) {
     assert!(owner.child.wait().unwrap().success());
 }
 
-fn guarded_start(root:&str, name:&'static str, database:&str) -> Result<Owner,StartFailure> {
-    let owner=start(root,name,database,false).ok_or(StartFailure::Stopped)?;
-    admit(owner, |owner| {
-        let body=json!({"version":1,"request_id":"admission","account_ref":"telegram:123","operation":"channels.read","input":{"message_id":"fixture"}}).to_string();
-        request(&owner.address,"POST","/v1/execute",&body).is_some_and(|v| v["ok"]==true && v["result"]["message"]["message_id"]=="fixture")
-    }, |owner| { stop(owner); Ok(()) })
+fn scoped_read(owner:&Owner)->Option<serde_json::Value> {
+    let body=json!({"version":1,"request_id":"admission","account_ref":"telegram:123","operation":"channels.read","input":{"message_id":"fixture"}}).to_string();
+    request(&owner.address,"POST","/v1/execute",&body)
 }
 
 fn request(address:&str,method:&str,path:&str,body:&str)->Option<serde_json::Value> {
@@ -77,8 +74,8 @@ fn main() {
             "success" | "restore-old" => {
                 let next=if command == "success" { "candidate" } else { "old" };
                 let previous=if command == "success" { "old" } else { "candidate" };
-                let outcome=transition(&mut owner, |old| { stop(old); Ok(()) },
-                    || guarded_start(&root,next,next), || start(&root,previous,previous,false).ok_or(()));
+                let outcome=transition_scoped(&mut owner, |old| { stop(old); Ok(()) },
+                    || start(&root,next,next,false).ok_or(StartFailure::Stopped), scoped_read, "fixture", || start(&root,previous,previous,false).ok_or(()));
                 releases+=1;
                 assert!(matches!(outcome, Outcome::Candidate)); next
             },
@@ -90,9 +87,8 @@ fn main() {
                 match outcome { Outcome::RolledBack => "rolled-back", _ => "unavailable" }
             },
             "read-failure" => {
-                let outcome=transition(&mut owner, |old| { stop(old); Ok(()) }, || {
-                    guarded_start(&root,"candidate","bad")
-                }, || start(&root,"old","old",false).ok_or(()));
+                let outcome=transition_scoped(&mut owner, |old| { stop(old); Ok(()) },
+                    || start(&root,"candidate","bad",false).ok_or(StartFailure::Stopped), scoped_read, "fixture", || start(&root,"old","old",false).ok_or(()));
                 releases+=1;
                 match outcome { Outcome::RolledBack => "rolled-back", _ => "unavailable" }
             },
