@@ -8,7 +8,7 @@ function fixture(user={id:12345,bot:true}) {
   const args={principal:{user_id:'owner',can_manage:true},accountId:'telegram:12345',slot:'account-7',
     owns:()=>true,registered:()=>true,disconnected:()=>true,reserve:()=>{},loadToken:()=> '12345:'+ 'x'.repeat(35),
     newClient:()=>({connect:async()=>{},signInBot:async()=>{auths++;await gate;return user},disconnect:async()=>{}}),
-    credentials:()=>({}),confirmRegistration:async()=>{},adopt:async()=>{adopted++},inFlight:new Set()};
+    credentials:()=>({}),confirmRegistration:async()=>{},adopt:async()=>{adopted++},inFlight:new Set(),acquireLease:()=>({release(){}})};
   return {args,release,get adopted(){return adopted},get auths(){return auths}};
 }
 test('existing owner reconnect validates identity and duplicate clicks cannot start two authorizations',async()=>{

@@ -54,6 +54,7 @@ import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
 import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
 import { acquireSessionLock } from "./session-lock.mjs";
+import { acquireUnknownAdmission, acquireAccountLock } from "./ownership-lock.mjs";
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
@@ -79,6 +80,7 @@ const keyPath = "/var/lib/universal-userio/secrets/telegram-qr.agekey";
 const sessionsDir = `${stateDir}/sessions`;
 const inProgressSessionImports = new Set();
 const sessionLockDir = `${stateDir}/session-locks`;
+const ownershipLockDir = `${stateDir}/ownership-locks`;
 const userIoUrl = process.env.UNIVERSAL_USERIO_URL || "http://127.0.0.1:18093";
 // Optional non-interactive 2FA password (overpod-style): answered locally via
 // SRP, never persisted. The interactive page form is the default path.
@@ -554,7 +556,7 @@ async function finishLogin(loginSlot, client, user) {
     }
     // The login client releases the key before ingestion takes ownership.
     await client.disconnect();
-    void syncAccount(slot);
+    await syncAccountReady(slot);
   });
   accountRegistrations.set(key, pending);
   try { await pending; }
@@ -574,8 +576,10 @@ async function startQr(slot) {
   const current = slots.get(slot);
   if (!current || ["connecting", "waiting", "connected"].includes(current.status)) return;
   slots.set(slot, { ...current, status: "connecting", mode: "qr" });
-  let client;
+  let client, releaseAdmission;
   try {
+    releaseAdmission = acquireUnknownAdmission(ownershipLockDir);
+    if (!releaseAdmission) throw Error('telegram_admission_busy');
     client = newClient();
     await client.connect();
     slots.set(slot, { ...slots.get(slot), status: "waiting", client });
@@ -593,7 +597,8 @@ async function startQr(slot) {
   } catch (error) {
     failSlot(slot, error);
   } finally {
-    if (client) await client.disconnect().catch(() => {});
+    if (client) await disconnectAndRelease(client, releaseAdmission);
+    else releaseAdmission?.();
   }
 }
 
@@ -602,8 +607,10 @@ async function startPhone(slot) {
   const phone = (current || {}).phone || "";
   if (!phone || ["connecting", "waiting", "code-required", "connected"].includes(current.status)) return;
   slots.set(slot, { ...current, status: "connecting", mode: "phone" });
-  let client;
+  let client, releaseAdmission;
   try {
+    releaseAdmission = acquireUnknownAdmission(ownershipLockDir);
+    if (!releaseAdmission) throw Error('telegram_admission_busy');
     client = newClient();
     await client.connect();
     const user = await client.signInUser(credentials(), {
@@ -622,7 +629,8 @@ async function startPhone(slot) {
   } catch (error) {
     failSlot(slot, error);
   } finally {
-    if (client) await client.disconnect().catch(() => {});
+    if (client) await disconnectAndRelease(client, releaseAdmission);
+    else releaseAdmission?.();
   }
 }
 
@@ -1284,14 +1292,22 @@ async function stopSync(slot) {
   if (syncs.has(slot)) setSync(slot, { running: false });
 }
 
-async function syncAccount(slot) {
+async function syncAccountReady(slot, lease = null) {
+  let resolveReady;
+  const ready = new Promise(resolve => { resolveReady=resolve; });
+  void syncAccount(slot,resolveReady,lease);
+  if (!await ready) throw Error('telegram_sync_admission_unavailable');
+}
+
+async function syncAccount(slot, resolveReady = () => {}, lease = null) {
   const running = syncs.get(slot);
-  if (running && running.running) return;
+  if (running && running.running) { resolveReady(false); return; }
   const control = createSyncControl();
   syncControls.set(slot, control);
-  control.done = runSyncAccount(slot, control);
+  control.done = runSyncAccount(slot, control, resolveReady,lease);
   try { await control.done; }
   finally {
+    resolveReady(false);
     if (syncControls.get(slot) === control) {
       syncControls.delete(slot);
       if (syncs.has(slot)) setSync(slot, { running: false });
@@ -1299,17 +1315,22 @@ async function syncAccount(slot) {
   }
 }
 
-async function runSyncAccount(slot, control) {
+async function runSyncAccount(slot, control, resolveReady = () => {}, lease = null) {
   setSync(slot, { running: true, status: "starting" });
   const file = `${sessionsDir}/${slot}.session`;
   while (!control.stopped && !disconnectedSlots.has(slot)) {
-    let client, releaseSession;
+    let client, releaseSession, releaseAccount;
     let authTerminal = false;
     try {
+      const known=slotProfiles[slot];
+      releaseAccount=lease ? lease.take(known) : known ? acquireAccountLock(ownershipLockDir,known) : acquireUnknownAdmission(ownershipLockDir);
+      lease=null;
+      if (!releaseAccount) throw Error('telegram_account_owned_by_another_worker');
       client = newSyncClient(readFileSync(file, "utf8"));
       releaseSession = await lockSavedTelegramSession(client);
       control.client = client;
       if (control.stopped) break;
+      resolveReady(true);
       setSync(slot, { status: "connecting" });
       await client.connect();
       // A revoked auth key and a slow network both make the GramJS boolean
@@ -1380,6 +1401,7 @@ async function runSyncAccount(slot, control) {
         setSync(slot, { status: "live", lastError: "", lastSyncAt: Date.now() });
       }
     } catch (error) {
+      resolveReady(false);
       if (control.stopped || disconnectedSlots.has(slot)) break;
       const authFailure = classifyAuthError(error);
       authTerminal ||= authFailure.terminal;
@@ -1397,6 +1419,7 @@ async function runSyncAccount(slot, control) {
     } finally {
       liveSlots.delete(slot);
       if (client) await disconnectAndRelease(client, releaseSession);
+      releaseAccount?.();
       control.client = null;
     }
     // A revoked session never heals by reconnecting: only a new login can
@@ -1733,6 +1756,10 @@ http.createServer(respondSafely(async (req, res) => {
       if (Object.keys(payload).some(k=>k!=='account_id')) throw Error('invalid_request');
       const owner=browserOwner.principal.user_id, profile=profiles[profileKey(owner,accountId)], slot=profile?.slot;
       await reconnectSavedBot({principal:browserOwner.principal,accountId,slot,inFlight:botEnrollments,
+        acquireLease:account=>{
+          const release=acquireAccountLock(ownershipLockDir,account);if(!release)return null;
+          let held=true;return {take:id=>{if(!held||id!==account)throw Error('account_lease_mismatch');held=false;return release;},release:()=>{if(held){held=false;release();}}};
+        },
         owns:(id,user)=>enrollmentOwners.allowed(id,user) && slotProfiles[id]===accountId,
         registered:async id=>(await registeredAccounts(browserOwner.headers)).some(a=>a.provider==='telegram'&&a.id===id),
         disconnected:id=>syncs.get(id)?.status==='relogin-required' && !liveSlots.has(id),
@@ -1753,7 +1780,7 @@ http.createServer(respondSafely(async (req, res) => {
           if (profiles[profileKey(owner,accountId)]?.slot!==id || !enrollmentOwners.allowed(id,owner) || slotProfiles[id]!==accountId || syncs.get(id)?.status!=='relogin-required' || liveSlots.has(id)) throw Error('account_changed');
           if (!(await registeredAccounts(browserOwner.headers)).some(a=>a.provider==='telegram' && a.id===accountId)) throw Error('registration_unconfirmed');
         },
-        adopt:async(id,client,user)=>{
+        adopt:async(id,client,user,lease)=>{
           const key=owner+':'+accountId;
           if(accountRegistrations.has(key))throw Error('account_busy');
           const pending=(async()=>{
@@ -1766,7 +1793,7 @@ http.createServer(respondSafely(async (req, res) => {
             disconnectedSlots.delete(id);
             slots.set(id,{status:'connected',name:profile.name,accountId});
             setSync(id,{running:false,status:'starting',lastError:'',authCode:'',providerCode:'',lastSyncAt:0});
-            await client.disconnect();void syncAccount(id);
+            await client.disconnect();await syncAccountReady(id,lease);
           })();
           accountRegistrations.set(key,pending);
           try{await pending;}finally{if(accountRegistrations.get(key)===pending)accountRegistrations.delete(key);}
@@ -1939,6 +1966,7 @@ http.createServer(respondSafely(async (req, res) => {
       const input=await readJsonBody(req,4096), root=stateDir+'/credentials/bots';
       const result=await enrollExplicitBot({input,principal:browserOwner.principal,headers:browserOwner.headers,
         slots,slotProfiles,inFlight:botEnrollments,owners:enrollmentOwners,newClient,credentials,
+        acquireAdmission:()=>acquireUnknownAdmission(ownershipLockDir),
         hasSavedToken:(_owner,id)=>existsSync(root)&&readdirSync(root).some(name=>name.endsWith('-bot-'+id+'.age')),
         reserve:(owner,id)=>{const dir=stateDir+'/bot-enrollments';mkdirSync(dir,{recursive:true,mode:0o700});
           const fd=openSync(dir+'/'+id+'.json','wx',0o600);try{writeFileSync(fd,JSON.stringify({owner,account_id:'telegram:'+id,created_at:Date.now()}));fsyncSync(fd);}finally{closeSync(fd);}
@@ -1951,7 +1979,7 @@ http.createServer(respondSafely(async (req, res) => {
   }
 
   if (url.pathname === "/bot/enroll-from-botfather" && req.method === "POST") {
-    let botClient = null;
+    let botClient = null, releaseAdmission = null;
     try {
       const payload = await readJsonBody(req, 4096);
       if (!DOT_POLICY?.sourceUsername || payload.source_account_id !== DOT_POLICY.sourceAccountId || payload.source_username !== DOT_POLICY.sourceUsername) throw Error("authorized_botfather_source_required");
@@ -1977,6 +2005,8 @@ http.createServer(respondSafely(async (req, res) => {
       if (botEnrollments.has(botAccountId)) throw Error("bot_enrollment_in_progress");
       botEnrollments.add(botAccountId);
       try {
+        releaseAdmission=acquireUnknownAdmission(ownershipLockDir);
+        if(!releaseAdmission)throw Error('telegram_admission_busy');
         botClient = newClient();
         await botClient.connect();
         const user = await botClient.signInBot(credentials(), { botAuthToken: expected.token });
@@ -1996,7 +2026,7 @@ http.createServer(respondSafely(async (req, res) => {
       // Provider/auth errors may embed the credential. Never return or log them.
       res.writeHead(400, {"content-type":"application/json"});
       return res.end(JSON.stringify({error:"bot_enrollment_failed", token_returned:false}));
-    } finally { if (botClient) await botClient.disconnect().catch(() => {}); }
+    } finally { if (botClient) await disconnectAndRelease(botClient,releaseAdmission); else releaseAdmission?.(); }
   }
 
   if (url.pathname === "/agent-deliver-callback" && req.method === "POST") {
@@ -2014,7 +2044,7 @@ http.createServer(respondSafely(async (req, res) => {
     catch { res.writeHead(503); return res.end(JSON.stringify({ error: "Не удалось проверить профили Telegram" })); }
   }
   if (url.pathname === "/import-session" && req.method === "POST") {
-    let importedClient=null, reservedSession=null, releaseSession=null;
+    let importedClient=null, reservedSession=null, releaseSession=null, releaseAdmission=null;
     try {
       const payload=await readJsonBody(req,16*1024);
       const session=String(payload.session||"").trim();
@@ -2028,6 +2058,8 @@ http.createServer(respondSafely(async (req, res) => {
       if (inProgressSessionImports.has(session) || hasStoredSession(session)) throw duplicateSession();
       inProgressSessionImports.add(session);
       reservedSession=session;
+      releaseAdmission=acquireUnknownAdmission(ownershipLockDir);
+      if(!releaseAdmission)throw Error('telegram_admission_busy');
       importedClient=newSyncClient(session);
       releaseSession = await lockSavedTelegramSession(importedClient);
       await importedClient.connect();
@@ -2059,6 +2091,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({error:duplicate?"Этот Telegram-аккаунт или сеанс уже подключён в UserIO.":"Не удалось проверить сеанс Telegram. Проверьте, что он авторизован и преобразован в формат GramJS."}));
     } finally {
       if (reservedSession) inProgressSessionImports.delete(reservedSession);
+      releaseAdmission?.();
     }
   }
   if (url.pathname === "/account-card.mjs" && req.method === "GET") {

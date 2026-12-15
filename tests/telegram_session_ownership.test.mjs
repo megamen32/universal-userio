@@ -25,6 +25,7 @@ function harness({ stored = [], connect = async () => {}, lock = async () => () 
     }),
     probeAuthorization: async () => ({ authorized: true }), Api: {},
     nextSlot: 2, enrollmentOwners: { bind() {} }, browserOwner: {}, slots: new Map(),
+    ownershipLockDir: '/synthetic-lock', acquireUnknownAdmission: () => () => {},
     finishLogin: async () => { stored.push(session); },
   };
   return {
@@ -69,7 +70,7 @@ test("ordinary failure releases the import reservation for a later retry", async
 test("a wrapped duplicate RPC error during startup or heartbeat requires login", () => {
   assert.equal(classifyAuthError(new Error("406: AUTH_KEY_DUPLICATED (caused by InvokeWithLayer)")).terminal, true);
   const sync = source.slice(source.indexOf("async function syncAccount"), source.indexOf("// --- operator surface"));
-  assert.match(sync, /catch \(error\) \{\s*if \(control.stopped \|\| disconnectedSlots.has\(slot\)\) break;\s*const authFailure = classifyAuthError\(error\)/);
+  assert.match(sync, /catch \(error\) \{\s*resolveReady\(false\);\s*if \(control.stopped \|\| disconnectedSlots.has\(slot\)\) break;\s*const authFailure = classifyAuthError\(error\)/);
 });
 
 
