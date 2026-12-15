@@ -7,6 +7,11 @@ before use. Existing consent, account scope and delivery safeguards still apply.
 
 ## Two products, not a collection of competing callers
 
+Each product must remain independently installable and usable for its own
+baseline capabilities. Integrations add capabilities; they must not remove a
+product's standalone paths or make another product mandatory. When an optional
+integration is unavailable, preserve the existing independent fallback.
+
 **UserIO is the universal communications gateway.** It owns connected accounts,
 chats, messages, attachments, history, incoming/outgoing provider operations,
 calls, meetings and their media/events through one authenticated API/MCP surface.
