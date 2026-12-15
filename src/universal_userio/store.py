@@ -3630,6 +3630,26 @@ class SQLiteUserIOStore:
                 "UPDATE drafts SET delivery_evidence_json=? WHERE user_id=? AND id=? AND status='sending'",
                 (encoded,user,draft_id))
 
+    def pin_whatsapp_connector_attempt(self, draft_id, *, user_id, account_ref, peer_id, generation, body):
+        import hashlib
+        user = self._user(user_id)
+        binding = {'version':1, 'attempt_id':f'{draft_id}:{generation}', 'account_ref':account_ref,
+                   'peer_id':peer_id, 'body_sha256':hashlib.sha256(body.encode()).hexdigest(), 'generation':generation}
+        with self._lock, self._connection:
+            self._connection.execute('BEGIN IMMEDIATE')
+            row = self._connection.execute("""SELECT d.status,d.body,d.delivery_attempt_generation,d.delivery_evidence_json,
+                c.source,c.account_ref,c.peer_id FROM drafts d JOIN conversations c
+                ON c.user_id=d.user_id AND c.id=d.conversation_id WHERE d.user_id=? AND d.id=?""",(user,draft_id)).fetchone()
+            if (not row or row['status']!='sending' or row['source']!='whatsapp' or row['body']!=body
+                    or row['delivery_attempt_generation']!=generation or row['account_ref']!=account_ref or row['peer_id']!=peer_id):
+                raise ValueError('WhatsApp original claim changed')
+            evidence=json.loads(row['delivery_evidence_json'] or '{}')
+            if not isinstance(evidence,dict) or evidence.get('whatsapp_connector_claim',binding)!=binding:
+                raise ValueError('WhatsApp original claim conflict')
+            evidence['whatsapp_connector_claim']=binding
+            self._connection.execute('UPDATE drafts SET delivery_evidence_json=? WHERE user_id=? AND id=?',
+                                     (json.dumps(evidence,sort_keys=True),user,draft_id))
+
     def draft_delivery_state(self, draft_id: str, *, user_id: str | None = None) -> dict[str, object]:
         """Read the durable delivery bookkeeping of one draft."""
         with self._lock:
@@ -3738,6 +3758,8 @@ class SQLiteUserIOStore:
             previous_evidence = json.loads(row["delivery_evidence_json"] or "{}")
             if isinstance(previous_evidence, dict) and isinstance(previous_evidence.get("native_claim"), dict):
                 payload = dict(payload, native_claim=previous_evidence["native_claim"])
+            if isinstance(previous_evidence, dict) and 'whatsapp_connector_claim' in previous_evidence:
+                payload = dict(payload, whatsapp_connector_claim=previous_evidence['whatsapp_connector_claim'])
             encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             prior_status = previous_status or str(row["status"])
             prior_state = previous_delivery_state if previous_delivery_state is not None else str(row["delivery_state"] or "")

@@ -99,6 +99,8 @@ def test_committed_lost_reply_reconciles_exact_generation(tmp_path, monkeypatch)
         draft=call('userio.messages.prepare',{'conversation_id':chat,'text':'fixture','request_id':'fixture-reconcile-0001'})
         args={'draft_id':draft['draft_id'],'confirm':True,'expected_text':'fixture','expected_chat_id':chat,'expected_attachments':[]}
         assert not call('userio.messages.send',args).get('sent')
+        from universal_userio.connector_contract import ConnectorRegistry
+        service.connector_registry=ConnectorRegistry({})
         result=call('userio.draft.reconcile_delivery',args)
         assert result['resolution']=='delivered', result
         assert len(sends)==1
@@ -117,6 +119,7 @@ def test_stale_generation_and_changed_body_never_confirm(tmp_path, monkeypatch):
     from universal_userio.connector_contract import ConnectorRegistry
     service.connector_registry=ConnectorRegistry.from_environment({'whatsapp-reply':lambda *_: object()})
     claim=service._store.draft_delivery_state(draft_id,user_id=owner)
+    service._store.pin_whatsapp_connector_attempt(draft_id,user_id=owner,account_ref=REF,peer_id=PEER,generation=claim['generation'],body=service._store.draft(draft_id).body)
     service.whatsapp_outbox.status['attempt_id']=f"{draft_id}:{claim['generation']}"
     draft=service._store.draft(draft_id)
     args={'draft_id':draft_id,'confirm':True,'expected_text':draft.body,'expected_chat_id':draft.conversation_id,'expected_attachments':[]}
@@ -133,12 +136,27 @@ def test_prior_generation_cannot_prove_current_claim(tmp_path, monkeypatch):
     monkeypatch.setenv('USERIO_CONNECTORS_V1',json.dumps([{'user_id':owner,'account_ref':REF,'adapter':'whatsapp-reply'}]))
     service.connector_registry=ConnectorRegistry.from_environment({'whatsapp-reply':lambda *_: object()})
     claim=service._store.draft_delivery_state(draft_id,user_id=owner)
+    service._store.pin_whatsapp_connector_attempt(draft_id,user_id=owner,account_ref=REF,peer_id=PEER,generation=claim['generation'],body=service._store.draft(draft_id).body)
     service.whatsapp_outbox.status.update(attempt_id=f"{draft_id}:{claim['generation']-1}",body_sha256=hashlib.sha256(service._store.draft(draft_id).body.encode()).hexdigest())
     draft=service._store.draft(draft_id)
     args={'draft_id':draft_id,'confirm':True,'expected_text':draft.body,'expected_chat_id':draft.conversation_id,'expected_attachments':[]}
     result=UserIOMcpSurface(service._store,service).dispatch('userio.draft.reconcile_delivery',args)
     assert result.get('resolution')!='delivered'
     assert service._store.draft(draft_id).status=='sending'
+    assert not [call for call in service.whatsapp_outbox.calls if call[0]=='send']
+
+
+def test_legacy_receipt_survives_new_registration(tmp_path, monkeypatch):
+    from test_whatsapp_delivery_reconciliation import fixture, REF, PEER, ID
+    service,draft_id=fixture(tmp_path,status={'attempt_id':'','account_ref':REF,'chat_id':PEER,'state':'sent','message_id':ID})
+    owner=service._store.default_user_id
+    service.whatsapp_outbox.status['attempt_id']=draft_id
+    from universal_userio.connector_contract import ConnectorRegistry
+    monkeypatch.setenv('USERIO_CONNECTORS_V1',json.dumps([{'user_id':owner,'account_ref':REF,'adapter':'whatsapp-reply'}]))
+    service.connector_registry=ConnectorRegistry.from_environment({'whatsapp-reply':lambda *_: object()})
+    draft=service._store.draft(draft_id)
+    args={'draft_id':draft_id,'confirm':True,'expected_text':draft.body,'expected_chat_id':draft.conversation_id,'expected_attachments':[]}
+    assert UserIOMcpSurface(service._store,service).dispatch('userio.draft.reconcile_delivery',args)['resolution']=='delivered'
     assert not [call for call in service.whatsapp_outbox.calls if call[0]=='send']
 
 
