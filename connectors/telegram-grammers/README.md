@@ -53,7 +53,13 @@ coordinate with the existing GramJS runtime. Construction performs no login,
 session import or networking. `operations::{history,message,media}` use the
 OpenTele2 `Invoker` boundary with grammers TL requests; isolated tests inject a
 mock invoker. The real `Client` sender pool is not mocked or exercised end-to-end,
-and these operations are not exposed by discovery. Owner/bot authentication,
+and these operations are not exposed by discovery. Grammers 0.11's public client
+requires a `SenderPoolFatHandle`; its request type, channel and receiver are
+private, and the sender opens `NetStream` directly. It has no injectable sender
+or mock transport seam. The offline real-client test verifies only that a dropped
+pool returns a dropped-request error. Typed successful responses have been tested
+through the OpenTele2 invoker seam, not through the real client transport.
+Owner/bot authentication,
 persisted provider sessions, live history, poll ingestion, sending, reactions,
 uploads, downloads, read receipts, production rollout and cutover are not
 implemented. Synthetic TL fixtures are test-only. Do not retire GramJS.

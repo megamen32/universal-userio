@@ -34,3 +34,18 @@ async fn tl_requests_use_mocked_transport() {
     let file = operations::media(&Mock, location, 0, 4096).await.unwrap();
     assert!(matches!(file, e::upload::File::File(f) if f.bytes == b"synthetic"));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn real_client_reports_dropped_pool_without_network() {
+    use grammers_client::Client;
+    use grammers_mtsender::SenderPool;
+    use grammers_session::storages::MemorySession;
+    use std::sync::Arc;
+    let pool = SenderPool::new(Arc::new(MemorySession::default()), 1);
+    let client = Client::new(pool.handle.clone());
+    drop(pool);
+    let request = f::messages::GetHistory { peer:e::InputPeer::PeerSelf, offset_id:0,
+        offset_date:0, add_offset:0, limit:1, max_id:0, min_id:0, hash:0 };
+    let result = client.invoke_in_dc(1, &request).await;
+    assert!(matches!(result, Err(InvocationError::Dropped(_))));
+}
