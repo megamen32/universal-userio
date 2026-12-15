@@ -85,10 +85,11 @@ class UserIOService:
         from .connector_contract import ConnectorRegistry
         from .adapters import MatrixChannelAdapter, WhatsAppChannelAdapter
         from .stored_connector import StoredConnector
-        readers = {'matrix': MatrixChannelAdapter, 'whatsapp': WhatsAppChannelAdapter}
-        factories = {name: (lambda user, account, name=name, adapter=adapter:
-                           StoredConnector(store, self, user, account, name, adapter))
-                     for name, adapter in readers.items()}
+        from .matrix_connector import MatrixStoredConnector
+        factories = {
+            'matrix': lambda user, account: MatrixStoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
+            'whatsapp': lambda user, account: StoredConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
+        }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
         self._generator = generator
         self._outbox = outbox
