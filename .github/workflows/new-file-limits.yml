@@ -1,0 +1,28 @@
+name: New file limits
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Fetch event base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid event base SHA' >&2; exit 1; }
+          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
+            git fetch --no-tags origin "$BASE"
+          fi
+      - name: Test the check
+        run: python3 -m unittest discover -s tests -p test_new_file_limits.py
+      - name: Check newly added files
+        run: python3 scripts/check_new_files.py

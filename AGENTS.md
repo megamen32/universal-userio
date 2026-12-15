@@ -1,5 +1,18 @@
 # UserIO communications boundary
 
+## Connector unification direction
+
+Use Rust for new runtime work and migrate existing runtime code toward Rust as
+practical, following the functional paradigm and separating pure transformations
+from I/O. Connector interfaces remain language-neutral: core selects by declared
+account capabilities and must not depend on provider internals. Do not perform a
+retroactive bulk rewrite. The living rollout is
+[.planning/connector-unification.md](.planning/connector-unification.md).
+
+For new text files in any language, warn above 400 lines and fail above 600.
+Lightweight Python complexity checks are advisory only. Existing files are not
+subject to a retroactive bulk rewrite.
+
 Read the parent source-ownership rules and
 [docs/COMMUNICATIONS-ARCHITECTURE.md](docs/COMMUNICATIONS-ARCHITECTURE.md) before
 changing communications, calls, channel documentation or runtime placement.

@@ -82,6 +82,8 @@ class UserIOService:
         task_contact_provider_resolvers: dict[str, object] | None = None,
     ) -> None:
         self._store = store
+        from .connector_contract import ConnectorRegistry
+        self.connector_registry = ConnectorRegistry.from_environment()
         self._generator = generator
         self._outbox = outbox
         self._user_generators: dict[str, object] = {}

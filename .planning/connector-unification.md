@@ -1,0 +1,134 @@
+# Connector unification rollout
+
+Living plan, 2026-12-15. Owner-approved direction; all steps pending unless
+marked otherwise. Authority for product boundaries, account ownership and
+contact policy: [communications architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md).
+No deployment or production account operation is authorized by this plan.
+
+## Contract and evidence baseline
+
+- Rust is the target runtime language, functional where practical, with pure
+  transformations separated from I/O. Migrate incrementally, not by bulk rewrite.
+  The interface is language-neutral, not a Rust ABI or Python import requirement.
+  New text files in any language warn above 400 lines and fail above 600;
+  lightweight Python complexity checks are advisory only. CI landed on main
+  2026-12-15; existing files are not bulk-rewritten.
+- Existing contract: `src/userio_adapter_sdk/__init__.py` declares DTOs, ports,
+  capabilities and errors; `omnichannel.py` registers account bindings and
+  gates operations. It is currently a Python in-process interface, not a
+  cross-language wire contract. Reuse its semantics and existing HTTP/JSON
+  bridges where adequate; choose the smallest existing protocol that supports
+  discovery, versioning, errors, streaming/media and account-scoped operations.
+  **Owner decision, 2026-12-15:** start with versioned HTTP/JSON capability
+  discovery and account-scoped `channels.read` execution; the same semantics
+  apply locally. The contract worker owns the upcoming canonical schema at
+  `docs/connector-contract-v1.md`.
+  Do not duplicate that schema here.
+  Trusted local registration determines endpoints and account authority; ACL
+  runs before dispatch, and discovery grants no privileges. Keep existing
+  public read parameters and limits in core; ordinary stored reads work offline.
+  Additional operations, media and streaming are later contract milestones.
+- Core account records and user permissions are authoritative; adapter
+  capabilities describe implementation support, account readiness and user
+  policy narrow it. `src/universal_userio/mcp_catalog.py`,
+  `mcp_dispatch.py`, `service.py` and `scoped_permissions.py` enforce different
+  layers; preserve all of them. Neither a registered binding nor a successful
+  health response implies authorization or an operational account.
+- `src/universal_userio/adapters.py:UnifiedChannels` is a four-operation
+  registry but explicitly maps providers and special-cases download and ChatGPT.
+  `http_api.py` has provider-specific account/credential routing;
+  `contact_keys.py`, `same_channel_reply.py`, `scoped_permissions.py` and
+  `call_audio.py` contain provider-aware business branches. MCP dispatch uses
+  `UnifiedChannels`; trace each business operation through MCP before declaring
+  it generic. Provider-specific authentication and protocol details belong in
+  adapters, not capability-based core selection.
+- Evidence: `tests/test_channels_core.py`, `tests/test_channels_whatsapp.py`,
+  `tests/test_mcp_surface.py`, `tests/test_same_channel_reply_contract.py` and
+  provider-specific tests. They do not prove a language-neutral external
+  consumer, full MCP parity, or a live cutover. Add a failing external synthetic
+  consumer black-box test first for runtime changes; make the identical test
+  pass, then run targeted regression tests. No prose tests are required.
+
+## Connector inventory and independent work boundaries
+
+Repository support is not proof of installation or enabled accounts. The
+canonical inventory identifies `/home/roomhacker/agents-projects/universal-userio`
+as source and `/opt/universal-userio` as installed runtime. Deployment also
+includes Compose, ingress services and per-connector sidecars under `deploy/`;
+verify actual host, installed version and per-account readiness before cutover.
+Never inspect or copy credentials, sessions, private messages or phone numbers.
+
+| Connector / role | Existing evidence and boundary | Migration |
+| --- | --- | --- |
+| WhatsApp | Python `channels/whatsapp.py` HTTP client and channel; Node `deploy/whatsapp-bridge/` and `deploy/whatsapp-qr-connector/`; synthetic fixtures and `tests/test_channels_whatsapp.py`. | **First cross-language proof:** reuse the existing Node bridge and Python adapter with synthetic fixture, then replace one side with Rust against the agreed neutral contract. No login, network to provider or real sends. Retire old bridge only after account parity and rollback. |
+| Telegram | Python `channels/telegram*.py`, `adapters.py`, Node `deploy/telegram-qr-connector/`; installed `/opt/userio-telegram-qr/package.json` declares GramJS. Dot recovery files are present in published main. | OpenTele2 on grammers in Rust; preserve dot recovery and prove complete account-specific parity before retiring GramJS. Never duplicate live session ownership. Official-source gate applies to every Telegram feature. |
+| Matrix | Python `channels/matrix.py`, `matrix_ingress.py`, `matrix_calls.py` and RTC workers. | Move messaging and RTC independently behind capability contract; verify account/room consent and RTC provisioning. |
+| SMS / cellular | Python `channels/sms.py`, `sms_gateway.py`, `sms_ingress.py`; phone/SIP provisioning in `deploy/` and `docs/PHONE-CONNECT.md`. | Separate SMS from cellular voice capabilities; preserve device/transport ownership and receipt semantics. |
+| Email / Gmail / Yandex | Python `channels/email.py`, `gmail.py`, `adapters.py` mail/Yandex wrappers and ingress; existing Himalaya Gmail integration. | Migrate each actual account transport and attachment/receipt behavior; keep aliases separate from account identity. |
+| VK / MAX | Python `channels/vk*.py`, `channels/max*.py`, `adapters.py`, corresponding ingress and tests. | Independent provider adapters; preserve separate personal/community VK and MAX account capabilities. |
+| Dion / Telemost | `adapters.py:DionChannelAdapter`, `internal/dioncall/`, `tools/dion-call-helper/` (Go); `docs/telemost.md` and meeting runtime. | Separate messaging, meeting join/record and voice capabilities; migrate Go runtime incrementally, not as an assumed generic call. |
+| ChatGPT web | `adapters.py:ChatGPTCDPChannelAdapter` and `ChatGPTWebChannelAdapter`. | Browser/CDP account adapter only where supported; preserve explicit account isolation and distinguish it from messaging providers. |
+| Webhook ingress | `account_connections.py` registers `webhook`; `docs/incoming-webhooks.md` documents ingress. | Inventory its actual supported read/event operations separately; bring applicable capabilities onto the contract without treating ingress as a complete chat provider. |
+
+`account_onboarding.py` also names IMAP, mail and email aliases, VK personal
+and community variants, and phone/calls aliases; cover each actual transport,
+not just each displayed name. This inventory covers providers named by the
+onboarding registry, account connections, `UnifiedChannels`, and the separate
+Telemost meeting implementation as of the baseline; recheck those registries
+when adding a provider.
+
+For **repository support**, run each provider's synthetic adapter and MCP
+contract tests and record the precise operations and evidence. Separately, for
+**installed support**, inspect the deployment manifest and installed version on
+the owning host, then use an isolated synthetic endpoint to test capability
+discovery and the common consumer path without contacting real accounts. Record
+unsupported, uninstalled and unverified distinctly. Neither source code nor an
+installed package alone proves an enabled or working production account.
+
+Other integrations are not implicitly connectors: Notice Place owns contact
+policy; Voice/AgentCall is internal media implementation. Asterisk and GSM2SIP
+are cellular transport components. Verify installed services on their actual
+host rather than inferring fleet installation from one machine's unit list.
+
+## Milestones (each work item at most one hour)
+
+All estimates are work slices, not calendar deadlines; split further when an
+unknown exceeds an hour. Status/date and proof are updated on completion.
+
+1. **Active 2026-12-15, 30 min:** contract worker
+   publishes the canonical version-one read schema at the path linked above.
+   No provider SDK object crosses the boundary; later operations and receipt
+   semantics require their own contract slices.
+2. **Pending, 45 min:** write failing external synthetic consumer test for
+   discovery, one supported operation, one unsupported operation, account
+   isolation, and unchanged unknown-delivery semantics. No real accounts.
+3. **Active 2026-12-15, 60 min:** make the same test pass with WhatsApp synthetic Node
+   bridge and a Rust consumer or adapter; prove the real MCP business path uses
+   the common contract, not provider ifs. Preserve existing behavior.
+4. **Pending, 60 min each:** inventory and migrate each row above in independent
+   account/capability-sized slices, covering list/read, send, files, identity,
+   inbound events, meetings and voice only where actually supported. Each slice
+   starts with its failing external black-box test and removes its corresponding
+   core branch after parity; do not mark unsupported capabilities as implemented.
+5. **Pending, 60 min each:** Telegram OpenTele2/grammers slices must independently
+   prove onboarding, history, delivery reconciliation, media, dot recovery and
+   existing permitted call paths. Before each Telegram behavior claim consult
+   TDLib TL schema, official Android and Web K/Desktop source, and the installed
+   library layer. If an authoritative source or feasibility evidence is missing,
+   stop that slice rather than guess.
+6. **Pending, 30 min per account:** independently verify installed version,
+   readiness, permissions, active calls and rollback; quiesce the old owner,
+   switch one account atomically, verify consumer readback and receipts, and
+   roll back to the old owner on failure. Never run two owners for one account;
+   reconcile unknown outcomes before retry. Production cutover requires separate
+   authorization and a documented safe procedure.
+7. **Pending, 30 min per old path:** only after every relevant account has proven
+   parity and rollback, remove obsolete provider branches, adapters, processes
+   and GramJS; retain evidence and restore instructions until retirement is
+   explicitly approved. No old runtime is removed on synthetic proof alone.
+
+Voice tests use only separate test Matrix bots in an isolated test room, after
+verifying both account references, room and absence of phone fallback. Never
+call or notify a human, use a personal Matrix account, or use PSTN/GSM/SIP for
+testing. A real user-facing deployment proof is a later separately authorized
+step, not part of this documentation assignment.

@@ -626,6 +626,14 @@ class UserIOMcpSurface:
                     principal, name.removeprefix("userio.messenger.question."), arguments)}
             except (PermissionError, ValueError, KeyError) as error:
                 return {"ok": False, "error": str(error).strip("'")}
+        if name == 'userio.channels.read' and not principal.meeting_recorder and (principal.messenger_accounts is None or principal.messenger_grants is not None):
+            from .connector_contract import configured_read
+            try:
+                result = configured_read(self._store, self._service, principal, arguments)
+                if result is not None:
+                    return self._include_read_media({'ok': True, **result}, arguments=arguments, user_id=principal.user_id)
+            except (PermissionError, ValueError, KeyError) as error:
+                return {'ok': False, 'error': str(error).strip("'")}
         if principal.messenger_grants is not None:
             from .scoped_permissions import enforce, dispatch_scoped
             try:
