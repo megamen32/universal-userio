@@ -33,6 +33,9 @@ def _execute_schema(db: Any, script: str) -> None:
 
 def initialize_search(store: Any) -> None:
     db = store._connection
+    # Reserve the writer before taking a WAL snapshot, avoiding a failed read-to-write upgrade.
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     db.execute("SAVEPOINT userio_search_init")
     try:
         _initialize_search(store)

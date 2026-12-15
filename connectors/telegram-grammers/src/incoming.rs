@@ -5,6 +5,31 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::time::Duration;
+use sha2::{Digest,Sha256};
+
+/// Persist a gap independently of the read-only UserIO store; no unverified reset exists.
+pub fn record_gap(root:&std::path::Path, account:&str)->std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path=gap_path(root,account);
+    let file=std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).custom_flags(0x20000).open(path)?;
+    file.sync_all()?;
+    std::fs::File::open(root)?.sync_all()
+}
+#[derive(Debug,PartialEq,Eq)]
+pub enum GapState { Uninitialized, Incomplete }
+pub fn gap_state(root:&std::path::Path, account:&str)->std::io::Result<GapState> {
+    if !std::fs::metadata(root)?.is_dir() { return Err(std::io::Error::other("invalid gap root")); }
+    match std::fs::symlink_metadata(gap_path(root,account)) {
+        Ok(m) if m.is_file()=>Ok(GapState::Incomplete),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(GapState::Uninitialized),
+        Ok(_)=>Err(std::io::Error::other("invalid gap state")),
+        Err(e)=>Err(e),
+    }
+}
+fn gap_path(root:&std::path::Path,account:&str)->std::path::PathBuf {
+    let name:String=Sha256::digest(account.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    root.join(format!("incoming-gap-{name}"))
+}
 
 pub struct Binding { account: String, peer: String, port: String, token_file: String }
 

@@ -92,6 +92,32 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             observer_thread = threading.Thread(target=observer.serve_forever)
             observer_thread.start()
             try:
+                initial_root=tmp_path / 'initial-failure'
+                initial_root.mkdir(mode=0o700)
+                before=len(observed)
+                failed=subprocess.run([binary, str(observer.server_port), str(secret), 'fail-initial', str(initial_root)], check=True, timeout=10, capture_output=True, text=True)
+                assert 'initial failure observed; owner reacquired' in failed.stdout
+                assert len(observed)==before
+                gap_root=tmp_path / 'gap-state'
+                gap_root.mkdir(mode=0o700)
+                abrupt_root=tmp_path / 'abrupt-state'
+                abrupt_root.mkdir(mode=0o700)
+                abrupt=subprocess.run([binary, str(observer.server_port), str(secret), 'abrupt', str(abrupt_root)], timeout=10)
+                assert abrupt.returncode == 17
+                restarted=subprocess.run([binary, str(observer.server_port), str(secret), 'normal', str(abrupt_root)], check=True, timeout=10, capture_output=True, text=True)
+                assert 'gap_incomplete=true' in restarted.stdout, restarted.stdout
+                failed_root=tmp_path / 'not-a-directory'
+                failed_root.write_text('synthetic')
+                failed=subprocess.run([binary, str(observer.server_port), str(secret), 'gap', str(failed_root)], timeout=10, capture_output=True, text=True)
+                assert failed.returncode != 0
+                failed_root.unlink()
+                failed_root.mkdir(mode=0o700)
+                unknown=subprocess.run([binary, str(observer.server_port), str(secret), 'normal', str(failed_root)], timeout=10, capture_output=True, text=True)
+                assert 'gap_state=uninitialized' in unknown.stdout, unknown.stdout
+                subprocess.run([binary, str(observer.server_port), str(secret), 'gap', str(gap_root)], check=True, timeout=10)
+                result=subprocess.run([binary, str(observer.server_port), str(secret), 'normal', str(gap_root)], check=True, timeout=10, capture_output=True, text=True)
+                assert 'gap_incomplete=true' in result.stdout, result.stdout
+                observed.clear()
                 for _ in range(2):
                     subprocess.run([binary, str(observer.server_port), str(secret)], check=True, timeout=10)
                 assert len(observed) == 2

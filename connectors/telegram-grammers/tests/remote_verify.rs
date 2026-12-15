@@ -7,6 +7,34 @@ use tokio::sync::{mpsc, oneshot};
 mod fixtures;
 
 struct Fake { id:i64, self_flag:bool, fail:bool }
+#[tokio::test(flavor="current_thread")]
+async fn ordinary_serve_propagates_gap_storage_failure_and_releases_owner() {
+    use userio_telegram_grammers::{lifecycle::{serve,Command,UpdateEvent},native::OwnershipGuard};
+    use grammers_session::{storages::MemorySession,updates::UpdatesLike};
+    use sha2::{Digest,Sha256};
+    let root=tempfile::tempdir().unwrap();
+    let account="telegram:123";
+    let name:String=Sha256::digest(account.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let marker=root.path().join(format!("incoming-gap-{name}"));
+    let key=[42u8;256];
+    let guard=OwnershipGuard::live(root.path(),account,&key).unwrap();
+    let (updates,rx)=mpsc::channel(1);
+    let (events,_received)=mpsc::channel::<UpdateEvent>(1);
+    let (_commands,requests)=mpsc::channel::<Command>(1);
+    let (ready,verified)=oneshot::channel();
+    let task=tokio::spawn(async move {
+        let result=serve(Fake{id:123,self_flag:true,fail:false},123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await;
+        drop(guard);
+        result
+    });
+    verified.await.unwrap().unwrap();
+    assert!(OwnershipGuard::live(root.path(),account,&key).is_err());
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::create_dir(&marker).unwrap();
+    updates.send(UpdatesLike::MalformedUpdates).await.unwrap();
+    assert_eq!(task.await.unwrap(),Err("gap persistence failed"));
+    assert!(OwnershipGuard::live(root.path(),account,&key).is_ok());
+}
 struct GatedFake { gate:std::sync::Mutex<Option<oneshot::Receiver<()>>> }
 impl Invoker for GatedFake {
     async fn invoke<R:RemoteCall+Sync>(&self, request:&R)->Result<R::Return,InvocationError> {

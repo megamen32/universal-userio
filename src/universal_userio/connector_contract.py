@@ -147,7 +147,7 @@ class ConnectorRegistry:
                                  'none' if effect == 'none' and code in allowed else 'unknown')
         result = response.get('result')
         draft = operation == 'reply' and target.get('kind') == 'draft'
-        if not isinstance(result, dict) or (operation not in {'channels.read', 'history'} and not draft and response.get('effect') != 'accepted'):
+        if not isinstance(result, dict) or (operation not in {'channels.read', 'history', 'history.refresh'} and not draft and response.get('effect') != 'accepted'):
             raise ConnectorError('unknown')
         if draft and (
             result.get('status') != 'sent' or result.get('peer_ref') != target.get('peer_ref')
@@ -192,7 +192,7 @@ class MessengerConnector:
     def operations(self):
         from .messenger import OPERATIONS
         advertised = [caps for _, caps in self.registry.advertised(self.authorized_user, self.account_ref)]
-        return {name for name in OPERATIONS if sum(name in caps for caps in advertised) == 1}
+        return {name for name in (*OPERATIONS, 'history.refresh') if sum(name in caps for caps in advertised) == 1}
 
     def execute(self, envelope):
         payload = dict(envelope)
