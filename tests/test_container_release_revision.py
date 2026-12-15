@@ -97,7 +97,8 @@ def _replacement_fixture(tmp_path, monkeypatch, *, busy, rollback_healthy=True):
     original = b'{"services":{"backend":{"image":"old"}}}'
     (config / 'compose.host.json').write_bytes(original)
     (config / 'processes.json').write_text(json.dumps({'processes': [
-        {'name': 'telegram', 'environment': {'USERIO_API_TOKEN': 'fixture'}}]}))
+        {'name': 'telegram', 'command': ['/usr/local/bin/userio-telegram-grammers'], 'environment': {'USERIO_API_TOKEN': 'fixture', 'USERIO_CONNECTOR_REACT_JOURNAL_DIR': '/var/lib/universal-userio/telegram-rust/reaction-journal'}}]}))
+    monkeypatch.setattr(release, '_verify_reaction_journal', lambda directory, uid: None)
     monkeypatch.setattr(release, 'CONFIG', config)
     monkeypatch.setattr(release, 'BACKEND_SOURCE_HASH_PATHS', ())
     monkeypatch.setattr(release, 'assert_idle', lambda: None)
@@ -111,7 +112,7 @@ def _replacement_fixture(tmp_path, monkeypatch, *, busy, rollback_healthy=True):
     address = holder.getsockname()
     host = {'NetworkMode': 'host', 'AutoRemove': False, 'OomKillDisable': False}
     old = {'Id': 'old-id', 'Image': 'old-image', 'State': {'Running': True},
-           'HostConfig': host, 'Mounts': [], 'Config': {'Image': 'old-tag', 'Labels': {}}}
+           'HostConfig': host, 'Mounts': [{'Destination': '/var/lib/universal-userio', 'RW': True}], 'Config': {'Image': 'old-tag', 'Labels': {}}}
     other = {'Id': 'other', 'Image': 'other-image', 'Config': {}, 'HostConfig': {}}
     state = {'container': copy.deepcopy(old), 'operations': [], 'health_calls': 0}
 
@@ -121,7 +122,8 @@ def _replacement_fixture(tmp_path, monkeypatch, *, busy, rollback_healthy=True):
         if argv[0] == 'ss':
             return f'LISTEN 0 128 {address[0]}:{address[1]} 0.0.0.0:* users:(("node",pid=123,fd=3))'
         if argv[:2] == ['docker', 'run']:
-            return json.dumps({'release': {'commit': 'revision'}, 'hashes': {}})
+            return json.dumps({'release': {'commit': 'revision'}, 'hashes': {},
+                               'rust_executable': True, 'legacy_telegram': False})
         raise AssertionError(argv)
     monkeypatch.setattr(release, 'output', output)
     class Response:
@@ -148,7 +150,7 @@ def _replacement_fixture(tmp_path, monkeypatch, *, busy, rollback_healthy=True):
             cfg = json.loads(body)
             state['container'] = {'Id': 'new-id', 'Image': 'new-image',
                 'State': {'Running': False}, 'HostConfig': cfg.pop('HostConfig'),
-                'Config': cfg, 'Mounts': []}
+                'Config': cfg, 'Mounts': [{'Destination': '/var/lib/universal-userio', 'RW': True}]}
             result = {'Id': 'new-id'}
         elif route.endswith('/start'):
             state['container']['State']['Running'] = True

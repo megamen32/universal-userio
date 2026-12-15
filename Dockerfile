@@ -11,6 +11,12 @@ WORKDIR /build
 COPY tools/userio-ocr /build
 RUN cargo build --release --locked && sh download-models.sh /models
 
+FROM rust:1.95-trixie AS telegram-rust-build
+RUN apt-get update && apt-get install -y --no-install-recommends clang libclang-dev cmake pkg-config && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY connectors/telegram-grammers /build
+RUN cargo build --release --locked --bin userio-telegram-grammers
+
 FROM python:3.12-slim-trixie AS backend
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/opt/universal-userio/src \
@@ -28,19 +34,18 @@ WORKDIR /opt/universal-userio
 COPY --from=ocr-build /build/target/release/userio-ocr /opt/userio-ocr/userio-ocr
 COPY --from=ocr-build /models /opt/userio-ocr/models
 COPY --from=dion-call-build /out/userio-dion-call-helper /opt/userio-dion-call-helper
+COPY --from=telegram-rust-build /build/target/release/userio-telegram-grammers /usr/local/bin/userio-telegram-grammers
+COPY --from=telegram-rust-build /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/
+COPY --from=telegram-rust-build /build/src /opt/userio-telegram-grammers/src
 COPY deploy/containers/requirements.txt /tmp/userio-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/userio-requirements.txt
 # Release contexts may be extracted under umask 077. Set program modes on
 # copy so uid 1000 can load code without copying up installed node_modules.
-COPY --chmod=0644 deploy/containers/telegram-package.json /opt/userio-telegram-qr/package.json
-COPY --chmod=0644 deploy/containers/telegram-package-lock.json /opt/userio-telegram-qr/package-lock.json
 COPY --chmod=0644 deploy/whatsapp-qr-connector/package*.json /opt/userio-whatsapp-qr/
-RUN cd /opt/userio-telegram-qr && npm ci --omit=dev --no-audit --no-fund \
-    && cd /opt/userio-whatsapp-qr && npm ci --omit=dev --no-audit --no-fund \
+RUN cd /opt/userio-whatsapp-qr && npm ci --omit=dev --no-audit --no-fund \
     && mkdir -p /opt/userio-matrix-bridge /run/userio /opt/userio-migration-deps
 COPY --chmod=0644 pyproject.toml /opt/universal-userio/
 COPY --chmod=u=rwX,go=rX src /opt/universal-userio/src
-COPY --chmod=u=rwX,go=rX deploy/telegram-qr-connector /opt/userio-telegram-qr
 COPY --chmod=u=rwX,go=rX deploy/whatsapp-qr-connector /opt/userio-whatsapp-qr
 COPY --chmod=0644 deploy/matrix-provider-bridge/bridge.py /opt/userio-matrix-bridge/bridge.py
 COPY --chmod=0755 deploy/containers/external/asterisk deploy/containers/external/himalaya /opt/userio-migration-deps/
@@ -50,7 +55,7 @@ COPY --chmod=0644 deploy/containers/release.json /opt/universal-userio/.userio-r
 COPY deploy/universal-userio-gmail-password /usr/local/bin/universal-userio-gmail-password
 RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \
     && chmod 755 /usr/sbin/asterisk /opt/userio-migration-deps/asterisk-libs \
-        /opt/userio-telegram-qr /opt/userio-whatsapp-qr \
+        /opt/userio-whatsapp-qr \
     && ln -sf /usr/local/bin/python3 /usr/bin/python3 \
     && ln -s /usr/local /opt/universal-userio/.venv
 RUN pip install --no-deps --no-cache-dir . \

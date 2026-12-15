@@ -1,0 +1,7 @@
+{
+  "name": "telegram",
+  "command": ["/usr/local/bin/userio-telegram-grammers"],
+  "uid": 1000,
+  "gid": 1000,
+  "environment": {"USERIO_CONNECTOR_REACT_JOURNAL_DIR": "/var/lib/universal-userio/telegram-rust/reaction-journal"}
+}

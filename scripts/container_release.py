@@ -59,7 +59,7 @@ WORKERS = {
     'userio-agentcall-archive-ingress.service': ('call-archive', ['python', '-m', 'universal_userio.agentcall_archive_ingress']),
     'userio-matrix-bridge.service': ('matrix-bridge', ['python', '/opt/userio-matrix-bridge/bridge.py', '--config', '/var/lib/userio-matrix-bridge/config.json']),
     'userio-hermes-dispatcher.service': ('secretary', ['python', '/opt/userio-migration-deps/userio_hermes_dispatcher.py']),
-    'userio-telegram-ingress.service': ('telegram', ['node', '/opt/userio-telegram-qr/server.mjs']),
+    'userio-telegram-ingress.service': ('telegram', ['/usr/local/bin/userio-telegram-grammers']),
     'userio-whatsapp-qr.service': ('whatsapp', ['node', '/opt/userio-whatsapp-qr/server.mjs']),
     'userio-sip-provision.service': ('sip-settings', ['python', '-m', 'universal_userio.sip_connections']),
 }
@@ -81,7 +81,11 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'voice/agentcall_phone_tts.py', 'messenger_telegram_mirror.py',
     'relay_account_bridge.py', 'contact_start.py', 'mcp_dispatch.py',
     'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html')) + tuple(
-    'deploy/telegram-qr-connector/' + f for f in ('server.mjs', 'account-card.mjs', 'session-lock.mjs')) + (
+    'connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'Cargo.lock',
+        'src/candidate.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/handover.rs',
+        'src/incoming.rs', 'src/key_session.rs', 'src/lib.rs', 'src/lifecycle.rs',
+        'src/main.rs', 'src/native_http.rs', 'src/native.rs', 'src/operations.rs',
+        'src/provider.rs', 'src/server.rs', 'src/store.rs', 'src/verify.rs')) + (
     'deploy/whatsapp-qr-connector/server.mjs',
     'deploy/whatsapp-qr-connector/whatsapp-send-recovery.mjs',
 )
@@ -89,6 +93,8 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
 
 
 def backend_source_target(path: str) -> str:
+    if path.startswith('connectors/telegram-grammers/'):
+        return '/opt/userio-telegram-grammers/' + path.removeprefix('connectors/telegram-grammers/')
     if path.startswith('src/universal_userio/'):
         return '/opt/universal-userio/' + path
     if path.startswith('deploy/telegram-qr-connector/'):
@@ -96,6 +102,30 @@ def backend_source_target(path: str) -> str:
     if path.startswith('deploy/whatsapp-qr-connector/'):
         return '/opt/userio-whatsapp-qr/' + path.rsplit('/', 1)[1]
     raise ValueError('unrecognized backend source path')
+
+def _verify_telegram_candidate(candidate):
+    if candidate.get('rust_executable') is not True or candidate.get('legacy_telegram') is not False:
+        raise RuntimeError('candidate does not contain the Rust-only Telegram runtime')
+
+def _verify_telegram_processes(processes):
+    if any(p.get('name') == 'telegram' and p.get('command') != ['/usr/local/bin/userio-telegram-grammers'] for p in processes):
+        raise RuntimeError('legacy Telegram process configuration is not supported')
+
+def _verify_reaction_journal(directory, uid):
+    directory = Path(directory)
+    try:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError()
+        claim = directory / 'reaction-claims.sqlite'
+        try:
+            info = claim.lstat()
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError()
+    except (OSError, ValueError):
+        raise RuntimeError('Telegram journal path is unavailable or has unsafe ownership or permissions') from None
 
 
 def install_platform_helper():
@@ -210,6 +240,8 @@ def prepare():
             continue
         if values['ActiveState'] != 'active' or not int(values['MainPID']):
             continue
+        if name == 'telegram':
+            raise RuntimeError('Telegram Rust account readiness and configuration must be provisioned before migration')
         pid = int(values['MainPID'])
         env = proc_environment(pid)
         uid = int(Path(f'/proc/{pid}/status').read_text().split('Uid:')[1].split()[0])
@@ -538,7 +570,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/')) or member.name in ('pyproject.toml', 'Dockerfile', '.dockerignore'):
+            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'Dockerfile', '.dockerignore'):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
             info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o755 if name.endswith('/himalaya') else 0o644
@@ -799,12 +831,16 @@ def reconcile_backend(*, revision: str, expected_container: str,
         if inspected != intent.get('image_id'):
             raise RuntimeError('backend recovery image tag no longer matches intent')
         # Reprove the image bytes against the original published immutable source.
+        recorded = base.get('candidate') or {}
+        sources = BACKEND_SOURCE_HASH_PATHS
+        if '/opt/userio-telegram-qr/server.mjs' in recorded.get('hashes', {}):
+            sources = tuple(p for p in sources if not p.startswith('connectors/telegram-grammers/')) + tuple(
+                'deploy/telegram-qr-connector/' + f for f in ('server.mjs', 'account-card.mjs', 'session-lock.mjs'))
         expected_hashes = {}
-        for source in BACKEND_SOURCE_HASH_PATHS:
+        for source in sources:
             blob = subprocess.check_output(repo_git_argv(ROOT, 'show', revision + ':' + source), timeout=12)
             target = backend_source_target(source)
             expected_hashes[target] = hashlib.sha256(blob).hexdigest()
-        recorded = base.get('candidate') or {}
         if (recorded.get('hashes') != expected_hashes
                 or (recorded.get('release') or {}).get('commit') != revision):
             raise RuntimeError('backend recovery source provenance differs from baseline')
@@ -2002,6 +2038,15 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
         raise RuntimeError('release receipt already exists; reconcile before another replacement')
     if receipt_directory.exists():
         raise RuntimeError('release directory already exists; reconcile incomplete intent')
+    process_config = json.loads((CONFIG / 'processes.json').read_text())['processes']
+    _verify_telegram_processes(process_config)
+    for worker in process_config:
+        if worker.get('name') == 'telegram':
+            environment = worker.get('environment', {})
+            journal = environment.get('USERIO_CONNECTOR_REACT_JOURNAL_DIR')
+            if journal != '/var/lib/universal-userio/telegram-rust/reaction-journal' or any(k.startswith('USERIO_TEST_') for k in environment):
+                raise RuntimeError('invalid Telegram journal configuration')
+            _verify_reaction_journal(journal, worker.get('uid', 0))
     paths = BACKEND_SOURCE_HASH_PATHS
     expected_hashes = {}
     for path in paths:
@@ -2010,16 +2055,20 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
             raise RuntimeError('candidate source changed since pin: ' + path)
         destination = backend_source_target(path)
         expected_hashes[destination] = hashlib.sha256(pinned).hexdigest()
-    code = ('import pathlib,hashlib,json; print(json.dumps({"release":json.loads(pathlib.Path('
+    code = ('import pathlib,hashlib,json,os; print(json.dumps({"rust_executable":os.access("/usr/local/bin/userio-telegram-grammers",os.X_OK),'
+            '"legacy_telegram":pathlib.Path("/opt/userio-telegram-qr").exists(),"release":json.loads(pathlib.Path('
             '"/opt/universal-userio/.userio-release.json").read_text()),"hashes":{p:hashlib.sha256('
             'pathlib.Path(p).read_bytes()).hexdigest() for p in ' + repr(list(expected_hashes)) + '}}))')
     candidate = json.loads(output(['docker', 'run', '--rm', '--network', 'none', '--entrypoint',
                                   'python', image_id, '-c', code]))
+    _verify_telegram_candidate(candidate)
     if candidate['release']['commit'] != full_revision or candidate['hashes'] != expected_hashes:
         raise RuntimeError('candidate provenance differs from pinned published source')
     old = inspect('userio-backend')
     if old['Id'] != expected_container or not old['State']['Running']:
         raise RuntimeError('canonical backend baseline changed')
+    if not any(m.get('Destination') == '/var/lib/universal-userio' and m.get('RW') is True for m in old.get('Mounts', [])):
+        raise RuntimeError('Telegram journal persistent mount is unavailable or read-only')
     if old['HostConfig']['NetworkMode'] != 'host' or old['HostConfig'].get('AutoRemove'):
         raise RuntimeError('unsupported backend network or auto-remove configuration')
     if api('GET', 'images/' + urllib.parse.quote(old['Config']['Image'], safe='') + '/json')['Id'] != old['Image']:

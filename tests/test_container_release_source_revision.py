@@ -64,6 +64,9 @@ def _published_repository(tmp_path):
     helper = repository / 'tools/dion-call-helper'
     helper.mkdir(parents=True)
     (helper / 'go.mod').write_text('module userio/dion-call-helper\n')
+    connector = repository / 'connectors/telegram-grammers'
+    connector.mkdir(parents=True)
+    (connector / 'Cargo.toml').write_text('[package]\nname = "fixture"\n')
     for relative in SERVICE_PATHS:
         target = repository / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -103,6 +106,7 @@ def test_an_explicit_published_revision_builds_from_the_committed_tree(tmp_path,
         identity = json.loads(archive.extractfile('deploy/containers/release.json').read())
     assert 'src/universal_userio/service.py' in names
     assert 'tools/dion-call-helper/go.mod' in names
+    assert 'connectors/telegram-grammers/Cargo.toml' in names
     assert 'COMMITTED' in body and 'UNCOMMITTED' not in body
     assert identity['commit'] == revision
 
