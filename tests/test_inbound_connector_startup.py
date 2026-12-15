@@ -98,7 +98,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                             raw=json.dumps(receipt).encode()
                             if substitute[0]=='malformed': raw=b'{'
                             if substitute[0]=='oversized': raw=b'x'*9000
-                            if substitute[0]=='lost': self.close_connection=True; return
+                            if substitute[0]=='lost' or (substitute[0]=='lost-second' and json.loads(body)['message']['message_id'].endswith('|1:21')):
+                                self.close_connection=True; return
                         self.send_response(500 if substitute[0]=='refused' else response.status)
                         self.send_header('Content-Length', str(len(raw)))
                         self.end_headers()
@@ -152,6 +153,31 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 assert result.returncode == 0, result.stderr
                 assert [entry['message']['message_id'] for _,entry in observed[before:]] == [account+'|1:3',account+'|1:3',account+'|1:4']
                 assert 'stream_pts=12' in run_fixture('sequence-inspect',recovery_root).stdout
+                multi_root=tmp_path / 'multi-recovery-state'
+                multi_root.mkdir(mode=0o700)
+                assert run_fixture('sequence-seed',multi_root).returncode == 0
+                before=len(observed)
+                substitute[0]='lost-second'
+                interrupted=run_fixture('recover-multi',multi_root)
+                assert interrupted.returncode != 0
+                assert [entry['message']['message_id'] for _,entry in observed[before:]] == [account+'|1:20',account+'|1:21']
+                state=run_fixture('sequence-inspect',multi_root).stdout
+                assert 'stream_pts=10' in state and 'stream_qts=1' in state and 'channel_77_pts=9' in state and 'gap_incomplete=true' in state
+                substitute[0]=None
+                result=run_fixture('recover-multi',multi_root)
+                assert result.returncode == 0, result.stderr
+                assert [entry['message']['message_id'] for _,entry in observed[before:]] == [account+'|1:20',account+'|1:21',account+'|1:20',account+'|1:21',account+'|1:22',account+'|1:23']
+                state=run_fixture('sequence-inspect',multi_root).stdout
+                assert 'stream_pts=14' in state and 'stream_qts=1' in state and 'channel_77_pts=9' in state and 'gap_incomplete=true' in state
+                invalid_root=tmp_path / 'invalid-multi-state'
+                invalid_root.mkdir(mode=0o700)
+                assert run_fixture('sequence-seed',invalid_root).returncode == 0
+                before=len(observed)
+                result=run_fixture('recover-multi-invalid',invalid_root)
+                assert result.returncode != 0 and 'fixture rejection confirmed' in result.stderr
+                assert len(observed)==before
+                state=run_fixture('sequence-inspect',invalid_root).stdout
+                assert 'stream_pts=10' in state and 'stream_qts=1' in state and 'gap_incomplete=true' in state
                 initial_root=tmp_path / 'initial-failure'
                 initial_root.mkdir(mode=0o700)
                 before=len(observed)
@@ -233,6 +259,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             assert sum(item['message_id'] == account + '|1:2' for item in history['messages']) == 1
             assert sum(item['message_id'] == account + '|1:3' for item in history['messages']) == 1
             assert sum(item['message_id'] == account + '|1:4' for item in history['messages']) == 1
+            ids=[item['message_id'] for item in history['messages'] if item['message_id'] in {account+f'|1:{n}' for n in range(20,24)}]
+            assert ids == [account+f'|1:{n}' for n in range(20,24)]
             assert not any(item.get('provider_read') for item in history['messages'])
     finally:
         process.send_signal(signal.SIGINT)

@@ -242,13 +242,15 @@ impl opentele2_grammers::client::Invoker for FixtureVerifier<'_> {
             (1i32<<10).serialize(&mut user); 0i32.serialize(&mut user); 123i64.serialize(&mut user);
             vec![e::User::from_bytes(&user).unwrap()].to_bytes()
         } else if id==f::updates::GetDifference::CONSTRUCTOR_ID {
-            let new_messages=(3..=3).map(|id| {
+            let multi=self.0.starts_with("recover-multi");
+            let ids:Vec<i32>=if multi { vec![20,21,22] } else { vec![3] };
+            let new_messages=ids.into_iter().map(|id| {
                 let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
-                id.serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:if self.0=="recover-scope" {99} else {1} }).serialize(&mut bytes);
+                id.serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:if self.0=="recover-scope" || (self.0=="recover-multi-invalid" && id==22) {99} else {1} }).serialize(&mut bytes);
                 0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
                 e::Message::from_bytes(&bytes).unwrap()
             }).collect();
-            let state=e::updates::State::State(t::updates::State { pts:11,qts:if self.0=="recover-state" {2} else {1},date:101,seq:2,unread_count:0 });
+            let state=e::updates::State::State(t::updates::State { pts:if multi {13} else {11},qts:if self.0=="recover-state" {2} else {1},date:101,seq:2,unread_count:0 });
             match self.0 {
                 "recover-partial" => e::updates::Difference::Slice(t::updates::DifferenceSlice { new_messages,new_encrypted_messages:vec![],other_updates:vec![],chats:vec![],users:vec![],intermediate_state:state }),
                 "recover-too-long" => e::updates::Difference::TooLong(t::updates::DifferenceTooLong { pts:99 }),
