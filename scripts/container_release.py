@@ -327,13 +327,26 @@ def prepare_voice():
 
 def assert_idle():
     for target, expected_hostname in ASTERISK_HOSTS:
-        args = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', target,
-                "hostname -s; sudo -n asterisk -rx 'core show channels count'"]
+        remote = (
+            "set -eu; hostname -s; "
+            "if command -v asterisk >/dev/null 2>&1; then "
+            "sudo -n asterisk -rx 'core show channels count'; "
+            "else "
+            "[ \"$(systemctl is-active asterisk.service || true)\" = inactive ]; "
+            "if pgrep -x asterisk >/dev/null; then exit 1; else [ $? -eq 1 ]; fi; "
+            "containers=$(sudo -n docker ps -q); [ -z \"$containers\" ]; "
+            "listeners=$(sudo -n ss -lntu); "
+            "if printf '%s\\n' \"$listeners\" | grep -Eq ':(5038|5060|5061)[[:space:]]'; then exit 1; fi; "
+            "printf 'NO_ASTERISK_CONFIRMED\\n'; fi"
+        )
+        args = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', target, remote]
         if os.getuid() == 0:
             args = ['runuser', '-u', 'roomhacker', '--', *args]
         lines = output(args).splitlines()
         if not lines or lines[0].strip() != expected_hostname:
             raise RuntimeError('Asterisk host identity changed; telephone-call idle state unknown')
+        if lines[1:] == ['NO_ASTERISK_CONFIRMED']:
+            continue
         counts = []
         for line in lines[1:]:
             fields = line.strip().split()

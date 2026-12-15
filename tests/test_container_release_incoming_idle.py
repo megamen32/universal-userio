@@ -35,6 +35,16 @@ def test_expired_incoming_fixed_bound_is_idle_without_rewriting_receipt(idle_gua
     assert path.read_bytes() == before
 
 
+def test_retired_asterisk_host_requires_explicit_absence_proof(idle_guard, monkeypatch):
+    guard, _ = idle_guard
+    monkeypatch.setattr(guard, 'ASTERISK_HOSTS', [('test-host', 'test-host')])
+    monkeypatch.setattr(guard, 'output', lambda args: 'test-host\nNO_ASTERISK_CONFIRMED')
+    guard.assert_idle()
+    monkeypatch.setattr(guard, 'output', lambda args: 'test-host\nunknown')
+    with pytest.raises(RuntimeError, match='idle state unknown'):
+        guard.assert_idle()
+
+
 @pytest.mark.parametrize('channel,values', [
     ('matrix-calls', {'direction': 'incoming', 'status': 'accepted', 'created_at': 9900}),
     ('matrix-calls', {'direction': 'incoming', 'status': 'unknown', 'created_at': 9900}),
