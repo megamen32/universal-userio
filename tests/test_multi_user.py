@@ -57,14 +57,17 @@ def test_users_with_same_provider_ids_are_isolated_and_approval_is_scoped(tmp_pa
         )
     store.bind_channel_route(user_id=user_a.user_id, source="telegram", route_id="telegram")
     store.bind_channel_route(user_id=user_b.user_id, source="telegram", route_id="telegram")
+    for user in (user_a, user_b):
+        store.register_account(account_id='telegram:fixture', provider='telegram', display_name='fixture',
+                               can_read=True, can_reply=True, credential_ref='fixture', user_id=user.user_id)
 
     chat_a, accepted_a = service.receive(
         InboxMessage("telegram", "same-id", "same-chat", "Alice text", 1.0),
-        route_id="telegram", user_id=user_a.user_id,
+        route_id="telegram", user_id=user_a.user_id, account_ref='telegram:fixture',
     )
     chat_b, accepted_b = service.receive(
         InboxMessage("telegram", "same-id", "same-chat", "Bob text", 1.0),
-        route_id="telegram", user_id=user_b.user_id,
+        route_id="telegram", user_id=user_b.user_id, account_ref='telegram:fixture',
     )
     surface = UserIOMcpSurface(store, service)
 
@@ -73,22 +76,24 @@ def test_users_with_same_provider_ids_are_isolated_and_approval_is_scoped(tmp_pa
     assert surface.dispatch("userio.channels.list", {}, principal=user_a)["chats"][0]["last_message_snippet"] == "Alice text"
     assert surface.dispatch("userio.channels.read", {"chat_id": chat_b}, principal=user_a)["error"] == "chat not found"
 
-    draft = surface.dispatch(
-        "userio.channels.send_draft", {"chat_id": chat_a, "text": "answer"}, principal=user_a
-    )["draft"]
-    snapshot = {"expected_text": draft["body"], "expected_chat_id": chat_a,
+    prepared = surface.dispatch(
+        "userio.messages.prepare", {"conversation_id": chat_a, "text": "answer", "request_id": "multi-user-fixture-request"}, principal=user_a
+    )
+    assert prepared['ok'], prepared
+    draft = prepared["draft_id"]
+    snapshot = {"expected_text": "answer", "expected_chat_id": chat_a,
                 "expected_attachments": []}
     denied = surface.dispatch(
-        "userio.draft.approve_send", {"draft_id": draft["id"], "confirm": True, **snapshot},
+        "userio.messages.send", {"draft_id": draft, "confirm": True, **snapshot},
         principal=user_b
     )
     sent = surface.dispatch(
-        "userio.draft.approve_send", {"draft_id": draft["id"], "confirm": True, **snapshot},
+        "userio.messages.send", {"draft_id": draft, "confirm": True, **snapshot},
         principal=user_a
     )
 
     assert denied == {"ok": False, "error": "draft not found"}
-    assert sent["draft"]["status"] == "approved"
+    assert sent["sent"]
     assert len(outbox.calls) == 1
 
 
@@ -103,14 +108,19 @@ def test_users_with_same_provider_ids_are_isolated_and_approval_is_scoped(tmp_pa
 def test_each_provider_wrapper_implements_unified_contract(adapter_type, source, tmp_path) -> None:
     store = SQLiteUserIOStore(tmp_path / f"{source}.sqlite3")
     service = UserIOService(store, Generator(), Outbox())
+    store.register_account(account_id=f'{source}:fixture', provider=source, display_name='fixture',
+                           can_read=True, can_reply=True, credential_ref='fixture')
     chat_id, _ = service.receive(
-        InboxMessage(source, "1", "chat", "hello", 1.0), route_id=source
+        InboxMessage(source, "1", "chat", "hello", 1.0), route_id=source, account_ref=f'{source}:fixture'
     )
     adapter = adapter_type(store, service, store.default_user_id)
 
     assert adapter.list()[0]["id"] == chat_id
     assert adapter.read(chat_id=chat_id)["chat"]["messages"][0]["body"] == "hello"
-    assert adapter.send(chat_id=chat_id, text="reply").status == "proposed"
+    draft = UserIOMcpSurface(store, service).dispatch("userio.messages.prepare", {
+        "conversation_id": chat_id, "text": "reply", "request_id": "provider-fixture-request"})
+    assert draft["ok"], draft
+    assert store.draft(draft["draft_id"]).status == "proposed"
     # Telegram/WhatsApp bridge out to the live QR connector at
     # 127.0.0.1:18095/30100; with no bridge URL set in the test env, the
     # adapter raises AdapterNotSupported with a clear reason. VK never
@@ -474,7 +484,7 @@ def test_http_user_creation_login_and_sse_mcp(tmp_path) -> None:
         assert response.headers["Content-Type"].startswith("text/event-stream")
         assert body.startswith(b"event: message\ndata: ")
         payload = json.loads(body.split(b"data: ", 1)[1])
-        assert payload["result"]["tools"][0]["name"] == "userio.channels.list"
+        assert "userio.channels.list" in {tool["name"] for tool in payload["result"]["tools"]}
     finally:
         server.shutdown()
         server.server_close()
@@ -518,9 +528,9 @@ def test_dashboard_requires_login_and_uses_user_scoped_session(tmp_path) -> None
     opener = build_opener(NoRedirect())
     try:
         with pytest.raises(HTTPError) as anonymous:
-            opener.open(base + "/")
+            opener.open(base + "/app")
         assert anonymous.value.code == 302
-        assert anonymous.value.headers["Location"] == "/login"
+        assert anonymous.value.headers["Location"] == "/login?next=%2Fapp"
 
         with urlopen(base + "/login") as response:
             page = response.read().decode()
@@ -566,7 +576,7 @@ def test_dashboard_signup_creates_an_isolated_user_session(tmp_path) -> None:
     opener = build_opener(NoRedirect())
     try:
         with urlopen(base + "/login") as response:
-            assert b'href="/signup"' in response.read()
+            assert b'href="/signup?' in response.read()
         with urlopen(base + "/signup") as response:
             page = response.read()
         assert b'action="/auth/signup"' in page

@@ -580,6 +580,8 @@ class UserIOMcpSurface:
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        if principal.read_only and name not in READ_ONLY_TOOLS | {"tools/list", "tools/call"}:
+            return {"ok": False, "error": "read_only_token"}
         if name == "userio.web_session.issue":
             if (principal.read_only or principal.service_account
                     or principal.messenger_accounts is not None
