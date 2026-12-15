@@ -107,6 +107,39 @@ def test_telegram_reply_capability_approves_and_projects_exact_reply(tmp_path):
     store.close()
 
 
+def test_channel_creation_is_private_and_generic_proposal_refuses_it(tmp_path):
+    from universal_userio.mcp_surface import UserIOMcpSurface
+
+    class RecordingOutbox(ReplyOutbox):
+        def telegram_admin_prepare(self, **kwargs):
+            self.prepared_payload = dict(kwargs["payload"])
+            return super().telegram_admin_prepare(**kwargs)
+
+        def telegram_admin_execute(self, **kwargs):
+            self.executed_payload = dict(kwargs["payload"])
+            return super().telegram_admin_execute(**kwargs)
+
+    store = SQLiteUserIOStore(tmp_path / "store.sqlite3")
+    account = "telegram:900000101"
+    store.register_account(account_id=account, provider="telegram", display_name="Synthetic",
+                           can_read=True, can_reply=True, credential_ref="telegram-qr:synthetic")
+    outbox = RecordingOutbox()
+    api = UserIOMcpSurface(store, UserIOService(store, object(), object(), telegram_outbox=outbox))
+    args = {"account_ref":account, "operation":"channel_create",
+            "payload":{"title":"Synthetic channel", "about":""},
+            "request_id":"synthetic-channel-create-001"}
+    refused = api.dispatch("userio.messenger.telegram_admin.propose", args, principal=store.owner())
+    assert refused == {"ok":False, "error":"use_telegram_admin_create"}
+    assert outbox.admin_prepares == [] and outbox.admin_calls == []
+    result = api.dispatch("userio.messenger.telegram_admin.create", args, principal=store.owner())
+    assert result["ok"] is True, result
+    assert result["action"]["envelope"]["payload"]["private"] is True
+    assert outbox.prepared_payload["private"] is True
+    assert outbox.executed_payload["private"] is True
+    assert len(outbox.admin_prepares) == 1 and len(outbox.admin_calls) == 1
+    store.close()
+
+
 def test_telegram_admin_proposals_are_exact_account_bound_and_deduplicated(tmp_path):
     store = SQLiteUserIOStore(tmp_path / "store.sqlite3")
     outbox = ReplyOutbox()
@@ -117,14 +150,15 @@ def test_telegram_admin_proposals_are_exact_account_bound_and_deduplicated(tmp_p
     from universal_userio.mcp_surface import UserIOMcpSurface
     api = UserIOMcpSurface(store, service)
     principal = store.owner()
-    args = {"account_ref": account, "operation": "channel_create",
-            "payload": {"title": "Test private channel", "about": ""},
+    room=store.create_conversation("telegram","700",account_ref=account,peer_id="700",conversation_kind="group")
+    args = {"account_ref": account, "operation": "group_invite",
+            "payload": {"conversation_id":room["id"], "participant_id":"123456"},
             "request_id": "telegram-admin-request-001"}
     proposal = api.dispatch("userio.messenger.telegram_admin.propose", args, principal=principal)
     assert proposal["ok"] is True, proposal
     action = proposal["action"]
     assert action["status"] == "proposed" and action["envelope"]["channel"] == "telegram"
-    assert action["envelope"]["payload"]["private"] is True
+    assert action["envelope"]["payload"]["conversation_id"] == room["id"]
     assert outbox.admin_calls == []
     approved = api.dispatch("userio.messenger.approve", {
         "action_id": action["id"], "expected_hash": action["hash"], "confirm": True,
@@ -273,7 +307,7 @@ def test_scoped_token_reads_and_downloads_only_its_exact_telegram_chat(tmp_path,
     denied_write=api.dispatch("userio.channels.send_draft",{
         "chat_id":conversation_id,"text":"not permitted",
     },principal=principal)
-    assert denied_write["error"]=="chat_read_only_token"
+    assert denied_write["ok"] is False and denied_write["error"]=="scoped_messenger_only"
     store.close()
 
 
@@ -286,9 +320,10 @@ def test_telegram_admin_recovers_a_lost_http_response_without_new_action(tmp_pat
         can_read=True,can_reply=True,credential_ref="telegram-qr:nikita")
     from universal_userio.mcp_surface import UserIOMcpSurface
     api=UserIOMcpSurface(store,service);principal=store.owner()
+    room=store.create_conversation("telegram","700",account_ref=account,peer_id="700",conversation_kind="group")
     proposal=api.dispatch("userio.messenger.telegram_admin.propose",{
-        "account_ref":account,"operation":"channel_create",
-        "payload":{"title":"Recovery channel","about":""},
+        "account_ref":account,"operation":"group_invite",
+        "payload":{"conversation_id":room["id"],"participant_id":"123456"},
         "request_id":"telegram-admin-recovery-001"},principal=principal)
     action=proposal["action"]
     approval={"action_id":action["id"],"expected_hash":action["hash"],"confirm":True}

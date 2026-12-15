@@ -57,28 +57,34 @@ def test_generic_vk_live_shape_lifecycle_and_no_replay(case):
 
 def test_vk_source_drift_and_unsupported_reaction_never_mutate(case):
     api,cid,row,calls=case
-    p=propose(api,cid,'👍','vk-drift-fixture-1');row['peer_id']=112
+    row['peer_id']=112
     from universal_userio.contracts import DeliveryNotSubmittedError
-    with pytest.raises(DeliveryNotSubmittedError):api.approve(p['id'],p['hash'],True)
-    assert api.get(p['id'])['status']=='proposed'
+    with pytest.raises(DeliveryNotSubmittedError):propose(api,cid,'👍','vk-drift-fixture-1')
     row['peer_id']=111
-    p=propose(api,cid,'😎','vk-unsupported-fixture-1')
-    with pytest.raises(DeliveryNotSubmittedError):api.approve(p['id'],p['hash'],True)
+    with pytest.raises(DeliveryNotSubmittedError):propose(api,cid,'😎','vk-unsupported-fixture-1')
     assert not any(c[0]=='messages.sendReaction' for c in calls)
 
 def test_native_vk_requires_actual_cmid_and_current_catalog(case):
     api,cid,row,calls=case
     row['conversation_message_id']=None
-    p=propose(api,cid,'👍','vk-missing-cmid-fixture-1')
     from universal_userio.contracts import DeliveryNotSubmittedError
-    with pytest.raises(DeliveryNotSubmittedError):api.approve(p['id'],p['hash'],True)
+    with pytest.raises(DeliveryNotSubmittedError):propose(api,cid,'👍','vk-missing-cmid-fixture-1')
     assert not any(c[0]=='messages.sendReaction' for c in calls)
 
 def test_preflight_refusal_is_explicit_not_unknown(case):
     from universal_userio.messenger import dispatch
     api,cid,row,calls=case
-    p=propose(api,cid,'👍','vk-preflight-status-fixture-1');row['peer_id']=112
-    result=dispatch(api.store,api.service,api.principal,'userio.messenger.approve',
-                   {'action_id':p['id'],'expected_hash':p['hash'],'confirm':True})
-    assert result['error']=='provider_not_submitted' and result['action_status']=='proposed'
+    row['peer_id']=112
+    result=dispatch(api.store,api.service,api.principal,'userio.messenger.propose',
+                   {'account_ref':'vk:42','conversation_id':cid,'source_message_id':'vk:42|111:8',
+                    'action':'react','payload':{'emoji':'👍'},'request_id':'vk-preflight-status-fixture-1'})
+    assert result['error']=='provider_not_submitted'
     assert not any(c[0]=='messages.sendReaction' for c in calls)
+
+def test_vk_returned_wrong_global_message_id_never_mutates(case):
+    from universal_userio.contracts import DeliveryNotSubmittedError
+    api,cid,row,calls=case
+    row['id']=9
+    with pytest.raises(DeliveryNotSubmittedError):
+        propose(api,cid,'👍','vk-wrong-global-id-fixture-1')
+    assert not any(c[0] in {'messages.sendReaction','messages.deleteReaction'} for c in calls)
