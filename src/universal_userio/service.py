@@ -91,6 +91,7 @@ class UserIOService:
         from .dion_history_connector import DionHistoryConnector
         from .vk_history_connector import VKHistoryConnector
         from .vk_reply_connector import VKReplyConnector
+        from .yandex_reply_connector import YandexReplyConnector
         from .dion_reply_connector import DionReplyConnector
         factories = {
             'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
@@ -101,6 +102,7 @@ class UserIOService:
             'dion-history': lambda user, account: DionHistoryConnector(store, self, user, account),
             'vk-history': lambda user, account: VKHistoryConnector(store, self, user, account),
             'vk-reply': lambda user, account: VKReplyConnector(store, self, user, account),
+            'yandex-reply': lambda user, account: YandexReplyConnector(store, self, user, account),
             'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
@@ -119,7 +121,7 @@ class UserIOService:
             for name in RAW
         }
         self.connector_draft_defaults = {'max': factories['max-reply'], 'matrix': factories['matrix-reply'],
-                                         'vk': factories['vk-reply']}
+                                         'vk': factories['vk-reply'], 'yandex': factories['yandex-reply']}
         self._generator = generator
         self._outbox = outbox
         self._user_generators: dict[str, object] = {}
@@ -2014,8 +2016,7 @@ class UserIOService:
         if source == 'matrix' or source.startswith('matrix:'):
             raise DeliveryUnavailableError('Matrix connected account is unavailable')
         if source=='yandex':
-            from .yandex.web import YandexWeb
-            return YandexWeb(self,user_id).prepare(conversation,draft)
+            raise DeliveryUnavailableError('Yandex connected account is unavailable')
         if source=='vk' and str(conversation.get('account_ref') or '').startswith('vk:'):
             raise DeliveryUnavailableError('VK connected account is unavailable')
         if source=='dion' and str(conversation.get('account_ref') or '').startswith('dion:'):
