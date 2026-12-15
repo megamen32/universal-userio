@@ -46,6 +46,12 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
         target = {'kind': 'draft', 'conversation_id': draft.conversation_id,
                   'peer_ref': peer, 'text': draft.body, 'reply_to': reply_to,
                   'attachments': attachments}
+        if conversation.get('source') == 'whatsapp':
+            try:
+                store.pin_whatsapp_connector_attempt(draft.id, user_id=user_id, account_ref=account_ref,
+                                                     peer_id=peer, generation=generation, body=draft.body)
+            except Exception:
+                raise DeliveryNotSubmittedError('connector claim could not be pinned') from None
         try:
             result = registry.execute(user_id, account_ref, 'reply', target, request_id=request_id)
         except ConnectorError as error:

@@ -1,5 +1,6 @@
 """Read-only original WhatsApp QR receipts; never replay uncertain sends."""
 import io
+import hashlib
 import json
 import urllib.error
 import urllib.request
@@ -39,6 +40,9 @@ def fixture(tmp_path, status=None):
             "UPDATE conversations SET source='whatsapp',account_ref=?,peer_id=?"
             " WHERE id=(SELECT conversation_id FROM drafts WHERE id=?)", (REF,PEER,draft_id))
     service.whatsapp_outbox=Sender(status=status)
+    if status is not None and status.get('state') == 'sent' and 'body_sha256' not in status:
+        status['body_sha256']=hashlib.sha256(service._store.draft(draft_id).body.encode()).hexdigest()
+        status['reply_id']=''
     return service,draft_id
 
 

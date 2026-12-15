@@ -311,8 +311,13 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
         if not callable(checker):
             return None
         claim = service._store.draft_delivery_state(draft.id, user_id=user_id)
-        connector = service.connector_registry.has_account(user_id, account_ref)
-        attempt_id = f"{draft.id}:{claim['generation']}" if connector else draft.id
+        binding = (claim.get('evidence') or {}).get('whatsapp_connector_claim')
+        if binding is not None:
+            expected = {'version':1, 'attempt_id':f"{draft.id}:{claim['generation']}", 'account_ref':account_ref,
+                        'peer_id':peer, 'body_sha256':hashlib.sha256(draft.body.encode()).hexdigest(), 'generation':claim['generation']}
+            if binding != expected:
+                return None
+        attempt_id = binding['attempt_id'] if binding else draft.id
         state = checker(chat_id=peer, user_id=user_id,
                         account_ref=account_ref, attempt_id=attempt_id)
         if state is None:
@@ -323,8 +328,8 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
             raise RuntimeError('WhatsApp original journal identity conflict')
         if state.get('state') != 'sent':
             return None
-        if connector and (state.get('body_sha256') != hashlib.sha256(draft.body.encode()).hexdigest()
-                          or state.get('reply_id') != ''):
+        if (state.get('body_sha256') != hashlib.sha256(draft.body.encode()).hexdigest()
+                or state.get('reply_id') != ''):
             return None
         message_id = state.get('message_id')
         if not isinstance(message_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,128}', message_id):
