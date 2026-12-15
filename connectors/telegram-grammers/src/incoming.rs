@@ -59,6 +59,25 @@ where I: Iterator<Item = (String, e::Update)>, F: FnMut() -> bool {
     }
     Ok(count)
 }
+
+// Candidate state is committed only from the same MessageBoxes transition whose
+// single mapped event was confirmed by the passive receiver.
+pub(crate) async fn consume_ordered(owner:&crate::native::VerifiedIncomingOwner<'_>,peer:&str,conversation:&str,port:&str,token_file:&str,update:grammers_session::updates::UpdatesLike)->Result<(), &'static str> {
+    use grammers_session::{Session,types::UpdateState,updates::MessageBoxes};
+    let binding=Binding::new(owner.guard(),&owner.account(),peer,conversation,port,token_file)?;
+    let session=owner.session();
+    let baseline=session.updates_state().await.map_err(|_| "state unavailable")?;
+    let mut boxes=MessageBoxes::new();
+    boxes.set_state(grammers_tl_types::types::updates::State { pts:baseline.pts,qts:baseline.qts,date:baseline.date,seq:baseline.seq,unread_count:0 });
+    let (events,users,chats)=boxes.process_updates(update).map_err(|_| "incomplete")?;
+    if events.len()!=1 || !users.is_empty() || !chats.is_empty() || !matches!(&events[0].0,e::Update::NewMessage(_)) { return Err("unsupported update"); }
+    let payload=map_update(&binding.account,&binding.peer,&events[0].0).ok_or("scope forbidden")?;
+    let delivery=post_loopback(&binding,&payload)?;
+    write_checkpoint(&binding,&delivery).map_err(|_| "checkpoint unavailable")?;
+    let next=boxes.session_state();
+    session.set_update_state(UpdateState::Primary { pts:next.pts,date:next.date,seq:next.seq }).await.map_err(|_| "state unavailable")?;
+    Ok(())
+}
 fn checkpoint_path(root:&std::path::Path,account:&str,conversation:&str)->std::path::PathBuf {
     let digest=Sha256::digest(format!("{account}\0{conversation}").as_bytes());
     root.join(format!("incoming-receipt-{}",digest.iter().map(|b| format!("{b:02x}")).collect::<String>()))

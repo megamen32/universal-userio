@@ -119,7 +119,25 @@ pub struct PreparedClient {
     session: Option<Arc<SqliteSession>>,
 }
 
+pub(crate) struct VerifiedIncomingOwner<'a> {
+    guard: &'a OwnershipGuard,
+    session: &'a SqliteSession,
+    expected: i64,
+}
+impl VerifiedIncomingOwner<'_> {
+    pub(crate) fn guard(&self) -> &OwnershipGuard { self.guard }
+    pub(crate) fn session(&self) -> &SqliteSession { self.session }
+    pub(crate) fn account(&self) -> String { format!("telegram:{}", self.expected) }
+}
+
 impl PreparedClient {
+    #[cfg(feature="offline-fixture")]
+    pub async fn offline_fixture_consume<I:opentele2_grammers::client::Invoker>(self, invoker:&I, peer:&str, conversation:&str, port:&str, token_file:&str, update:grammers_session::updates::UpdatesLike)->Result<(), &'static str> {
+        let expected=self.expected.ok_or("confirmed session required")?;
+        crate::verify::remote(invoker,expected).await?;
+        let owner=VerifiedIncomingOwner { guard:&self.guard, session:self.session.as_ref().ok_or("session unavailable")?.as_ref(), expected };
+        crate::incoming::consume_ordered(&owner,peer,conversation,port,token_file,update).await
+    }
     pub async fn resume(profile: &ApiProfile, locks: &std::path::Path, account: &str, path: &std::path::Path) -> Result<Self, &'static str> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if profile.api_id <= 0 || profile.api_hash.is_empty() { return Err("own application configuration required"); }
