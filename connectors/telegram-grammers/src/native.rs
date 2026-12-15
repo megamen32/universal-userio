@@ -22,6 +22,23 @@ fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -> std::io::
 
 fn hash(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() }
 
+pub(crate) struct CandidateGuard(Vec<std::fs::File>);
+impl CandidateGuard {
+    pub(crate) fn acquire(directory:&std::path::Path,account:&str)->std::io::Result<Self> {
+        let digits=account.strip_prefix("telegram:").unwrap_or("");
+        if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,"invalid account"));
+        }
+        let mutex=lock_file(directory,"admission-mutex.lock",false)?;
+        let opposing=lock_file(directory,"unknown-admission.lock",false)?;
+        let admission=lock_file(directory,"rust-admission.lock",true)?;
+        drop(opposing); drop(mutex);
+        let account=lock_file(directory,&format!("account-{}.lock",hash(account.as_bytes())),false)?;
+        Ok(Self(vec![admission,account]))
+    }
+}
+impl Drop for CandidateGuard { fn drop(&mut self) { for file in &self.0 { let _=file.unlock(); } } }
+
 impl OwnershipGuard {
     pub fn live(directory: &std::path::Path, account: &str, key: &[u8]) -> std::io::Result<Self> {
         let digits = account.strip_prefix("telegram:").unwrap_or("");

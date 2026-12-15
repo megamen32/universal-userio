@@ -74,6 +74,10 @@ The generic `lifecycle::Verified` ties remote identity and its first history cal
 to the matching ownership guard; synthetic responses exercise that same gate.
 The current runner checks through this gate but discards the verified handle;
 its first live operation and shutdown as one end-to-end path remain unproven.
+`candidate::Candidate::create` is only a prerequisite: it acquires migration
+admission and the account lock, creates a fresh private grammers SQLite file,
+and removes its own unchanged file when dropped. It cannot yet start login,
+bind a client to the candidate, verify a server identity, flush or promote it.
 Failure-safe candidate-session promotion is not implemented.
 It does not create, convert or replace sessions or provide login. Session paths
 and lock directories must be trusted and private. `start` remains only a passive
