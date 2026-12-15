@@ -36,12 +36,13 @@ def test_real_rollback_entrypoint_requires_exact_completed_receipt(release, tmp_
     monkeypatch.setattr(release, 'ROLLBACK_BACKUP_ROOT', tmp_path)
     monkeypatch.setattr(release, 'BACKEND_RELEASE_LOCK', tmp_path / 'lock')
     monkeypatch.setattr(release.os, 'getuid', lambda: 0)
+    monkeypatch.setattr(release, 'assert_idle', lambda: None)
     with pytest.raises(RuntimeError, match='receipt'):
         release.rollback_completed_backend(receipt_directory=tmp_path / 'missing',
             outcome_directory=tmp_path / 'outcome', expected_container='a' * 64)
 
 
-@pytest.mark.parametrize('interruption', ['none', 'rename', 'create', 'start', 'health', 'compose', 'receipt'])
+@pytest.mark.parametrize('interruption', ['none', 'before_rename', 'rename', 'create', 'start', 'health', 'compose', 'receipt'])
 def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypatch, interruption):
     root = tmp_path / 'backups'
     root.mkdir(mode=0o700)
@@ -80,17 +81,20 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
         return b'', copy.deepcopy(value)
     monkeypatch.setattr(release, '_archive_container', inspect)
     monkeypatch.setattr(release, '_rollback_current_container', lambda: copy.deepcopy(state['current']))
+    monkeypatch.setattr(release, '_rollback_lookup_container', lambda _: copy.deepcopy(state['parked']))
     def interrupt(point):
         if interruption == point and not state['interrupted']:
             state['interrupted'] = True
             raise RuntimeError('synthetic interruption')
     monkeypatch.setattr(release, 'assert_idle', lambda: state.update(idle=state['idle'] + 1))
     def command(args, **kwargs):
-        state['ops'].append(args[:2])
         if args[1] == 'rename':
+            interrupt('before_rename')
+            state['ops'].append(args[:2])
             state['parked'], state['current'] = state['current'], None
             interrupt('rename')
         if args[1] == 'start':
+            state['ops'].append(args[:2])
             state['current']['State'] = {'Status': 'running', 'Running': True}
             interrupt('start')
     monkeypatch.setattr(release, 'command', command)
@@ -145,13 +149,25 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
         if path.name == 'receipt.json': interrupt('receipt')
         return original_private_json(path, value)
     monkeypatch.setattr(release, 'private_json', private_json)
+    before = list(state['ops'])
+    observation = release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id, inspect_only=True)
+    assert observation['status'] == 'no_intent' and not outcome.exists() and state['ops'] == before
     if interruption != 'none':
         with pytest.raises(RuntimeError, match='synthetic interruption'):
             release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
-        if interruption in {'rename', 'create'}:
+        if interruption in {'before_rename', 'rename', 'create'}:
             before = list(state['ops'])
             observed = release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id, inspect_only=True)
             assert observed['status'] == 'interrupted' and state['ops'] == before
+        if interruption == 'rename':
+            p = source / 'baseline.json'
+            saved = p.read_bytes()
+            value = json.loads(saved)
+            value['backend']['Config']['Env'] = ['CHANGED=1']
+            p.write_text(json.dumps(value))
+            with pytest.raises(RuntimeError, match='evidence'):
+                release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
+            p.write_bytes(saved)
     result = release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
     assert result['status'] == 'restored' and state['idle'] >= 1
     assert state['ops'] == [['docker', 'rename'], ['docker', 'start']]

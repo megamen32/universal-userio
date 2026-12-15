@@ -1563,14 +1563,14 @@ def validate_receipt_rollback(baseline, receipt, current, previous_image):
     return old
 
 
-def _rollback_current_container():
+def _rollback_lookup_container(name):
     import http.client
     class DockerConnection(http.client.HTTPConnection):
         def connect(self):
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.sock.connect('/var/run/docker.sock')
     connection = DockerConnection('localhost', timeout=30)
-    connection.request('GET', '/v1.55/containers/userio-backend/json')
+    connection.request('GET', '/v1.55/containers/' + name + '/json')
     response = connection.getresponse()
     data = response.read()
     connection.close()
@@ -1579,6 +1579,10 @@ def _rollback_current_container():
     if response.status != 200:
         raise RuntimeError(f'rollback container inspection failed: Docker {response.status}')
     return json.loads(data)
+
+
+def _rollback_current_container():
+    return _rollback_lookup_container('userio-backend')
 
 
 def rollback_completed_backend(*, receipt_directory, outcome_directory, expected_container, inspect_only=False):
@@ -1593,6 +1597,8 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise RuntimeError('another routine backend replacement is active') from error
+        if not inspect_only:
+            assert_idle()
         root = ROLLBACK_BACKUP_ROOT.resolve(strict=True)
         if receipt_directory.is_symlink() or outcome_directory.is_symlink():
             raise RuntimeError('rollback receipt path is unsafe')
@@ -1626,6 +1632,7 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
         old = baseline['backend']
         if receipt.get('previous_image_id') != old.get('Image') or receipt.get('status') != 'installed':
             raise RuntimeError('rollback receipt identity conflict')
+        evidence = {name: hashlib.sha256(value).hexdigest() for name, value in documents.items()}
         previous = _archive_image(old['Config']['Image'])[1]['Id']
         source_hash = hashlib.sha256(documents['receipt.json']).hexdigest()
         resume = outcome.exists()
@@ -1641,8 +1648,9 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
             if (recovery_intent.get('source_receipt_sha256') != source_hash
                     or recovery_intent.get('candidate_id') != expected_container
                     or recovery_intent.get('previous_image') != old['Image']
+                    or recovery_intent.get('evidence') != evidence
                     or not re.fullmatch(r'[a-f0-9]{32}', recovery_intent.get('operation_id', ''))):
-                raise RuntimeError('rollback intent identity conflict')
+                raise RuntimeError('rollback intent evidence conflict')
         current = _rollback_current_container()
         if current is None and not resume:
             raise RuntimeError('rollback candidate missing')
@@ -1665,6 +1673,9 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
             if (current.get('Config') != candidate.get('Config') or current.get('HostConfig') != candidate.get('HostConfig')
                     or current.get('Mounts') != candidate.get('Mounts')):
                 raise RuntimeError('rollback candidate configuration changed')
+            if inspect_only:
+                return {'status': 'no_intent', 'candidate_id': expected_container,
+                        'canonical_status': current.get('State', {}).get('Status')}
         if (intent.get('expected_container') != old.get('Id') or baseline.get('image_id') != receipt.get('image_id')
                 or candidate.get('Image') != receipt.get('image_id')):
             raise RuntimeError('rollback receipt provenance conflict')
@@ -1679,7 +1690,14 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
             if any(now.get(k) != saved.get(k) for k in ('Id', 'Image', 'Config', 'HostConfig')):
                 raise RuntimeError('rollback unrelated container changed')
         parked = 'userio-backend-failed-' + expected_container[:12]
-        if resume:
+        pending_rename = resume and current is not None and current.get('Id') == expected_container
+        if pending_rename:
+            validate_receipt_rollback(baseline, receipt, current, previous)
+            if current.get('State', {}).get('Status') != 'exited' or any(current.get(k) != candidate.get(k) for k in ('Config', 'HostConfig', 'Mounts')):
+                raise RuntimeError('rollback candidate configuration changed')
+            if _rollback_lookup_container(parked) is not None:
+                raise RuntimeError('rollback parked identity conflict')
+        if resume and not pending_rename:
             parked_info = _archive_container(parked)[1]
             if (parked_info.get('Id') != expected_container or parked_info.get('Image') != receipt['image_id']
                     or parked_info.get('State', {}).get('Status') != 'exited'
@@ -1707,8 +1725,14 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
         if not resume:
             outcome.mkdir(mode=0o700, parents=False, exist_ok=False)
             recovery_intent = {'source_receipt_sha256': source_hash, 'candidate_id': expected_container,
-                               'previous_image': old['Image'], 'operation_id': uuid.uuid4().hex}
+                               'previous_image': old['Image'], 'operation_id': uuid.uuid4().hex, 'evidence': evidence}
             private_json(outcome / 'intent.json', recovery_intent)
+        if not resume or pending_rename:
+            if inspect_only:
+                return {'status': 'interrupted', 'candidate_id': expected_container, 'canonical_status': 'exited'}
+            assert_idle()
+            if _rollback_current_container() != current:
+                raise RuntimeError('rollback candidate changed after idle check')
             command(['docker', 'rename', expected_container, parked], capture_output=True)
             current = None
         expected_config = dict(old['Config'])
