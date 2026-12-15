@@ -92,6 +92,12 @@ Offline tests exercise the shared ordering and synthetic shutdown, not the real
 grammers transport or a Telegram login. The fake identity backend does not prove
 the concrete client's network behavior. Production activation and cross-runtime
 handoff remain disabled.
+The crate-private entry point is `BoundCandidate::authenticate_bot`; it owns its
+worker until runner shutdown even if its caller is dropped. It discards the
+candidate on every outcome. A future durable promotion must instead retain the
+verified candidate and its leases after `run_until_shutdown` completes, then
+perform an independently designed SQLite durability and atomic replacement
+protocol before releasing ownership; no such transition is implemented here.
 Failure-safe candidate-session promotion is not implemented.
 It does not create, convert or replace sessions or provide login. Session paths
 and lock directories must be trusted and private. `start` remains only a passive

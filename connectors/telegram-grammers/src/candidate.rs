@@ -30,6 +30,17 @@ where F:std::future::Future<Output=Result<(), &'static str>>, R:std::future::Fut
     result
 }
 
+async fn guarded_entry<F, Fut>(worker:F)->Result<(), &'static str>
+where F:FnOnce(tokio::sync::oneshot::Receiver<()>) -> Fut + Send + 'static,
+      Fut:std::future::Future<Output=Result<(), &'static str>> + Send + 'static {
+    let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel();
+    let (done_tx,done_rx)=tokio::sync::oneshot::channel();
+    tokio::spawn(async move { let _=done_tx.send(worker(cancel_rx).await); });
+    let result=done_rx.await.map_err(|_| "candidate stopped")?;
+    drop(cancel_tx);
+    result
+}
+
 struct ConcreteBackend<'a> { client:&'a Client, session:&'a KeySession, api_hash:&'a str, token:&'a str, expected:i64 }
 impl AuthBackend for ConcreteBackend<'_> {
     async fn preflight(&self)->Result<(), &'static str> {
@@ -113,9 +124,7 @@ impl BoundCandidate {
     /// Internal guarded flow; never called by the offline executable.
     pub(crate) async fn authenticate_bot(self,token:String)->Result<(), &'static str> {
         self.validate()?;
-        let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel::<()>();
-        let (done_tx,done_rx)=tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
+        guarded_entry(move |cancel_rx| async move {
             let BoundCandidate { candidate,client,pool,profile }=self;
             let SenderPool { runner,handle,updates }=pool;
             let session=candidate.session.as_ref().unwrap().clone();
@@ -123,11 +132,8 @@ impl BoundCandidate {
             let action=authorize(&backend);
             let result=run_until_shutdown(action,runner.run(),cancel_rx,|| { handle.quit(); }).await;
             drop(client); drop(handle); drop(updates); drop(session); drop(candidate);
-            let _=done_tx.send(result);
-        });
-        let result=done_rx.await.map_err(|_| "candidate stopped")?;
-        drop(cancel_tx);
-        result
+            result
+        }).await
     }
 }
 
@@ -185,6 +191,48 @@ mod tests {
         std::fs::set_permissions(root.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
         let candidate=Candidate::create(root.path(),"telegram:123").await.unwrap();
         (root,candidate.recording([42;256],123,true))
+    }
+    struct Paused { backend:OwnedRecording, phase:&'static str, entered:std::sync::Arc<tokio::sync::Notify> }
+    impl Paused {
+        async fn pause(&self,phase:&str) { if self.phase==phase { self.entered.notify_one(); std::future::pending::<()>().await; } }
+    }
+    impl AuthBackend for Paused {
+        async fn preflight(&self)->Result<(), &'static str> { self.backend.preflight().await?; self.pause("preflight").await; Ok(()) }
+        fn key_owned(&self)->bool { self.backend.key_owned() }
+        async fn sign_in(&self)->Result<(), &'static str> { self.pause("signin").await; self.backend.sign_in().await }
+        async fn verify(&self)->Result<(), &'static str> { self.pause("verify").await; self.backend.verify().await }
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn caller_abort_keeps_candidate_leases_until_worker_shutdown() {
+        for phase in ["preflight","signin","verify"] {
+            let (root,backend)=fixture().await;
+            let confirmed=root.path().join("confirmed.sqlite");
+            std::fs::write(&confirmed,b"previous confirmed state").unwrap();
+            let key=backend.key;
+            let entered=std::sync::Arc::new(tokio::sync::Notify::new());
+            let paused=Paused { backend,phase,entered:entered.clone() };
+            let (stop_tx,stop_rx)=tokio::sync::oneshot::channel::<()>();
+            let (quit_tx,quit_rx)=tokio::sync::oneshot::channel::<()>();
+            let (finished_tx,finished_rx)=tokio::sync::oneshot::channel::<()>();
+            let caller=tokio::spawn(guarded_entry(move |cancel| async move {
+                let result=run_until_shutdown(authorize(&paused),async { let _=stop_rx.await; },cancel,|| { let _=quit_tx.send(()); }).await;
+                drop(paused);
+                let _=finished_tx.send(());
+                result
+            }));
+            entered.notified().await;
+            caller.abort();
+            assert!(caller.await.unwrap_err().is_cancelled());
+            quit_rx.await.unwrap();
+            assert!(Candidate::create(root.path(),"telegram:123").await.is_err());
+            assert!(crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key).is_err());
+            assert_eq!(std::fs::read(&confirmed).unwrap(),b"previous confirmed state");
+            stop_tx.send(()).unwrap();
+            finished_rx.await.unwrap();
+            assert!(Candidate::create(root.path(),"telegram:123").await.is_ok());
+            assert!(crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key).is_ok());
+            assert_eq!(std::fs::read(&confirmed).unwrap(),b"previous confirmed state");
+        }
     }
     impl OwnedRecording {
         async fn lifecycle(&self,cancel:tokio::sync::oneshot::Receiver<()>,stop:tokio::sync::oneshot::Receiver<()>,quit:tokio::sync::oneshot::Sender<()>)->Result<(), &'static str> {
