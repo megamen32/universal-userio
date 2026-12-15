@@ -64,6 +64,14 @@ pub async fn history<I: Invoker>(invoker: &I, scope: &Scope, account: &str, limi
 }
 
 pub async fn read<I: Invoker>(invoker: &I, scope: &Scope, account: &str, id: i32) -> Result<Value,Error> {
+    let item = fetch(invoker,scope,account,id).await?;
+    let message = scoped(scope,account,&item)?;
+    let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram"});
+    if let Some(value_poll) = message.media.as_ref().and_then(poll) { value["poll"] = value_poll; }
+    Ok(value)
+}
+
+pub async fn fetch<I: Invoker>(invoker: &I, scope: &Scope, account: &str, id: i32) -> Result<e::Message,Error> {
     if !valid_scope(scope,account) { return Err(Error::Forbidden); }
     let response = match &scope.input_peer {
         e::InputPeer::Channel(channel) => invoker.invoke(&grammers_tl_types::functions::channels::GetMessages {
@@ -73,11 +81,9 @@ pub async fn read<I: Invoker>(invoker: &I, scope: &Scope, account: &str, id: i32
         _ => operations::message(invoker,id).await,
     }.map_err(|_| Error::Unavailable)?;
     let messages = unpack(response)?;
-    let item = messages.iter().find(|item| matches!(item, e::Message::Message(message) if message.id == id)).ok_or(Error::NotFound)?;
-    let message = scoped(scope,account,item)?;
-    let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram"});
-    if let Some(value_poll) = message.media.as_ref().and_then(poll) { value["poll"] = value_poll; }
-    Ok(value)
+    let item = messages.into_iter().find(|item| matches!(item, e::Message::Message(message) if message.id == id)).ok_or(Error::NotFound)?;
+    scoped(scope,account,&item)?;
+    Ok(item)
 }
 
 pub async fn download<I: Invoker>(invoker: &I, scope: &Scope, account: &str, message: &e::Message, index: usize) -> Result<Value,Error> {
@@ -90,7 +96,8 @@ pub async fn download<I: Invoker>(invoker: &I, scope: &Scope, account: &str, mes
     let file = operations::media(invoker, location, 0, 1_048_576).await.map_err(|_| Error::Unavailable)?;
     let e::upload::File::File(file) = file else { return Err(Error::Unsupported) };
     if file.bytes.len() as i64 != document.size { return Err(Error::Unavailable); }
-    let name = document.attributes.iter().find_map(|a| if let e::DocumentAttribute::Filename(v) = a { Some(v.file_name.as_str()) } else { None }).unwrap_or("document");
+    let name = document.attributes.iter().find_map(|a| if let e::DocumentAttribute::Filename(v) = a { Some(v.file_name.as_str()) } else { None }).filter(|s| !s.is_empty()).ok_or(Error::Unsupported)?;
+    if document.mime_type.is_empty() { return Err(Error::Unsupported); }
     let hash: String = Sha256::digest(&file.bytes).iter().map(|b| format!("{b:02x}")).collect();
     Ok(json!({"kind":"file","status":"ready","filename":name,"mimeType":document.mime_type,"bytes":file.bytes.len(),"sha256":hash,"dataBase64":STANDARD.encode(file.bytes),"partial":false}))
 }

@@ -34,8 +34,11 @@ Validation with a disposable store and synthetic data:
 ```sh
 cargo test --locked
 cargo build --locked
+cargo build --locked --example native-fixture
 PYTHONPATH=/path/to/userio/src TELEGRAM_FIXTURE_BINARY="$PWD/target/debug/userio-telegram-grammers" \
   /path/to/userio-python tests/stored_consumer.py
+PYTHONPATH=/path/to/userio/src TELEGRAM_NATIVE_FIXTURE_BINARY="$PWD/target/debug/examples/native-fixture" \
+  /path/to/userio-python tests/native_mcp.py
 ```
 
 `Cargo.lock` is generated in Cargo's normal format. The pending CI change permits
@@ -70,5 +73,6 @@ advertise them and continues to serve stored reads only. Its poll and message
 JSON is an internal preliminary projection, not yet the public UserIO shape.
 Tests inject an `Invoker` with serialized synthetic TL responses, not a mock
 grammers sender; exact file bytes and mismatched peers are checked there. There
-is no MCP-to-TL path yet. Before any live pool runs, the separate cross-runtime
+is a synthetic MCP-to-TL path through a test-only executable, not a production
+runtime. Before any live pool runs, the separate cross-runtime
 admission and account guards must both remain held until complete shutdown.
