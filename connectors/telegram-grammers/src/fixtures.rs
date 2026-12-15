@@ -1,0 +1,56 @@
+use grammers_tl_types::{enums as e, types as t, Serializable, Deserializable};
+
+pub fn message() -> String {
+    let mut bytes = Vec::new();
+    0x7600b9d3u32.serialize(&mut bytes);
+    0i32.serialize(&mut bytes);
+    0i32.serialize(&mut bytes);
+    1i32.serialize(&mut bytes);
+    e::Peer::User(t::PeerUser { user_id: 1 }).serialize(&mut bytes);
+    0i32.serialize(&mut bytes);
+    "Synthetic message".to_string().serialize(&mut bytes);
+    match e::Message::from_bytes(&bytes).expect("synthetic message parses") {
+        e::Message::Message(message) => message.message,
+        _ => unreachable!(),
+    }
+}
+
+fn text(s: &str) -> e::TextWithEntities {
+    e::TextWithEntities::Entities(t::TextWithEntities { text: s.into(), entities: vec![] })
+}
+
+pub fn poll() -> e::MessageMedia {
+    let answer = |s: &str, id: u8| e::PollAnswer::Answer(t::PollAnswer {
+        text: text(s), option: vec![id], media: None, added_by: None, date: None,
+    });
+    let votes = |id: u8, count: i32| e::PollAnswerVoters::Voters(t::PollAnswerVoters {
+        chosen: false, correct: false, option: vec![id], voters: Some(count), recent_voters: Some(vec![]),
+    });
+    let media = e::MessageMedia::Poll(Box::new(t::MessageMediaPoll {
+        poll: e::Poll::Poll(t::Poll {
+            id: 1, closed: false, public_voters: false, multiple_choice: false, quiz: false,
+            open_answers: false, revoting_disabled: false, shuffle_answers: false,
+            hide_results_until_close: false, creator: false, subscribers_only: false,
+            question: text("Synthetic question?"), answers: vec![answer("Yes", 1), answer("No", 2)],
+            close_period: None, close_date: None, countries_iso2: None, hash: 0,
+        }),
+        results: e::PollResults::Results(Box::new(t::PollResults {
+            min: false, has_unread_votes: false, can_view_stats: false,
+            results: Some(vec![votes(1, 3), votes(2, 1)]), total_voters: Some(4),
+            recent_voters: None, solution: None, solution_entities: None, solution_media: None,
+        })), attached_media: None,
+    }));
+    e::MessageMedia::from_bytes(&media.to_bytes()).expect("synthetic poll parses")
+}
+
+pub fn document() -> e::MessageMedia {
+    let media = e::MessageMedia::Document(t::MessageMediaDocument {
+        nopremium: false, spoiler: false, video: false, round: false, voice: false,
+        document: Some(e::Document::Document(t::Document {
+            id: 1, access_hash: 0, file_reference: vec![], date: 0, mime_type: "text/plain".into(),
+            size: 7, thumbs: None, video_thumbs: None, dc_id: 1,
+            attributes: vec![e::DocumentAttribute::Filename(t::DocumentAttributeFilename { file_name: "synthetic.txt".into() })],
+        })), alt_documents: None, video_cover: None, video_timestamp: None, ttl_seconds: None,
+    });
+    e::MessageMedia::from_bytes(&media.to_bytes()).expect("synthetic document parses")
+}
