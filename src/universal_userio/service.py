@@ -116,7 +116,7 @@ class UserIOService:
                 metadata_without_attachments=name == 'telegram', registered_metadata=name != 'telegram'))
             for name in RAW
         }
-        self.connector_draft_defaults = {'max': factories['max-reply']}
+        self.connector_draft_defaults = {'max': factories['max-reply'], 'matrix': factories['matrix-reply']}
         self._generator = generator
         self._outbox = outbox
         self._user_generators: dict[str, object] = {}
@@ -2009,21 +2009,7 @@ class UserIOService:
         if connector_send is not None:
             return connector_send
         if source == 'matrix' or source.startswith('matrix:'):
-            from .account_connections import ConnectorSecrets
-            from .channels.matrix import MatrixSender
-            account_ref = str(conversation.get('account_ref') or '')
-            if source != 'matrix' and source != account_ref:
-                raise DeliveryUnavailableError('Matrix conversation source does not match account')
-            account = self.contact_starter.account(user_id=user_id, account_ref=account_ref)
-            reference = str(account.get('credential_ref') or '')
-            if account.get('provider') != 'matrix' or not reference.startswith('connector:'):
-                raise DeliveryUnavailableError('Matrix connected account is unavailable')
-            secret = ConnectorSecrets().load(reference, user_id=user_id, provider='matrix')
-            if secret.get('account_id') != account_ref or secret.get('user_id') != user_id:
-                raise DeliveryUnavailableError('Matrix credential identity does not match account')
-            sender = MatrixSender(str(secret.get('homeserver') or ''), str(secret.get('access_token') or ''))
-            return partial(sender.send, room_id=str(conversation.get('peer_id') or ''),
-                           body=draft.body, request_id=draft.id)
+            raise DeliveryUnavailableError('Matrix connected account is unavailable')
         if source=='yandex':
             from .yandex.web import YandexWeb
             return YandexWeb(self,user_id).prepare(conversation,draft)
