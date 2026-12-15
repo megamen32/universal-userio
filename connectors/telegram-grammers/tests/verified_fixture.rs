@@ -36,5 +36,5 @@ fn main() {
     let runner=runtime.block_on(userio_telegram_grammers::lifecycle::launch_with_session(Synthetic,123,guard,session)).unwrap();
     let owner=userio_telegram_grammers::server::VerifiedOwner::Synthetic(runner);
     let server=tiny_http::Server::http("127.0.0.1:0").unwrap();
-    userio_telegram_grammers::server::serve(server,config,Some((&owner,&runtime))).unwrap();
+    userio_telegram_grammers::server::serve_composed(server,config,&runtime,owner).unwrap();
 }

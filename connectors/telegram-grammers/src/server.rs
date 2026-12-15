@@ -2,6 +2,9 @@ use crate::store::Config;
 use serde_json::{json, Value};
 use std::io::Read;
 use tiny_http::{Header, Response, Server, StatusCode};
+use std::sync::atomic::{AtomicBool,Ordering};
+static STOP:AtomicBool=AtomicBool::new(false);
+extern "C" fn stop(_:i32) { STOP.store(true,Ordering::Relaxed); }
 
 pub enum VerifiedOwner { Client(crate::native::RunningClient), Synthetic(crate::lifecycle::SyntheticRunner) }
 impl VerifiedOwner {
@@ -40,12 +43,43 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config = Config::from_environment()?;
     let address: std::net::SocketAddr = std::env::var("USERIO_CONNECTOR_ADDR")?.parse()?;
     if !address.ip().is_loopback() { return Err("connector requires loopback; use a trusted TLS proxy".into()); }
-    let server = Server::http(address)?;
-    serve(server,config,None)
+    let owner_enabled=match std::env::var("USERIO_CONNECTOR_VERIFIED_OWNER") {
+        Err(std::env::VarError::NotPresent)=>false,
+        Ok(value) if value=="1"=>true,
+        _=>return Err("invalid verified owner binding".into()),
+    };
+    if !owner_enabled { return serve(Server::http(address)?,config,None); }
+    let directory=std::path::PathBuf::from(std::env::var("USERIO_CONNECTOR_SESSION_DIR")?);
+    use std::os::unix::fs::PermissionsExt;
+    let metadata=std::fs::symlink_metadata(&directory)?;
+    if !metadata.file_type().is_dir() || metadata.permissions().mode()&0o077!=0 { return Err("session directory unsafe".into()); }
+    let api_id:i32=std::env::var("USERIO_CONNECTOR_API_ID")?.parse()?;
+    let hash_path=std::env::var("USERIO_CONNECTOR_API_HASH_FILE")?;
+    let metadata=std::fs::symlink_metadata(&hash_path)?;
+    if !metadata.file_type().is_file() || metadata.permissions().mode()&0o077!=0 { return Err("application secret file unsafe".into()); }
+    let api_hash=std::fs::read_to_string(hash_path)?.trim().to_string();
+    if api_id<=0 || api_hash.is_empty() || api_hash.chars().any(char::is_whitespace) { return Err("application configuration invalid".into()); }
+    let profile=opentele2_core::api::ApiProfile { api_id,api_hash,device_model:"UserIO".into(),system_version:"Linux".into(),app_version:"UserIO".into(),lang_code:"en".into(),system_lang_code:"en".into(),lang_pack:String::new() };
+    let path=directory.join(format!("confirmed-{}.sqlite",crate::native::hash(config.account.as_bytes())));
+    let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let prepared=runtime.block_on(crate::native::PreparedClient::resume(&profile,&directory,&config.account,&path))?;
+    let server=Server::http(address)?;
+    let client=runtime.block_on(prepared.start_verified())?;
+    serve_composed(server,config,&runtime,VerifiedOwner::Client(client))
+}
+pub fn serve_composed(server:Server,config:Config,runtime:&tokio::runtime::Runtime,owner:VerifiedOwner)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
+    let result=serve(server,config,Some((&owner,runtime)));
+    match owner {
+        VerifiedOwner::Client(client)=>runtime.block_on(client.shutdown())?,
+        VerifiedOwner::Synthetic(runner)=>runtime.block_on(runner.shutdown())?,
+    }
+    result
 }
 pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
+    unsafe { unsafe extern "C" { fn signal(sig:i32,handler:extern "C" fn(i32))->usize; } signal(2,stop); signal(15,stop); }
     println!("{}", server.server_addr());
-    for mut request in server.incoming_requests() {
+    while !STOP.load(Ordering::Relaxed) {
+        let Some(mut request)=server.recv_timeout(std::time::Duration::from_millis(200))? else { continue };
         let token = std::fs::read_to_string(&config.token_file).ok();
         let authorized = token.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.chars().any(char::is_whitespace))
             .is_some_and(|token| request.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}")));

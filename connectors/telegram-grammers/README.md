@@ -1,9 +1,11 @@
 # Telegram Rust connector: stored reads
 
-Status: not deployed. The Rust HTTP executable implements only `channels.read`
-against the existing UserIO SQLite store. It binds one configured UserIO owner
-and Telegram account and checks both again inside the read-only snapshot; it
-does not access Telegram credentials or sessions. Discovery and execution both
+Status: not deployed. By default the Rust HTTP executable implements only
+`channels.read` against the existing UserIO SQLite store and does not access
+Telegram credentials or sessions. An explicit trusted-host opt-in can bind a
+verified Rust owner for single-message channel reads, as described below.
+It binds one configured UserIO owner and Telegram account and checks both again
+inside the read-only snapshot. Discovery and execution both
 require the configured bearer-token file. The listener is loopback-only; use a
 trusted TLS proxy if a remote caller is needed. Do not register this alongside
 another connector advertising `channels.read` for the same account.
@@ -28,6 +30,28 @@ connector configuration. The process does not log the token or message content.
 The token file and all executable/configuration paths must be controlled by the
 service administrator. The SQL projection must ship with the matching UserIO
 schema: schema and behavior upgrades require compatibility testing.
+
+### Optional verified owner (not enabled by default)
+Only a trusted service administrator may add the following to the service's
+private configuration; never supply these values through MCP:
+
+```sh
+USERIO_CONNECTOR_VERIFIED_OWNER=1
+USERIO_CONNECTOR_SESSION_DIR=/private/userio-rust-sessions
+USERIO_CONNECTOR_API_ID=<own-application-id>
+USERIO_CONNECTOR_API_HASH_FILE=/private/own-application-hash
+```
+
+The private directory must contain the connector's own previously confirmed,
+user-authorized Rust session published by its enrollment flow. The executable
+derives the confirmed filename from the configured account; it does not accept
+a caller-supplied session path or import/copy GramJS sessions. The directory
+and hash file must be private. Missing or invalid configuration, absent or
+unsafe session, identity mismatch or ownership contention refuses startup.
+Once admitted, startup connects to verify the remote account before serving;
+termination waits for the owned runner to shut down. User-authorized enrollment
+and production activation are not yet wired or validated; do not opt in until
+those are explicitly provided and authorized.
 
 Validation with a disposable store and synthetic data:
 
@@ -107,8 +131,8 @@ stale state and sidecars; a post-publication sync failure reports uncertain
 durability. This private flow is not wired into the executable or verified against
 Telegram. Session paths and lock directories must be trusted and private.
 `start` does not verify identity; only `start_verified` can start a confirmed
-session for guarded provider requests. The default executable has no composition
-or configuration path for attaching that owner. Production login and session
+session for guarded provider requests. The default executable attaches no owner;
+the trusted-host opt-in above attaches only a verified client. Production login and session
 provisioning, live history, broad poll ingestion, sending, reactions, uploads,
 downloads, read receipts, rollout and cutover remain unwired. Synthetic TL
 fixtures are test-only. Do not retire GramJS.

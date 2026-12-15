@@ -34,6 +34,15 @@ with tempfile.TemporaryDirectory() as directory:
     store.register_account(account_id=account, provider="telegram", display_name="Other", can_read=True, can_reply=False, credential_ref="unused", user_id=other)
     secret_chat, _ = service.receive(InboxMessage("telegram", "2:2", "Other", "other-owner", 2, peer_id="2"), route_id="telegram", user_id=other, account_ref=account)
     env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR="127.0.0.1:0", USERIO_CONNECTOR_PYTHON=sys.executable, USERIO_CONNECTOR_READ_HELPER=str(Path(__file__).resolve().parents[1] / "read_store.py"))
+    refused = subprocess.run([os.environ["TELEGRAM_FIXTURE_BINARY"]], env={**env, "USERIO_CONNECTOR_VERIFIED_OWNER":"1"}, capture_output=True, text=True, timeout=5)
+    assert refused.returncode != 0 and not refused.stdout.strip(), "incomplete binding must fail before listening"
+    secret = Path(directory) / 'api-hash'
+    secret.write_text('synthetic')
+    secret.chmod(0o600)
+    explicit = {**env, 'USERIO_CONNECTOR_ACCOUNT':'telegram:123', 'USERIO_CONNECTOR_VERIFIED_OWNER':'1', 'USERIO_CONNECTOR_SESSION_DIR':directory, 'USERIO_CONNECTOR_API_ID':'1', 'USERIO_CONNECTOR_API_HASH_FILE':str(secret)}
+    refused = subprocess.run([os.environ['TELEGRAM_FIXTURE_BINARY']], env=explicit, capture_output=True, text=True, timeout=5)
+    assert refused.returncode != 0 and not refused.stdout.strip(), 'missing confirmed session must fail before listening'
+    assert not list(Path(directory).glob('confirmed-*.sqlite'))
     process = subprocess.Popen([os.environ["TELEGRAM_FIXTURE_BINARY"]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         address = process.stdout.readline().strip()
