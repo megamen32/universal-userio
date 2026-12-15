@@ -4,6 +4,30 @@ Living plan, 2026-12-15. Owner-approved direction; all steps pending unless
 marked otherwise. Authority for product boundaries, account ownership and
 contact policy: [communications architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md).
 No deployment or production account operation is authorized by this plan.
+## Integrated evidence and remaining core routes
+Baseline: accepted integration `32692d1b` plus published Dion history
+`339e6a09`. These are offline fixture results, not live provider proof.
+- The account registry retains both `max-reply` and `dion-history` factories.
+  Dion's registered history refresh is first-page only; its external MCP test
+  uses a synthetic transport. MAX reply retains its default factory. See
+  `tests/test_dion_history_connector.py` and `tests/test_messenger_max.py`.
+- Telegram's Rust fixture covers scoped stored/native reads, media and passive
+  incoming gap handling. Production activation remains unwired or unvalidated;
+  a real provider poll and live update checkpoint/recovery remain pending.
+  Keep the existing runtime and account ownership intact.
+- The shared draft connector is attempted first, but legacy direct send paths
+  remain for Matrix fallback, Yandex, VK, Dion, Gmail, ChatGPT, SMS and
+  Telegram. Provider-name reconciliation and Telegram outbox/history logic
+  remain in `service.py` and `provider_readback.py`; migration is not complete.
+- Candidate next slice: Dion draft reply still selects `prepare_dion_reply`
+  directly in `service.py`, while `dion-history` provides read only and Dion
+  is absent from the non-Telegram reconciliation allowlist. Prove an approved
+  draft through public MCP with a synthetic Dion peer, account isolation,
+  duplicate/unknown handling and exact readback before removing that branch.
+  Dependencies: preserve claim and attachment snapshots, define safe
+  account-bound send/receipt evidence, and ensure a read-only registered
+  connector does not shadow reply dispatch. Confirm current ownership before
+  assigning this slice; this document makes no claim about other workers' WIP.
 
 ## Contract and evidence baseline
 - Stored Messenger `history` is now a v1 read capability on the Matrix stored connector, with account-scoped pagination and existing offline fallback for unregistered accounts. Synthetic public-MCP startup exercises both a language-neutral HTTP peer and the real local store. Live provider refresh and other Matrix messaging operations remain separate work.
@@ -117,10 +141,8 @@ host rather than inferring fleet installation from one machine's unit list.
 All estimates are work slices, not calendar deadlines; split further when an
 unknown exceeds an hour. Status/date and proof are updated on completion.
 
-1. **Active 2026-12-15, 30 min:** contract worker
-   publishes the canonical version-one read schema at the path linked above.
-   No provider SDK object crosses the boundary; later operations and receipt
-   semantics require their own contract slices.
+1. **Evidence:** the version-one contract exists at the path linked above;
+   later operations and receipt semantics require their own contract slices.
 2. **Pending, 45 min:** write failing external synthetic consumer test for
    discovery, one supported operation, one unsupported operation, account
    isolation, and unchanged unknown-delivery semantics. No real accounts.
