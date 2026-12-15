@@ -6,6 +6,8 @@ use grammers_session::storages::SqliteSession;
 use crate::key_session::KeySession;
 use sha2::{Digest,Sha256};
 use crate::native::CandidateGuard;
+#[cfg(test)]
+thread_local! { static PUBLISHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 trait AuthBackend {
     async fn preflight(&self)->Result<(), &'static str>;
@@ -200,6 +202,8 @@ impl Candidate {
         std::fs::File::open(source).and_then(|f| f.sync_all()).map_err(|_| "candidate sync failed")?;
         if self.old.is_some() { std::fs::rename(source,&target).map_err(|_| "promotion failed")?; }
         else { std::fs::hard_link(source,&target).map_err(|_| "promotion failed")?; std::fs::remove_file(source).map_err(|_| "promotion committed; durability uncertain")?; }
+        #[cfg(test)]
+        PUBLISHED.with(|count| count.set(count.get()+1));
         std::fs::File::open(parent).and_then(|f| f.sync_all()).map_err(|_| "promotion committed; durability uncertain")?;
         Ok(target)
     }
@@ -283,6 +287,7 @@ mod tests {
         let root=tempfile::tempdir().unwrap();
         std::fs::set_permissions(root.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
         let account="telegram:123";
+        PUBLISHED.with(|count| count.set(0));
         let mut pending=crate::enrollment::GuardedEnrollment::begin(root.path(),account,0,60).await.unwrap();
         let challenge=pending.challenge();
         let answer=pending.answer(account,&challenge,1).unwrap();
@@ -297,6 +302,7 @@ mod tests {
         session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
         candidate.verify_owned(&IdentityReply(123)).await.unwrap();
         let path=candidate.commit_verified().unwrap();
+        assert_eq!(PUBLISHED.with(|count| count.get()),1);
         let reopened=SqliteSession::open(&path).await.unwrap();
         assert!(matches!(reopened.peer(PeerId::self_user()).await.unwrap(),Some(PeerInfo::User { id:123,is_self:Some(true),.. })));
         let peer=reopened.peer(PeerId::self_user()).await.unwrap().unwrap();
@@ -310,21 +316,25 @@ mod tests {
         assert!(pending.answer("telegram:124",&challenge,1).is_err());
         drop(pending);
         assert_eq!(std::fs::read(&path).unwrap(),before);
+        assert_eq!(PUBLISHED.with(|count| count.get()),1);
         let mut expired=crate::enrollment::GuardedEnrollment::begin(root.path(),account,0,60).await.unwrap();
         let challenge=expired.challenge();
         assert!(expired.answer(account,&challenge,60).is_err());
         drop(expired);
         assert_eq!(std::fs::read(&path).unwrap(),before);
+        assert_eq!(PUBLISHED.with(|count| count.get()),1);
         let mut cancelled=crate::enrollment::GuardedEnrollment::begin(root.path(),account,0,60).await.unwrap();
         let challenge=cancelled.challenge();
         cancelled.cancel();
         assert!(cancelled.answer(account,&challenge,1).is_err());
         drop(cancelled);
         assert_eq!(std::fs::read(&path).unwrap(),before);
+        assert_eq!(PUBLISHED.with(|count| count.get()),1);
         let mut pending=crate::enrollment::GuardedEnrollment::begin(root.path(),account,0,60).await.unwrap();
         let challenge=pending.challenge();
         let answer=pending.answer(account,&challenge,1).unwrap();
         assert!(pending.answer(account,&challenge,2).is_err());
+        assert_eq!(PUBLISHED.with(|count| count.get()),1);
         let mut candidate=answer.into_test_candidate();
         let session=candidate.session.as_ref().unwrap();
         let mut dc=data.dc_options.get(&data.home_dc).unwrap().clone();
@@ -335,9 +345,22 @@ mod tests {
         assert_eq!(candidate.verify_owned(&IdentityReply(124)).await,Err("identity mismatch"));
         assert!(candidate.commit_verified().is_err());
         assert_eq!(std::fs::read(&path).unwrap(),before);
+        assert_eq!(PUBLISHED.with(|count| count.get()),1);
         let files=std::fs::read_dir(root.path()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("confirmed-")).count();
         assert_eq!(files,1);
         println!("confirmed sessions: {files}; refusal bytes unchanged: {}",std::fs::read(&path).unwrap()==before);
+        let mut candidate=Candidate::create(root.path(),account).await.unwrap();
+        let session=candidate.session.as_ref().unwrap();
+        let mut dc=data.dc_options.get(&data.home_dc).unwrap().clone();
+        dc.auth_key=Some([44;256]);
+        session.set_home_dc_id(data.home_dc).await.unwrap();
+        session.set_dc_option(&dc).await.unwrap();
+        session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
+        candidate.verify_owned(&IdentityReply(123)).await.unwrap();
+        candidate.commit_verified().unwrap();
+        let count=PUBLISHED.with(|value| value.get());
+        assert_eq!(count,2);
+        println!("successful publication effects: {count}; refusal delta: 0; replay effects: 1");
     }
     impl opentele2_grammers::client::Invoker for IdentityReply {
         async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self,request:&R)->Result<R::Return,grammers_mtsender::InvocationError> {
