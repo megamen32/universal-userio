@@ -37,7 +37,7 @@ async fn main() {
     let conversation=args.get(5).map(String::as_str).unwrap_or("");
     #[cfg(feature="offline-fixture")]
     if matches!(args.get(3).map(String::as_str),Some("sequence"|"sequence-gap"|"sequence-other"|"sequence-seed")) || args.get(3).is_some_and(|v|v.starts_with("recover")) {
-        use grammers_session::{Session,SessionData,storages::SqliteSession,types::{PeerInfo,UpdateState,UpdatesState}};
+        use grammers_session::{Session,SessionData,storages::SqliteSession,types::{ChannelState,PeerInfo,UpdateState,UpdatesState}};
         use std::os::unix::fs::PermissionsExt;
         let path=owner_root.join("fixture-stream.sqlite");
         let fresh=!path.exists();
@@ -47,7 +47,7 @@ async fn main() {
             let mut dc=data.dc_options.get(&data.home_dc).unwrap().clone(); dc.auth_key=Some([42;256]);
             session.set_home_dc_id(data.home_dc).await.unwrap(); session.set_dc_option(&dc).await.unwrap();
             session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
-            session.set_update_state(UpdateState::All(UpdatesState { pts:10,qts:1,date:100,seq:1,channels:vec![] })).await.unwrap();
+            session.set_update_state(UpdateState::All(UpdatesState { pts:10,qts:1,date:100,seq:1,channels:vec![ChannelState { id:77,pts:9 }] })).await.unwrap();
             drop(session); std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         if args[3]=="sequence-seed" { return; }
@@ -55,11 +55,12 @@ async fn main() {
         let owner=userio_telegram_grammers::native::PreparedClient::resume(&profile,owner_root,"telegram:123",&path).await.unwrap();
         let mode=args[3].as_str();
         let recovery=mode.starts_with("recover");
-        let update=e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,if recovery {4} else {2}),pts:if mode=="sequence-gap" {13} else if recovery {12} else {11},pts_count:1 });
+        let multi=mode.starts_with("recover-multi");
+        let update=e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,if multi {23} else if recovery {4} else {2}),pts:if multi {14} else if mode=="sequence-gap" {13} else if recovery {12} else {11},pts_count:1 });
         let batch=UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update],users:vec![],chats:vec![],date:101,seq:if recovery {3} else {2} }));
         if recovery {
             let result=owner.offline_fixture_recover(conversation,&args[1],&args[2],batch,mode).await;
-            if mode!="recover" { assert!(result.is_err(),"expected rejection"); eprintln!("fixture rejection confirmed"); std::process::exit(1); }
+            if mode!="recover" && mode!="recover-multi" { assert!(result.is_err(),"expected rejection"); eprintln!("fixture rejection confirmed"); std::process::exit(1); }
             result.unwrap();
         }
         else { owner.offline_fixture_consume(if mode=="sequence-other" {"2"} else {"1"},conversation,&args[1],&args[2],batch).await.unwrap(); }
@@ -70,6 +71,7 @@ async fn main() {
         let session=SqliteSession::open(owner_root.join("fixture-stream.sqlite")).await.unwrap();
         let state=session.updates_state().await.unwrap();
         println!("stream_pts={} stream_qts={}",state.pts,state.qts);
+        println!("channel_77_pts={}",state.channels.iter().find(|v|v.id==77).map(|v|v.pts).unwrap_or_default());
         return;
     }
     let guard = std::sync::Arc::new(OwnershipGuard::live(owner_root, "telegram:123", &[42u8;256]).unwrap());
