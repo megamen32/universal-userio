@@ -9,9 +9,10 @@ account capabilities and must not depend on provider internals. Do not perform a
 retroactive bulk rewrite. The living rollout is
 [.planning/connector-unification.md](.planning/connector-unification.md).
 
-For new source files, 400 lines is a soft limit: warn above it. More than 600
-lines is a hard failure. A separate CI change owns enforcement; existing files
-are not subject to a retroactive bulk rewrite.
+For new source files in any language, 400 lines is a soft limit: warn above it.
+More than 600 lines is a hard failure; complexity checks are advisory only. A
+separate CI change owns enforcement; existing files are not subject to a
+retroactive bulk rewrite.
 
 Read the parent source-ownership rules and
 [docs/COMMUNICATIONS-ARCHITECTURE.md](docs/COMMUNICATIONS-ARCHITECTURE.md) before

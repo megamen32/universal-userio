@@ -10,6 +10,8 @@ No deployment or production account operation is authorized by this plan.
 - Rust is the target runtime language, functional where practical, with pure
   transformations separated from I/O. Migrate incrementally, not by bulk rewrite.
   The interface is language-neutral, not a Rust ABI or Python import requirement.
+  New source files in any language warn above 400 lines and fail above 600;
+  complexity checks are advisory only. Existing files are not bulk-rewritten.
 - Existing contract: `src/userio_adapter_sdk/__init__.py` declares DTOs, ports,
   capabilities and errors; `omnichannel.py` registers account bindings and
   gates operations. It is currently a Python in-process interface, not a
