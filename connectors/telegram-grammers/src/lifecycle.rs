@@ -10,6 +10,7 @@ pub enum Command {
     HistoryStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     DownloadStored(PathBuf,String,String,String,usize,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
+    DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -116,6 +117,19 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
                 }.await;
                 let _=reply.send(result);
             }
+            Command::DraftStored(db,user,account,chat,text,random,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("forbidden") }
+                    let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_conversation(&chat).map_err(|_| "unknown")?.ok_or("forbidden")?;
+                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("unknown")?.as_ref(),&reference).await.map_err(|_| "forbidden")?;
+                    let updates=invoker.invoke(&grammers_tl_types::functions::messages::SendMessage { no_webpage:true,silent:false,background:false,clear_draft:false,noforwards:false,update_stickersets_order:false,invert_media:false,allow_paid_floodskip:false,peer:peer.into(),reply_to:None,message:text,random_id:random,reply_markup:None,entities:None,schedule_date:None,schedule_repeat_period:None,send_as:None,quick_reply_shortcut:None,effect:None,allow_paid_stars:None,suggested_post:None,rich_message:None }).await.map_err(|_| "unknown")?;
+                    let list=match updates { grammers_tl_types::enums::Updates::Updates(v)=>v.updates,grammers_tl_types::enums::Updates::Combined(v)=>v.updates,_=>return Err("unknown") };
+                    let ids:Vec<_>=list.into_iter().filter_map(|v| if let grammers_tl_types::enums::Update::MessageId(v)=v { (v.random_id==random && v.id>0).then_some(v.id) } else { None }).collect();
+                    if ids.len()!=1 { return Err("unknown") } Ok(ids[0].to_string())
+                }.await;
+                let _=reply.send(result);
+            }
             Command::Stop(reply) => { let _=reply.send(()); return; }
         }
     }
@@ -123,6 +137,9 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
 
 pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
 impl SyntheticRunner {
+    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
+        let (tx,rx)=oneshot::channel(); self.requests.send(Command::DraftStored(db.into(),user.into(),account.into(),chat.into(),text.into(),random,tx)).await.map_err(|_| "unknown")?; rx.await.map_err(|_| "unknown")?
+    }
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> { request_react(&self.requests,db,user,account,id,emoji).await }
     pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> { request_download_stored(&self.requests,db,user,account,id,index).await }
     pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_history_stored(&self.requests,db,user,account,id).await }

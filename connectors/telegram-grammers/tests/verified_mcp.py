@@ -33,7 +33,8 @@ with tempfile.TemporaryDirectory() as directory:
     service.receive(InboxMessage('telegram', peer + ':4', 'Synthetic', 'mismatch', 4, peer_id=peer, attachments=({'kind':'document','filename':'synthetic.txt','content_type':'text/plain','size':8},)), route_id='telegram', account_ref=account)
     other_chat, _ = service.receive(InboxMessage('telegram', '-1000000000043:1', 'Other', 'other', 1, peer_id='-1000000000043'), route_id='telegram', account_ref=account)
     message_id = account + '|' + peer + ':1'
-    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0', USERIO_TEST_INVOCATIONS=str(invocations), USERIO_TEST_EFFECTS=str(effects), USERIO_CONNECTOR_ENABLE_REACT='1', USERIO_CONNECTOR_REACT_JOURNAL_DIR=directory)
+    draft_effects=Path(directory)/'draft-effects'
+    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0', USERIO_TEST_INVOCATIONS=str(invocations), USERIO_TEST_EFFECTS=str(effects), USERIO_CONNECTOR_ENABLE_REACT='1', USERIO_CONNECTOR_REACT_JOURNAL_DIR=directory,USERIO_TEST_DRAFT='1',USERIO_TEST_DRAFT_EFFECTS=str(draft_effects))
     process = subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         address = process.stdout.readline().strip()
@@ -48,6 +49,26 @@ with tempfile.TemporaryDirectory() as directory:
         connector = HttpConnector(url, token='synthetic-token')
         service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
         surface = UserIOMcpSurface(store, service)
+        prepared=surface.dispatch('userio.messages.prepare',{'conversation_id':chat,'text':'synthetic reply','request_id':'synthetic-draft-0001'})
+        assert prepared['ok'], prepared
+        assert not effects.exists()
+        sent=surface.dispatch('userio.messages.send',{'draft_id':prepared['draft_id'],'confirm':True,'expected_text':'synthetic reply','expected_chat_id':chat,'expected_attachments':[]})
+        assert sent.get('sent'), sent
+        assert draft_effects.read_text().splitlines()==['effect']
+        import sqlite3
+        with sqlite3.connect(db) as conn:
+            generation=conn.execute('SELECT delivery_attempt_generation FROM drafts WHERE id=?',(prepared['draft_id'],)).fetchone()[0]
+        draft_input={'kind':'draft','conversation_id':chat,'peer_ref':peer,'text':'synthetic reply','reply_to':None,'attachments':[]}
+        draft_request={'version':1,'request_id':prepared['draft_id']+':'+str(generation),'account_ref':account,'operation':'reply','input':draft_input}
+        repeated=connector.execute(draft_request)
+        assert repeated['ok'] and repeated['result']['message_ref']=='77', repeated
+        assert draft_effects.read_text().splitlines()==['effect']
+        for identity,changed in enumerate(({'text':'altered reply'},{'peer_ref':'-1000000000043'},{'attachments':[{'filename':'x'}]},{'reply_to':{'message_ref':'1'}})):
+            test={**draft_request,'input':{**draft_input,**changed}}
+            if identity: test['request_id']=prepared['draft_id']+':'+str(generation+identity)
+            assert not connector.execute(test)['ok'], test
+            assert draft_effects.read_text().splitlines()==['effect']
+        assert b'synthetic reply' not in (Path(directory)/'reaction-claims.sqlite').read_bytes()
         reaction = json_rpc_response(surface, {'jsonrpc':'2.0','id':10,'method':'tools/call','params':{'name':'userio.messenger.safe_action','arguments':{'account_ref':account,'conversation_id':chat,'source_message_id':message_id,'action':'react','payload':{'emoji':'👍'},'request_id':'synthetic-react-00001'}}})['result']['structuredContent']
         assert reaction.get('action',{}).get('status')=='accepted', reaction  # exact independent readback proves state
         import sqlite3
