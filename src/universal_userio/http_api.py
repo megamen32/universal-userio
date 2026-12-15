@@ -1536,7 +1536,7 @@ def handler(
                         upload_id=upload_id, notify=False)
                     draft = service.approve(draft.id, user_id=user_id, expected_snapshot={
                         "expected_text":draft.body, "expected_chat_id":draft.conversation_id,
-                        "expected_attachments":[]})
+                        "expected_attachments":[item[0] for item in service._store.draft_attachment_snapshot(draft.id, user_id=user_id)]})
                     self._reply(200, {"id": draft.id, "status": draft.status, "receipt": draft.receipt})
                     return
                 if path == '/v1/messages/prepare':
