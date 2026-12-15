@@ -50,6 +50,33 @@ pub fn poll() -> e::MessageMedia {
     }));
     e::MessageMedia::from_bytes(&media.to_bytes()).expect("synthetic poll parses")
 }
+pub fn acceptance_poll(missing: bool) -> e::MessageMedia {
+    let e::MessageMedia::Poll(mut media) = poll() else { unreachable!() };
+    let e::Poll::Poll(ref mut poll) = media.poll;
+    poll.id = if missing { 902 } else { 901 };
+    let e::TextWithEntities::Entities(ref mut question) = poll.question;
+    question.text = "Choose a season?".into();
+    let e::PollAnswer::Answer(ref mut first) = poll.answers[0] else { unreachable!() };
+    let e::TextWithEntities::Entities(ref mut first_text) = first.text;
+    first_text.text = "Spring".into();
+    let e::PollAnswer::Answer(ref mut second) = poll.answers[1] else { unreachable!() };
+    let e::TextWithEntities::Entities(ref mut second_text) = second.text;
+    second_text.text = "Autumn".into();
+    let e::PollResults::Results(ref mut results) = media.results;
+    if missing {
+        results.results = None;
+        results.total_voters = None;
+    } else {
+        let answers = results.results.as_mut().unwrap();
+        let e::PollAnswerVoters::Voters(ref mut first) = answers[0];
+        first.voters = Some(4);
+        let e::PollAnswerVoters::Voters(ref mut second) = answers[1];
+        second.voters = Some(5);
+        answers.reverse();
+        results.total_voters = Some(9);
+    }
+    e::MessageMedia::Poll(media)
+}
 
 pub fn document() -> e::MessageMedia {
     let media = e::MessageMedia::Document(t::MessageMediaDocument {

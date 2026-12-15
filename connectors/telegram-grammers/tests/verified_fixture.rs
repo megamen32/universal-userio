@@ -10,6 +10,10 @@ impl Invoker for Synthetic {
     async fn invoke<R:RemoteCall+Sync>(&self,request:&R)->Result<R::Return,InvocationError> {
         let bytes=request.to_bytes();
         let id=u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        if std::env::var_os("USERIO_TEST_POLL_READ_ONLY").is_some()
+            && ![f::updates::GetState::CONSTRUCTOR_ID, f::users::GetUsers::CONSTRUCTOR_ID, f::channels::GetMessages::CONSTRUCTOR_ID].contains(&id) {
+            panic!("unexpected poll fixture operation");
+        }
         if let Ok(path)=std::env::var("USERIO_TEST_INVOCATIONS") {
             use std::io::Write;
             let mut log=std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
@@ -54,7 +58,10 @@ impl Invoker for Synthetic {
             let request=f::channels::GetMessages::from_bytes(&bytes[4..]).unwrap();
             assert!(matches!(request.channel,e::InputChannel::Channel(t::InputChannel { channel_id:42,access_hash:123 })));
             let document_id=match request.id.as_slice() { [e::InputMessage::Id(t::InputMessageId { id:2|4 })]=>if let e::InputMessage::Id(t::InputMessageId { id })=&request.id[0] { *id } else { unreachable!() }, _=>0 };
-            let e::Message::Message(mut message)=(if document_id>0 { fixtures::raw_message_id(Some(fixtures::document()),document_id) } else { fixtures::raw_message(Some(fixtures::poll())) }) else { unreachable!() };
+            let poll_read = if std::env::var_os("USERIO_TEST_POLL_READ_ONLY").is_some() {
+                match request.id.as_slice() { [e::InputMessage::Id(t::InputMessageId { id: 10|11 })] => Some(if let e::InputMessage::Id(t::InputMessageId { id })=&request.id[0] {*id} else {unreachable!()}), _=>panic!("unexpected poll id") }
+            } else { None };
+            let e::Message::Message(mut message)=(if let Some(id)=poll_read { fixtures::raw_message_id(Some(fixtures::acceptance_poll(id==11)),id) } else if document_id>0 { fixtures::raw_message_id(Some(fixtures::document()),document_id) } else { fixtures::raw_message(Some(fixtures::poll())) }) else { unreachable!() };
             message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
             if document_id==0 {
                 let reaction=|emoji:&str,order:i32| e::ReactionCount::Count(t::ReactionCount { chosen_order:Some(order),reaction:e::Reaction::Emoji(t::ReactionEmoji { emoticon:emoji.into() }),count:1 });
