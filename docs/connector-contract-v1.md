@@ -76,6 +76,8 @@ An already injected, account-bound `RelayMessengerProvider` also uses the local 
 
 The existing local mirror reader also uses a trusted local `history.refresh` binding when its account has no explicit registration. Its pre-existing `/reconcile` transport remains unchanged; the binding validates the existing stored projections and preserves its scan evidence, completeness, exhaustion, coverage and cursor without importing the rows again. Extra scan fields are accepted only from this trusted local binding, not ordinary connector pages. No cached page is labeled fresh without the mirror's existing transport receipt.
 
+Other trusted injected local providers retain their existing `history` and `import_projection` behavior together in an account-scoped registry adapter. Explicit registrations always take precedence, including refusals and invalid results; no v1 failure invokes the legacy importer. Legacy provider callbacks retain their original error and import semantics and do not acquire the v1 importer's atomicity guarantee.
+
 ## WhatsApp reply registration
 
 The explicit `whatsapp-reply` local registration exposes approved plain-text draft replies through the existing account-scoped WhatsApp bridge. The existing `whatsapp` registration remains read-only. Attachments and anchored replies are refused; uncertain sends are not replayed and require exact original-attempt readback.
