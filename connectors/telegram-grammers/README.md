@@ -42,8 +42,8 @@ USERIO_CONNECTOR_API_ID=<own-application-id>
 USERIO_CONNECTOR_API_HASH_FILE=/private/own-application-hash
 ```
 
-The private directory must contain the connector's own previously confirmed,
-user-authorized Rust session published by its enrollment flow. The executable
+The private directory must contain the connector's own previously confirmed
+Rust session. The executable
 derives the confirmed filename from the configured account; it does not accept
 a caller-supplied session path or import/copy GramJS sessions. The directory
 and hash file must be private. Missing or invalid configuration, absent or
@@ -132,6 +132,18 @@ Offline tests exercise the shared ordering and synthetic shutdown, not the real
 grammers transport or a Telegram login. The fake identity backend does not prove
 the concrete client's network behavior. Production activation and cross-runtime
 handoff remain disabled.
+The in-memory account-bound challenge and guarded candidate handoff are unwired:
+they do not implement a user-facing challenge response or authenticate a user.
+The private identity verifier uses the candidate's own client; the private commit
+reuses guarded publication after runner shutdown. Offline tests separately exercise
+synthetic Invoker replies and disposable publication; they do not prove an
+end-to-end login or successful real transport. The next missing transition is a
+user-authorized challenge exchange tied to that same candidate and client. The
+challenge transition is ordinary in-memory code, not a live authentication
+mechanism; synthetic transport replies are test-only. Draft and reaction writes
+are exposed only by explicitly opted-in synthetic fixtures, not the concrete
+client. Keep
+GramJS unchanged until full account-specific handoff and rollback are proven.
 The crate-private entry point is `BoundCandidate::authenticate_bot`; it owns its
 worker until runner shutdown even if its caller is dropped. After same-client
 verification and writer shutdown it publishes a candidate while retaining account
@@ -162,3 +174,14 @@ and optional second factor, safe new-session provisioning, account binding and
 the mixed-runtime ownership handoff before connection. None is implemented; no
 session copying is supported. Documents over one MiB are refused before download; partial responses
 are never reported as complete. No multi-chunk download is implemented.
+# Passive incoming update seam
+
+`incoming::owner_update` projects a verified owner's grammers `NewMessage` to
+the raw update accepted by the bounded, synchronous `incoming::consume` path.
+The caller supplies the already trusted account, stored peer, loopback ingress
+port and dedicated inbound-only secret-file binding. No second client or queue
+is created. The existing owner in `native.rs` still holds but does not consume
+its update stream; live activation and update checkpoint/recovery are not wired.
+Only text messages without media are currently projected. Stop is checked
+before reading and before submitting each message; an in-flight request cannot
+be cancelled by that check, and an uncertain HTTP result is not retried.

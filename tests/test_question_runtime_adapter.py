@@ -199,7 +199,7 @@ def test_mcp_tools_preserve_current_messenger_and_read_only_permissions(context)
     args = {"event_seq": seq, "revision": "0", "request_id": "mcp-acquire-001"}
     assert surface.dispatch(
         "userio.messenger.question.acquire", args, principal=readonly
-    ) == {"ok": False, "error": "question_scope_denied"}
+    ) == {"ok": False, "error": "read_only_token"}
     result = UserIOToolDispatcher(store, service).dispatch(
         "userio.messenger.question.acquire", args, principal=manager,
     )

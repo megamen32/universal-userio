@@ -185,7 +185,9 @@ class _ReactOutbox:
             "chat": chat, "chat_id": chat_id, "account_ref": account_ref,
             "message_id": message_id, "emoji": emoji,
         })
-        return {"ok": True, "slot": "slot-1", "reacted": True}
+        return {"ok": True, "slot": "slot-1", "reacted": True,
+                "account_id": account_ref, "peer_id": chat_id,
+                "message_id": message_id, "removed": emoji == ""}
 
 
 def _review_result() -> dict:
@@ -305,15 +307,40 @@ def test_react_to_message_requires_exact_message_in_conversation(tmp_path) -> No
 def test_react_to_message_requires_exact_confirmation(tmp_path) -> None:
     outbox = _ReactOutbox()
     service = _service(tmp_path, _TriageGenerator(_review_result()), telegram_outbox=outbox)
-    service.receive(InboxMessage("telegram", "c1:12", "Печкин", "вопрос", 1.0, conversation_kind="direct"), route_id="react-test")
-    conversation_id = service._store.workspace_events()["events"][-1]["conversation_id"]
+    service._store.register_account(account_id='telegram:1', provider='telegram', display_name='fixture',
+        can_read=True, can_reply=True, credential_ref='telegram-qr:fixture')
+    conversation_id, _ = service.receive(InboxMessage("telegram", "telegram:1|-10042:12", "Печкин", "вопрос", 1.0,
+        peer_id='-10042', conversation_kind="direct"), route_id="react-test", account_ref='telegram:1')
 
     result = service.react_to_message(
-        conversation_id=conversation_id, message_id="c1:12", emoji="🐾", confirm=False,
+        conversation_id=conversation_id, message_id="telegram:1|-10042:12", emoji="🐾", confirm=False,
     )
 
     assert result == {"ok": False, "error": "exact_confirmation_required"}
     assert outbox.calls == []
+
+
+def test_public_reaction_denial_scope_and_replay(tmp_path) -> None:
+    from universal_userio.mcp_surface import UserIOMcpSurface
+    outbox = _ReactOutbox()
+    service = _service(tmp_path, _TriageGenerator(_review_result()), telegram_outbox=outbox)
+    service._store.register_account(account_id='telegram:1', provider='telegram', display_name='fixture',
+        can_read=True, can_reply=True, credential_ref='telegram-qr:fixture')
+    cid, _ = service.receive(InboxMessage('telegram', 'telegram:1|-10042:12', 'user', 'text', 1.0,
+        peer_id='-10042', conversation_kind='direct'), route_id='react-test', account_ref='telegram:1')
+    api = UserIOMcpSurface(service._store, service)
+    args = {'conversation_id':cid, 'message_id':'telegram:1|-10042:12', 'emoji':'🐾',
+            'request_id':'public-react-request-001'}
+    assert api.dispatch('userio.messages.react', {**args, 'confirm':False})['ok'] is False
+    assert outbox.calls == []
+    assert api.dispatch('userio.messages.react', {**args, 'message_id':'telegram:1|-10099:12'})['ok'] is False
+    assert outbox.calls == []
+    assert api.dispatch('userio.messages.react', {**args, 'confirm':True})['ok'] is True
+    assert api.dispatch('userio.messages.react', {**args, 'confirm':True})['ok'] is True
+    assert len(outbox.calls) == 1 and outbox.calls[0]['account_ref'] == 'telegram:1'
+    assert outbox.calls[0]['chat_id'] == '-10042' and outbox.calls[0]['message_id'] == '12'
+    assert api.dispatch('userio.messages.react', {**args, 'request_id':'public-react-request-002'})['ok'] is True
+    assert len(outbox.calls) == 2
 
 
 def test_react_to_message_rejects_unsupported_source(tmp_path) -> None:

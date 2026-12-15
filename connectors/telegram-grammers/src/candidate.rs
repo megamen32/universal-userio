@@ -24,6 +24,8 @@ async fn authorize<B:AuthBackend>(backend:&B)->Result<(), &'static str> {
 async fn run_until_shutdown<F, R, Q>(action:F, runner:R, mut cancel:tokio::sync::oneshot::Receiver<()>, quit:Q)->Result<(), &'static str>
 where F:std::future::Future<Output=Result<(), &'static str>>, R:std::future::Future<Output=()>, Q:FnOnce() {
     tokio::pin!(runner);
+    let stopped=std::future::poll_fn(|cx| std::task::Poll::Ready(runner.as_mut().poll(cx).is_ready())).await;
+    if stopped { return Err("runner stopped"); }
     let result=tokio::select! { biased; _=&mut cancel=>Err("cancelled"), result=action=>result, _=&mut runner=>return Err("runner stopped") };
     quit();
     runner.await;
@@ -109,6 +111,25 @@ impl Drop for CandidateFile {
 }
 
 impl Candidate {
+    pub(crate) fn commit_verified(mut self)->Result<PathBuf, &'static str> {
+        self.close_writer()?;
+        self.promote()
+    }
+    async fn verify_owned<I:opentele2_grammers::client::Invoker>(&mut self, invoker:&I)->Result<(), &'static str> {
+        use grammers_session::{Session,types::{PeerId,PeerInfo}};
+        let session=self.session.as_ref().ok_or("candidate unavailable")?;
+        let dc=session.home_dc_id().map_err(|_| "candidate unavailable")?;
+        let key=session.dc_option(dc).map_err(|_| "candidate unavailable")?.and_then(|v| v.auth_key).ok_or("key ownership unavailable")?;
+        if !session.owns(&key) { return Err("key ownership unavailable"); }
+        match session.peer(PeerId::self_user()).await.map_err(|_| "candidate unavailable")? {
+            Some(PeerInfo::User { id,is_self:Some(true),.. }) if id==self.expected=>(),
+            _=>return Err("candidate identity mismatch"),
+        }
+        crate::verify::remote(invoker,self.expected).await?;
+        if !session.owns(&key) { return Err("key ownership unavailable"); }
+        self.verified=true;
+        Ok(())
+    }
     pub async fn create(directory:&Path, account:&str)->Result<Self,&'static str> {
         crate::native::init_sqlite().await?;
         let metadata=std::fs::symlink_metadata(directory).map_err(|_| "directory unavailable")?;
@@ -143,7 +164,7 @@ impl Candidate {
         let session=self.session.as_ref().ok_or("candidate unavailable")?.clone();
         let pool=SenderPool::with_configuration(session,profile.api_id,opentele2_grammers::connection_params(&profile));
         let client=Client::new(pool.handle.clone());
-        Ok(BoundCandidate { candidate:self, client, pool, profile })
+        Ok(BoundCandidate { candidate:self, client, pool, profile, #[cfg(test)] probe:None })
     }
     fn close_writer(&mut self)->Result<(), &'static str> {
         let session=self.session.take().ok_or("candidate unavailable")?;
@@ -185,9 +206,37 @@ impl Candidate {
 }
 
 /// Internal staging object: no API exposes the client, runner or credentials.
-pub struct BoundCandidate { candidate:Candidate, client:Client, pool:SenderPool, profile:ApiProfile }
+pub struct BoundCandidate { candidate:Candidate, client:Client, pool:SenderPool, profile:ApiProfile, #[cfg(test)] probe:Option<VerifyProbe> }
+#[cfg(test)]
+struct VerifyProbe { ready:tokio::sync::oneshot::Sender<()>, cleanup:tokio::sync::oneshot::Sender<()>, count:Arc<std::sync::atomic::AtomicUsize> }
 
 impl BoundCandidate {
+    pub(crate) async fn verify_identity(self)->Result<Candidate, &'static str> {
+        self.validate()?;
+        let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel();
+        let (done_tx,done_rx)=tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let BoundCandidate { mut candidate,client,pool,profile:_, #[cfg(test)] probe }=self;
+            let SenderPool { runner,handle,updates }=pool;
+            #[cfg(test)]
+            let (ready,cleanup,count)=match probe { Some(probe)=>(Some(probe.ready),Some(probe.cleanup),Some(probe.count)), None=>(None,None,None) };
+            let action=async {
+                #[cfg(test)]
+                if let Some(ready)=ready { let _=ready.send(()); std::future::pending::<()>().await; }
+                #[cfg(test)]
+                if let Some(count)=count { count.fetch_add(1,std::sync::atomic::Ordering::SeqCst); }
+                candidate.verify_owned(&client).await
+            };
+            let result=run_until_shutdown(action,runner.run(),cancel_rx,|| { handle.quit(); }).await;
+            drop(client); drop(handle); drop(updates);
+            let _=done_tx.send(result.map(|()| candidate));
+            #[cfg(test)]
+            if let Some(cleanup)=cleanup { let _=cleanup.send(()); }
+        });
+        let result=done_rx.await.map_err(|_| "candidate stopped")?;
+        drop(cancel_tx);
+        result
+    }
     /// Performs no network activity; validates the original candidate binding.
     pub fn validate(&self)->Result<(), &'static str> {
         let current=std::fs::symlink_metadata(&self.candidate.file.path).map_err(|_| "candidate unavailable")?;
@@ -201,7 +250,7 @@ impl BoundCandidate {
     pub(crate) async fn authenticate_bot(self,token:String)->Result<(), &'static str> {
         self.validate()?;
         guarded_entry(move |cancel_rx| async move {
-            let BoundCandidate { mut candidate,client,pool,profile }=self;
+            let BoundCandidate { mut candidate,client,pool,profile, .. }=self;
             let SenderPool { runner,handle,updates }=pool;
             let session=candidate.session.as_ref().unwrap().clone();
             let backend=ConcreteBackend { client:&client,session:&session,api_hash:&profile.api_hash,token:&token,expected:candidate.expected };
@@ -227,6 +276,118 @@ mod tests {
     use super::*;
     use std::{cell::RefCell,rc::Rc};
     use grammers_session::Session;
+    struct IdentityReply(i64);
+    impl opentele2_grammers::client::Invoker for IdentityReply {
+        async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self,request:&R)->Result<R::Return,grammers_mtsender::InvocationError> {
+            use grammers_tl_types::{enums as e,functions as f,types as t,Serializable,Deserializable,Identifiable};
+            let bytes=request.to_bytes();
+            let id=u32::from_le_bytes(bytes[..4].try_into().unwrap());
+            let reply=if id==f::updates::GetState::CONSTRUCTOR_ID {
+                e::updates::State::State(t::updates::State { pts:1,qts:2,date:3,seq:4,unread_count:0 }).to_bytes()
+            } else if id==f::users::GetUsers::CONSTRUCTOR_ID {
+                let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user);
+                (1i32<<10).serialize(&mut user); 0i32.serialize(&mut user); self.0.serialize(&mut user);
+                vec![e::User::from_bytes(&user).unwrap()].to_bytes()
+            } else { panic!("unexpected request") };
+            R::Return::from_bytes(&reply).map_err(Into::into)
+        }
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn owned_identity_transition_requires_matching_remote_and_key() {
+        use grammers_session::types::{PeerId,PeerInfo};
+        let (root,backend)=fixture().await;
+        let mut candidate=backend.candidate;
+        assert_eq!(candidate.verify_owned(&IdentityReply(123)).await,Err("key ownership unavailable"));
+        let session=candidate.session.as_ref().unwrap();
+        let dc=session.home_dc_id().unwrap();
+        let mut option=session.dc_option(dc).unwrap().unwrap();
+        option.auth_key=Some([42;256]);
+        session.set_dc_option(&option).await.unwrap();
+        session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
+        assert_eq!(candidate.verify_owned(&IdentityReply(124)).await,Err("identity mismatch"));
+        assert!(!candidate.verified);
+        assert_eq!(candidate.verify_owned(&IdentityReply(123)).await,Ok(()));
+        assert!(candidate.verified);
+        let path=candidate.commit_verified().unwrap();
+        let reopened=SqliteSession::open(&path).await.unwrap();
+        assert!(matches!(reopened.peer(PeerId::self_user()).await.unwrap(),Some(PeerInfo::User { id:123,is_self:Some(true),.. })));
+        assert_eq!(reopened.dc_option(reopened.home_dc_id().unwrap()).unwrap().unwrap().auth_key,Some([42;256]));
+        drop(reopened);
+        assert!(Candidate::create(root.path(),"telegram:123").await.is_ok());
+        let before=std::fs::read(&path).unwrap();
+        let mut replacement=Candidate::create(root.path(),"telegram:123").await.unwrap();
+        let session=replacement.session.as_ref().unwrap();
+        let dc=session.home_dc_id().unwrap();
+        let mut option=session.dc_option(dc).unwrap().unwrap();
+        option.auth_key=Some([43;256]);
+        session.set_dc_option(&option).await.unwrap();
+        session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
+        assert_eq!(replacement.verify_owned(&IdentityReply(124)).await,Err("identity mismatch"));
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        replacement.verify_owned(&IdentityReply(123)).await.unwrap();
+        let extra=replacement.session.as_ref().unwrap().clone();
+        assert_eq!(replacement.commit_verified(),Err("candidate writer still in use"));
+        drop(extra);
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+    }
+    async fn counted_verify<F:std::future::Future<Output=Result<(), &'static str>>>(count:&std::sync::atomic::AtomicUsize, verification:F)->Result<(), &'static str> {
+        count.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+        verification.await
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn verifier_counter_positive_control() {
+        let count=std::sync::atomic::AtomicUsize::new(0);
+        assert_eq!(counted_verify(&count,async { Ok(()) }).await,Ok(()));
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst),1);
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn actual_runner_is_polled_before_cancelled_probe() {
+        runner_cancel_probe(false).await;
+        runner_cancel_probe(true).await;
+    }
+    async fn runner_cancel_probe(abort_outer:bool) {
+        use grammers_session::{SessionData, types::PeerInfo};
+        let root=tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
+        let account="telegram:123";
+        let path=root.path().join(format!("confirmed-{}.sqlite",crate::native::hash(account.as_bytes())));
+        let session=SqliteSession::open(&path).await.unwrap();
+        let data=SessionData::default();
+        let mut dc=data.dc_options.get(&data.home_dc).unwrap().clone();
+        dc.auth_key=Some([42;256]);
+        session.set_home_dc_id(data.home_dc).await.unwrap();
+        session.set_dc_option(&dc).await.unwrap();
+        session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
+        drop(session);
+        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let candidate=Candidate::create(root.path(),account).await.unwrap();
+        let profile=ApiProfile { api_id:1,api_hash:"synthetic".into(),device_model:"test".into(),system_version:"test".into(),app_version:"test".into(),lang_code:"en".into(),system_lang_code:"en".into(),lang_pack:String::new() };
+        let mut bound=candidate.bind(profile).unwrap();
+        let (ready_tx,ready_rx)=tokio::sync::oneshot::channel();
+        let (clean_tx,clean_rx)=tokio::sync::oneshot::channel();
+        let count=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        bound.probe=Some(VerifyProbe { ready:ready_tx,cleanup:clean_tx,count:count.clone() });
+        let (stop_tx,stop_rx)=tokio::sync::oneshot::channel::<()>();
+        let task=tokio::spawn(async move {
+            let result=tokio::select! { result=bound.verify_identity()=>Some(result), _=stop_rx=>None };
+            let _=result;
+        });
+        ready_rx.await.unwrap();
+        assert!(Candidate::create(root.path(),account).await.is_err());
+        if abort_outer {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        } else {
+            stop_tx.send(()).unwrap();
+            task.await.unwrap();
+        }
+        clean_rx.await.unwrap();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst),0);
+        let candidate=Candidate::create(root.path(),account).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        drop(candidate);
+    }
 
     struct OwnedRecording {
         candidate:Candidate,

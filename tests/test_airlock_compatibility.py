@@ -31,12 +31,14 @@ def test_airlock_can_poll_then_draft_and_exactly_approve_over_mcp(tmp_path) -> N
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
     outbox = Outbox()
     service = UserIOService(store, Generator(), outbox)
+    store.register_account(account_id='telegram:1', provider='telegram', display_name='fixture',
+                           enabled=True, can_read=True, can_reply=True, credential_ref='connector:fixture')
     conversation_id, _ = service.receive(
         InboxMessage(
                 "telegram", "airlock-http-1", "anna", "Need a reply", 1.0,
                 conversation_kind="direct",
         ),
-        route_id="telegram",
+        route_id="telegram", account_ref='telegram:1',
     )
     server = ThreadingHTTPServer(
         ("127.0.0.1", 0), handler(service, token="airlock-token")
@@ -93,25 +95,23 @@ def test_airlock_can_poll_then_draft_and_exactly_approve_over_mcp(tmp_path) -> N
             {"after": polled["cursor"], "limit": 10},
         )
         drafted = call_tool(
-            "userio.channels.send_draft",
-            {"chat_id": conversation_id, "text": "Exact reply"},
+            "userio.messages.prepare",
+            {"conversation_id": conversation_id, "text": "Exact reply", "request_id": "airlock-prepare-fixture-1"},
         )
 
         assert discovered["supportedVersions"] == ["2026-07-28"]
         assert "userio.workspace.poll" in {
             tool["name"] for tool in manifest["tools"]
         }
-        assert polled["events"][0]["message_id"] == "airlock-http-1"
+        assert polled["events"][0]["message_id"] == "telegram:1|airlock-http-1"
         assert caught_up["events"] == []
         assert outbox.calls == []
-        assert drafted["sent"] is False
-        assert drafted["approval_required"] is True
-
-        draft = drafted["draft"]
+        assert 'draft_id' in drafted, drafted
+        draft_id = drafted["draft_id"]
         rejected = call_tool(
-            "userio.draft.approve_send",
+            "userio.messages.send",
             {
-                "draft_id": draft["id"],
+                "draft_id": draft_id,
                 "confirm": True,
                 "expected_text": "stale reply",
                 "expected_chat_id": conversation_id,
@@ -119,9 +119,9 @@ def test_airlock_can_poll_then_draft_and_exactly_approve_over_mcp(tmp_path) -> N
             },
         )
         approved = call_tool(
-            "userio.draft.approve_send",
+            "userio.messages.send",
             {
-                "draft_id": draft["id"],
+                "draft_id": draft_id,
                 "confirm": True,
                 "expected_text": "Exact reply",
                 "expected_chat_id": conversation_id,
@@ -133,7 +133,7 @@ def test_airlock_can_poll_then_draft_and_exactly_approve_over_mcp(tmp_path) -> N
         assert outbox.calls == [{
             "route_id": "telegram",
             "conversation_id": conversation_id,
-            "draft_id": draft["id"],
+            "draft_id": draft_id,
             "body": "Exact reply",
         }]
         assert approved["sent"] is True

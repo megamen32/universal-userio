@@ -1,0 +1,76 @@
+"""Account-bound passive ingress using a separately configured local secret."""
+import hmac
+import json
+import re
+from pathlib import Path
+
+from .adapters import inbox_message_from_envelope
+from .contact_keys import peer_conversation_key
+
+
+def registrations(raw, service_token, connector_registry, store):
+    entries = json.loads(raw)
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or set(entry) != {'user_id', 'account_ref', 'token_file'}
+        or any(not isinstance(value, str) or not value for value in entry.values())
+        for entry in entries
+    ):
+        raise ValueError('invalid inbound connector configuration')
+    secrets = []
+    for entry in entries:
+        try:
+            secret = Path(entry['token_file']).read_text().strip()
+        except (OSError, UnicodeError):
+            raise ValueError('inbound credential unavailable') from None
+        if (not secret or any(c.isspace() for c in secret) or secret == service_token
+                or secret in secrets or store.authenticate_token(secret) is not None):
+            raise ValueError('inbound credential conflicts with another credential')
+        for connectors in connector_registry.registrations.values():
+            for connector in connectors:
+                outbound = getattr(connector, '_token', None)
+                token_file = getattr(connector, '_token_file', None)
+                if token_file:
+                    try:
+                        outbound = Path(token_file).read_text().strip()
+                    except (OSError, UnicodeError):
+                        raise ValueError('outbound credential unavailable') from None
+                if outbound == secret:
+                    raise ValueError('inbound credential conflicts with another credential')
+        secrets.append(secret)
+    return entries
+
+
+def authenticate(entries, header):
+    matches = []
+    for entry in entries:
+        try:
+            secret = Path(entry['token_file']).read_text().strip()
+        except (OSError, UnicodeError):
+            continue
+        if secret and not any(c.isspace() for c in secret) and hmac.compare_digest(header, 'Bearer ' + secret):
+            matches.append(entry)
+    return matches
+
+
+def ingest(service, entry, payload, now):
+    if not isinstance(payload, dict) or set(payload) != {'route_id', 'account_id', 'message'}:
+        raise PermissionError('inbound_scope_denied')
+    message = inbox_message_from_envelope(payload['message'], received_at=now)
+    user, account = entry['user_id'], entry['account_ref']
+    if (payload['account_id'] != account or message.source != 'telegram' or message.direction != 'incoming'
+            or not re.fullmatch(r'-?[0-9]+', message.peer_id)
+            or not re.fullmatch(re.escape(account + '|' + message.peer_id + ':') + r'[1-9][0-9]*', message.message_id)):
+        raise PermissionError('inbound_scope_denied')
+    owned = next((a for a in service._store.accounts(user_id=user) if a['id'] == account), None)
+    if not owned or owned['provider'] != message.source or not owned['enabled'] or 'read' not in owned['capabilities']:
+        raise PermissionError('inbound_scope_denied')
+    key = peer_conversation_key(message.source, account, message.peer_id, message.sender)
+    cid = service._store.conversation_id_for_key(key, user_id=user)
+    room = service._store.conversation(cid, user_id=user) if cid else None
+    if (not room or room['account_ref'] != account or room['source'] != message.source
+            or str(room['peer_id']) != message.peer_id or room['route_id'] != payload['route_id']
+            or not service._store.route_allowed(user_id=user, source=message.source, route_id=room['route_id'])):
+        raise PermissionError('inbound_scope_denied')
+    conversation_id, accepted = service.receive(message, route_id=room['route_id'], user_id=user,
+                                                 account_ref=account, passive=True)
+    return {'conversation_id': conversation_id, 'accepted': accepted, 'draft': None}

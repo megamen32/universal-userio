@@ -167,6 +167,9 @@ def handler(
     )
     auto_account_cookie_name = "userio_visitor"
     auto_account_cookie_lifetime = 365 * 24 * 60 * 60
+    from .inbound_connector import registrations, authenticate, ingest
+    inbound_connectors = registrations(os.environ.get('USERIO_INBOUND_CONNECTORS', '[]'), token,
+                                       service.connector_registry, service._store)
 
     class UserIOHandler(BaseHTTPRequestHandler):
         def _request_hostname(self) -> str:
@@ -442,6 +445,18 @@ def handler(
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
+            matches = authenticate(inbound_connectors, self.headers.get('Authorization', ''))
+            if matches:
+                if len(matches) != 1 or path != '/v1/messages':
+                    self._reply(403, {'error': 'inbound_scope_denied'}); return
+                try:
+                    if not 0 < int(self.headers.get('Content-Length', '0')) <= 1_048_576:
+                        raise ValueError('invalid_inbound_size')
+                    result = ingest(service, matches[0], self._json(), time.time())
+                except (PermissionError, ValueError, KeyError, TypeError):
+                    self._reply(403, {'error': 'inbound_scope_denied'}); return
+                self._reply(202, result)
+                return
             if path == "/mcp" and not self._mcp_origin_allowed():
                 self._reply(403, {"error": "origin_not_allowed"})
                 return
@@ -1204,6 +1219,7 @@ def handler(
                         conversation_id=str(payload.get("conversation_id") or "").strip(),
                         message_id=str(payload.get("message_id") or "").strip(),
                         emoji=payload.get("emoji"), user_id=user_id,
+                        confirm=payload.get("confirm"),
                         request_id=str(payload.get('request_id') or ''), principal=principal,
                     )
                     self._reply(200, result)
@@ -1800,6 +1816,8 @@ def handler(
                 self._reply(502, {"error": "Соединение прервалось. Результат отправки уточняется; не повторяйте сообщение автоматически."})
 
         def do_PATCH(self) -> None:  # noqa: N802
+            if authenticate(inbound_connectors, self.headers.get('Authorization', '')):
+                self._reply(403, {'error': 'inbound_scope_denied'}); return
             path = urlparse(self.path).path
             restricted = self._principal()
             if restricted is not None and restricted.meeting_recorder and not meeting_recorder_http_allowed(self.command, urlparse(self.path).path):
@@ -1845,6 +1863,8 @@ def handler(
                 self._reply(502, {"error": "Не удалось подтвердить изменение. Обновите диалог перед повтором."})
 
         def do_GET(self) -> None:  # noqa: N802
+            if authenticate(inbound_connectors, self.headers.get('Authorization', '')):
+                self._reply(403, {'error': 'inbound_scope_denied'}); return
             query = parse_qs(urlparse(self.path).query)
             requested_path = urlparse(self.path).path
             restricted = self._principal()
@@ -2780,6 +2800,8 @@ def handler(
             self._reply(200 if record else 404, record or {"error": "conversation not found"})
 
         def do_DELETE(self) -> None:  # noqa: N802
+            if authenticate(inbound_connectors, self.headers.get('Authorization', '')):
+                self._reply(403, {'error': 'inbound_scope_denied'}); return
             path = urlparse(self.path).path
             restricted = self._principal()
             if restricted is not None and restricted.meeting_recorder and not meeting_recorder_http_allowed(self.command, urlparse(self.path).path):
