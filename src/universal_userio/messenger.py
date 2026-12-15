@@ -60,6 +60,9 @@ class Messenger:
                 and str(account['credential_ref']).startswith('telegram-qr:')):
             from .messenger_telegram_mirror import TelegramMirrorProvider
             provider=TelegramMirrorProvider(self.service,account_ref,self.user)
+            from .connector_contract import ConnectorRegistry
+            registry = ConnectorRegistry({(self.user, account_ref): [provider]})
+            provider.file_registry = registry
         if account['provider']=='max' and account['enabled'] and str(account['credential_ref']).startswith('connector:'):
             from .messenger_max import PersonalMaxMessengerProvider
             provider=PersonalMaxMessengerProvider(self.service,account_ref,self.user)
