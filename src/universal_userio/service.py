@@ -87,7 +87,8 @@ class UserIOService:
         from .stored_connector import StoredConnector
         from .matrix_connector import MatrixStoredConnector
         factories = {
-            'matrix': lambda user, account: MatrixStoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
+            'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
+            'matrix-reply': lambda user, account: MatrixStoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
             'whatsapp': lambda user, account: StoredConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)

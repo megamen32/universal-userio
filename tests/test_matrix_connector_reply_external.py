@@ -41,7 +41,7 @@ def test_matrix_reply_via_public_mcp(tmp_path, monkeypatch):
                         'account_id': account, 'user_id': owner}
         monkeypatch.setattr('universal_userio.account_connections.ConnectorSecrets', Vault)
         monkeypatch.setenv('USERIO_CONNECTORS_V1', json.dumps([{'user_id': owner,
-                           'account_ref': account, 'adapter': 'matrix'}]))
+                           'account_ref': account, 'adapter': 'matrix-reply'}]))
         service = UserIOService(store, None, None)
         chat, _ = service.receive(InboxMessage('matrix', 'original', 'room', 'hello', 1,
                                   peer_id='!fixture:test'), route_id='matrix', account_ref=account)
@@ -128,7 +128,7 @@ def test_matrix_uncertain_send_keeps_original_claim(tmp_path, monkeypatch):
                         'account_id': account, 'user_id': owner}
         monkeypatch.setattr('universal_userio.account_connections.ConnectorSecrets', Vault)
         monkeypatch.setenv('USERIO_CONNECTORS_V1', json.dumps([{'user_id': owner,
-                           'account_ref': account, 'adapter': 'matrix'}]))
+                           'account_ref': account, 'adapter': 'matrix-reply'}]))
         service = UserIOService(store, None, None)
         chat, _ = service.receive(InboxMessage('matrix', 'original', 'room', 'hello', 1,
                                   peer_id='!fixture:test'), route_id='matrix', account_ref=account)
@@ -173,3 +173,34 @@ def test_matrix_uncertain_send_keeps_original_claim(tmp_path, monkeypatch):
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_existing_matrix_read_registration_cannot_send(tmp_path, monkeypatch):
+    store = SQLiteUserIOStore(tmp_path / 'fixture.sqlite')
+    owner, account = store.owner().user_id, 'matrix:fixture'
+    store.register_account(account_id=account, provider='matrix', display_name='fixture',
+                           can_read=True, can_reply=True, credential_ref='connector:fixture')
+    monkeypatch.setenv('USERIO_CONNECTORS_V1', json.dumps([{'user_id': owner,
+                       'account_ref': account, 'adapter': 'matrix'}]))
+    service = UserIOService(store, None, None)
+    connector = service.connector_registry.registrations[(owner, account)][0]
+    assert connector.capabilities() == ['channels.read']
+    assert connector.execute({'version': 1, 'request_id': 'draft:1', 'operation': 'reply',
+                              'account_ref': account, 'input': {}})['error']['code'] == 'unsupported_operation'
+
+
+def test_send_binding_does_not_override_account_permissions(tmp_path, monkeypatch):
+    store = SQLiteUserIOStore(tmp_path / 'fixture.sqlite')
+    owner, account = store.owner().user_id, 'matrix:fixture'
+    store.register_account(account_id=account, provider='matrix', display_name='fixture',
+                           can_read=True, can_reply=False, credential_ref='connector:fixture')
+    monkeypatch.setenv('USERIO_CONNECTORS_V1', json.dumps([{'user_id': owner,
+                       'account_ref': account, 'adapter': 'matrix-reply'}]))
+    service = UserIOService(store, None, None)
+    chat, _ = service.receive(InboxMessage('matrix', 'original', 'room', 'hello', 1,
+                              peer_id='!fixture:test'), route_id='matrix', account_ref=account)
+    surface = UserIOMcpSurface(store, service)
+    result = json_rpc_response(surface, {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+        'params': {'name': 'userio.messages.prepare', 'arguments': {'conversation_id': chat,
+                   'text': 'not permitted', 'request_id': 'fixture-readonly-draft-0001'}}})
+    assert not result['result']['structuredContent']['ok']

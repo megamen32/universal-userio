@@ -7,7 +7,7 @@ No deployment or production account operation is authorized by this plan.
 
 ## Contract and evidence baseline
 - Matrix stored history: an opt-in trusted in-process `channels.read` registration uses the existing Matrix adapter and the same v1 envelope/selection path. Synthetic public-MCP startup, account and room denial, conflicting bindings, offline fallback and shutdown are tested; deployment, live accounts, messaging writes and RTC remain unverified and out of scope.
-- Matrix plain-text draft reply: the opt-in local binding uses the existing Matrix sender and preserves its transaction identity for delivery readback; public MCP fixture proof covers approval, receipt, scope, duplicate submission, unknown-outcome claim retention and exact provider-history reconciliation. Anchored/threaded replies, attachments and encrypted rooms are refused; live delivery remains unverified.
+- Matrix plain-text draft reply: the explicit `matrix-reply` local binding uses the existing Matrix sender and preserves its transaction identity for delivery readback; existing `matrix` bindings remain read-only. Public MCP fixture proof covers approval, receipt, scope, duplicate submission, unknown-outcome claim retention and exact provider-history reconciliation. Anchored/threaded replies, attachments and encrypted rooms are refused; live delivery remains unverified.
 
 - Draft-send migration is active: retain the existing `service.approve` claim,
   snapshot, routing and reconciliation; only terminal dispatch uses the shared
