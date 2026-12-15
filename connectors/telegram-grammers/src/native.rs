@@ -37,6 +37,13 @@ fn release_admission(mutex: std::fs::File, opposing: std::fs::File) -> std::io::
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+    #[tokio::test]
+    async fn shutdown_returns_worker_outcome() {
+        let success=tokio::spawn(async { Ok(()) });
+        assert_eq!(wait_shutdown(success).await,Ok(()));
+        let failed=tokio::spawn(async { Err("gap persistence failed") });
+        assert_eq!(wait_shutdown(failed).await,Err("gap persistence failed"));
+    }
     #[test]
     fn release_unlocks_even_when_a_fork_inherits_descriptors() {
         let directory=tempfile::tempdir().unwrap();
@@ -174,12 +181,13 @@ impl PreparedClient {
             tokio::pin!(runner_future);
             if let Some(id) = expected.filter(|_| verify_remote) {
                 tokio::select! {
-                    result = crate::lifecycle::serve(client,id,&guard,session,receiver,verified,updates,None) => { task_quit.quit(); runner_future.await; if let Err(error)=result { eprintln!("passive lifecycle: {error}"); } },
-                    _ = &mut runner_future => {},
+                    result = crate::lifecycle::serve(client,id,&guard,session,receiver,verified,updates,None) => { task_quit.quit(); runner_future.await; result },
+                    _ = &mut runner_future => Err("runner stopped"),
                 }
             } else {
                 let _ = verified.send(Err("identity unavailable"));
                 runner_future.await;
+                Ok(())
             }
         });
         RunningClient { quit, task: Some(task), result:Some(result), requests }
@@ -188,7 +196,7 @@ impl PreparedClient {
 
 pub struct RunningClient {
     quit: SenderPoolHandle,
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: Option<tokio::task::JoinHandle<Result<(), &'static str>>>,
     result: Option<tokio::sync::oneshot::Receiver<Result<(), &'static str>>>,
     requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
 }
@@ -214,10 +222,13 @@ impl RunningClient {
     pub async fn verify(&mut self) -> Result<(), &'static str> {
         self.result.take().ok_or("verification already consumed")?.await.map_err(|_| "verification unavailable")?
     }
-    pub async fn shutdown(mut self) -> Result<(), tokio::task::JoinError> {
+    pub async fn shutdown(mut self) -> Result<(), &'static str> {
         self.quit.quit();
-        self.task.take().unwrap().await
+        wait_shutdown(self.task.take().unwrap()).await
     }
+}
+async fn wait_shutdown(task:tokio::task::JoinHandle<Result<(), &'static str>>)->Result<(), &'static str> {
+    task.await.map_err(|_| "runner task failed")?
 }
 impl Drop for RunningClient {
     fn drop(&mut self) { self.quit.quit(); }
