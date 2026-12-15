@@ -122,16 +122,19 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 guarded=subprocess.Popen([binary,str(observer.server_port),str(secret),'guarded-stop',str(guarded_root),rust_chat],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 stop_requested=threading.Event()
                 stop_completed=threading.Event()
+                second_accepted=threading.Event()
                 output=[]
                 def read_guarded():
                     for line in guarded.stdout:
                         output.append(line)
                         if 'stop_requested=true' in line: stop_requested.set()
                         if 'stop_completed=true' in line: stop_completed.set()
+                        if 'second_accepted=true' in line: second_accepted.set()
                 reader=threading.Thread(target=read_guarded)
                 reader.start()
                 try:
                     assert receipt_entered.wait(5), 'guarded consumer did not reach receipt'
+                    assert second_accepted.wait(5), 'second input was not accepted'
                     assert stop_requested.wait(5), 'actual stop not requested'
                     assert not stop_completed.wait(1), 'actual stop acknowledged before receipt'
                     assert guarded.poll() is None, 'stop completed before receipt'
@@ -146,13 +149,13 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 assert guarded.returncode == 0, (stdout,stderr)
                 assert 'stop_drained=true' in stdout
                 state=run_fixture('sequence-inspect',guarded_root).stdout
-                assert 'stream_pts=11' in state and 'stream_qts=1' in state
+                assert 'stream_pts=12' in state and 'stream_qts=1' in state
                 substitute[0]=None
                 for mode in ('guarded-idle','guarded-failed'):
                     substitute[0]='refused' if mode=='guarded-failed' else None
                     result=run_fixture(mode,guarded_root)
                     assert result.returncode==0 and 'guarded_case_passed' in result.stdout, (mode,result.stderr)
-                    assert 'stream_pts=11' in run_fixture('sequence-inspect',guarded_root).stdout
+                    assert 'stream_pts=12' in run_fixture('sequence-inspect',guarded_root).stdout
                 substitute[0]=None
                 recovery_guarded=tmp_path / 'guarded-recovery'
                 recovery_guarded.mkdir(mode=0o700)

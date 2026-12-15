@@ -179,9 +179,18 @@ impl PreparedClient {
         (if mode=="guarded-failed" { 50i32 } else if mode=="guarded-recover" {33} else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
         0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
         let message=e::Message::from_bytes(&bytes).map_err(|_| "invalid fixture")?;
-        let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-recover" {14} else if mode=="guarded-failed" {12} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" || mode=="guarded-recover" {3} else {2} });
+        let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-recover" {14} else if mode=="guarded-failed" {13} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" {4} else if mode=="guarded-recover" {3} else {2} });
         updates_tx.send(grammers_session::updates::UpdatesLike::Updates(batch)).await.map_err(|_| "intake closed")?;
         consumer_received.await.map_err(|_| "missing fixture batch")?;
+        if mode=="guarded-stop" {
+            let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
+            51i32.serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+            0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
+            let message=e::Message::from_bytes(&bytes).map_err(|_| "invalid fixture")?;
+            let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:12,pts_count:1})],users:vec![],chats:vec![],date:102,seq:3 });
+            updates_tx.send(grammers_session::updates::UpdatesLike::Updates(batch)).await.map_err(|_| "intake closed")?;
+            println!("second_accepted=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+        }
         }
         println!("stop_requested=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
         let (reply,stopped)=tokio::sync::oneshot::channel();

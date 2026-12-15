@@ -10,7 +10,7 @@ pub async fn verified_updates(
     stop: oneshot::Receiver<()>,
     sink: mpsc::Sender<UpdateEvent>,
 ) -> Result<(), &'static str> {
-    verified_updates_with_gap(verification,updates,stop,sink,None).await
+    verified_updates_with_gap(verification,updates,stop,sink,None,false).await
 }
 async fn verified_updates_with_gap(
     verification: Result<(), &'static str>,
@@ -18,18 +18,20 @@ async fn verified_updates_with_gap(
     mut stop: oneshot::Receiver<()>,
     sink: mpsc::Sender<UpdateEvent>,
     gap:Option<(PathBuf,String)>,
+    drain_on_stop:bool,
 ) -> Result<(), &'static str> {
     use grammers_session::updates::UpdatesLike;
     verification?;
+    let mut draining=false;
     loop {
         tokio::select! {
             biased;
-            _ = &mut stop => return Err("stopped"),
+            _ = &mut stop, if !draining => { if !drain_on_stop { return Err("stopped"); } updates.close(); draining=true; },
             next = updates.recv() => match next {
                 Some(UpdatesLike::Updates(batch)) => {
-                    tokio::select! { biased; _ = &mut stop => return Err("stopped"),
-                        sent = sink.send(UpdateEvent::Batch(batch)) => if sent.is_err() { return Err("sink closed") } }
+                    if sink.send(UpdateEvent::Batch(batch)).await.is_err() { return Err("sink closed"); }
                 }
+                None if draining => return Ok(()),
                 Some(UpdatesLike::ConnectionClosed | UpdatesLike::MalformedUpdates) | None => {
                     if let Some((root,account))=&gap {
                         crate::incoming::record_gap(root,account).map_err(|_| "gap persistence failed")?;
@@ -54,7 +56,7 @@ mod incoming_handoff_tests {
         let (_stop_tx,stop_rx)=oneshot::channel();
         let (sink,_sink_rx)=mpsc::channel(1);
         tx.send(UpdatesLike::MalformedUpdates).await.unwrap();
-        assert_eq!(verified_updates_with_gap(Ok(()),rx,stop_rx,sink,Some((root.path().join("missing"),"telegram:123".into()))).await,Err("gap persistence failed"));
+        assert_eq!(verified_updates_with_gap(Ok(()),rx,stop_rx,sink,Some((root.path().join("missing"),"telegram:123".into())),false).await,Err("gap persistence failed"));
     }
     #[test]
     fn gap_is_account_scoped_and_storage_errors_are_not_healthy() {
@@ -133,10 +135,10 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
         Some((root,account))
     } else { None };
     if ready.send(Ok(())).is_err() { return Err("readiness receiver closed"); }
-    let (_stop_tx, stop_rx) = oneshot::channel();
+    let (stop_tx, stop_rx) = oneshot::channel();
     let handoff = async move {
         match sink {
-            Some(sink) => verified_updates_with_gap(Ok(()), updates, stop_rx, sink, gap).await,
+            Some(sink) => verified_updates_with_gap(Ok(()), updates, stop_rx, sink, gap, true).await,
             None => { let _updates = updates; std::future::pending().await }
         }
     };
@@ -259,6 +261,10 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                 let _=reply.send(result);
             }
             Command::Stop(reply) => {
+                if consumer.is_some() {
+                    let _=stop_tx.send(());
+                    handoff.as_mut().unwrap().await?;
+                }
                 drop(handoff.take());
                 if let Some(consumer)=consumer { consumer.await.map_err(|_| "consumer failed")??; }
                 let _=reply.send(()); return Ok(())
