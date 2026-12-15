@@ -360,6 +360,17 @@ class TelegramMirrorProvider:
 
     def execute(self, envelope):
         action=envelope.get('action')
+        registry = getattr(self, 'file_registry', None)
+        if action == 'file' and registry is not None:
+            selected = registry.select(self.authorized_user, self.account_ref, 'file')
+            return selected.execute_local(envelope)
+        return self.execute_local(envelope)
+
+    def capabilities(self):
+        return list(self.operations)
+
+    def execute_local(self, envelope):
+        action=envelope.get('action')
         if (envelope.get('account_ref'), envelope.get('user_id')) != (
                 self.account_ref, self.authorized_user) or action not in {'react','edit','reply','file','typing','button_click'}:
             raise DeliveryNotSubmittedError('Telegram account operation conflict')
