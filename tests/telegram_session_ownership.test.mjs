@@ -25,6 +25,7 @@ function harness({ stored = [], connect = async () => {}, lock = async () => () 
     }),
     probeAuthorization: async () => ({ authorized: true }), Api: {},
     nextSlot: 2, enrollmentOwners: { bind() {} }, browserOwner: {}, slots: new Map(),
+    ownershipLockDir: '/synthetic-lock', acquireUnknownAdmission: () => () => {},
     finishLogin: async () => { stored.push(session); },
   };
   return {

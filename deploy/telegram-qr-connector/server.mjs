@@ -54,6 +54,7 @@ import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
 import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
 import { acquireSessionLock } from "./session-lock.mjs";
+import { acquireUnknownAdmission } from "./ownership-lock.mjs";
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
@@ -79,6 +80,7 @@ const keyPath = "/var/lib/universal-userio/secrets/telegram-qr.agekey";
 const sessionsDir = `${stateDir}/sessions`;
 const inProgressSessionImports = new Set();
 const sessionLockDir = `${stateDir}/session-locks`;
+const ownershipLockDir = `${stateDir}/ownership-locks`;
 const userIoUrl = process.env.UNIVERSAL_USERIO_URL || "http://127.0.0.1:18093";
 // Optional non-interactive 2FA password (overpod-style): answered locally via
 // SRP, never persisted. The interactive page form is the default path.
@@ -574,8 +576,10 @@ async function startQr(slot) {
   const current = slots.get(slot);
   if (!current || ["connecting", "waiting", "connected"].includes(current.status)) return;
   slots.set(slot, { ...current, status: "connecting", mode: "qr" });
-  let client;
+  let client, releaseAdmission;
   try {
+    releaseAdmission = acquireUnknownAdmission(ownershipLockDir);
+    if (!releaseAdmission) throw Error('telegram_admission_busy');
     client = newClient();
     await client.connect();
     slots.set(slot, { ...slots.get(slot), status: "waiting", client });
@@ -593,7 +597,8 @@ async function startQr(slot) {
   } catch (error) {
     failSlot(slot, error);
   } finally {
-    if (client) await client.disconnect().catch(() => {});
+    if (client) await disconnectAndRelease(client, releaseAdmission);
+    else releaseAdmission?.();
   }
 }
 
@@ -602,8 +607,10 @@ async function startPhone(slot) {
   const phone = (current || {}).phone || "";
   if (!phone || ["connecting", "waiting", "code-required", "connected"].includes(current.status)) return;
   slots.set(slot, { ...current, status: "connecting", mode: "phone" });
-  let client;
+  let client, releaseAdmission;
   try {
+    releaseAdmission = acquireUnknownAdmission(ownershipLockDir);
+    if (!releaseAdmission) throw Error('telegram_admission_busy');
     client = newClient();
     await client.connect();
     const user = await client.signInUser(credentials(), {
@@ -622,7 +629,8 @@ async function startPhone(slot) {
   } catch (error) {
     failSlot(slot, error);
   } finally {
-    if (client) await client.disconnect().catch(() => {});
+    if (client) await disconnectAndRelease(client, releaseAdmission);
+    else releaseAdmission?.();
   }
 }
 
@@ -2014,7 +2022,7 @@ http.createServer(respondSafely(async (req, res) => {
     catch { res.writeHead(503); return res.end(JSON.stringify({ error: "Не удалось проверить профили Telegram" })); }
   }
   if (url.pathname === "/import-session" && req.method === "POST") {
-    let importedClient=null, reservedSession=null, releaseSession=null;
+    let importedClient=null, reservedSession=null, releaseSession=null, releaseAdmission=null;
     try {
       const payload=await readJsonBody(req,16*1024);
       const session=String(payload.session||"").trim();
@@ -2028,6 +2036,8 @@ http.createServer(respondSafely(async (req, res) => {
       if (inProgressSessionImports.has(session) || hasStoredSession(session)) throw duplicateSession();
       inProgressSessionImports.add(session);
       reservedSession=session;
+      releaseAdmission=acquireUnknownAdmission(ownershipLockDir);
+      if(!releaseAdmission)throw Error('telegram_admission_busy');
       importedClient=newSyncClient(session);
       releaseSession = await lockSavedTelegramSession(importedClient);
       await importedClient.connect();
@@ -2059,6 +2069,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({error:duplicate?"Этот Telegram-аккаунт или сеанс уже подключён в UserIO.":"Не удалось проверить сеанс Telegram. Проверьте, что он авторизован и преобразован в формат GramJS."}));
     } finally {
       if (reservedSession) inProgressSessionImports.delete(reservedSession);
+      releaseAdmission?.();
     }
   }
   if (url.pathname === "/account-card.mjs" && req.method === "GET") {
