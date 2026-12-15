@@ -1632,6 +1632,22 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
         old = baseline['backend']
         if receipt.get('previous_image_id') != old.get('Image') or receipt.get('status') != 'installed':
             raise RuntimeError('rollback receipt identity conflict')
+        expected_candidate_config = _backend_replacement_config(old['Config'], image=receipt['image'], revision=receipt['revision'])
+        def normalized_host(value):
+            value = dict(value)
+            if value.get('OomKillDisable') is None:
+                value['OomKillDisable'] = False
+            return value
+        if (candidate.get('Config') != expected_candidate_config
+                or normalized_host(candidate.get('HostConfig') or {}) != normalized_host(old['HostConfig'])
+                or sorted(candidate.get('Mounts') or [], key=lambda item: item['Destination']) != sorted(old.get('Mounts') or [], key=lambda item: item['Destination'])):
+            raise RuntimeError('rollback baseline provenance conflict')
+        original_configured = json.loads(documents['compose.host.json'])
+        if original_configured.get('services', {}).get('backend', {}).get('image') != old['Config']['Image']:
+            raise RuntimeError('rollback compose provenance conflict')
+        original_configured['services']['backend']['image'] = receipt['image']
+        if hashlib.sha256(json.dumps(original_configured, indent=2).encode()).hexdigest() != receipt.get('compose_sha256'):
+            raise RuntimeError('rollback compose provenance conflict')
         evidence = {name: hashlib.sha256(value).hexdigest() for name, value in documents.items()}
         previous = _archive_image(old['Config']['Image'])[1]['Id']
         source_hash = hashlib.sha256(documents['receipt.json']).hexdigest()

@@ -56,9 +56,9 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
     (config / 'processes.json').write_text(json.dumps({'processes': [{'name': 'telegram', 'environment': {'USERIO_API_TOKEN': 'synthetic'}}]}))
     candidate_id = 'a' * 64
     old = {'Id': 'oldid', 'Image': 'oldimage', 'Config': {'Image': 'oldtag'}, 'HostConfig': {'NetworkMode': 'host'}, 'Mounts': []}
-    new = {'Id': candidate_id, 'Image': 'newimage', 'Config': {'Image': 'newtag'}, 'HostConfig': {'NetworkMode': 'host'}, 'Mounts': [], 'State': {'Status': 'exited', 'Running': False}}
+    new = {'Id': candidate_id, 'Image': 'newimage', 'Config': release._backend_replacement_config(old['Config'], image='newtag', revision='rev'), 'HostConfig': {'NetworkMode': 'host'}, 'Mounts': [], 'State': {'Status': 'exited', 'Running': False}}
     other = {'Id': 'other', 'Image': 'otherimage', 'Config': {}, 'HostConfig': {}}
-    receipt = {'status': 'installed', 'container_id': candidate_id, 'image_id': 'newimage', 'previous_image_id': 'oldimage', 'image': 'newtag', 'revision': 'rev'}
+    receipt = {'status': 'installed', 'container_id': candidate_id, 'image_id': 'newimage', 'previous_image_id': 'oldimage', 'image': 'newtag', 'revision': 'rev', 'compose_sha256': hashlib.sha256(installed).hexdigest()}
     docs = {'baseline.json': json.dumps({'backend': old, 'image_id': 'newimage', 'others': {'userio-frontend': other, 'userio-voice': other}, 'account_ids': ['one']}).encode(),
             'intent.json': json.dumps({'revision': 'rev', 'image_id': 'newimage', 'expected_container': 'oldid'}).encode(),
             'candidate.json': json.dumps(new).encode(), 'receipt.json': json.dumps(receipt).encode(), 'compose.host.json': old_compose}
@@ -120,6 +120,20 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
     monkeypatch.setattr(http.client.HTTPConnection, 'getresponse', response)
     monkeypatch.setattr(http.client.HTTPConnection, 'close', lambda self: None)
     outcome = root / 'rollback'
+    for name, mutate in (
+        ('baseline.json', lambda x: x['backend']['Config'].update(Env=['CHANGED=1'])),
+        ('baseline.json', lambda x: x['backend'].update(Mounts=[{'Destination': '/changed'}])),
+        ('compose.host.json', lambda x: x['services']['backend'].update(image='different-oldtag')),
+    ):
+        p = source / name
+        saved = p.read_bytes()
+        value = json.loads(saved)
+        mutate(value)
+        p.write_text(json.dumps(value))
+        with pytest.raises(RuntimeError, match='provenance|compose'):
+            release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
+        assert not outcome.exists() and not state['ops']
+        p.write_bytes(saved)
     state['current']['Id'] = 'newer'
     with pytest.raises(RuntimeError, match='identity conflict'):
         release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
@@ -165,7 +179,7 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
             value = json.loads(saved)
             value['backend']['Config']['Env'] = ['CHANGED=1']
             p.write_text(json.dumps(value))
-            with pytest.raises(RuntimeError, match='evidence'):
+            with pytest.raises(RuntimeError, match='evidence|provenance'):
                 release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
             p.write_bytes(saved)
     result = release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
