@@ -30,7 +30,7 @@ export function assertBotIdentity(user, expected) {
 // The existing connector remains the sole live client owner. Reservations are
 // made before any provider IO; an unresolved earlier slot must be reconciled.
 export async function enrollExplicitBot({input,principal,headers,slots,slotProfiles,inFlight,
-    owners,newClient,credentials,saveToken,hasSavedToken,reserve,finishLogin,allocateSlot}) {
+    owners,newClient,credentials,saveToken,hasSavedToken,reserve,finishLogin,allocateSlot,acquireAdmission}) {
   const expected=botTokenFromInput(input), accountId='telegram:'+expected.botId;
   if(!principal?.can_manage || !principal.user_id)throw Error('personal_login_required');
   const matches=[...slots].filter(([id,state])=>(state.accountId||slotProfiles[id])===accountId);
@@ -40,8 +40,9 @@ export async function enrollExplicitBot({input,principal,headers,slots,slotProfi
   }
   if(hasSavedToken(principal.user_id,expected.botId))throw Error('existing_credential_requires_review');
   if(inFlight.has(accountId))throw Error('bot_enrollment_in_progress');
-  inFlight.add(accountId);let client=null;
+  inFlight.add(accountId);let client=null,releaseAdmission;
   try{
+    releaseAdmission=acquireAdmission();if(!releaseAdmission)throw Error('telegram_admission_busy');
     // A process crash or lost response after authentication must never cause a
     // second authentication attempt. Reservation contains no credentials.
     reserve(principal.user_id,expected.botId);
@@ -54,7 +55,7 @@ export async function enrollExplicitBot({input,principal,headers,slots,slotProfi
     await finishLogin(slot,client,user);
     const status=slots.get(slot)?.status||'unknown';
     return {ok:status==='connected',account_id:accountId,username:expected.username,status,token_stored:true,token_returned:false};
-  }finally{inFlight.delete(accountId);if(client)await client.disconnect().catch(()=>{});}
+  }finally{inFlight.delete(accountId);if(client)await client.disconnect();releaseAdmission?.();}
 }
 export function botCredentialPath(root, owner, botId) {
   if (!owner || !/^[0-9]{5,20}$/.test(botId)) throw Error('credential_scope_required');

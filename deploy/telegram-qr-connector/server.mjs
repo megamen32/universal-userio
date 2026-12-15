@@ -1966,6 +1966,7 @@ http.createServer(respondSafely(async (req, res) => {
       const input=await readJsonBody(req,4096), root=stateDir+'/credentials/bots';
       const result=await enrollExplicitBot({input,principal:browserOwner.principal,headers:browserOwner.headers,
         slots,slotProfiles,inFlight:botEnrollments,owners:enrollmentOwners,newClient,credentials,
+        acquireAdmission:()=>acquireUnknownAdmission(ownershipLockDir),
         hasSavedToken:(_owner,id)=>existsSync(root)&&readdirSync(root).some(name=>name.endsWith('-bot-'+id+'.age')),
         reserve:(owner,id)=>{const dir=stateDir+'/bot-enrollments';mkdirSync(dir,{recursive:true,mode:0o700});
           const fd=openSync(dir+'/'+id+'.json','wx',0o600);try{writeFileSync(fd,JSON.stringify({owner,account_id:'telegram:'+id,created_at:Date.now()}));fsyncSync(fd);}finally{closeSync(fd);}
@@ -1978,7 +1979,7 @@ http.createServer(respondSafely(async (req, res) => {
   }
 
   if (url.pathname === "/bot/enroll-from-botfather" && req.method === "POST") {
-    let botClient = null;
+    let botClient = null, releaseAdmission = null;
     try {
       const payload = await readJsonBody(req, 4096);
       if (!DOT_POLICY?.sourceUsername || payload.source_account_id !== DOT_POLICY.sourceAccountId || payload.source_username !== DOT_POLICY.sourceUsername) throw Error("authorized_botfather_source_required");
@@ -2004,6 +2005,8 @@ http.createServer(respondSafely(async (req, res) => {
       if (botEnrollments.has(botAccountId)) throw Error("bot_enrollment_in_progress");
       botEnrollments.add(botAccountId);
       try {
+        releaseAdmission=acquireUnknownAdmission(ownershipLockDir);
+        if(!releaseAdmission)throw Error('telegram_admission_busy');
         botClient = newClient();
         await botClient.connect();
         const user = await botClient.signInBot(credentials(), { botAuthToken: expected.token });
@@ -2023,7 +2026,7 @@ http.createServer(respondSafely(async (req, res) => {
       // Provider/auth errors may embed the credential. Never return or log them.
       res.writeHead(400, {"content-type":"application/json"});
       return res.end(JSON.stringify({error:"bot_enrollment_failed", token_returned:false}));
-    } finally { if (botClient) await botClient.disconnect().catch(() => {}); }
+    } finally { if (botClient) await disconnectAndRelease(botClient,releaseAdmission); else releaseAdmission?.(); }
   }
 
   if (url.pathname === "/agent-deliver-callback" && req.method === "POST") {
