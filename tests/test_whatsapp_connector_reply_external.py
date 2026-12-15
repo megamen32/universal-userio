@@ -66,7 +66,7 @@ def test_existing_whatsapp_registration_stays_read_only(tmp_path, monkeypatch):
     store=SQLiteUserIOStore(tmp_path/'fixture.sqlite'); owner=store.owner().user_id
     monkeypatch.setenv('USERIO_CONNECTORS_V1',json.dumps([{'user_id':owner,'account_ref':'whatsapp:fixture','adapter':'whatsapp'}]))
     service=UserIOService(store,None,None)
-    assert service.connector_registry.registrations[(owner,'whatsapp:fixture')][0].capabilities()==['channels.read']
+    assert service.connector_registry.registrations[(owner,'whatsapp:fixture')][0].capabilities()==['channels.read','history']
 
 
 def test_committed_lost_reply_reconciles_exact_generation(tmp_path, monkeypatch):

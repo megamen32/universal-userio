@@ -62,4 +62,4 @@ The canonical Messenger capability `history` is a read-only v1 operation. Its in
 
 ## WhatsApp reply registration
 
-The explicit `whatsapp-reply` local registration exposes approved plain-text draft replies through the existing account-scoped WhatsApp bridge. The existing `whatsapp` registration remains read-only. Attachments and anchored replies are refused; uncertain sends are not replayed and require exact original-attempt readback. This registration is supplied by the independently developed WhatsApp reply slice and is not present until that slice is integrated.
+The explicit `whatsapp-reply` local registration exposes approved plain-text draft replies through the existing account-scoped WhatsApp bridge. The existing `whatsapp` registration remains read-only. Attachments and anchored replies are refused; uncertain sends are not replayed and require exact original-attempt readback.
