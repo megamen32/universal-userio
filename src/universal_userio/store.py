@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -2209,11 +2210,11 @@ class SQLiteUserIOStore:
     def ingest(
         self, message: InboxMessage, *, conversation_id: str, policy: ConversationPolicy,
         user_id: str | None = None, conversation_key: str | None = None,
-        account_ref: str = "", passive: bool = False,
+        account_ref: str = "", passive: bool = False, _in_transaction: bool = False,
     ) -> bool:
         user_id, now = self._user(user_id), time.time()
         message_kind = self._message_kind(message)
-        with self._lock, self._connection:
+        with self._lock, (nullcontext() if _in_transaction else self._connection):
             conversation_inserted = False
             if self._connection.execute(
                     "SELECT 1 FROM conversations WHERE user_id=? AND id=?",
@@ -2560,6 +2561,23 @@ class SQLiteUserIOStore:
                             (now, user_id, conversation_id),
                         )
         return inserted
+
+    def ingest_history_page(self, messages, *, conversation, user_id, account_ref):
+        """Commit a validated reconciliation page as one passive transaction."""
+        with self._lock, self._connection:
+            for message in messages:
+                existing = self._connection.execute(
+                    'SELECT conversation_id FROM messages WHERE user_id=? AND source=? AND message_id=?',
+                    (user_id, message.source, message.message_id)).fetchone()
+                if existing and existing['conversation_id'] != conversation['id']:
+                    raise ValueError('provider_history_scope_conflict')
+                policy = self.policy_for(message, fallback_route_id=conversation['route_id'], user_id=user_id)
+                if not self.route_allowed(user_id=user_id, source=message.source, route_id=policy.route_id):
+                    raise ValueError('route is not assigned to user')
+                self.ingest(message, conversation_id=conversation['id'], policy=policy,
+                    user_id=user_id, conversation_key=peer_conversation_key(message.source, account_ref,
+                        message.peer_id, message.sender),
+                    account_ref=account_ref, passive=True, _in_transaction=True)
 
     def telegram_mirror_state(
         self, *, account_ref: str, peer_id: str, user_id: str,
