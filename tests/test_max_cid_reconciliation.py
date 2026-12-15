@@ -77,18 +77,24 @@ def pin(service,draft_id):
 def test_max_origin_is_durably_pinned_before_provider_io(tmp_path,monkeypatch):
     service,draft_id=setup(tmp_path)
     client=FakeMax()
-    monkeypatch.setattr(UserIOService,'require_max_reply_account',lambda *a,**k:None)
     monkeypatch.setattr(UserIOService,'max_client_for',lambda *a,**k:client)
+    native_send=client.send
+    def checked_send(**kwargs):
+        assert service._store.draft_delivery_state(draft_id)['evidence']['native_claim']['native_id']==str(kwargs['cid'])
+        return native_send(**kwargs)
+    client.send=checked_send
     monkeypatch.setattr(MaxWeb,'for_draft',lambda *a,**k:None)
     monkeypatch.setattr(service._store,'route_allowed',lambda **kw: True)
+    service._store.register_account(account_id='max',provider='max',display_name='fixture',
+        can_read=True,can_reply=True,credential_ref='fixture',enabled=True)
     original=service._store.draft(draft_id)
     send=service._prepare_claimed_draft(original,user_id=service._store.default_user_id)
+    assert client.sends==[]
+    assert send()=='9001'
     evidence=service._store.draft_delivery_state(draft_id)['evidence']['native_claim']
     assert evidence['source']=='max'
     assert evidence['peer_id']=='42'
     assert evidence['native_id']==str(int(hashlib.sha256(draft_id.encode()).hexdigest()[:13],16))
-    assert client.sends==[]
-    assert send()=='9001'
     assert client.sends==[('42',original.body,int(evidence['native_id']))]
 
 

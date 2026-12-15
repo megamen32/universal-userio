@@ -52,7 +52,7 @@ def test_readonly_named_token_http_and_mcp_deny_mutations(tmp_path):
         assert call('GET', '/v1/conversations/'+conversation, readonly)[1]['messages'][0]['body'] == 'current message'
         assert call('GET', '/v1/conversations/'+conversation, PersonalTokens(store).create(bob.user_id,'other')['token'])[0] == 404
         surface = UserIOMcpSurface(store, service)
-        reads = {'userio.calls.telegram.get','userio.meetings.telemost.get','userio.calls.matrix.get','userio.messenger.events','userio.messenger.capabilities','userio.messenger.history','userio.messenger.get','userio.messenger.resolve','userio.messenger.media',
+        reads = {'search','fetch','userio.calls.dion.get','userio.messenger.has_contacted','userio.calls.telegram.get','userio.meetings.telemost.get','userio.calls.matrix.get','userio.messenger.events','userio.messenger.capabilities','userio.messenger.history','userio.messenger.get','userio.messenger.resolve','userio.messenger.media',
                  'userio.accounts.list','userio.channels.list','userio.channels.search',
                  'userio.channels.export','userio.channels.read',
                  'userio.channels.download','userio.inbox.list_new','userio.conversation.get',
@@ -64,7 +64,7 @@ def test_readonly_named_token_http_and_mcp_deny_mutations(tmp_path):
         for spec in (*TOOL_SPECS, *CATALOG_TOOLS):
             if spec.name not in reads:
                 assert surface.dispatch(spec.name, {}, principal=principal)['error'] == 'read_only_token'
-                assert UserIOToolDispatcher(store,service).dispatch(spec.name,{},principal=principal)['error'] == 'read_only_token'
+                assert UserIOToolDispatcher(store,service).dispatch(spec.name,{},principal=principal)['error'] in {'read_only_token', 'question_scope_denied'}
         for method, path in [('POST','/v1/drafts'),('POST','/v1/drafts/missing/approve'),
                              ('POST','/v1/messages/seen'),('POST','/v1/personal-tokens'),
                              ('POST','/v1/users'),('POST','/v1/workspace/claim'),

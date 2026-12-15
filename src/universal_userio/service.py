@@ -83,17 +83,20 @@ class UserIOService:
     ) -> None:
         self._store = store
         from .connector_contract import ConnectorRegistry
-        from .adapters import MatrixChannelAdapter, WhatsAppChannelAdapter
+        from .adapters import MatrixChannelAdapter, WhatsAppChannelAdapter, MaxChannelAdapter
         from .stored_connector import StoredConnector
         from .matrix_connector import MatrixStoredConnector
         from .whatsapp_connector import WhatsAppReplyConnector
+        from .max_connector import MaxReplyConnector
         factories = {
             'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
             'matrix-reply': lambda user, account: MatrixStoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
             'whatsapp': lambda user, account: StoredConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
             'whatsapp-reply': lambda user, account: WhatsAppReplyConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
+            'max-reply': lambda user, account: MaxReplyConnector(store, self, user, account, 'max', MaxChannelAdapter),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
+        self.connector_draft_defaults = {'max': factories['max-reply']}
         self._generator = generator
         self._outbox = outbox
         self._user_generators: dict[str, object] = {}
@@ -2069,30 +2072,6 @@ class UserIOService:
                     raise ValueError('Android SMS adapter is not configured for this UserIO user')
                 send = partial(self.sms_gateway.send, to=str(conversation["sender"]),
                                body=draft.body, idempotency_key=draft.id)
-        elif conversation["source"] == "max":
-            self.require_max_reply_account(conversation,user_id)
-            max_client=self.max_client_for(conversation,user_id)
-            from .max_web import MaxWeb
-            files=MaxWeb(self,user_id);file=files.for_draft(draft.id,conversation)
-            if file:return partial(files.send_file,max_client,conversation,draft,file)
-            chat_id = str(conversation.get("peer_id") or conversation.get("sender") or "")
-
-            # The same native CID as the existing MAX file sender. Persist it
-            # inside this approved draft claim before any provider write. A
-            # historical UNKNOWN with no pinned CID cannot be reconciled by
-            # retroactively deriving one from its draft ID.
-            cid = int(hashlib.sha256(draft.id.encode()).hexdigest()[:13], 16)
-            self._store.pin_native_delivery_request(draft.id, user_id=user_id,
-                source='max', account_ref=str(conversation.get('account_ref') or 'max'),
-                peer_id=chat_id, native_id=str(cid))
-
-            def _send_max(client=max_client, chat_id=chat_id, body=draft.body, cid=cid) -> str:
-                receipt = client.send(chat_id=chat_id, text=body, cid=cid)
-                if isinstance(receipt, dict):
-                    return str(receipt.get("message_id") or receipt.get("receipt") or "max-sent")
-                return str(receipt)
-
-            send = _send_max
         elif conversation["source"] == "telegram" and self.telegram_outbox is not None:
             messages = list(conversation["messages"])
             chat_id = str(conversation.get("peer_id") or "")
