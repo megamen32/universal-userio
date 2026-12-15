@@ -39,6 +39,11 @@ class DionReplyConnector:
         except Exception:
             return error('forbidden')
         receipt=client.send_text(chat['peer_id'],draft.body,request_id=draft.id)
-        if not isinstance(receipt,str) or not receipt.strip():
+        try:
+            peer,intermediate,_=dion_chat.DionChatClient.parse_receipt(receipt)
+            valid=(peer==chat['peer_id'] and intermediate==dion_chat.DionChatClient.intermediate_id(self.account_ref,peer,draft.id))
+        except (AttributeError,TypeError,ValueError):
+            valid=False
+        if not valid:
             return {'version':1,'request_id':request_id,'ok':False,'error':{'code':'unknown'}}
         return {'version':1,'request_id':request_id,'ok':True,'result':{'status':'sent','peer_ref':chat['peer_id'],'message_ref':receipt}}
