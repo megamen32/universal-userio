@@ -3,9 +3,66 @@ use grammers_tl_types::{enums as e, functions as f, types as t, Deserializable, 
 use opentele2_grammers::client::Invoker;
 use userio_telegram_grammers::verify;
 use userio_telegram_grammers::lifecycle::launch;
+use tokio::sync::{mpsc, oneshot};
 mod fixtures;
 
 struct Fake { id:i64, self_flag:bool, fail:bool }
+struct GatedFake { gate:std::sync::Mutex<Option<oneshot::Receiver<()>>> }
+impl Invoker for GatedFake {
+    async fn invoke<R:RemoteCall+Sync>(&self, request:&R)->Result<R::Return,InvocationError> {
+        let gate = self.gate.lock().unwrap().take();
+        if let Some(gate) = gate { gate.await.map_err(|_| InvocationError::Dropped("synthetic"))?; }
+        Fake{id:123,self_flag:true,fail:false}.invoke(request).await
+    }
+}
+
+#[tokio::test(flavor="current_thread")]
+async fn full_lifecycle_gates_updates_and_releases_owner() {
+    use userio_telegram_grammers::{lifecycle::{serve,Command,UpdateEvent},native::OwnershipGuard};
+    use grammers_session::{storages::MemorySession,updates::UpdatesLike};
+    let root=tempfile::tempdir().unwrap();
+    let guard=OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();
+    let (updates,rx)=mpsc::channel(2); let (events,mut received)=mpsc::channel(2);
+    let (commands,requests)=mpsc::channel(2); let (ready,verified)=oneshot::channel();
+    let (release,gate)=oneshot::channel();
+    updates.send(UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![],users:vec![],chats:vec![],date:1,seq:1 }))).await.unwrap();
+    let task=tokio::spawn(async move {
+        let fake=GatedFake { gate:std::sync::Mutex::new(Some(gate)) };
+        serve(fake,123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await;
+        drop(guard);
+    });
+    tokio::task::yield_now().await;
+    assert!(received.try_recv().is_err());
+    release.send(()).unwrap(); verified.await.unwrap().unwrap();
+    assert!(matches!(received.recv().await,Some(UpdateEvent::Batch(_))));
+    let (done,joined)=oneshot::channel(); commands.send(Command::Stop(done)).await.unwrap(); joined.await.unwrap(); task.await.unwrap();
+    assert!(received.recv().await.is_none()); assert!(updates.is_closed());
+    OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();
+}
+
+#[tokio::test(flavor="current_thread")]
+async fn full_lifecycle_refuses_bad_verification_and_reports_gaps() {
+    use userio_telegram_grammers::{lifecycle::{serve,Command,UpdateEvent},native::OwnershipGuard};
+    use grammers_session::{storages::MemorySession,updates::UpdatesLike};
+    for mode in 0..4 {
+        let root=tempfile::tempdir().unwrap();
+        let guard=OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();
+        let (updates,rx)=mpsc::channel(2); let (events,mut received)=mpsc::channel(2);
+        let (_commands,requests)=mpsc::channel::<Command>(2); let (ready,verified)=oneshot::channel();
+        let event=if mode==2 { UpdatesLike::ConnectionClosed } else if mode==3 { UpdatesLike::MalformedUpdates }
+            else { UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![],users:vec![],chats:vec![],date:1,seq:1 })) };
+        updates.send(event).await.unwrap();
+        let task=tokio::spawn(async move {
+            serve(Fake{id:if mode==1 {456} else {123},self_flag:true,fail:mode==0},123,&guard,
+                  None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await;
+            drop(guard);
+        });
+        if mode<2 { assert!(verified.await.unwrap().is_err()); assert!(received.recv().await.is_none()); }
+        else { verified.await.unwrap().unwrap(); assert!(matches!(received.recv().await,Some(UpdateEvent::Gap))); assert!(received.recv().await.is_none()); }
+        task.await.unwrap(); assert!(updates.is_closed());
+        OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();
+    }
+}
 
 #[tokio::test(flavor="current_thread")]
 async fn verified_owner_reads_scoped_stored_channel_poll() {
