@@ -144,8 +144,9 @@ def test_file_upload_claim_is_not_replayed_after_transport_unknown(app,monkeypat
     calls=[]
     def upload(self,**kw):calls.append(kw);raise RuntimeError('unknown upload result')
     monkeypatch.setattr(Sender,'upload',upload,raising=False)
+    draft=service.prepare_manual_message(cid,body='',request_id='unknown-upload-send-123',user_id=user,upload_id=uploaded['upload_id'],notify=False)
     for _ in range(2):
-        with pytest.raises(Exception):service.send_manual_message(cid,body='',request_id='unknown-upload-send-123',user_id=user,upload_id=uploaded['upload_id'])
+        with pytest.raises(Exception):service.approve(draft.id,user_id=user)
     assert len(calls)==1 and not Sender.sent
 
 

@@ -34,7 +34,7 @@ def prepare(app,monkeypatch):
 
 def test_web_manual_send_uses_bound_personal_client_and_mirrors_exact_receipt(app,monkeypatch):
     store,service,user,cid=prepare(app,monkeypatch)
-    draft=service.create_manual_draft(cid,body='New owner text',user_id=user)
+    draft=service.prepare_manual_message(cid,body='New owner text',request_id='vk-personal-fixture-0001',user_id=user,notify=False)
     result=service.approve(draft.id,user_id=user)
     assert result.status=='approved' and result.receipt=='333'
     assert len(Sender.sent)==1 and Sender.sent[0][1:3]==(111,'New owner text')
@@ -47,7 +47,7 @@ def test_web_manual_send_uses_bound_personal_client_and_mirrors_exact_receipt(ap
 @pytest.mark.parametrize('mode,status',[('unknown','sending'),('refused','proposed')])
 def test_unknown_is_not_replayed_and_refusal_releases_claim(app,monkeypatch,mode,status):
     store,service,user,cid=prepare(app,monkeypatch);Sender.outcome=mode
-    draft=service.create_manual_draft(cid,body='New owner text',user_id=user)
+    draft=service.prepare_manual_message(cid,body='New owner text',request_id='vk-personal-fixture-0002',user_id=user,notify=False)
     with pytest.raises(Exception):service.approve(draft.id,user_id=user)
     assert store.draft(draft.id,user_id=user).status==status
     if mode=='unknown':
@@ -56,7 +56,7 @@ def test_unknown_is_not_replayed_and_refusal_releases_claim(app,monkeypatch,mode
 
 def test_disabled_wrong_identity_and_foreign_credential_never_send(app,monkeypatch):
     store,service,user,cid=prepare(app,monkeypatch)
-    draft=service.create_manual_draft(cid,body='New owner text',user_id=user)
+    draft=service.prepare_manual_message(cid,body='New owner text',request_id='vk-personal-fixture-0003',user_id=user,notify=False)
     monkeypatch.setattr(Sender,'identity',lambda self:99)
     with pytest.raises(ValueError):service.approve(draft.id,user_id=user)
     assert not Sender.sent

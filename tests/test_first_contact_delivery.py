@@ -113,6 +113,27 @@ def register_matrix(store, user):
                            credential_ref="connector:matrix", user_id=user)
 
 
+@pytest.fixture
+def matrix_sender(monkeypatch):
+    from universal_userio.account_connections import ConnectorSecrets
+    from universal_userio.channels import matrix as matrix_channel
+
+    calls = []
+    def fixture_secret(self, reference, *, user_id, provider):
+        assert reference == 'connector:matrix' and provider == 'matrix'
+        return {'account_id': 'matrix:1', 'user_id': user_id,
+                'homeserver': 'https://offline.invalid', 'access_token': 'offline-only'}
+    class Sender:
+        def __init__(self, homeserver, token):
+            assert (homeserver, token) == ('https://offline.invalid', 'offline-only')
+        def send(self, *, room_id, body, request_id):
+            calls.append({'room_id': room_id, 'body': body, 'request_id': request_id})
+            return 'receipt'
+    monkeypatch.setattr(ConnectorSecrets, 'load', fixture_secret)
+    monkeypatch.setattr(matrix_channel, 'MatrixSender', Sender)
+    return calls
+
+
 # -- defect 1: a first contact is impossible while the connector is down ------------
 
 
@@ -300,11 +321,11 @@ def test_the_approved_mail_answers_with_the_honest_delivery_state(tmp_path):
 # -- defect 3: approving the same draft twice must not send twice ------------------
 
 
-def test_a_second_approval_replays_the_outcome_instead_of_sending_again(tmp_path):
+def test_a_second_approval_replays_the_outcome_instead_of_sending_again(tmp_path, matrix_sender):
     store, service, outbox, user = build(tmp_path)
     register_matrix(store, user)
     conversation, _ = service.receive(
-        InboxMessage("matrix", "1", "anna", "hello", 1.0), route_id="reply", account_ref="matrix:1")
+        InboxMessage("matrix", "1", "anna", "hello", 1.0, peer_id="!offline:fixture.invalid"), route_id="reply", account_ref="matrix:1")
     surface = UserIOMcpSurface(store, service)
     draft = surface.dispatch("userio.messages.prepare", {
         "conversation_id": conversation, "text": "exact reply",
@@ -319,14 +340,14 @@ def test_a_second_approval_replays_the_outcome_instead_of_sending_again(tmp_path
     assert first["receipt"] == second["receipt"]
     assert first["replay"] is False
     assert second["replay"] is True
-    assert len(outbox.calls) == 1
+    assert matrix_sender == [{'room_id': '!offline:fixture.invalid', 'body': 'exact reply', 'request_id': draft}]
 
 
-def test_a_replayed_approval_keeps_the_same_receipt_and_message_id(tmp_path):
+def test_a_replayed_approval_keeps_the_same_receipt_and_message_id(tmp_path, matrix_sender):
     store, service, outbox, user = build(tmp_path)
     register_matrix(store, user)
     conversation, _ = service.receive(
-        InboxMessage("matrix", "1", "anna", "hello", 1.0), route_id="reply", account_ref="matrix:1")
+        InboxMessage("matrix", "1", "anna", "hello", 1.0, peer_id="!offline:fixture.invalid"), route_id="reply", account_ref="matrix:1")
     surface = UserIOMcpSurface(store, service)
     draft = surface.dispatch("userio.messages.prepare", {
         "conversation_id": conversation, "text": "exact reply",
@@ -338,24 +359,28 @@ def test_a_replayed_approval_keeps_the_same_receipt_and_message_id(tmp_path):
     second = surface.dispatch("userio.messages.send", args)
 
     assert first["idempotency_key"] == second["idempotency_key"]
+    assert first['receipt'] == second['receipt'] == 'receipt'
+    assert first['message_id'] == second['message_id']
     assert second["retry_allowed"] is False
+    assert matrix_sender == [{'room_id': '!offline:fixture.invalid', 'body': 'exact reply', 'request_id': draft}]
 
 
 # -- defect 4: a sent draft must not read as "still to send" ------------------------
 
 
-def test_a_sent_draft_says_so_and_leaves_the_pending_list(tmp_path):
+def test_a_sent_draft_says_so_and_leaves_the_pending_list(tmp_path, matrix_sender):
     store, service, outbox, user = build(tmp_path)
     register_matrix(store, user)
     conversation, _ = service.receive(
-        InboxMessage("matrix", "1", "anna", "hello", 1.0), route_id="reply", account_ref="matrix:1")
+        InboxMessage("matrix", "1", "anna", "hello", 1.0, peer_id="!offline:fixture.invalid"), route_id="reply", account_ref="matrix:1")
     surface = UserIOMcpSurface(store, service)
     draft = surface.dispatch("userio.messages.prepare", {
         "conversation_id": conversation, "text": "exact reply",
         "request_id": "sent-draft-leaves-pending-0001"})["draft_id"]
     args = {"draft_id": draft, "confirm": True, "expected_text": "exact reply",
             "expected_chat_id": conversation, "expected_attachments": []}
-    surface.dispatch("userio.messages.send", args)
+    assert surface.dispatch("userio.messages.send", args)['ok']
+    assert matrix_sender == [{'room_id': '!offline:fixture.invalid', 'body': 'exact reply', 'request_id': draft}]
 
     kept = store.draft(draft)
     assert kept.status == "approved"
