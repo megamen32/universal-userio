@@ -4,6 +4,7 @@ use crate::{native::OwnershipGuard,provider::{self,Scope}};
 
 pub enum Command {
     History(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    Read(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -19,6 +20,12 @@ pub async fn serve<I:Invoker>(invoker:I, expected:i64, guard:&OwnershipGuard, mu
                 } else { Err("scope forbidden") };
                 let _=reply.send(result);
             }
+            Command::Read(scope,id,reply) => {
+                let result=if guard.matches(expected) && scope.account_ref==format!("telegram:{expected}") {
+                    provider::read(&invoker,&scope,&scope.account_ref,id).await.map_err(|_| "read unavailable")
+                } else { Err("scope forbidden") };
+                let _=reply.send(result);
+            }
             Command::Stop(reply) => { let _=reply.send(()); return; }
         }
     }
@@ -26,6 +33,7 @@ pub async fn serve<I:Invoker>(invoker:I, expected:i64, guard:&OwnershipGuard, mu
 
 pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
 impl SyntheticRunner {
+    pub async fn read(&self,scope:Scope,id:i32)->Result<serde_json::Value,&'static str> { request_read(&self.requests,scope,id).await }
     pub async fn history(&self,scope:Scope,limit:i32)->Result<serde_json::Value,&'static str> {
         request_history(&self.requests,scope,limit).await
     }
@@ -34,6 +42,12 @@ impl SyntheticRunner {
         self.requests.send(Command::Stop(tx)).await.map_err(|_| "runner closed")?;
         rx.await.map_err(|_| "runner closed")
     }
+}
+
+pub async fn request_read(requests:&mpsc::Sender<Command>,scope:Scope,id:i32)->Result<serde_json::Value,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::Read(scope,id,tx)).await.map_err(|_| "runner closed")?;
+    rx.await.map_err(|_| "runner closed")?
 }
 
 pub async fn request_history(requests:&mpsc::Sender<Command>,scope:Scope,limit:i32)->Result<serde_json::Value,&'static str> {

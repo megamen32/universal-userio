@@ -3,6 +3,7 @@ use grammers_tl_types::{enums as e, functions as f, types as t, Deserializable, 
 use opentele2_grammers::client::Invoker;
 use userio_telegram_grammers::verify;
 use userio_telegram_grammers::lifecycle::launch;
+mod fixtures;
 
 struct Fake { id:i64, self_flag:bool, fail:bool }
 impl Invoker for Fake {
@@ -19,9 +20,26 @@ impl Invoker for Fake {
             let u=e::User::from_bytes(&user).unwrap(); vec![u].to_bytes()
         } else if id==f::messages::GetHistory::CONSTRUCTOR_ID {
             e::messages::Messages::Messages(t::messages::Messages { messages:vec![], topics:vec![], chats:vec![], users:vec![] }).to_bytes()
+        } else if id==f::messages::GetMessages::CONSTRUCTOR_ID {
+            e::messages::Messages::Messages(t::messages::Messages { messages:vec![fixtures::raw_message(Some(fixtures::poll()))], topics:vec![], chats:vec![], users:vec![] }).to_bytes()
         } else { panic!("unexpected request") };
         R::Return::from_bytes(&result).map_err(Into::into)
     }
+}
+
+#[tokio::test(flavor="current_thread")]
+async fn verified_owner_reads_only_exact_scoped_poll() {
+    let root=tempfile::tempdir().unwrap();
+    let guard=userio_telegram_grammers::native::OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();
+    let runner=launch(Fake{id:123,self_flag:true,fail:false},123,guard).await.unwrap();
+    let scope=|| userio_telegram_grammers::provider::Scope { account_ref:"telegram:123".into(),peer:e::Peer::User(t::PeerUser { user_id:1 }), input_peer:e::InputPeer::User(t::InputPeerUser { user_id:1,access_hash:0 }) };
+    assert!(runner.read(scope(),1).await.unwrap().get("poll").is_some());
+    assert!(runner.read(scope(),999).await.is_err());
+    let mut wrong=scope(); wrong.peer=e::Peer::User(t::PeerUser { user_id:2 });
+    assert!(runner.read(wrong,1).await.is_err());
+    let mut wrong=scope(); wrong.account_ref="telegram:456".into();
+    assert!(runner.read(wrong,1).await.is_err());
+    runner.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor="current_thread")]

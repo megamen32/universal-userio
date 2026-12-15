@@ -184,6 +184,9 @@ pub struct RunningClient {
     requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
 }
 impl RunningClient {
+    pub async fn read(&self,scope:crate::provider::Scope,id:i32)->Result<serde_json::Value,&'static str> {
+        crate::lifecycle::request_read(&self.requests,scope,id).await
+    }
     pub async fn history(&self,scope:crate::provider::Scope,limit:i32)->Result<serde_json::Value,&'static str> {
         crate::lifecycle::request_history(&self.requests,scope,limit).await
     }
