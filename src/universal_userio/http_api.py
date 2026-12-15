@@ -2625,23 +2625,8 @@ def handler(
                     self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
                 if attachment_index and source_hint != 'telegram':
                     self._reply(400, {'error': 'Выбор нескольких вложений пока недоступен для этого сервиса'});return
-                if source_hint=='vk' and str(conv.get('account_ref') or '').startswith('vk:'):
-                    from .vk_web import VKWeb
-                    try:file=VKWeb(service,user_id).download(real_id,message_id)
-                    except (ValueError,RuntimeError,OSError) as error:
-                        self._reply(502,{'error':str(error)});return
-                    self._reply_raw(200,file['data'],content_type=file['content_type'],filename=file['filename']);return
                 adapter = _adapter_for_message(service, message, user_id)
-                # VK adapter needs attachment_id; everything else keys on message_id.
                 file_ref = message_id
-                if str(message.get("source") or "") == "vk":
-                    attachments = service._store.attachments_for_message(
-                        source=str(message.get("source") or ""),
-                        message_id=str(message.get("message_id") or ""),
-                        user_id=user_id,
-                    )
-                    if attachments:
-                        file_ref = str(attachments[0].get("attachment_id") or message_id)
                 try:
                     file = (adapter.download(file_ref=file_ref, attachment_index=attachment_index)
                             if source_hint == 'telegram' else adapter.download(file_ref=file_ref))
@@ -2742,20 +2727,8 @@ def handler(
                     self._reply(status, result); return
                 if attachment_index and source_hint != 'telegram':
                     self._reply(400, {'error': 'Выбор нескольких вложений пока недоступен для этого сервиса'});return
-                if source_hint=='vk' and str(conv.get('account_ref') or '').startswith('vk:') and attachments:
-                    from .vk_web import VKWeb
-                    VKWeb(service,user_id).conversation(real_id,write=False)
-                    a=attachments[0]
-                    payload.update(available=True,reason='',filename=a['filename'],content_type=a['content_type'],size=a['size'],
-                        download_url=f'/v1/conversations/{quote(real_id,safe="")}/media/{quote(message_id,safe="")}/raw')
-                    self._reply(200,payload);return
                 adapter = _adapter_for_message(service, message, user_id)
-                # VK adapter needs the FIRST attachment_id, not message_id;
-                # every other channel still keys on message_id which we
-                # already pass through.
                 file_ref = message_id
-                if str(message.get("source") or "") == "vk" and attachments:
-                    file_ref = str(attachments[0].get("attachment_id") or message_id)
                 try:
                     file = (adapter.download(file_ref=file_ref, attachment_index=attachment_index)
                             if source_hint == 'telegram' else adapter.download(file_ref=file_ref))

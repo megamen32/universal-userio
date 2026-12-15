@@ -59,5 +59,41 @@ def dion_raw(service, user_id, conv, message, index):
     except ValueError: return 400, {'error': 'DION invalid attachment request'}
 
 
-RAW = {'max': max_raw, 'dion': dion_raw}
-METADATA = {'max': max_metadata, 'dion': dion_metadata}
+def vk_metadata(service, user_id, conv, attachments, payload, index):
+    if index:
+        return 400, {'error': 'Выбор нескольких вложений пока недоступен для этого сервиса'}
+    if str(conv.get('account_ref') or '').startswith('vk:'):
+        from .vk_web import VKWeb
+        VKWeb(service, user_id).conversation(conv['id'], write=False)
+    attachment = attachments[0]
+    payload.update(available=True, reason='', filename=attachment['filename'],
+                   content_type=attachment['content_type'], size=attachment['size'],
+                   download_url=f'/v1/conversations/{quote(conv["id"],safe="")}/media/{quote(payload["message_id"],safe="")}/raw')
+    return 200, payload
+
+
+def vk_raw(service, user_id, conv, message, index):
+    if index:
+        return 400, {'error': 'Выбор нескольких вложений пока недоступен для этого сервиса'}
+    if str(conv.get('account_ref') or '').startswith('vk:'):
+        from .vk_web import VKWeb
+        try:
+            file = VKWeb(service, user_id).download(conv['id'], message['message_id'])
+        except (ValueError, RuntimeError, OSError) as error:
+            return 502, {'error': str(error)}
+        from .contracts import ChannelFile
+        return 200, ChannelFile(file['filename'], file['content_type'], file['data'])
+    from .adapters import VKChannelAdapter
+    from .channels.core import AdapterNotSupported
+    attachments = service._store.attachments_for_message(source='vk', message_id=message['message_id'], user_id=user_id)
+    ref = str(attachments[0].get('attachment_id') or message['message_id']) if attachments else message['message_id']
+    record = service._store.attachment_by_id(ref, user_id=user_id)
+    if record is not None and str(record.get('message_id') or '') != str(message['message_id']):
+        return 404, {'error': 'message not found'}
+    try: return 200, VKChannelAdapter(service._store, service, user_id).download(file_ref=ref)
+    except KeyError: return 404, {'error': 'message not found'}
+    except (AdapterNotSupported, ValueError) as error: return 503, {'error': str(error)}
+
+
+RAW = {'max': max_raw, 'dion': dion_raw, 'vk': vk_raw}
+METADATA = {'max': max_metadata, 'dion': dion_metadata, 'vk': vk_metadata}
