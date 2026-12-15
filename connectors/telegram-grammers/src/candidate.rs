@@ -1,11 +1,14 @@
-use std::{path::{Path,PathBuf},os::unix::fs::{OpenOptionsExt,MetadataExt,PermissionsExt}};
+use std::{path::{Path,PathBuf},sync::Arc,os::unix::fs::{OpenOptionsExt,MetadataExt,PermissionsExt}};
+use grammers_client::Client;
+use grammers_mtsender::SenderPool;
+use opentele2_core::api::ApiProfile;
 use grammers_session::storages::SqliteSession;
 use sha2::{Digest,Sha256};
 use crate::native::CandidateGuard;
 
 /// Fresh private candidate. No login or promotion operation is exposed yet.
 pub struct Candidate {
-    session:Option<SqliteSession>,
+    session:Option<Arc<SqliteSession>>,
     file:CandidateFile,
     _guard:CandidateGuard,
 }
@@ -34,7 +37,30 @@ impl Candidate {
         let session=SqliteSession::open(&file.path).await.map_err(|_| "candidate unavailable")?;
         let current=std::fs::symlink_metadata(&file.path).map_err(|_| "candidate unavailable")?;
         if !current.is_file() || (current.dev(),current.ino())!=inode || current.nlink()!=1 || current.permissions().mode()&0o077!=0 { return Err("candidate changed"); }
-        Ok(Self { file,session:Some(session),_guard:guard })
+        Ok(Self { file,session:Some(Arc::new(session)),_guard:guard })
+    }
+
+    /// Builds a client from this candidate only; it does not start the runner.
+    pub fn bind(self,profile:ApiProfile)->Result<BoundCandidate,&'static str> {
+        if profile.api_id<=0 || profile.api_hash.is_empty() { return Err("own application configuration required"); }
+        let session=self.session.as_ref().ok_or("candidate unavailable")?.clone();
+        let pool=SenderPool::with_configuration(session,profile.api_id,opentele2_grammers::connection_params(&profile));
+        let client=Client::new(pool.handle.clone());
+        Ok(BoundCandidate { candidate:self, client, pool, profile })
+    }
+}
+
+/// Internal staging object: no API exposes the client, runner or credentials.
+pub struct BoundCandidate { candidate:Candidate, client:Client, pool:SenderPool, profile:ApiProfile }
+
+impl BoundCandidate {
+    /// Performs no network activity; validates the original candidate binding.
+    pub fn validate(&self)->Result<(), &'static str> {
+        let current=std::fs::symlink_metadata(&self.candidate.file.path).map_err(|_| "candidate unavailable")?;
+        if !current.is_file() || (current.dev(),current.ino())!=self.candidate.file.inode || current.nlink()!=1 || current.permissions().mode()&0o077!=0 { return Err("candidate changed"); }
+        if self.profile.api_id<=0 || self.profile.api_hash.is_empty() { return Err("own application configuration required"); }
+        let _=(&self.client,&self.pool);
+        Ok(())
     }
 }
 
