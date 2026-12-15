@@ -342,8 +342,8 @@ def assert_idle():
             " p=line.split(); assert len(p)==6 and (p[0],p[1]) in {(\"tcp\",\"LISTEN\"),(\"udp\",\"UNCONN\")} and p[2].isdigit() and p[3].isdigit()\n"
             " for i,endpoint in enumerate(p[4:]):\n"
             "  host,port=endpoint.rsplit(\":\",1); assert port==\"*\" or (port.isascii() and port.isdigit() and 0<=int(port)<=65535)\n"
-            "  assert i or (port!=\"*\" and int(port) not in {5038,5060,5061})\n"
-            "  host=host.strip(\"[]\").split(\"%\",1)[0]; assert host==\"*\" or ipaddress.ip_address(host)\n' ; }; "
+            "  assert i or (port!=\"*\" and int(port) not in {5038,5060,5061}) or sys.exit(42)\n"
+            "  host=host.split(\"%\",1)[0].strip(\"[]\"); assert host==\"*\" or ipaddress.ip_address(host)\n' ; }; "
             "step=container_inventory; raw=$(sudo -n docker ps -q); containers=$(printf '%s\\n' \"$raw\" | sort); "
             "step=host_listeners; listeners=$(sudo -n ss -lntu); check_ss \"$listeners\"; "
             "for id in $containers; do "
@@ -368,7 +368,8 @@ def assert_idle():
             "prior=$(printf '%s\\n' \"$identities\" | awk -v pid=\"$process\" '$1==pid {print $2}'); "
             "[ -z \"$prior\" ] || [ \"$prior\" = \"$identity\" ]; "
             "if [ -z \"$prior\" ]; then identities=$(printf '%s\\n%s %s' \"$identities\" \"$process\" \"$identity\"); fi; "
-            "step=namespace_listeners; listeners=$(sudo -n nsenter -t \"$process\" -n ss -lntu); check_ss \"$listeners\"; "
+            "step=namespace_probe_failed; if ! listeners=$(sudo -n nsenter -t \"$process\" -n ss -lntu); then if ! sudo -n test -e \"/proc/$process/stat\"; then step=namespace_process_disappeared; fi; exit 1; fi; "
+            "step=namespace_malformed_ss; if check_ss \"$listeners\"; then :; else code=$?; if [ \"$code\" -eq 42 ]; then step=namespace_protected_listener; fi; exit 1; fi; "
             "step=process_identity; "
             "[ \"$ns\" = \"$(sudo -n readlink \"/proc/$process/ns/net\")\" ]; "
             "stat_after=$(sudo -n cat \"/proc/$process/stat\"); "
@@ -393,7 +394,7 @@ def assert_idle():
             text = error.stderr or ''
             if isinstance(text, bytes):
                 text = text.decode('utf-8', 'replace')
-            match = re.search(r'(?m)^USERIO_IDLE_GUARD:(host_identity|native_asterisk|host_processes|host_listeners|container_inventory|container_identity|container_processes|process_identity|namespace_listeners)$', text)
+            match = re.search(r'(?m)^USERIO_IDLE_GUARD:(host_identity|native_asterisk|host_processes|host_listeners|container_inventory|container_identity|container_processes|process_identity|namespace_probe_failed|namespace_process_disappeared|namespace_malformed_ss|namespace_protected_listener)$', text)
             raise RuntimeError('idle guard refused: ' + (match.group(1) if match else 'remote_unavailable')) from None
         if not lines or lines[0].strip() != expected_hostname:
             raise RuntimeError('Asterisk host identity changed; telephone-call idle state unknown')
