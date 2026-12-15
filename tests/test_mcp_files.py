@@ -3,7 +3,7 @@ import base64
 import pytest
 
 from universal_userio.contracts import ChannelFile
-from universal_userio.mcp_files import MAX_MCP_FILE_BYTES, mcp_attachment
+from universal_userio.mcp_files import mcp_attachment, max_mcp_file_bytes
 
 
 def test_mcp_text_attachment_has_extracted_text_and_embedded_resource():
@@ -89,7 +89,7 @@ def test_video_stays_downloadable_when_ffprobe_is_unavailable(monkeypatch):
 
 
 @pytest.mark.parametrize("file",[
-    ChannelFile("large.pdf","application/pdf",b"x"*(MAX_MCP_FILE_BYTES+1)),
+    ChannelFile("large.pdf","application/pdf",b"x"*(max_mcp_file_bytes()+1)),
     ChannelFile("script.exe","application/octet-stream",b"MZ"),
 ])
 def test_mcp_resource_rejects_oversized_and_non_document_bytes(file):
