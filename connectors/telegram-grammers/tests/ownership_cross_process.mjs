@@ -33,10 +33,23 @@ try {
     assert.notEqual(attempt(second, ...args('account', 'telegram:456', '11')), 0, 'key fence');
     await stop(p, 'SIGKILL');
     assert.equal(attempt(second, ...args('account')), 0, 'crash releases account and key');
-    p = await hold(first, ...args(first === 'node' ? 'unknown' : 'rust'));
-    assert.notEqual(attempt(second, ...args(first === 'node' ? 'rust' : 'unknown')), 0, 'admission fence');
+  }
+  for (const [first, second] of [['node','rust'], ['rust','node']]) {
+    const p = await hold(first, ...args(first === 'node' ? 'unknown' : 'rust'));
+    assert.equal(attempt(first, ...args(first === 'node' ? 'unknown' : 'rust', 'telegram:456', '22')), 0, 'same group coexists');
+    assert.notEqual(attempt(second, ...args(first === 'node' ? 'rust' : 'unknown', 'telegram:456', '22')), 0, 'admission fence');
     await stop(p, 'SIGKILL');
     assert.equal(attempt(second, ...args(first === 'node' ? 'rust' : 'unknown')), 0, 'crash releases admission');
   }
+  for (let i = 0; i < 20; i++) {
+    const a = launch('node', ...args('unknown'));
+    const b = launch('rust', ...args('rust'));
+    const ready = p => Promise.race([once(p.stdout, 'data').then(() => true), once(p, 'exit').then(() => false)]);
+    const result = await Promise.all([ready(a), ready(b)]);
+    assert.ok(!(result[0] && result[1]), 'opposing groups must never overlap');
+    for (const p of [a,b]) if (p.exitCode === null && p.signalCode === null) await stop(p, 'SIGKILL');
+  }
+  assert.notEqual(attempt('rust', ...args('rust', 'bad-account')), 0, 'invalid identity fails');
+  assert.equal(attempt('node', ...args('unknown')), 0, 'failed acquisition releases partial locks');
   console.log('cross-process ownership: PASS');
 } finally { rmSync(root, {recursive:true, force:true}); }

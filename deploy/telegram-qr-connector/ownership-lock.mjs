@@ -18,8 +18,18 @@ function lock(directory, name, shared = false) {
   } finally { if (!held) closeSync(fd); }
 }
 
-export function acquireUnknownAdmission(directory) { return lock(directory, 'migration-admission.lock'); }
-export function acquireRustAdmission(directory) { return lock(directory, 'migration-admission.lock', true); }
+function admission(directory, own, opposing) {
+  const mutex = lock(directory, 'admission-mutex.lock');
+  if (!mutex) return null;
+  let other;
+  try {
+    other = lock(directory, opposing + '-admission.lock');
+    if (!other) return null;
+    return lock(directory, own + '-admission.lock', true);
+  } finally { other?.(); mutex(); }
+}
+export function acquireUnknownAdmission(directory) { return admission(directory, 'unknown', 'rust'); }
+export function acquireRustAdmission(directory) { return admission(directory, 'rust', 'unknown'); }
 export function acquireAccountLock(directory, account) {
   if (!/^telegram:[1-9][0-9]*$/.test(account)) throw Error('telegram_account_identity_required');
   return lock(directory, 'account-' + createHash('sha256').update(account).digest('hex') + '.lock');
