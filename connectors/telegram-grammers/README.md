@@ -174,3 +174,14 @@ and optional second factor, safe new-session provisioning, account binding and
 the mixed-runtime ownership handoff before connection. None is implemented; no
 session copying is supported. Documents over one MiB are refused before download; partial responses
 are never reported as complete. No multi-chunk download is implemented.
+# Passive incoming update seam
+
+`incoming::owner_update` projects a verified owner's grammers `NewMessage` to
+the raw update accepted by the bounded, synchronous `incoming::consume` path.
+The caller supplies the already trusted account, stored peer, loopback ingress
+port and dedicated inbound-only secret-file binding. No second client or queue
+is created. The existing owner in `native.rs` still holds but does not consume
+its update stream; live activation and update checkpoint/recovery are not wired.
+Only text messages without media are currently projected. Stop is checked
+before reading and before submitting each message; an in-flight request cannot
+be cancelled by that check, and an uncertain HTTP result is not retried.

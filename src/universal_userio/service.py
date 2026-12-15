@@ -273,7 +273,7 @@ class UserIOService:
         return "conv_" + hashlib.sha256(key.encode()).hexdigest()[:24]
 
     def receive(self, message: InboxMessage, *, route_id: str, user_id: str | None = None,
-                account_ref: str = "") -> tuple[str, bool]:
+                account_ref: str = "", passive: bool = False) -> tuple[str, bool]:
         user_id = self._store.default_user_id if user_id is None else user_id
         native_sms = message.source=='sms' and any(a['id']==account_ref and a.get('credential_ref')=='sms-native:default' for a in self._store.accounts(user_id=user_id))
         if native_sms:
@@ -322,9 +322,9 @@ class UserIOService:
             raise ValueError("route is not assigned to user")
         accepted = self._store.ingest(
             message, conversation_id=conversation_id, policy=policy, user_id=user_id,
-            conversation_key=conversation_key, account_ref=account_ref,
+            conversation_key=conversation_key, account_ref=account_ref, passive=passive,
         )
-        if (accepted and message.direction == "incoming" and not message.reconciliation
+        if (not passive and accepted and message.direction == "incoming" and not message.reconciliation
                 and not self._store.account_ai_disabled(account_ref, user_id=user_id)):
             for listener in tuple(self._inbound_listeners):
                 listener(user_id, conversation_id, message)

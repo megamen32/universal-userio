@@ -2209,7 +2209,7 @@ class SQLiteUserIOStore:
     def ingest(
         self, message: InboxMessage, *, conversation_id: str, policy: ConversationPolicy,
         user_id: str | None = None, conversation_key: str | None = None,
-        account_ref: str = "",
+        account_ref: str = "", passive: bool = False,
     ) -> bool:
         user_id, now = self._user(user_id), time.time()
         message_kind = self._message_kind(message)
@@ -2371,7 +2371,7 @@ class SQLiteUserIOStore:
                         SELECT 1 FROM messages m WHERE m.user_id=? AND m.conversation_id=?
                         AND m.rowid<=conversation_summaries.through_message_rowid AND m.received_at>=?)""",
                     (user_id, conversation_id, user_id, conversation_id, message.received_at))
-            if inserted and message.direction == "incoming":
+            if not passive and inserted and message.direction == "incoming":
                 bot_enabled = bool(self.workspace_policy(user_id=user_id)["defaults"]["telegram_bot"])
                 eligible = ((not message.reconciliation)
                     and (not message.sender_is_bot or bot_enabled)
@@ -2385,7 +2385,7 @@ class SQLiteUserIOStore:
                     (user_id, message.source, message.message_id, conversation_id,
                      int(eligible), int(message.reconciliation), time.time()),
                 )
-            elif not inserted and message.direction == "incoming" and not message.reconciliation:
+            elif not passive and not inserted and message.direction == "incoming" and not message.reconciliation:
                 # The live listener can race startup reconciliation. Only a
                 # record created by reconciliation may become a live event here.
                 pending = self._connection.execute("""SELECT reconciled FROM workspace_events
