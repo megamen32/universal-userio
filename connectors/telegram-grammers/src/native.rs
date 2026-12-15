@@ -5,6 +5,8 @@ use opentele2_core::api::ApiProfile;
 use std::sync::Arc;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::OpenOptionsExt;
+use grammers_session::{Session, types::{PeerId, PeerInfo}, storages::SqliteSession};
+use rusqlite::{Connection, OpenFlags};
 
 pub struct OwnershipGuard(Vec<std::fs::File>);
 
@@ -61,6 +63,29 @@ pub struct PreparedClient {
 }
 
 impl PreparedClient {
+    pub async fn resume(profile: &ApiProfile, locks: &std::path::Path, account: &str, path: &std::path::Path) -> Result<Self, &'static str> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if profile.api_id <= 0 || profile.api_hash.is_empty() { return Err("own application configuration required"); }
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| "session unavailable")?;
+        if !metadata.file_type().is_file() || metadata.permissions().mode() & 0o077 != 0 || metadata.nlink()!=1 { return Err("session permissions unsafe"); }
+        let id: i64 = account.strip_prefix("telegram:").and_then(|s| s.parse().ok()).filter(|v| *v>0).ok_or("invalid account")?;
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|_| "session unavailable")?;
+        let identity: (i64,Option<i64>) = db.query_row("SELECT count(*),min(peer_id) FROM peer_info WHERE (subtype & 1)!=0", [], |r| Ok((r.get(0)?,r.get(1)?))).map_err(|_| "session unavailable")?;
+        if identity != (1,Some(id)) { return Err("session identity mismatch"); }
+        let key: Vec<u8> = db.query_row("SELECT auth_key FROM dc_option WHERE dc_id=(SELECT dc_id FROM dc_home LIMIT 1) AND auth_key IS NOT NULL", [], |r| r.get(0)).map_err(|_| "unconfirmed session")?;
+        let guard = OwnershipGuard::live(locks,account,&key).map_err(|_| "ownership unavailable")?;
+        drop(db);
+        let session = Arc::new(SqliteSession::open(path).await.map_err(|_| "session unavailable")?);
+        match session.peer(PeerId::self_user()).await.map_err(|_| "session unavailable")? {
+            Some(PeerInfo::User { id:actual, is_self:Some(true), .. }) if actual == id => (),
+            _ => return Err("session identity mismatch"),
+        }
+        let dc = session.home_dc_id().map_err(|_| "session unavailable")?;
+        let option = session.dc_option(dc).map_err(|_| "session unavailable")?.ok_or("unconfirmed session")?;
+        if option.auth_key.as_ref().map(|k| k.as_slice()) != Some(key.as_slice()) { return Err("session changed"); }
+        let pool = SenderPool::with_configuration(session,profile.api_id,opentele2_grammers::connection_params(profile));
+        Ok(Self { pool, guard })
+    }
     pub fn own_application(profile: &ApiProfile, guard: OwnershipGuard) -> Result<Self, &'static str> {
         if profile.api_id <= 0 || profile.api_hash.is_empty() {
             return Err("own application configuration required");

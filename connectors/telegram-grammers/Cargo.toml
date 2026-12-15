@@ -12,7 +12,7 @@ path = "tests/native_fixture/fixture.rs"
 [dependencies]
 grammers-client = "=0.11.0"
 grammers-mtsender = "=0.11.0"
-grammers-session = { version = "=0.11.0", default-features = false }
+grammers-session = { version = "=0.11.0", default-features = false, features = ["sqlite-storage"] }
 grammers-tl-types = "=0.11.0"
 opentele2-core = { version = "=2.0.0", default-features = false }
 opentele2-grammers = { version = "=2.0.0", features = ["client"] }

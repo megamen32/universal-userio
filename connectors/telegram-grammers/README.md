@@ -63,8 +63,13 @@ private, and the sender opens `NetStream` directly. It has no injectable sender
 or mock transport seam. The offline real-client test verifies only that a dropped
 pool returns a dropped-request error. Typed successful responses have been tested
 through the OpenTele2 invoker seam, not through the real client transport.
+`PreparedClient::resume` opens an existing private, confirmed grammers SQLite
+session, checks its self identity and home-key, and acquires combined ownership
+before constructing its pool. The synthetic restart test verifies retained update
+state. It does not create, convert or replace sessions, verify remote authorization,
+or provide login. Session paths and lock directories must be trusted and private.
 Owner/bot authentication,
-persisted provider sessions, live history, poll ingestion, sending, reactions,
+new-session provisioning, live history, poll ingestion, sending, reactions,
 uploads, downloads, read receipts, production rollout and cutover are not
 implemented. Synthetic TL fixtures are test-only. Do not retire GramJS.
 
@@ -78,7 +83,7 @@ grammers sender; exact file bytes and mismatched peers are checked there. There
 is a synthetic MCP-to-TL path through a test-only executable, not a production
 runtime. A genuine user-initiated own-application login needs an explicit UI and
 secret-safe handoff, own application credentials, user-controlled code or QR
-and optional second factor, durable native session storage, account binding and
+and optional second factor, safe new-session provisioning, account binding and
 the mixed-runtime ownership handoff before connection. None is implemented; no
 session copying is supported. Documents over one MiB are refused before download; partial responses
 are never reported as complete. No multi-chunk download is implemented.
