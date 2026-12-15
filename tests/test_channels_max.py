@@ -31,7 +31,7 @@ class FakeClient:
             {"id": 112, "sender": 777, "text": "Код подтверждения", "time": 1781704493993},
         ]
 
-    def send(self, *, chat_id, text: str):
+    def send(self, *, chat_id, text: str, cid=None):
         self.sent.append((str(chat_id), text))
         return {"chat_id": str(chat_id), "message_id": "113", "receipt": "max-ws-accepted"}
 
@@ -188,8 +188,15 @@ def _service(tmp_path, *, manual: bool = False):
         max_user_id=store.default_user_id, max_route_id="max",
         max_manual_approve=manual,
     )
+    from functools import partial
+    from universal_userio.connector_contract import ConnectorRegistry
+    from universal_userio.max_connector import MaxReplyConnector
+    from universal_userio.adapters import MaxChannelAdapter
+    store.register_account(account_id='max',provider='max',display_name='fixture',can_read=True,can_reply=True,credential_ref='fixture')
+    service.connector_registry=ConnectorRegistry({(store.default_user_id,'max'):[MaxReplyConnector(store,service,store.default_user_id,'max','max',MaxChannelAdapter)]})
+    service.receive=partial(service.receive,account_ref='max')
     service.receive_and_plan(
-        InboxMessage("max", "max-9001-111", "9001", "Нужна помощь", 1_791_300_000.0),
+        InboxMessage("max", "max-9001-111", "9001", "Нужна помощь", 1_791_300_000.0,peer_id='9001'),
         route_id="max",
     )
     return service, client
@@ -204,17 +211,19 @@ def test_max_message_flows_to_draft_and_approved_send(tmp_path):
     assert chats[0]["channel"] == "max"
     assert chats[0]["last_message_snippet"] == "Нужна помощь"
 
-    draft = channels.adapter("max").send(chat_id=chats[0]["id"], text="Помогаем.")
+    draft = service.prepare_manual_message(chats[0]["id"],body="Помогаем.",request_id="max-channel-fixture-0001",notify=False)
     approved = service.approve(draft.id, user_id=service._store.default_user_id)
     assert approved.status == "approved"
     # delivery goes to the MAX peer id, not the internal conversation id
+    assert client.sent == [("9001", "Помогаем.")]
+    assert service.approve(draft.id, user_id=service._store.default_user_id).receipt == approved.receipt
     assert client.sent == [("9001", "Помогаем.")]
 
 
 def test_max_manual_approve_keeps_auto_draft_locked(tmp_path):
     service, client = _service(tmp_path, manual=True)
     _, _accepted, draft = service.receive_and_plan(
-        InboxMessage("max", "max-9001-222", "9001", "Ещё вопрос", 1_791_300_100.0),
+        InboxMessage("max", "max-9001-222", "9001", "Ещё вопрос", 1_791_300_100.0,peer_id='9001'),
         route_id="max",
     )
     assert draft is not None and draft.status == "proposed"
@@ -222,6 +231,8 @@ def test_max_manual_approve_keeps_auto_draft_locked(tmp_path):
 
     approved = service.approve(draft.id, user_id=service._store.default_user_id)
     assert approved.status == "approved"
+    assert client.sent == [("9001", "draft")]
+    assert service.approve(draft.id, user_id=service._store.default_user_id).receipt == approved.receipt
     assert client.sent == [("9001", "draft")]
 
 
