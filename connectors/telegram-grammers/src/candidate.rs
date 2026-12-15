@@ -111,6 +111,25 @@ impl Drop for CandidateFile {
 }
 
 impl Candidate {
+    pub(crate) fn commit_verified(mut self)->Result<PathBuf, &'static str> {
+        self.close_writer()?;
+        self.promote()
+    }
+    async fn verify_owned<I:opentele2_grammers::client::Invoker>(&mut self, invoker:&I)->Result<(), &'static str> {
+        use grammers_session::{Session,types::{PeerId,PeerInfo}};
+        let session=self.session.as_ref().ok_or("candidate unavailable")?;
+        let dc=session.home_dc_id().map_err(|_| "candidate unavailable")?;
+        let key=session.dc_option(dc).map_err(|_| "candidate unavailable")?.and_then(|v| v.auth_key).ok_or("key ownership unavailable")?;
+        if !session.owns(&key) { return Err("key ownership unavailable"); }
+        match session.peer(PeerId::self_user()).await.map_err(|_| "candidate unavailable")? {
+            Some(PeerInfo::User { id,is_self:Some(true),.. }) if id==self.expected=>(),
+            _=>return Err("candidate identity mismatch"),
+        }
+        crate::verify::remote(invoker,self.expected).await?;
+        if !session.owns(&key) { return Err("key ownership unavailable"); }
+        self.verified=true;
+        Ok(())
+    }
     pub async fn create(directory:&Path, account:&str)->Result<Self,&'static str> {
         crate::native::init_sqlite().await?;
         let metadata=std::fs::symlink_metadata(directory).map_err(|_| "directory unavailable")?;
@@ -197,7 +216,7 @@ impl BoundCandidate {
         let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel();
         let (done_tx,done_rx)=tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let BoundCandidate { candidate,client,pool,profile:_, #[cfg(test)] probe }=self;
+            let BoundCandidate { mut candidate,client,pool,profile:_, #[cfg(test)] probe }=self;
             let SenderPool { runner,handle,updates }=pool;
             #[cfg(test)]
             let (ready,cleanup,count)=match probe { Some(probe)=>(Some(probe.ready),Some(probe.cleanup),Some(probe.count)), None=>(None,None,None) };
@@ -206,7 +225,7 @@ impl BoundCandidate {
                 if let Some(ready)=ready { let _=ready.send(()); std::future::pending::<()>().await; }
                 #[cfg(test)]
                 if let Some(count)=count { count.fetch_add(1,std::sync::atomic::Ordering::SeqCst); }
-                crate::verify::remote(&client,candidate.expected).await
+                candidate.verify_owned(&client).await
             };
             let result=run_until_shutdown(action,runner.run(),cancel_rx,|| { handle.quit(); }).await;
             drop(client); drop(handle); drop(updates);
@@ -257,6 +276,60 @@ mod tests {
     use super::*;
     use std::{cell::RefCell,rc::Rc};
     use grammers_session::Session;
+    struct IdentityReply(i64);
+    impl opentele2_grammers::client::Invoker for IdentityReply {
+        async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self,request:&R)->Result<R::Return,grammers_mtsender::InvocationError> {
+            use grammers_tl_types::{enums as e,functions as f,types as t,Serializable,Deserializable,Identifiable};
+            let bytes=request.to_bytes();
+            let id=u32::from_le_bytes(bytes[..4].try_into().unwrap());
+            let reply=if id==f::updates::GetState::CONSTRUCTOR_ID {
+                e::updates::State::State(t::updates::State { pts:1,qts:2,date:3,seq:4,unread_count:0 }).to_bytes()
+            } else if id==f::users::GetUsers::CONSTRUCTOR_ID {
+                let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user);
+                (1i32<<10).serialize(&mut user); 0i32.serialize(&mut user); self.0.serialize(&mut user);
+                vec![e::User::from_bytes(&user).unwrap()].to_bytes()
+            } else { panic!("unexpected request") };
+            R::Return::from_bytes(&reply).map_err(Into::into)
+        }
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn owned_identity_transition_requires_matching_remote_and_key() {
+        use grammers_session::types::{PeerId,PeerInfo};
+        let (root,backend)=fixture().await;
+        let mut candidate=backend.candidate;
+        assert_eq!(candidate.verify_owned(&IdentityReply(123)).await,Err("key ownership unavailable"));
+        let session=candidate.session.as_ref().unwrap();
+        let dc=session.home_dc_id().unwrap();
+        let mut option=session.dc_option(dc).unwrap().unwrap();
+        option.auth_key=Some([42;256]);
+        session.set_dc_option(&option).await.unwrap();
+        session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
+        assert_eq!(candidate.verify_owned(&IdentityReply(124)).await,Err("identity mismatch"));
+        assert!(!candidate.verified);
+        assert_eq!(candidate.verify_owned(&IdentityReply(123)).await,Ok(()));
+        assert!(candidate.verified);
+        let path=candidate.commit_verified().unwrap();
+        let reopened=SqliteSession::open(&path).await.unwrap();
+        assert!(matches!(reopened.peer(PeerId::self_user()).await.unwrap(),Some(PeerInfo::User { id:123,is_self:Some(true),.. })));
+        assert_eq!(reopened.dc_option(reopened.home_dc_id().unwrap()).unwrap().unwrap().auth_key,Some([42;256]));
+        drop(reopened);
+        assert!(Candidate::create(root.path(),"telegram:123").await.is_ok());
+        let before=std::fs::read(&path).unwrap();
+        let mut replacement=Candidate::create(root.path(),"telegram:123").await.unwrap();
+        let session=replacement.session.as_ref().unwrap();
+        let dc=session.home_dc_id().unwrap();
+        let mut option=session.dc_option(dc).unwrap().unwrap();
+        option.auth_key=Some([43;256]);
+        session.set_dc_option(&option).await.unwrap();
+        session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
+        assert_eq!(replacement.verify_owned(&IdentityReply(124)).await,Err("identity mismatch"));
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        replacement.verify_owned(&IdentityReply(123)).await.unwrap();
+        let extra=replacement.session.as_ref().unwrap().clone();
+        assert_eq!(replacement.commit_verified(),Err("candidate writer still in use"));
+        drop(extra);
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+    }
     async fn counted_verify<F:std::future::Future<Output=Result<(), &'static str>>>(count:&std::sync::atomic::AtomicUsize, verification:F)->Result<(), &'static str> {
         count.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
         verification.await

@@ -64,6 +64,11 @@ impl GuardedAnswer {
 
 pub(crate) struct AnsweredBoundCandidate(BoundCandidate);
 pub(crate) struct VerifiedCandidate(Candidate);
+impl VerifiedCandidate {
+    pub(crate) fn commit(self) -> Result<std::path::PathBuf, &'static str> {
+        self.0.commit_verified()
+    }
+}
 
 impl AnsweredBoundCandidate {
     pub(crate) async fn verify(self) -> Result<VerifiedCandidate, &'static str> {
