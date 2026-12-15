@@ -160,6 +160,53 @@ def test_registered_connector_serves_indexed_media_over_http(tmp_path):
         connector.shutdown(); connector.server_close(); thread.join(); store.close()
 
 
+def test_other_registered_provider_http_metadata_and_raw(tmp_path):
+    from http.server import BaseHTTPRequestHandler
+    from universal_userio.contracts import InboxMessage
+    from universal_userio.store import SQLiteUserIOStore
+    from universal_userio.service import UserIOService
+    calls = []
+    class Connector(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def reply(self, obj):
+            raw = json.dumps(obj).encode(); self.send_response(200)
+            self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
+        def do_GET(self): self.reply({'version': 1, 'capabilities': ['download']})
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length']))); calls.append(request)
+            data = b'other synthetic file'
+            self.reply({'version': 1, 'request_id': request['request_id'], 'ok': True, 'effect': 'accepted',
+                'result': {'kind':'file','status':'ready','partial':False,'filename':'sample.txt',
+                           'mimeType':'text/plain','bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),
+                           'dataBase64':base64.b64encode(data).decode()}})
+    store = SQLiteUserIOStore(tmp_path / 'other.sqlite'); user = store.default_user_id
+    store.register_account(account_id='synthetic:one', provider='synthetic', display_name='fixture',
+                           can_read=True, can_reply=False, credential_ref='fixture')
+    service = UserIOService(store, None, None)
+    cid, _ = service.receive(InboxMessage('synthetic', 'item-1', 'fixture', 'fixture', 1, peer_id='peer',
+        attachments=({'kind':'file','filename':'sample.txt','content_type':'text/plain','size':20},)),
+        route_id='synthetic', account_ref='synthetic:one')
+    message = store.conversation(cid, user_id=user)['messages'][0]['message_id']
+    connector = ThreadingHTTPServer(('127.0.0.1', 0), Connector)
+    ct = threading.Thread(target=connector.serve_forever, daemon=True); ct.start()
+    service.connector_registry = ConnectorRegistry({(user, 'synthetic:one'): [
+        HttpConnector(f'http://127.0.0.1:{connector.server_port}', token='synthetic')]})
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler(service, token='fixture'))
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+    from urllib.parse import quote
+    root = f'http://127.0.0.1:{server.server_port}/v1/conversations/{quote(cid,safe="")}/media/{quote(message,safe="")}'
+    def get(url): return urlopen(Request(url, headers={'Authorization':'Bearer fixture'}), timeout=5)
+    try:
+        with get(root) as response:
+            assert json.load(response)['available'] is True and not calls
+        with get(root + '/raw') as response:
+            assert response.read() == b'other synthetic file'
+        assert len(calls) == 1 and calls[0]['account_ref'] == 'synthetic:one'
+    finally:
+        server.shutdown(); server.server_close(); thread.join()
+        connector.shutdown(); connector.server_close(); ct.join(); store.close()
+
+
 @pytest.mark.parametrize('suffix',['','/raw'])
 @pytest.mark.parametrize('index',['-1','100','wrong','0&attachment_index=1'])
 def test_bad_index_is_refused_before_native_read(web,suffix,index):

@@ -2617,34 +2617,12 @@ def handler(
                     except (KeyError, ValueError, RuntimeError, OSError):
                         self._reply(503, {'error': 'Не удалось скачать вложение. Допустимый размер — до 2 МБ. Попробуйте позже.'}); return
                     self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
-                if source_hint == 'dion':
-                    from .dion_chat import download_owned_attachment, DionChatError, DionReauthRequired, DionAuthError
-                    if not service._store.capability_enabled('download', user_id=user_id):
-                        self._reply(403, {'error':'DION download capability disabled'}); return
-                    try:
-                        file = download_owned_attachment(service, user_id, message_id,
-                            attachment_index=attachment_index)
-                    except KeyError:
-                        self._reply(404, {'error':'DION attachment not found'}); return
-                    except PermissionError:
-                        self._reply(403, {'error':'DION attachment access denied'}); return
-                    except DionReauthRequired:
-                        self._reply(401, {'error':'DION reauthentication required'}); return
-                    except (DionChatError, DionAuthError, OSError):
-                        self._reply(502, {'error':'DION attachment unavailable or changed'}); return
-                    except ValueError:
-                        self._reply(400, {'error':'DION invalid attachment request'}); return
+                from .http_media_adapters import RAW
+                local = RAW.get(source_hint)
+                if local is not None:
+                    status, file = local(service, user_id, conv, message, attachment_index)
+                    if status != 200: self._reply(status, file); return
                     self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
-                if source_hint=='max':
-                    from .matrix_max_media import download as max_binary
-                    attachments=service._store.attachments_for_message(
-                        source='max',message_id=message_id,user_id=user_id)
-                    if attachment_index>=len(attachments):
-                        self._reply(404,{'error':'Вложение не найдено'});return
-                    try:file=max_binary(service,user_id,conv,message,attachment_index=attachment_index)
-                    except (ValueError,RuntimeError,OSError):
-                        self._reply(503,{'error':'Не удалось скачать вложение MAX. Допустимый размер — до 2 МБ. Попробуйте позже.'});return
-                    self._reply_raw(200,file.data,content_type=file.content_type,filename=file.filename);return
                 if attachment_index and source_hint != 'telegram':
                     self._reply(400, {'error': 'Выбор нескольких вложений пока недоступен для этого сервиса'});return
                 if source_hint=='vk' and str(conv.get('account_ref') or '').startswith('vk:'):
@@ -2729,39 +2707,39 @@ def handler(
                         for a in attachments
                     ],
                 }
-                if source_hint == 'dion' and attachments:
-                    if not service._store.capability_enabled('download', user_id=user_id):
-                        self._reply(403, {'error':'DION download capability disabled'}); return
-                    account = next((a for a in service._store.accounts(user_id=user_id)
-                        if a['id'] == conv.get('account_ref') and a['provider'] == 'dion'
-                        and a['enabled'] and 'read' in a['capabilities']), None)
-                    selected = next((a for a in payload['attachments'] if a['idx'] == attachment_index), None)
-                    if selected is None:
-                        self._reply(404, {'error':'DION attachment not found'}); return
-                    base = f'/v1/conversations/{quote(real_id,safe="")}/media/{quote(message_id,safe="")}/raw'
-                    for a in payload['attachments']:
-                        size = a.get('size')
-                        supported = bool(account and a.get('attachment_id') and a['idx'] < 8
-                            and (size is None or 0 <= size <= 20*1024*1024))
-                        a.update(available=supported,
-                            download_url=f"{base}?attachment_index={a['idx']}" if supported else None)
-                    payload.update({k:selected[k] for k in ('kind','filename','content_type','size','available','download_url')})
-                    payload['reason'] = '' if selected['available'] else 'DION attachment unavailable'
-                    self._reply(200,payload); return
-                if source_hint=='max' and attachments:
-                    from .matrix_max_media import metadata as max_metadata
+                registry = getattr(service, 'connector_registry', None)
+                if registry is not None and registry.has_account(user_id, str(conv.get('account_ref') or '')):
                     if attachment_index >= len(attachments):
-                        self._reply(404, {'error': 'Вложение не найдено'});return
-                    base=f'/v1/conversations/{quote(real_id,safe="")}/media/{quote(message_id,safe="")}/raw'
-                    for idx,a in enumerate(attachments):
-                        public=max_metadata(a)
-                        supported=public['kind'] in {'photo','sticker','audio','file','video'}
-                        payload['attachments'][idx].update(public,available=supported,
-                            download_url=f'{base}?attachment_index={idx}' if supported else None)
-                    selected=payload['attachments'][attachment_index]
-                    payload.update({k:selected[k] for k in ('kind','filename','content_type','size','available','download_url')})
-                    payload['reason']='' if selected['available'] else 'Это вложение пока нельзя скачать'
-                    self._reply(200,payload);return
+                        self._reply(404, {'error': 'Вложение не найдено'}); return
+                    from .messenger import Messenger
+                    try:
+                        api = Messenger(service._store, service, principal)
+                        if principal.messenger_grants is not None:
+                            from .scoped_permissions import grant_for
+                            if grant_for(principal, str(conv['account_ref']), real_id) is None:
+                                raise PermissionError('chat_or_account_outside_token_scope')
+                        api._allow(str(conv['account_ref']), 'download')
+                        api._conversation(str(conv['account_ref']), real_id)
+                        registry.select(user_id, str(conv['account_ref']), 'download')
+                    except (PermissionError, KeyError, ValueError):
+                        self._reply(403, {'error': 'attachment access denied'}); return
+                    from .http_media_adapters import METADATA
+                    local = METADATA.get(source_hint)
+                    if local is not None:
+                        status, result = local(service, user_id, conv, attachments, payload, attachment_index)
+                        self._reply(status, result); return
+                    selected = payload['attachments'][attachment_index]
+                    base = f'/v1/conversations/{quote(real_id,safe="")}/media/{quote(message_id,safe="")}/raw'
+                    for idx, item in enumerate(payload['attachments']):
+                        item.update(available=True, download_url=f'{base}?attachment_index={idx}')
+                    payload.update({key: selected[key] for key in ('kind','filename','content_type','size','available','download_url')})
+                    payload['reason'] = ''
+                    self._reply(200, payload); return
+                from .http_media_adapters import METADATA
+                local = METADATA.get(source_hint)
+                if local is not None and attachments:
+                    status, result = local(service, user_id, conv, attachments, payload, attachment_index)
+                    self._reply(status, result); return
                 if attachment_index and source_hint != 'telegram':
                     self._reply(400, {'error': 'Выбор нескольких вложений пока недоступен для этого сервиса'});return
                 if source_hint=='vk' and str(conv.get('account_ref') or '').startswith('vk:') and attachments:
