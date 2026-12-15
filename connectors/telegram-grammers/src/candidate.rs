@@ -236,6 +236,16 @@ mod tests {
         (root,candidate.recording([42;256],123,true))
     }
     #[tokio::test(flavor="current_thread")]
+    async fn cancellation_during_shutdown_prevents_success() {
+        let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel();
+        let (quit_tx,quit_rx)=tokio::sync::oneshot::channel::<()>();
+        let (done_tx,done_rx)=tokio::sync::oneshot::channel::<()>();
+        let runner=async { quit_rx.await.unwrap(); drop(cancel_tx); done_tx.send(()).unwrap(); };
+        let result=run_until_shutdown(async { Ok(()) },runner,cancel_rx,|| { quit_tx.send(()).unwrap(); }).await;
+        done_rx.await.unwrap();
+        assert_eq!(result,Err("cancelled"));
+    }
+    #[tokio::test(flavor="current_thread")]
     async fn verified_candidate_survives_restart() {
         use grammers_session::types::{PeerId,PeerInfo};
         let (root,mut backend)=fixture().await;
