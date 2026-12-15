@@ -76,6 +76,9 @@ def test_matrix_reply_via_public_mcp(tmp_path, monkeypatch):
         envelope['input']['peer_ref'] = '!fixture:test'
         envelope['input']['reply_to'] = {'message_ref': '$parent', 'expected_text': 'hello', 'thread_ref': '$thread'}
         assert connector.execute(envelope)['error']['code'] == 'unsupported_operation'
+        envelope['input']['reply_to'] = None
+        envelope['input']['attachments'] = [{'filename': 'fixture.txt'}]
+        assert connector.execute(envelope)['error']['code'] == 'unsupported_operation'
         assert len(events) == 1
     finally:
         server.shutdown()
@@ -85,11 +88,28 @@ def test_matrix_reply_via_public_mcp(tmp_path, monkeypatch):
 
 def test_matrix_uncertain_send_keeps_original_claim(tmp_path, monkeypatch):
     events = []
+    state = {'history': [], 'reads': []}
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
         def do_GET(self):
-            self.send_response(404)
+            state['reads'].append(self.path)
+            if self.path.endswith('/state/m.room.encryption'):
+                self.send_response(404)
+                self.end_headers()
+                return
+            if self.path.endswith('/account/whoami'):
+                body = {'user_id': '@fixture:test'}
+            elif '/sync?' in self.path:
+                body = {'next_batch': 'fixture-cursor'}
+            elif '/rooms/%21fixture%3Atest/messages?' in self.path:
+                body = {'chunk': state['history']}
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
             self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
         def do_PUT(self):
             events.append(self.path)
             self.connection.shutdown(socket.SHUT_RDWR)
@@ -123,6 +143,31 @@ def test_matrix_uncertain_send_keeps_original_claim(tmp_path, monkeypatch):
         assert not call('userio.messages.send', args)['ok']
         assert store.draft(draft['draft_id']).status == 'sending'
         assert not call('userio.messages.send', args)['ok']
+        assert len(events) == 1
+        transaction = events[0].rsplit('/', 1)[1]
+        event = {'type': 'm.room.message', 'sender': '@fixture:test', 'room_id': '!fixture:test',
+                 'event_id': '$fixture', 'content': {'msgtype': 'm.text', 'body': 'uncertain'},
+                 'unsigned': {'transaction_id': transaction}}
+        restricted = UserPrincipal(owner, 'fixture', 'user', messenger_accounts=(account,),
+            messenger_grants=({'account_ref': account, 'access': 'read_only', 'chats': None},))
+        before = len(state['reads'])
+        assert not UserIOMcpSurface(store, service, restricted).dispatch('userio.draft.reconcile_delivery', args)['ok']
+        assert len(state['reads']) == before
+        for wrong in ({**event, 'sender': '@other:test'}, {**event, 'room_id': '!other:test'},
+                      {**event, 'content': {'msgtype': 'm.text', 'body': 'wrong'}},
+                      {**event, 'unsigned': {'transaction_id': 'wrong'}}):
+            state['history'] = [wrong]
+            assert call('userio.draft.reconcile_delivery', args)['resolution'] == 'unknown'
+            assert store.draft(draft['draft_id']).status == 'sending'
+        state['history'] = [event, {**event, 'event_id': '$another'}]
+        assert call('userio.draft.reconcile_delivery', args)['resolution'] == 'unknown'
+        assert store.draft(draft['draft_id']).status == 'sending'
+        state['history'] = [event]
+        result = call('userio.draft.reconcile_delivery', args)
+        assert result['resolution'] == 'delivered'
+        assert result['receipt'] == 'matrix:$fixture'
+        assert store.draft(draft['draft_id']).receipt == 'matrix:$fixture'
+        assert call('userio.messages.send', args)['sent']
         assert len(events) == 1
     finally:
         server.shutdown()
