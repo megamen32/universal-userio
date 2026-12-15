@@ -60,12 +60,13 @@ def test_spoken_policies_keep_exact_diagnostic_domain_and_error_code():
     sys.modules[bridge_spec.name] = bridge
     bridge_spec.loader.exec_module(bridge)
     for policy in (worker.VOICE_LANGUAGE_POLICY, bridge.VOICE_INSTRUCTION):
-        assert 'Домен и код ошибки сохраняй точно' in policy
-        assert 'notify.bezrabotnyi.com' in policy and 'HTTP 502' in policy
+        assert 'Код ошибки сохраняй точно' in policy and 'HTTP 502' in policy
+        assert 'сайт и сервис' in policy and 'bezrabotnyi.com' in policy
         assert 'Не произноси адреса' not in policy
 
 
 def test_status_incoming_and_opening_prompts_keep_diagnostic_address(monkeypatch):
+    monkeypatch.syspath_prepend(str(PATH.parent))
     bridge_spec = importlib.util.spec_from_file_location('all_diagnostic_policy_bridge', PATH.with_name('agentcall_realtime_bridge.py'))
     bridge = importlib.util.module_from_spec(bridge_spec)
     sys.modules[bridge_spec.name] = bridge
@@ -76,5 +77,9 @@ def test_status_incoming_and_opening_prompts_keep_diagnostic_address(monkeypatch
                brain._prompt('Какой сайт вернул 502?')]
     monkeypatch.setattr(bridge.LocalSpeechPipeline, 'reply', lambda self, _: prompts.append(self.config.system_prompt) or 'Ответ.')
     bridge.LocalSpeechPipeline(config).opening('На notify.bezrabotnyi.com HTTP 502', '')
-    for prompt in prompts:
-        assert 'Домен и код ошибки сохраняй точно' in prompt
+    for prompt in (prompts[0], prompts[2]):
+        assert 'Код ошибки сохраняй точно' in prompt
+        assert 'сайт и сервис' in prompt and 'bezrabotnyi.com' in prompt
+    assert 'Какой сайт вернул 502?' in prompts[1]
+    assert 'Не выдумывай ремонт' in prompts[0]
+    assert 'Используй только известные факты' in prompts[2]

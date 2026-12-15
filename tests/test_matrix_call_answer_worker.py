@@ -62,10 +62,9 @@ def test_the_engine_reads_the_first_uuid_frame_of_the_callee_reader():
     worker = load("matrix_call_answer_worker", "universal_userio.voice.matrix_call_answer_worker")
 
     call_id = str(uuid.uuid4())
-    reader = asyncio.StreamReader(limit=1024 * 1024)
-    reader.feed_data(bridge.pack_audiosocket_frame(bridge.UUID_KIND, uuid.UUID(call_id).bytes))
-
     async def check():
+        reader = asyncio.StreamReader(limit=1024 * 1024)
+        reader.feed_data(bridge.pack_audiosocket_frame(bridge.UUID_KIND, uuid.UUID(call_id).bytes))
         kind, payload = await bridge.read_audiosocket_frame(reader)
         return kind, payload
 
