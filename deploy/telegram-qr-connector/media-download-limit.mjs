@@ -1,4 +1,5 @@
-export const MAX_MCP_MEDIA_BYTES = 4 * 1024 * 1024
+// shortcut: bridge requests above the 256 MiB default need shared dynamic limits.
+export const MAX_MCP_MEDIA_BYTES = 256 * 1024 * 1024
 
 export function boundedMediaLimit(value) {
   if (value === undefined || value === null) return null

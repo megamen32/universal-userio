@@ -2,8 +2,9 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { assertDeclaredMediaWithinLimit, boundedMediaLimit, MAX_MCP_MEDIA_BYTES } from "./media-download-limit.mjs"
 
-test("MCP media limit stays within the existing four MiB cap", () => {
+test("MCP media limit accepts the UserIO default and rejects larger requests", () => {
   assert.equal(boundedMediaLimit(1024), 1024)
+  assert.equal(boundedMediaLimit(256 * 1024 * 1024), 256 * 1024 * 1024)
   assert.equal(boundedMediaLimit(), null)
   assert.throws(() => boundedMediaLimit(MAX_MCP_MEDIA_BYTES + 1), /invalid media download limit/)
   assert.throws(() => boundedMediaLimit(-1), /invalid media download limit/)
