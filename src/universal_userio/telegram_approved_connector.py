@@ -1,5 +1,4 @@
 """Registry adapter for an already validated local Telegram text send."""
-from .contracts import DeliveryNotSubmittedError
 
 
 class TelegramApprovedConnector:
@@ -10,11 +9,7 @@ class TelegramApprovedConnector:
         return ['reply']
 
     def execute(self, request):
-        try:
-            receipt = self.send()
-        except DeliveryNotSubmittedError:
-            return {'version': 1, 'request_id': request['request_id'], 'ok': False,
-                    'error': {'code': 'forbidden', 'effect': 'none'}}
+        receipt = self.send()
         return {'version': 1, 'request_id': request['request_id'], 'ok': True,
                 'result': {'status': 'sent', 'peer_ref': request['input']['peer_ref'],
                            'message_ref': receipt}}

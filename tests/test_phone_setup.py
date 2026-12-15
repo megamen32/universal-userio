@@ -51,7 +51,8 @@ def test_other_user_cannot_select_operator_native_phone(tmp_path):
     store.register_account(account_id='sms:borrowed',provider='sms',display_name='bad',can_read=True,can_reply=True,credential_ref='sms-native:default',user_id=user.user_id)
     cid,_=svc.receive(InboxMessage('sms','incoming','+79991234567','hi',1),route_id='sms',user_id=user.user_id,account_ref='sms:borrowed')
     draft=svc.prepare_manual_message(cid,body='reply',request_id='phone-user-fixture-0002',user_id=user.user_id,notify=False)
-    with pytest.raises(ValueError,match='not bound'):svc.approve(draft.id,user_id=user.user_id)
+    from universal_userio.contracts import DeliveryNotSubmittedError
+    with pytest.raises(DeliveryNotSubmittedError):svc.approve(draft.id,user_id=user.user_id)
     assert gw.sends==[]
 
 

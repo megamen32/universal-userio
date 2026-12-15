@@ -75,7 +75,8 @@ def test_legacy_default_sms_sender_pins_draft_id_on_first_send(tmp_path):
     draft=svc._store.draft(draft_id)
     send=svc._prepare_claimed_draft(draft,user_id=svc._store.default_user_id)
     assert svc.sms_gateway.calls==[]
-    with pytest.raises(AssertionError,match='forbidden'):
+    from universal_userio.connector_contract import ConnectorError
+    with pytest.raises(ConnectorError,match='unknown'):
         send()
     assert svc.sms_gateway.calls[0][1]['idempotency_key']==draft_id
 
