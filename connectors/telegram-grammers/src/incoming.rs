@@ -52,12 +52,67 @@ where I: Iterator<Item = (String, e::Update)>, F: FnMut() -> bool {
         if account != binding.account { continue; }
         if let Some(payload) = map_update(&binding.account, &binding.peer, &update) {
             if stopped() { break; }
-            post_loopback(&binding.port, &binding.token_file, &binding.conversation, &payload)?;
-            write_checkpoint(binding.owner.directory(),&binding.account,&binding.conversation,payload["message"]["message_id"].as_str().ok_or("unconfirmed")?).map_err(|_| "checkpoint unavailable")?;
+            let delivery=post_loopback(binding, &payload)?;
+            write_checkpoint(binding, &delivery).map_err(|_| "checkpoint unavailable")?;
             count += 1;
         }
     }
     Ok(count)
+}
+
+// Candidate state is committed only from the same MessageBoxes transition whose
+// single mapped event was confirmed by the passive receiver.
+pub(crate) async fn consume_ordered(owner:&crate::native::VerifiedIncomingOwner<'_>,peer:&str,conversation:&str,port:&str,token_file:&str,update:grammers_session::updates::UpdatesLike)->Result<(), &'static str> {
+    use grammers_session::{Session,types::UpdateState,updates::MessageBoxes};
+    let binding=Binding::new(owner.guard(),&owner.account(),peer,conversation,port,token_file)?;
+    let session=owner.session();
+    let baseline=session.updates_state().await.map_err(|_| "state unavailable")?;
+    let mut boxes=MessageBoxes::new();
+    boxes.set_state(grammers_tl_types::types::updates::State { pts:baseline.pts,qts:baseline.qts,date:baseline.date,seq:baseline.seq,unread_count:0 });
+    let (events,users,chats)=boxes.process_updates(update).map_err(|_| "incomplete")?;
+    if events.len()!=1 || !users.is_empty() || !chats.is_empty() || !matches!(&events[0].0,e::Update::NewMessage(_)) { return Err("unsupported update"); }
+    let payload=map_update(&binding.account,&binding.peer,&events[0].0).ok_or("scope forbidden")?;
+    let delivery=post_loopback(&binding,&payload)?;
+    write_checkpoint(&binding,&delivery).map_err(|_| "checkpoint unavailable")?;
+    let next=boxes.session_state();
+    session.set_update_state(UpdateState::Primary { pts:next.pts,date:next.date,seq:next.seq }).await.map_err(|_| "state unavailable")?;
+    Ok(())
+}
+
+pub(crate) async fn recover_ordered<I:opentele2_grammers::client::Invoker>(owner:&crate::native::VerifiedIncomingOwner<'_>,invoker:&I,peer:&str,conversation:&str,port:&str,token_file:&str,update:grammers_session::updates::UpdatesLike)->Result<(), &'static str> {
+    use grammers_session::{Session,types::UpdateState,updates::MessageBoxes};
+    let binding=Binding::new(owner.guard(),&owner.account(),peer,conversation,port,token_file)?;
+    let session=owner.session();
+    let baseline=session.updates_state().await.map_err(|_| "state unavailable")?;
+    let mut boxes=MessageBoxes::load(baseline.clone());
+    let grammers_session::updates::UpdatesLike::Updates(batch)=update else { return Err("unsupported update"); };
+    let e::Updates::Updates(ref pending)=batch else { return Err("unsupported update"); };
+    if pending.updates.len()!=1 || !pending.users.is_empty() || !pending.chats.is_empty() { return Err("unsupported update"); }
+    let e::Update::NewMessage(ref later_update)=pending.updates[0] else { return Err("unsupported update"); };
+    if later_update.pts_count!=1 || later_update.pts.checked_sub(baseline.pts)!=Some(2) { return Err("unsupported gap"); }
+    if boxes.process_updates(grammers_session::updates::UpdatesLike::Updates(batch.clone())).is_ok() { return Err("gap not detected"); }
+    let request=boxes.get_difference().ok_or("difference unavailable")?;
+    let difference=invoker.invoke(&request).await.map_err(|_| "difference unavailable")?;
+    let e::updates::Difference::Difference(ref diff)=difference else { return Err("incomplete difference") };
+    let e::updates::State::State(ref state)=diff.state;
+    let count=diff.new_messages.len();
+    if count!=1 || !diff.new_encrypted_messages.is_empty() || !diff.other_updates.is_empty()
+        || !diff.users.is_empty() || !diff.chats.is_empty() || state.qts!=baseline.qts
+        || state.pts.checked_sub(baseline.pts)!=Some(count as i32) { return Err("unsupported difference"); }
+    let (events,users,chats)=boxes.apply_difference(difference);
+    if events.len()!=count || !users.is_empty() || !chats.is_empty() { return Err("invalid difference"); }
+    let mut payloads:Vec<_>=events.iter().map(|(event,_)|map_update(&binding.account,&binding.peer,event).ok_or("scope forbidden")).collect::<Result<_,_>>()?;
+    let (later,users,chats)=boxes.process_updates(grammers_session::updates::UpdatesLike::Updates(batch)).map_err(|_| "incomplete")?;
+    if later.len()!=1 || !users.is_empty() || !chats.is_empty() || !matches!(&later[0].0,e::Update::NewMessage(_)) { return Err("unsupported update"); }
+    payloads.push(map_update(&binding.account,&binding.peer,&later[0].0).ok_or("scope forbidden")?);
+    if payloads[0]["message"]["message_id"] == payloads[1]["message"]["message_id"] { return Err("duplicate difference"); }
+    for payload in payloads {
+        let delivery=post_loopback(&binding,&payload)?;
+        write_checkpoint(&binding,&delivery).map_err(|_| "checkpoint unavailable")?;
+    }
+    let next=boxes.session_state();
+    session.set_update_state(UpdateState::Primary { pts:next.pts,date:next.date,seq:next.seq }).await.map_err(|_| "state unavailable")?;
+    Ok(())
 }
 fn checkpoint_path(root:&std::path::Path,account:&str,conversation:&str)->std::path::PathBuf {
     let digest=Sha256::digest(format!("{account}\0{conversation}").as_bytes());
@@ -67,12 +122,14 @@ pub fn delivery_checkpoint(owner:&crate::native::OwnershipGuard,account:&str,con
     if !account.strip_prefix("telegram:").and_then(|v|v.parse::<i64>().ok()).is_some_and(|id|owner.matches(id)) { return Err(std::io::Error::other("owner mismatch")); }
     match std::fs::read_to_string(checkpoint_path(owner.directory(),account,conversation)) { Ok(value)=>Ok(Some(value)),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(e)=>Err(e) }
 }
-fn write_checkpoint(root:&std::path::Path,account:&str,conversation:&str,message:&str)->std::io::Result<()> {
+struct ValidatedDelivery { message_id:String }
+fn write_checkpoint(binding:&Binding<'_>,delivery:&ValidatedDelivery)->std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let target=checkpoint_path(root,account,conversation);
+    let root=binding.owner.directory();
+    let target=checkpoint_path(root,&binding.account,&binding.conversation);
     let temp=target.with_extension("tmp");
     let mut file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(0x20000).open(&temp)?;
-    let result=(|| { file.write_all(message.as_bytes())?; file.sync_all()?; std::fs::rename(&temp,&target)?; std::fs::File::open(root)?.sync_all() })();
+    let result=(|| { file.write_all(delivery.message_id.as_bytes())?; file.sync_all()?; std::fs::rename(&temp,&target)?; std::fs::File::open(root)?.sync_all() })();
     if result.is_err() { let _=std::fs::remove_file(&temp); }
     result
 }
@@ -105,9 +162,9 @@ pub fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Opt
         "peer_id":peer,"body":message.message,"direction":"incoming"}}))
 }
 
-fn post_loopback(port: &str, token_file: &str, conversation:&str, payload: &Value) -> Result<(), &'static str> {
-    let port: u16 = port.parse().map_err(|_| "invalid port")?;
-    let token = std::fs::read_to_string(token_file).map_err(|_| "token unavailable")?;
+fn post_loopback(binding:&Binding<'_>, payload: &Value) -> Result<ValidatedDelivery, &'static str> {
+    let port: u16 = binding.port.parse().map_err(|_| "invalid port")?;
+    let token = std::fs::read_to_string(&binding.token_file).map_err(|_| "token unavailable")?;
     let token = token.trim();
     if token.is_empty() || token.chars().any(char::is_whitespace) { return Err("invalid token"); }
     let body = serde_json::to_vec(payload).map_err(|_| "invalid payload")?;
@@ -124,7 +181,7 @@ fn post_loopback(port: &str, token_file: &str, conversation:&str, payload: &Valu
     if !headers.starts_with(b"HTTP/1.0 202 ") && !headers.starts_with(b"HTTP/1.1 202 ") { return Err("refused"); }
     let receipt:Value=serde_json::from_slice(&response[split+4..]).map_err(|_| "unconfirmed")?;
     if receipt["account_id"]!=payload["account_id"] || receipt["message_id"]!=payload["message"]["message_id"]
-        || !receipt["accepted"].is_boolean() || receipt["conversation_id"].as_str()!=Some(conversation)
+        || !receipt["accepted"].is_boolean() || receipt["conversation_id"].as_str()!=Some(binding.conversation.as_str())
         || receipt.get("draft")!=Some(&Value::Null) { return Err("unconfirmed"); }
-    Ok(())
+    Ok(ValidatedDelivery { message_id:receipt["message_id"].as_str().ok_or("unconfirmed")?.to_owned() })
 }
