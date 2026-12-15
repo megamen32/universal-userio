@@ -37,7 +37,7 @@ export function telegramAccountCard(session, account = null) {
     status: botDisconnected ? 'Бот отключён · требуется восстановление' : missing ? 'Ошибка подключения · переподключите Telegram' : revoked ? 'Сессия отключена · Telegram отозвал вход'
       : statusLabels[session.status] || 'Проверяем состояние входа',
     note: botDisconnected
-      ? 'Бот не входит через QR-код. Для восстановления существующего бота обратитесь к администратору UserIO; не создавайте нового бота и не меняйте его токен.'
+      ? 'Бот не входит через QR-код. Восстановление использует сохранённый токен; новый токен вводить не нужно.'
       : missing
       ? 'Для этого профиля нет сохранённого сеанса. Подключите тот же Telegram-аккаунт заново: его адрес и сохранённые переписки останутся прежними.'
       : revoked
@@ -48,7 +48,9 @@ export function telegramAccountCard(session, account = null) {
           ? `Синхронизация сообщений включена${session.syncChats ? ` · ${session.syncChats} диалогов` : ''}.`
           : '',
     sessionLabel: session.accountId ? `Постоянный ID: ${session.accountId}` : '',
-    action: managed
+    action: botDisconnected && session.canReconnectBot
+      ? { kind: 'bot-reconnect', label: 'Восстановить бота', accountId: session.accountId }
+      : managed
       ? { kind: 'profile', label: 'Отключить вход', accountId: session.accountId }
       : revoked && !accountFound
         ? { kind: 'revoked-slot', label: 'Убрать из UserIO', slot: session.id }

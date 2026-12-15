@@ -19,6 +19,7 @@ import { readDotBinding, isDedicatedDotBot, reserveDotBotBinding } from "./dot-b
 import { DotRelay, OWNER as DOT_OWNER, canonicalPrivateSender, textHash } from "./dot-relay.mjs";
 import http from "node:http";
 import { botTokenFromMessage, assertBotIdentity, saveEncryptedBotToken, redactBotFatherToken, enrollExplicitBot, botCredentialPath } from "./bot-enrollment.mjs";
+import { reconnectSavedBot } from "./bot-reconnect.mjs";
 import {EnrollmentOwners,enrollmentPrincipal} from "./enrollment-owner.mjs";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, closeSync, createWriteStream, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -171,7 +172,7 @@ async function profileState(browserOwner) {
     const profile = profiles[profileKey(owner, account.id)];
     const current = raw.find(row => profile ? row.id === profile.slot : row.accountId === account.id);
     return { ...(current || { status: "reconnect-required", sync: "missing-session", qr: "" }),
-      id: account.id, accountId: account.id, isBot: isBot(account.id), profileNumber: profile?.number || 0,
+      id: account.id, accountId: account.id, isBot: isBot(account.id), canReconnectBot: !!profile && isBot(account.id) && enrollmentOwners.allowed(profile.slot, owner) && !!current && current.sync === 'relogin-required', profileNumber: profile?.number || 0,
       profileName: profile?.name || account.display_name || account.id };
   });
   // Pending login challenges are enrollments, never additional account identities.
@@ -1632,7 +1633,7 @@ function render(list){
     var account=accounts.get(s.accountId)||{};
     var target=s.sync==='relogin-required'&&!accounts.has(s.accountId)?oldBox:box;
     // PNG headers can match across rotated QR codes; compare the whole image.
-    var sig = [s.status,s.name,s.accountId,s.isBot,s.profileNumber,s.profileName,account.display_name,account.can_disconnect,(s.qr||" "),s.passwordHint,s.phone,s.codeViaApp?1:0,s.promptSeq,s.mode,s.sync,s.syncChats,s.syncError].join("|");
+    var sig = [s.status,s.name,s.accountId,s.isBot,s.canReconnectBot,s.profileNumber,s.profileName,account.display_name,account.can_disconnect,(s.qr||" "),s.passwordHint,s.phone,s.codeViaApp?1:0,s.promptSeq,s.mode,s.sync,s.syncChats,s.syncError].join("|");
     if (seen.get(s.id) === sig) return;
     seen.set(s.id, sig);
     var el = document.getElementById("card-"+s.id);
@@ -1665,13 +1666,15 @@ document.getElementById('import-session-form').addEventListener('submit',async f
 document.addEventListener('click',async function(event){
   var button=event.target.closest('[data-account-action]');if(!button)return;
   var kind=button.dataset.accountAction,label=button.dataset.label||'этот аккаунт';
-  var question=kind==='profile'?'Отключить вход «'+label+'»? Профиль и история сохранятся, затем можно будет переподключиться.':kind==='account'
+  var question=kind==='bot-reconnect'?'Восстановить подключение «'+label+'» с сохранённым токеном?':kind==='profile'?'Отключить вход «'+label+'»? Профиль и история сохранятся, затем можно будет переподключиться.':kind==='account'
     ? (button.textContent==='Отключить аккаунт'?'Отключить «'+label+'»? Сохранённая история останется в UserIO.':'Убрать отключённый аккаунт «'+label+'» из UserIO? История останется.')
     : 'Убрать отключённую сессию «'+label+'» из UserIO? Сохранённая история останется.';
   if(!confirm(question))return;
   button.disabled=true;var status=button.parentElement.querySelector('[data-action-status]');status.textContent='Выполняем…';
   try{
-    var response=kind==='profile'
+    var response=kind==='bot-reconnect'
+      ? await fetch(prefix+'/bot/reconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({account_id:button.dataset.accountId})})
+      : kind==='profile'
       ? await fetch(prefix+'/profiles/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({account_id:button.dataset.accountId})})
       : kind==='account'
       ? await fetch('/v1/accounts/'+encodeURIComponent(button.dataset.accountId),{method:'DELETE'})
@@ -1711,7 +1714,7 @@ http.createServer(respondSafely(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const slot = url.searchParams.get("slot");
   let browserOwner=null;
-  if(['/','/state','/new','/phone','/code','/password','/start','/remove','/import-session','/profiles/logout','/bot/enroll-from-botfather','/bot/enroll','/dot-group/settings','/dot-group/replay','/dot-group/reconcile-incoming','/dot/replay','/dot/resync-preview','/dot/resync'].includes(url.pathname)){
+  if(['/','/state','/new','/phone','/code','/password','/start','/remove','/import-session','/profiles/logout','/bot/reconnect','/bot/enroll-from-botfather','/bot/enroll','/dot-group/settings','/dot-group/replay','/dot-group/reconcile-incoming','/dot/replay','/dot/resync-preview','/dot/resync'].includes(url.pathname)){
     try{
       browserOwner=await enrollmentPrincipal(userIoUrl,req.headers,(target,auth)=>new Promise((resolve,reject)=>{
         const check=http.get(target,{headers:auth},response=>{
@@ -1722,6 +1725,58 @@ http.createServer(respondSafely(async (req, res) => {
       if(slot&&!enrollmentOwners.allowed(slot,browserOwner.principal.user_id))throw Error('Not your enrollment');
       if(!['/','/state'].includes(url.pathname)&&!browserOwner.principal.can_manage)throw Error('Personal login required');
     }catch(error){res.writeHead(403,{'content-type':'application/json'});return res.end(JSON.stringify({error:'Войдите в свой UserIO для подключения аккаунта'}));}
+  }
+
+  if (url.pathname === '/bot/reconnect' && req.method === 'POST') {
+    try {
+      const payload=await readJsonBody(req,4096), accountId=String(payload.account_id || '');
+      if (Object.keys(payload).some(k=>k!=='account_id')) throw Error('invalid_request');
+      const owner=browserOwner.principal.user_id, profile=profiles[profileKey(owner,accountId)], slot=profile?.slot;
+      await reconnectSavedBot({principal:browserOwner.principal,accountId,slot,inFlight:botEnrollments,
+        owns:(id,user)=>enrollmentOwners.allowed(id,user) && slotProfiles[id]===accountId,
+        registered:async id=>(await registeredAccounts(browserOwner.headers)).some(a=>a.provider==='telegram'&&a.id===id),
+        disconnected:id=>syncs.get(id)?.status==='relogin-required' && !liveSlots.has(id),
+        loadToken:(user,id)=>{
+          const path=botCredentialPath(stateDir+'/credentials/bots',user,id), st=lstatSync(path);
+          if(!st.isFile() || (st.mode&0o777)!==0o600 || st.uid!==process.getuid()) throw Error('credential_unavailable');
+          const result=spawnSync('age',['--decrypt','-i',keyPath,path],{encoding:'utf8',maxBuffer:16384});
+          if(result.status!==0)throw Error('credential_unavailable');return result.stdout.trim();
+        },
+        reserve:(user,id)=>{
+          const dir=stateDir+'/bot-reconnect-attempts';mkdirSync(dir,{recursive:true,mode:0o700});
+          const fd=openSync(dir+'/'+createHash('sha256').update(user+':'+id).digest('hex')+'.json','wx',0o600);
+          try{writeFileSync(fd,JSON.stringify({created_at:Date.now()}));fsyncSync(fd);}finally{closeSync(fd);}
+          const d=openSync(dir,'r');try{fsyncSync(d);}finally{closeSync(d);}
+        },
+        newClient,credentials,
+        confirmRegistration:async(id)=>{
+          if (profiles[profileKey(owner,accountId)]?.slot!==id || !enrollmentOwners.allowed(id,owner) || slotProfiles[id]!==accountId || syncs.get(id)?.status!=='relogin-required' || liveSlots.has(id)) throw Error('account_changed');
+          if (!(await registeredAccounts(browserOwner.headers)).some(a=>a.provider==='telegram' && a.id===accountId)) throw Error('registration_unconfirmed');
+        },
+        adopt:async(id,client,user)=>{
+          const key=owner+':'+accountId;
+          if(accountRegistrations.has(key))throw Error('account_busy');
+          const pending=(async()=>{
+            if (profiles[profileKey(owner,accountId)]?.slot!==id || !enrollmentOwners.allowed(id,owner) || syncs.get(id)?.status!=='relogin-required' || liveSlots.has(id) || slotProfiles[id]!==accountId) throw Error('account_changed');
+            await stopSync(id);
+            if (profiles[profileKey(owner,accountId)]?.slot!==id || !enrollmentOwners.allowed(id,owner) || slotProfiles[id]!==accountId || liveSlots.has(id)) throw Error('account_changed');
+            const file=sessionsDir+'/'+id+'.session', temporary=file+'.bot-reconnect-next';
+            writeFileSync(temporary,client.session.save(),{mode:0o600,flag:'wx'});
+            chmodSync(temporary,0o600);renameSync(temporary,file);
+            disconnectedSlots.delete(id);
+            slots.set(id,{status:'connected',name:profile.name,accountId});
+            setSync(id,{running:false,status:'starting',lastError:'',authCode:'',providerCode:'',lastSyncAt:0});
+            await client.disconnect();void syncAccount(id);
+          })();
+          accountRegistrations.set(key,pending);
+          try{await pending;}finally{if(accountRegistrations.get(key)===pending)accountRegistrations.delete(key);}
+        }});
+      res.writeHead(202,{'content-type':'application/json','cache-control':'no-store'});
+      return res.end(JSON.stringify({ok:true,status:'starting'}));
+    } catch (_) {
+      res.writeHead(409,{'content-type':'application/json','cache-control':'no-store'});
+      return res.end(JSON.stringify({error:'Восстановление не подтверждено. Повторно не запускайте; обратитесь к администратору UserIO.'}));
+    }
   }
 
   if(url.pathname==='/dot-group/settings'&&['GET','POST'].includes(req.method)){
