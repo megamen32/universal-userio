@@ -30,13 +30,16 @@ jobs:
         run: |
           cargo build --locked
           cargo build --locked --example native-fixture
+          cargo build --locked --example verified-fixture
           cargo test --locked
       - name: Verify real MCP read against disposable store
         working-directory: connectors/telegram-grammers
         env:
           TELEGRAM_FIXTURE_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/userio-telegram-grammers
           TELEGRAM_NATIVE_FIXTURE_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/native-fixture
+          TELEGRAM_VERIFIED_FIXTURE_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/verified-fixture
         run: |
           python tests/stored_consumer.py
           python tests/stored_parity.py
           python tests/native_mcp.py
+          python tests/verified_mcp.py

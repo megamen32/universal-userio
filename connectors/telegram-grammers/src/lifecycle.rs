@@ -34,7 +34,9 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
                     let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
-                    let message_id=reference.message_id.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
+                    let prefix=format!("{}|{}:",account,reference.peer_id);
+                    let raw=reference.message_id.strip_prefix(&prefix).unwrap_or(&reference.message_id);
+                    let message_id=raw.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
                     let scope=Scope { account_ref:account, peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }), input_peer:peer.into() };
                     provider::read(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "read unavailable")
                 }.await;

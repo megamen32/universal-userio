@@ -1,0 +1,40 @@
+#[path="fixtures.rs"] mod fixtures;
+use grammers_mtsender::InvocationError;
+use grammers_tl_types::{enums as e,functions as f,types as t,Deserializable,Identifiable,RemoteCall,Serializable};
+use grammers_session::{Session,storages::MemorySession,types::{PeerAuth,PeerInfo}};
+use opentele2_grammers::client::Invoker;
+use std::sync::Arc;
+
+struct Synthetic;
+impl Invoker for Synthetic {
+    async fn invoke<R:RemoteCall+Sync>(&self,request:&R)->Result<R::Return,InvocationError> {
+        let bytes=request.to_bytes();
+        let id=u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        let result=if id==f::updates::GetState::CONSTRUCTOR_ID {
+            e::updates::State::State(t::updates::State { pts:1,qts:2,date:3,seq:4,unread_count:0 }).to_bytes()
+        } else if id==f::users::GetUsers::CONSTRUCTOR_ID {
+            let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user); (1i32<<10).serialize(&mut user);
+            0i32.serialize(&mut user); 123i64.serialize(&mut user);
+            vec![e::User::from_bytes(&user).unwrap()].to_bytes()
+        } else if id==f::channels::GetMessages::CONSTRUCTOR_ID {
+            let request=f::channels::GetMessages::from_bytes(&bytes[4..]).unwrap();
+            assert!(matches!(request.channel,e::InputChannel::Channel(t::InputChannel { channel_id:42,access_hash:123 })));
+            let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
+            message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
+            e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+        } else { panic!("unexpected request: no vote or read mark allowed") };
+        R::Return::from_bytes(&result).map_err(Into::into)
+    }
+}
+fn main() {
+    let runtime=tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let session=Arc::new(MemorySession::default());
+    runtime.block_on(session.cache_peer(PeerInfo::Channel { id:42,auth:Some(PeerAuth::from_hash(123)),kind:None })).unwrap();
+    let config=userio_telegram_grammers::store::Config::from_environment().unwrap();
+    let locks=std::path::Path::new(&config.db).parent().unwrap();
+    let guard=userio_telegram_grammers::native::OwnershipGuard::live(locks,&config.account,&[42u8;256]).unwrap();
+    let runner=runtime.block_on(userio_telegram_grammers::lifecycle::launch_with_session(Synthetic,123,guard,session)).unwrap();
+    let owner=userio_telegram_grammers::server::VerifiedOwner::Synthetic(runner);
+    let server=tiny_http::Server::http("127.0.0.1:0").unwrap();
+    userio_telegram_grammers::server::serve(server,config,Some((&owner,&runtime))).unwrap();
+}

@@ -1,0 +1,65 @@
+"""Exercise the public MCP through the ordinary connector with disposable data."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import urllib.error
+import urllib.request
+from universal_userio.contracts import InboxMessage
+from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+from universal_userio.mcp_surface import UserIOMcpSurface
+from universal_userio.mcp_transport import json_rpc_response
+from universal_userio.service import UserIOService
+from universal_userio.store import SQLiteUserIOStore
+
+with tempfile.TemporaryDirectory() as directory:
+    db = Path(directory) / 'store.sqlite'
+    token = Path(directory) / 'token'
+    token.write_text('synthetic-token')
+    store = SQLiteUserIOStore(db)
+    service = UserIOService(store, None, None)
+    owner = store.owner().user_id
+    account = 'telegram:123'
+    peer = '-1000000000042'
+    store.register_account(account_id=account, provider='telegram', display_name='Synthetic', can_read=True, can_reply=False, credential_ref='unused')
+    chat, _ = service.receive(InboxMessage('telegram', peer + ':1', 'Synthetic', 'offline', 1, peer_id=peer), route_id='telegram', account_ref=account)
+    service.receive(InboxMessage('telegram', peer + ':2', 'Synthetic', 'second', 2, peer_id=peer), route_id='telegram', account_ref=account)
+    message_id = account + '|' + peer + ':1'
+    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0')
+    process = subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        address = process.stdout.readline().strip()
+        if not address:
+            raise RuntimeError(process.stderr.read())
+        url = 'http://' + address
+        try:
+            urllib.request.urlopen(url + '/v1/capabilities')
+            raise AssertionError('unauthenticated request accepted')
+        except urllib.error.HTTPError as error:
+            assert error.code == 401
+        connector = HttpConnector(url, token='synthetic-token')
+        service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
+        surface = UserIOMcpSurface(store, service)
+        response = json_rpc_response(surface, {'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'userio.channels.read','arguments':{'channel':'telegram','message_id':message_id}}})
+        result = response['result']['structuredContent']['message']
+        assert result['message_id'] == message_id and result['body'] == 'Synthetic message', result
+        assert result['poll']['question'] == 'Synthetic question?'
+        assert result['poll']['options'] == [{'text':'Yes','votes':3}, {'text':'No','votes':1}]
+        assert result['poll']['total_voters'] == 4
+        assert 'recent_voters' not in json.dumps(result)
+        request = {'version':1,'request_id':'test','operation':'channels.read','account_ref':account,'input':{'message_id':message_id}}
+        assert connector.execute(request)['ok']
+        request['account_ref'] = 'telegram:456'
+        assert connector.execute(request)['error']['code'] == 'forbidden'
+        request['account_ref'] = account
+        request['input'] = {'message_id':account + '|' + peer + ':999'}
+        assert not connector.execute(request)['ok']
+        request['input'] = {'message_id':account + '|' + peer + ':2'}
+        assert not connector.execute(request)['ok']  # fixture returns message 1, never message 2
+        request['input'] = {'message_id':message_id, 'peer_id':peer}
+        assert connector.execute(request)['error']['code'] == 'invalid_request'
+        print('PASS: MCP to authenticated ordinary connector to verified synthetic poll')
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
