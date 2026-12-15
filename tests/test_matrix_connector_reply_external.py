@@ -13,6 +13,115 @@ from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
 
 
+def test_matrix_reconcile_after_restart_over_public_http(tmp_path):
+    import os, signal, subprocess, sys, time
+    from urllib.error import URLError
+    from urllib.request import Request, urlopen
+    from universal_userio.personal_tokens import PersonalTokens
+
+    state = {'events': [], 'history': []}
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_PUT(self):
+            state['events'].append(self.path)
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.connection.close()
+        def do_GET(self):
+            if self.path.endswith('/state/m.room.encryption'):
+                self.send_response(404); self.end_headers(); return
+            if self.path.endswith('/account/whoami'):
+                body = {'user_id': '@fixture:test'}
+            elif '/sync?' in self.path:
+                body = {'next_batch': 'cursor'}
+            elif '/rooms/%21fixture%3Atest/messages?' in self.path:
+                body = {'chunk': state['history']}
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+    store = SQLiteUserIOStore(tmp_path / 'state.sqlite')
+    owner, account = store.owner().user_id, 'matrix:fixture'
+    store.register_account(account_id=account, provider='matrix', display_name='fixture',
+                           can_read=True, can_reply=True, credential_ref='connector:fixture')
+    service = UserIOService(store, None, None)
+    chat, _ = service.receive(InboxMessage('matrix', 'original', 'room', 'hello', 1,
+                              peer_id='!fixture:test'), route_id='matrix', account_ref=account)
+    token = PersonalTokens(store).create(owner, 'fixture')['token']
+    readonly = PersonalTokens(store).create(owner, 'readonly', scope='scoped_messenger', grants=[
+        {'account_ref': account, 'access': 'read_only', 'chats': None}])['token']
+    store.close()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+    env = {'PATH': os.environ['PATH'], 'PYTHONPATH': os.path.join(os.getcwd(), 'src'),
+           'HOME': str(tmp_path), 'USERIO_DB_PATH': str(tmp_path / 'state.sqlite'),
+           'USERIO_API_TOKEN': 'fixture', 'USERIO_AI_ENDPOINT': 'http://127.0.0.1:1',
+           'USERIO_AI_TOKEN': 'fixture', 'USERIO_AI_MODEL': 'fixture', 'USERIO_PORT': str(port),
+           'USERIO_OWNER_SEED_FILE': str(tmp_path / 'absent'), 'PROVIDER_PORT': str(server.server_port)}
+    script = """import os
+from universal_userio import account_connections, runtime
+class Vault:
+ def load(self, ref, *, user_id, provider):
+  return {'homeserver':'http://127.0.0.1:'+os.environ['PROVIDER_PORT'], 'access_token':'fixture', 'account_id':'matrix:fixture', 'user_id':user_id}
+account_connections.ConnectorSecrets=Vault
+runtime.main()
+"""
+    def start():
+        return subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON', sys.executable), '-c', script],
+                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    def stop(proc):
+        if proc.poll() is None: proc.send_signal(signal.SIGINT)
+        proc.wait(timeout=10); proc.stderr.close()
+    def call(name, args, auth=token):
+        body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                'params': {'name': name, 'arguments': args}}
+        req = Request(f'http://127.0.0.1:{port}/mcp', data=json.dumps(body).encode(),
+                      headers={'Authorization': 'Bearer ' + auth, 'Content-Type': 'application/json'})
+        with urlopen(req, timeout=3) as response:
+            return json.load(response)['result']['structuredContent']
+    def ready(proc, name, args):
+        for _ in range(150):
+            try: return call(name, args)
+            except URLError:
+                if proc.poll() is not None: raise AssertionError(proc.stderr.read().decode())
+                time.sleep(.02)
+        raise AssertionError('runtime startup failed')
+    proc = start()
+    try:
+        draft = ready(proc, 'userio.messages.prepare', {'conversation_id': chat, 'text': 'reply',
+                      'request_id': 'matrix-restart-draft-0001'})
+        assert draft['ok'], draft
+        args = {'draft_id': draft['draft_id'], 'confirm': True, 'expected_text': 'reply',
+                'expected_chat_id': chat, 'expected_attachments': []}
+        assert not call('userio.messages.send', args)['ok']
+        assert len(state['events']) == 1
+        transaction = state['events'][0].rsplit('/', 1)[1]
+        stop(proc); proc = start()
+        assert not ready(proc, 'userio.messages.send', args)['ok']
+        assert not call('userio.draft.reconcile_delivery', args, readonly)['ok']
+        event = {'type': 'm.room.message', 'sender': '@fixture:test', 'room_id': '!fixture:test',
+                 'event_id': '$fixture', 'content': {'msgtype': 'm.text', 'body': 'reply'},
+                 'unsigned': {'transaction_id': transaction}}
+        for history in ([], [{**event, 'room_id': '!other:test'}],
+                        [{**event, 'sender': '@other:test'}],
+                        [{**event, 'unsigned': {'transaction_id': 'different-operation'}}],
+                        [{**event, 'unsigned': {}}]):
+            state['history'] = history
+            result = call('userio.draft.reconcile_delivery', args)
+            assert result.get('resolution') == 'unknown', result
+            assert not call('userio.messages.send', args)['ok']
+            assert len(state['events']) == 1
+        state['history'] = [event]
+        result = call('userio.draft.reconcile_delivery', args)
+        assert result['resolution'] == 'delivered', result
+        assert result['receipt'] == 'matrix:$fixture'
+        assert call('userio.messages.send', args)['sent']
+        assert len(state['events']) == 1
+    finally:
+        stop(proc); server.shutdown(); thread.join(); server.server_close()
+
+
 def test_unregistered_matrix_approved_reply_selects_connector_over_http(tmp_path):
     import os, signal, subprocess, sys, time
     from urllib.error import URLError
