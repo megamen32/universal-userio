@@ -93,6 +93,7 @@ class UserIOService:
         from .vk_reply_connector import VKReplyConnector
         from .yandex_reply_connector import YandexReplyConnector
         from .gmail_reply_connector import GmailReplyConnector
+        from .chatgpt_reply_connector import ChatGPTReplyConnector
         from .dion_reply_connector import DionReplyConnector
         factories = {
             'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
@@ -105,6 +106,7 @@ class UserIOService:
             'vk-reply': lambda user, account: VKReplyConnector(store, self, user, account),
             'yandex-reply': lambda user, account: YandexReplyConnector(store, self, user, account),
             'gmail-reply': lambda user, account: GmailReplyConnector(store, self, user, account),
+            'chatgpt-reply': lambda user, account: ChatGPTReplyConnector(store, self, user, account),
             'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
@@ -124,7 +126,7 @@ class UserIOService:
         }
         self.connector_draft_defaults = {'max': factories['max-reply'], 'matrix': factories['matrix-reply'],
                                          'vk': factories['vk-reply'], 'yandex': factories['yandex-reply'],
-                                         'gmail': factories['gmail-reply']}
+                                         'gmail': factories['gmail-reply'], 'chatgpt': factories['chatgpt-reply']}
         self._generator = generator
         self._outbox = outbox
         self._user_generators: dict[str, object] = {}
@@ -2036,25 +2038,7 @@ class UserIOService:
         if source == "gmail" or source.startswith("gmail:"):
             raise DeliveryUnavailableError("Gmail account is not configured or does not match source")
         elif str(conversation["source"]).startswith("chatgpt"):
-            # chatgpt:<slug> sources carry the account; account_ref is the fallback.
-            account_ref = str(conversation["source"]).partition(":")[2] or str(conversation.get("account_ref") or "")
-            if self.chatgpt_outbox is not None:
-                principal = self._store.user(user_id)
-                if principal is None:
-                    raise ValueError(f"unknown UserIO user: {user_id}")
-                send = partial(self.chatgpt_outbox.send_reply,
-                    chat_ref=str(conversation["sender"]), draft_id=draft.id, body=draft.body,
-                    account_ref=account_ref, user=principal.username,
-                    agent_fallback=partial(self._chatgpt_agent_fallback,
-                                           user=principal.username),
-                )
-            else:
-                send_chatgpt_reply = getattr(self._outbox, "send_chatgpt_reply", None)
-                if not callable(send_chatgpt_reply):
-                    raise ValueError("configured outbox does not support ChatGPT delivery")
-                send = partial(send_chatgpt_reply,
-                    chat_ref=str(conversation["sender"]), draft_id=draft.id, body=draft.body
-                )
+            raise DeliveryUnavailableError("ChatGPT connected account is unavailable")
         elif conversation["source"] == "sms":
             if self.sms_gateway is None:
                 raise ValueError("Android SMS adapter is not configured for this UserIO user")

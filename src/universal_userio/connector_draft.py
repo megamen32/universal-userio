@@ -14,6 +14,23 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     account = next((item for item in store.accounts(user_id=user_id)
                     if item['id'] == account_ref), None)
     source = str(conversation.get('source') or '')
+    if source == 'chatgpt' or source.startswith('chatgpt:'):
+        key = source if source.startswith('chatgpt:') else ''
+        accounts = [item for item in store.accounts(user_id=user_id) if item['provider'] == 'chatgpt']
+        if account_ref and account_ref != key:
+            raise ValueError('chatgpt_account_binding_mismatch')
+        if key:
+            account_ref = key
+            account = next((item for item in accounts if item['id'] == key), None)
+        if not account and not registry.has_account(user_id, account_ref or source):
+            if (not key and accounts) or (key and any(item['id'] == key for item in accounts)):
+                raise ValueError('chatgpt_account_binding_ambiguous')
+            from .chatgpt_reply_connector import ChatGPTReplyConnector
+            from .connector_contract import ConnectorRegistry
+            binding = account_ref or source
+            registry = ConnectorRegistry({(user_id, binding): [ChatGPTReplyConnector(store, service, user_id, binding, legacy=True)]})
+            account_ref = binding
+            account = {'enabled': True, 'capabilities': ['reply']}
     if source == 'gmail' or source.startswith('gmail:'):
         alias = 'gmail' if source == 'gmail' else source.partition(':')[2]
         matched = next((item for item in store.accounts(user_id=user_id)
@@ -33,7 +50,7 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
             from .service import DeliveryUnavailableError
             raise DeliveryUnavailableError('Gmail account is not configured')
         raise ValueError('account_reply_unavailable')
-    peer = str(conversation.get('peer_id') or (conversation.get('sender') if source == 'gmail' or source.startswith('gmail:') else '') or '')
+    peer = str(conversation.get('peer_id') or (conversation.get('sender') if source in ('gmail', 'chatgpt') or source.startswith(('gmail:', 'chatgpt:')) else '') or '')
     if not peer:
         raise ValueError('connector_peer_missing')
     anchor = store.draft_reply_anchor(draft.id, user_id=user_id)
