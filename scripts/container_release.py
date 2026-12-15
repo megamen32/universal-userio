@@ -1846,6 +1846,56 @@ def _docker_error_category(method, route, status, data):
     return 'conflict_unspecified'
 
 
+def _observe_whatsapp_bind(receipt_directory, container_id='userio-backend'):
+    """Best-effort later host sample, never an assertion about the bind-time owner."""
+    import datetime
+    import re
+    try:
+        destination = receipt_directory / 'whatsapp-bind-observation.json'
+        if destination.exists():
+            return True
+        logs = subprocess.run(['docker', 'logs', '--tail', '100', container_id], capture_output=True, text=True, timeout=1)
+        records = []
+        for line in (logs.stdout + '\n' + logs.stderr).splitlines():
+            try:
+                item = json.loads(line)
+                if item.get('event') == 'userio_whatsapp_bind_failure' and item.get('port') == 18096:
+                    records.append(item)
+            except (ValueError, AttributeError):
+                continue
+        if not records:
+            return False
+        event = records[0]
+        report = {'phase': 'later_host_sample', 'port': 18096, 'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                  'bind_timestamp': event.get('timestamp') if isinstance(event.get('timestamp'), str) and re.fullmatch(r'[0-9TZ:.-]{20,30}', event['timestamp']) else 'unknown',
+                  'owner': 'unknown'}
+        try:
+            result = subprocess.run(['ss', '-H', '-ltnp', 'sport = :18096'], capture_output=True, text=True, timeout=1, check=True)
+            sockets = set(re.findall(r'pid=(\d+),fd=(\d+)', result.stdout))
+            if len(sockets) == 1:
+                pid, fd = map(int, next(iter(sockets)))
+                inode = os.readlink(f'/proc/{pid}/fd/{fd}')
+                if not re.fullmatch(r'socket:\[\d+\]', inode):
+                    raise ValueError('socket unavailable')
+                stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+                parent_pid = int(stat[1])
+                parent = Path(f'/proc/{parent_pid}/stat').read_text().rsplit(')', 1)[1].split()
+                again = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+                second = subprocess.run(['ss', '-H', '-ltnp', 'sport = :18096'], capture_output=True, text=True, timeout=1, check=True)
+                parent_again = Path(f'/proc/{parent_pid}/stat').read_text().rsplit(')', 1)[1].split()
+                if (stat[19] == again[19] and stat[1] == again[1] and parent[19] == parent_again[19]
+                        and os.readlink(f'/proc/{pid}/fd/{fd}') == inode
+                        and set(re.findall(r'pid=(\d+),fd=(\d+)', second.stdout)) == sockets):
+                    report['owner'] = {'pid': pid, 'parent_pid': parent_pid, 'start_ticks': int(stat[19]),
+                                       'parent_start_ticks': int(parent[19])}
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            pass
+        private_json(destination, report)
+        return True
+    except Exception:
+        return False
+
+
 def _replace_backend_locked(*, image: str, revision: str, expected_container: str, receipt_directory: Path):
     """Routine replacement of the canonical backend; never replay migration cutover."""
     import http.client
@@ -1910,7 +1960,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def health():
+    def health(candidate=False):
         for _ in range(30):
             try:
                 result = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-m',
@@ -2010,7 +2060,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
         if now['Config'] != expected_config:
             raise RuntimeError('replacement Config/Env changed')
         api('POST', 'containers/userio-backend/start')
-        health()
+        health(candidate=True)
         if accounts() != account_ids:
             raise RuntimeError('backend account identities changed')
         for name, baseline in others.items():
@@ -2038,6 +2088,11 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
                 if not str(missing).endswith('returned 404'):
                     raise
             else:
+                if 'now' in locals() and now.get('Id'):
+                    try:
+                        _observe_whatsapp_bind(receipt_directory, now['Id'])
+                    except Exception:
+                        pass
                 api('POST', 'containers/userio-backend/stop?t=20')
                 api('DELETE', 'containers/userio-backend')
             if api('GET', 'images/' + urllib.parse.quote(old['Config']['Image'], safe='') + '/json')['Id'] != old['Image']:
