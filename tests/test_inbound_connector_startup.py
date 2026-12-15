@@ -192,9 +192,32 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 assert resumed.returncode != 0 and 'ownership unavailable' not in resumed.stderr
                 assert len(observed)==before
                 assert 'stream_pts=11' in run_fixture('sequence-inspect',cancel_root).stdout
-                replay=run_fixture('guarded-replay',cancel_root)
-                assert replay.returncode==0, replay.stderr
-                assert [entry['message']['message_id'] for _,entry in observed[before:]] == [account+'|1:51']
+                original_snapshot=list(observed)
+                replay_observed=[]
+                class ReplayObserver(BaseHTTPRequestHandler):
+                    def log_message(self, *_): pass
+                    def do_POST(self):
+                        body=self.rfile.read(int(self.headers['Content-Length']))
+                        replay_observed.append(json.loads(body))
+                        req=Request(f'http://127.0.0.1:{port}'+self.path,data=body,headers={'Authorization':self.headers['Authorization'],'Content-Type':'application/json'})
+                        with urlopen(req,timeout=3) as response:
+                            raw=response.read()
+                            self.send_response(response.status)
+                            self.send_header('Content-Length',str(len(raw)))
+                            self.end_headers()
+                            self.wfile.write(raw)
+                replay_observer=ThreadingHTTPServer(('127.0.0.1',0),ReplayObserver)
+                replay_thread=threading.Thread(target=replay_observer.serve_forever)
+                replay_thread.start()
+                try:
+                    replay=subprocess.run([binary,str(replay_observer.server_port),str(secret),'guarded-replay',str(cancel_root),rust_chat],timeout=10,capture_output=True,text=True)
+                    assert replay.returncode==0, replay.stderr
+                    assert [entry['message']['message_id'] for entry in replay_observed] == [account+'|1:61']
+                    assert observed==original_snapshot
+                finally:
+                    replay_observer.shutdown()
+                    replay_observer.server_close()
+                    replay_thread.join()
                 assert 'stream_pts=12' in run_fixture('sequence-inspect',cancel_root).stdout
                 for mode in ('guarded-idle','guarded-failed'):
                     substitute[0]='refused' if mode=='guarded-failed' else None
@@ -390,6 +413,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             assert sum(item['message_id'] == account + '|1:3' for item in history['messages']) == 1
             assert sum(item['message_id'] == account + '|1:4' for item in history['messages']) == 1
             assert sum(item['message_id'] == account + '|1:51' for item in history['messages']) == 1
+            ids=[item['message_id'] for item in history['messages'] if item['message_id'] in {account+'|1:60',account+'|1:61'}]
+            assert ids == [account+'|1:60',account+'|1:61']
             ids=[item['message_id'] for item in history['messages'] if item['message_id'] in {account+f'|1:{n}' for n in range(20,24)}]
             assert ids == [account+f'|1:{n}' for n in range(20,24)]
             ids=[item['message_id'] for item in history['messages'] if item['message_id'] in {account+f'|1:{n}' for n in range(30,34)}]

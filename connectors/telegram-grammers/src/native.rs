@@ -179,7 +179,7 @@ impl PreparedClient {
         let task=running.task.take().ok_or("runner unavailable")?;
         if mode!="guarded-idle" {
         let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
-        (if mode=="guarded-failed" { 50i32 } else if mode=="guarded-recover" {33} else if mode=="guarded-replay" {51} else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+        (if mode=="guarded-failed" { 50i32 } else if mode=="guarded-recover" {33} else if mode=="guarded-replay" {61} else if mode=="guarded-cancel" {60} else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
         0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
         let message=e::Message::from_bytes(&bytes).map_err(|_| "invalid fixture")?;
         let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-recover" {14} else if mode=="guarded-failed" {13} else if mode=="guarded-replay" {12} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" {4} else if mode=="guarded-recover" || mode=="guarded-replay" {3} else {2} });
@@ -187,7 +187,7 @@ impl PreparedClient {
         consumer_received.await.map_err(|_| "missing fixture batch")?;
         if mode=="guarded-stop" || mode=="guarded-cancel" {
             let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
-            51i32.serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+            (if mode=="guarded-cancel" {61i32} else {51i32}).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
             0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
             let message=e::Message::from_bytes(&bytes).map_err(|_| "invalid fixture")?;
             let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:12,pts_count:1})],users:vec![],chats:vec![],date:102,seq:3 });
