@@ -146,6 +146,7 @@ class Messenger:
         account = self._account(account_ref)
         provider = self._provider(account_ref)
         ops = getattr(provider, 'operations', ()) if provider is not None else ()
+        registry = getattr(self.service, 'connector_registry', None)
         authentication_required = getattr(provider, 'authentication_required', False) is True
         result = {}
         for name in OPERATIONS:
@@ -193,7 +194,7 @@ class Messenger:
             if type(provider_upload_limit) is int else None)
         return {'schema':SCHEMA, 'account_ref':account_ref, 'channel':account['provider'],
                 'sender_id':getattr(provider, 'sender_id', ''),
-                'history_mode':'provider' if 'history' in ops and not authentication_required else 'stored',
+                'history_mode':'provider' if (('history.refresh' if registry is not None and registry.has_account(self.user, account_ref) else 'history') in ops) and not authentication_required else 'stored',
                 'provider_status':'authentication_required' if authentication_required else 'configured' if provider is not None else 'unconfigured',
                 'credential_scope':('scoped_messenger' if self.principal.messenger_grants is not None
                                     else 'messenger_actions' if self.principal.messenger_accounts is not None
@@ -369,6 +370,10 @@ class Messenger:
         if not isinstance(cursor, str) or len(cursor) > 1024: raise ValueError('invalid_cursor')
         if refresh:
             self._allow(account_ref, 'history')
+            registry = getattr(self.service, 'connector_registry', None)
+            if registry is not None and registry.has_account(self.user, account_ref):
+                from .connector_live_history import refresh_history
+                return refresh_history(self, registry, account_ref, conv, limit, cursor)
             provider=self._provider(account_ref)
             if getattr(provider, 'authentication_required', False) is True:
                 raise ProviderAuthenticationRequiredError(conv['source'])

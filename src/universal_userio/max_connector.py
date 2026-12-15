@@ -6,9 +6,35 @@ from .stored_connector import StoredConnector
 
 class MaxReplyConnector(StoredConnector):
     def capabilities(self):
-        return ['channels.read', 'history', 'reply']
+        return ['channels.read', 'history', 'history.refresh', 'reply']
 
     def execute(self, request):
+        if isinstance(request, dict) and request.get('operation') == 'history.refresh':
+            request_id = request.get('request_id')
+            target = request.get('input')
+            def error(code):
+                return {'version':1, 'request_id':request_id, 'ok':False, 'error':{'code':code}}
+            if (type(request.get('version')) is not int or request['version'] != 1
+                    or not isinstance(request_id, str) or not request_id
+                    or request.get('account_ref') != self.account_ref or not isinstance(target, dict)
+                    or set(target) != {'conversation_id','limit','cursor'}
+                    or type(target['limit']) is not int or not 1 <= target['limit'] <= 100
+                    or not isinstance(target['cursor'], str) or len(target['cursor']) > 1024):
+                return error('invalid_request')
+            chat = self.store.conversation(target['conversation_id'], user_id=self.user_id)
+            account = next((a for a in self.store.accounts(user_id=self.user_id)
+                if a['id'] == self.account_ref and a['provider'] == 'max'
+                and a['enabled'] and 'read' in a['capabilities']), None)
+            if not chat or not account or chat.get('account_ref') != self.account_ref or chat.get('source') != 'max':
+                return error('not_found')
+            from .messenger_max import MaxMessengerProvider
+            provider = MaxMessengerProvider(self.service)
+            provider.account_ref = self.account_ref
+            provider.authorized_user = self.user_id
+            provider.client = self.service.max_client_for(chat, self.user_id)
+            page = provider.history(peer_id=chat['peer_id'], conversation_id=chat['id'],
+                                    limit=target['limit'], cursor=target['cursor'])
+            return {'version':1, 'request_id':request_id, 'ok':True, 'result':page}
         if not isinstance(request, dict) or request.get('operation') != 'reply':
             return super().execute(request)
         request_id = request.get('request_id')
