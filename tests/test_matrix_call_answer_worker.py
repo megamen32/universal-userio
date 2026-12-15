@@ -126,6 +126,8 @@ def test_the_control_stream_dispatches_the_answer_action(monkeypatch):
     controller.prepared_calls = {}
     controller._matrix_transport_busy = False
     controller._telegram_transport_busy = False
+    controller.draining = False
+    controller.active_admissions = 0
 
     request = {"action": "matrix_answer_transport",
                "call": {"call_id": "c1", "room_id": "!r:chat.bezrabotnyi.com", "caller": CALLER},

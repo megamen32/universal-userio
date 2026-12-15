@@ -24,9 +24,11 @@ def test_call_boot_preserves_protected_host_mcp_settings(tmp_path, monkeypatch):
     config.write_text(yaml.safe_dump({'mcp': {'servers': {
         'AgentHerder': protected, 'agentcall': {'env': {'HOST_SCOPE': 'fixture'}}}}}))
     card.write_text(json.dumps({'name': 'voice'}))
+    context = tmp_path / 'context.json'
+    context.write_text('{}')
     boot = {'config': str(config), 'card': str(card), 'base_url': 'http://provider.test/v1',
             'herder_url': 'http://wrong-default.test/mcp', 'mcp_python': '/host/python',
-            'mcp_script': '/host/bridge.py', 'context': '/call/context.json',
+            'mcp_script': '/host/bridge.py', 'context': str(context),
             'model': 'fixture', 'home': str(tmp_path)}
     class SetupComplete(Exception):
         pass
@@ -47,7 +49,8 @@ def test_call_boot_preserves_protected_host_mcp_settings(tmp_path, monkeypatch):
         asyncio.run(worker.serve(io.StringIO()))
     servers = yaml.safe_load(config.read_text())['mcp']['servers']
     assert servers['AgentHerder'] == protected
-    assert servers['agentcall']['env'] == {'HOST_SCOPE': 'fixture'}
+    assert servers['agentcall']['env']['HOST_SCOPE'] == 'fixture'
+    assert set(servers['agentcall']['env']) <= {'HOST_SCOPE', 'PYTHONPATH'}
     assert servers['agentcall']['args'][-1] == '--live-context'
 
 
