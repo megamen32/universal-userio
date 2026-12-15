@@ -5,7 +5,7 @@ import test from 'node:test';
 import {createServer} from 'node:net';
 import {createRequire} from 'node:module';
 import {httpConnectOptions} from './http-connect-socket.mjs';
-const require = createRequire('/opt/userio-telegram-qr/package.json');
+const require = createRequire(process.env.USERIO_TELEGRAM_PACKAGE || '/opt/userio-telegram-qr/package.json');
 const {PromisedNetSockets} = require('telegram/extensions/PromisedNetSockets.js');
 
 test('HTTP tunnel preserves coalesced MTProto bytes on actual GramJS socket', {timeout:2000}, async () => {

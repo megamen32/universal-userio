@@ -16,6 +16,19 @@ export function httpConnectOptions(value, PromisedNetSockets) {
   class HttpConnectSockets extends PromisedNetSockets {
     constructor() { super(undefined); }
     async connect(targetPort, targetIP) {
+      if (typeof PromisedNetSockets.prototype.openTunnel === 'function') return super.connect(targetPort, targetIP);
+      const { socket: tunnel, head: remaining } = await this.openHttpTunnel(targetPort, targetIP);
+      this.client = tunnel; this.stream = remaining; this.closed = false;
+      this.canRead = new Promise(resolve => { this.resolveRead = resolve; });
+      await this.receive();
+      if (remaining.length) this.resolveRead(true);
+      tunnel.on('close', () => { this.closed = true; if (this.resolveRead) this.resolveRead(false); });
+      return this;
+    }
+    async openTunnel(targetPort, targetIP) {
+      return this.openHttpTunnel(targetPort, targetIP);
+    }
+    async openHttpTunnel(targetPort, targetIP) {
       const tunnel = new Socket();
       tunnel.on('error', () => {});
       let timer;
@@ -45,12 +58,7 @@ export function httpConnectOptions(value, PromisedNetSockets) {
           }),
         ]);
         clearTimeout(timer);
-        this.client = tunnel; this.stream = remaining; this.closed = false;
-        this.canRead = new Promise(resolve => { this.resolveRead = resolve; });
-        await this.receive();
-        if (remaining.length) this.resolveRead(true);
-        tunnel.on('close', () => { this.closed = true; if (this.resolveRead) this.resolveRead(false); });
-        return this;
+        return { socket: tunnel, head: remaining };
       } catch (error) { clearTimeout(timer); tunnel.destroy(); throw error; }
     }
   }
