@@ -92,6 +92,7 @@ class UserIOService:
         from .vk_history_connector import VKHistoryConnector
         from .vk_reply_connector import VKReplyConnector
         from .yandex_reply_connector import YandexReplyConnector
+        from .gmail_reply_connector import GmailReplyConnector
         from .dion_reply_connector import DionReplyConnector
         factories = {
             'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
@@ -103,6 +104,7 @@ class UserIOService:
             'vk-history': lambda user, account: VKHistoryConnector(store, self, user, account),
             'vk-reply': lambda user, account: VKReplyConnector(store, self, user, account),
             'yandex-reply': lambda user, account: YandexReplyConnector(store, self, user, account),
+            'gmail-reply': lambda user, account: GmailReplyConnector(store, self, user, account),
             'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
@@ -121,7 +123,8 @@ class UserIOService:
             for name in RAW
         }
         self.connector_draft_defaults = {'max': factories['max-reply'], 'matrix': factories['matrix-reply'],
-                                         'vk': factories['vk-reply'], 'yandex': factories['yandex-reply']}
+                                         'vk': factories['vk-reply'], 'yandex': factories['yandex-reply'],
+                                         'gmail': factories['gmail-reply']}
         self._generator = generator
         self._outbox = outbox
         self._user_generators: dict[str, object] = {}
@@ -2023,32 +2026,7 @@ class UserIOService:
             from .dion_chat import prepare_dion_reply
             return prepare_dion_reply(self,conversation,draft,user_id=user_id)
         if source == "gmail" or source.startswith("gmail:"):
-            if self.gmail_outbox is None:
-                raise DeliveryUnavailableError("Gmail delivery is not configured")
-            account_alias = "gmail" if source == "gmail" else source.partition(":")[2]
-            account_ref = str(conversation.get("account_ref") or "")
-            account = next((item for item in self._store.accounts(user_id=user_id)
-                            if item["provider"] == "gmail"
-                            and item["credential_ref"] == f"himalaya:{account_alias}"
-                            and item["enabled"] and "reply" in item["capabilities"]), None)
-            if account is None:
-                raise DeliveryUnavailableError("Gmail account is not configured")
-            if account_ref and account_ref not in {account_alias, str(account['id'])}:
-                raise DeliveryUnavailableError("Gmail conversation account does not match source")
-            messages = list(conversation["messages"])
-            if messages:
-                send = partial(self.gmail_outbox.send_reply,
-                    account=account_alias, sender=str(account["display_name"]), recipient=str(conversation["sender"]),
-                    message_id=str(messages[-1]["message_id"]), body=draft.body, draft_id=draft.id,
-                )
-            else:
-                # A contact we wrote to first has no message to reply to, so the
-                # mail goes out as a new letter without an In-Reply-To reference.
-                send = partial(self.gmail_outbox.send_message,
-                    account=account_alias, sender=str(account["display_name"]), recipient=str(conversation["sender"]),
-                    message_id="", body=draft.body, draft_id=draft.id,
-                    subject=self._first_contact_subject(draft.body), in_reply_to="",
-                )
+            raise DeliveryUnavailableError("Gmail account is not configured or does not match source")
         elif str(conversation["source"]).startswith("chatgpt"):
             # chatgpt:<slug> sources carry the account; account_ref is the fallback.
             account_ref = str(conversation["source"]).partition(":")[2] or str(conversation.get("account_ref") or "")
