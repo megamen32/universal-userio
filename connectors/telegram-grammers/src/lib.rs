@@ -12,3 +12,4 @@ mod key_session;
 pub mod store;
 mod drafts;
 pub mod server;
+mod account_page;

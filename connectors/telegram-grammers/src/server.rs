@@ -247,6 +247,9 @@ fn reply_ready(config:&Config)->bool {
 }
 unsafe extern "C" { #[link_name="geteuid"] fn libc_geteuid()->u32; }
 pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) {
+        if request.method() == &tiny_http::Method::Get && matches!(request.url(), "/" | "/telegram-qr/") {
+            return crate::account_page::show(request, config, matches!(owner, Some((VerifiedOwner::Client(_), _))));
+        }
         let token = std::fs::read_to_string(&config.token_file).ok();
         let authorized = token.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.chars().any(char::is_whitespace))
             .is_some_and(|token| request.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}")));
