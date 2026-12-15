@@ -328,11 +328,11 @@ def prepare_voice():
 def assert_idle():
     for target, expected_hostname in ASTERISK_HOSTS:
         remote = (
-            "set -eu; hostname -s; "
-            "if command -v asterisk >/dev/null 2>&1; then "
+            "set -eu; step=host_identity; trap 'printf \"USERIO_IDLE_GUARD:%s\\n\" \"$step\" >&2' EXIT; hostname -s; "
+            "step=native_asterisk; if command -v asterisk >/dev/null 2>&1; then "
             "sudo -n asterisk -rx 'core show channels count'; "
             "else "
-            "[ \"$(systemctl is-active asterisk.service || true)\" = inactive ]; "
+            "step=host_processes; [ \"$(systemctl is-active asterisk.service || true)\" = inactive ]; "
             "host_processes=$(sudo -n ps -e -o comm=); [ -n \"$host_processes\" ]; "
             "if printf '%s\\n' \"$host_processes\" | grep -Eiq '^[[:space:]]*asterisk([[:space:]]|$)'; then exit 1; fi; "
             "check_ss() { printf '%s\\n' \"$1\" | python3 -c 'import sys,ipaddress\n"
@@ -344,18 +344,20 @@ def assert_idle():
             "  host,port=endpoint.rsplit(\":\",1); assert port==\"*\" or (port.isascii() and port.isdigit() and 0<=int(port)<=65535)\n"
             "  assert i or (port!=\"*\" and int(port) not in {5038,5060,5061})\n"
             "  host=host.strip(\"[]\").split(\"%\",1)[0]; assert host==\"*\" or ipaddress.ip_address(host)\n' ; }; "
-            "raw=$(sudo -n docker ps -q); containers=$(printf '%s\\n' \"$raw\" | sort); "
-            "listeners=$(sudo -n ss -lntu); check_ss \"$listeners\"; "
+            "step=container_inventory; raw=$(sudo -n docker ps -q); containers=$(printf '%s\\n' \"$raw\" | sort); "
+            "step=host_listeners; listeners=$(sudo -n ss -lntu); check_ss \"$listeners\"; "
             "for id in $containers; do "
+            "step=container_identity; "
             "full=$(sudo -n docker inspect --format '{{.Id}}' \"$id\"); "
             "printf '%s\\n' \"$full\" | grep -Eq '^[0-9a-f]{64}$' || exit 1; "
             "pid=$(sudo -n docker inspect --format '{{.State.Pid}}' \"$id\"); "
             "case $pid in ''|*[!0-9]*|0) exit 1;; esac; "
             "check_top() { printf '%s\\n' \"$1\" | awk 'NR==1 {if (NF!=2 || $1!=\"PID\" || $2!=\"COMMAND\") exit 1; next} NF<2 || $1 !~ /^[0-9]+$/ || $1==0 || seen[$1]++ {exit 1} {pid=$1; $1=\"\"; sub(/^[[:space:]]+/,\"\"); if (tolower($0)==\"asterisk\") exit 1} END {if (NR<2) exit 1}'; }; "
-            "processes=$(sudo -n docker top \"$id\" -eo pid,comm); check_top \"$processes\"; "
+            "step=container_processes; processes=$(sudo -n docker top \"$id\" -eo pid,comm); check_top \"$processes\"; "
             "attempt=0; identities=''; while :; do attempt=$((attempt+1)); "
             "pids=$(printf '%s\\n' \"$processes\" | awk 'NR>1 {print $1}'); "
             "for process in $pids; do "
+            "step=process_identity; "
             "stat=$(sudo -n cat \"/proc/$process/stat\"); start=$(printf '%s\\n' \"$stat\" | sed 's/^.*) //' | awk '{print $20}'); "
             "case $start in ''|*[!0-9]*) exit 1;; esac; "
             "membership=$(sudo -n cat \"/proc/$process/cgroup\"); "
@@ -366,24 +368,32 @@ def assert_idle():
             "prior=$(printf '%s\\n' \"$identities\" | awk -v pid=\"$process\" '$1==pid {print $2}'); "
             "[ -z \"$prior\" ] || [ \"$prior\" = \"$identity\" ]; "
             "if [ -z \"$prior\" ]; then identities=$(printf '%s\\n%s %s' \"$identities\" \"$process\" \"$identity\"); fi; "
-            "listeners=$(sudo -n nsenter -t \"$process\" -n ss -lntu); check_ss \"$listeners\"; "
+            "step=namespace_listeners; listeners=$(sudo -n nsenter -t \"$process\" -n ss -lntu); check_ss \"$listeners\"; "
+            "step=process_identity; "
             "[ \"$ns\" = \"$(sudo -n readlink \"/proc/$process/ns/net\")\" ]; "
             "stat_after=$(sudo -n cat \"/proc/$process/stat\"); "
             "[ \"$start\" = \"$(printf '%s\\n' \"$stat_after\" | sed 's/^.*) //' | awk '{print $20}')\" ]; "
             "[ \"$membership\" = \"$(sudo -n cat \"/proc/$process/cgroup\")\" ]; "
             "done; "
-            "after=$(sudo -n docker top \"$id\" -eo pid,comm); check_top \"$after\"; "
+            "step=container_processes; after=$(sudo -n docker top \"$id\" -eo pid,comm); check_top \"$after\"; "
             "[ \"$pid\" = \"$(sudo -n docker inspect --format '{{.State.Pid}}' \"$id\")\" ]; "
             "if [ \"$processes\" = \"$after\" ]; then break; fi; "
             "[ \"$attempt\" -lt 3 ] || exit 1; processes=$after; done; "
             "done; "
-            "raw=$(sudo -n docker ps -q); [ \"$containers\" = \"$(printf '%s\\n' \"$raw\" | sort)\" ]; "
-            "printf 'NO_ASTERISK_CONFIRMED\\n'; fi"
+            "step=container_inventory; raw=$(sudo -n docker ps -q); [ \"$containers\" = \"$(printf '%s\\n' \"$raw\" | sort)\" ]; "
+            "printf 'NO_ASTERISK_CONFIRMED\\n'; fi; trap - EXIT"
         )
         args = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', target, remote]
         if os.getuid() == 0:
             args = ['runuser', '-u', 'roomhacker', '--', *args]
-        lines = output(args).splitlines()
+        try:
+            lines = output(args).splitlines()
+        except subprocess.CalledProcessError as error:
+            text = error.stderr or ''
+            if isinstance(text, bytes):
+                text = text.decode('utf-8', 'replace')
+            match = re.search(r'(?m)^USERIO_IDLE_GUARD:(host_identity|native_asterisk|host_processes|host_listeners|container_inventory|container_identity|container_processes|process_identity|namespace_listeners)$', text)
+            raise RuntimeError('idle guard refused: ' + (match.group(1) if match else 'remote_unavailable')) from None
         if not lines or lines[0].strip() != expected_hostname:
             raise RuntimeError('Asterisk host identity changed; telephone-call idle state unknown')
         if lines[1:] == ['NO_ASTERISK_CONFIRMED']:
@@ -1523,6 +1533,20 @@ def _stop_backend_for_replacement(api, listeners, *, timeout=30):
     api('DELETE', 'containers/userio-backend')
 
 
+def _docker_error_category(method, route, status, data):
+    if method != 'DELETE' or route.split('?')[0] != 'containers/userio-backend' or status != 409:
+        return ''
+    try:
+        message = json.loads(data).get('message', '').lower()
+    except (ValueError, AttributeError):
+        return 'conflict_unspecified'
+    if 'removal of container' in message and 'already in progress' in message:
+        return 'removal_in_progress'
+    if 'running container' in message:
+        return 'container_running'
+    return 'conflict_unspecified'
+
+
 def _replace_backend_locked(*, image: str, revision: str, expected_container: str, receipt_directory: Path):
     """Routine replacement of the canonical backend; never replay migration cutover."""
     import http.client
@@ -1546,7 +1570,8 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
         connection.close()
         if response.status >= 300 and not (response.status == 304 and method == 'POST' and route.split('?')[0].endswith(('/start', '/stop'))):
             # Docker error payloads can contain configuration: keep them private.
-            raise RuntimeError(f'Docker {method} {route.split("?")[0]} returned {response.status}')
+            category = _docker_error_category(method, route, response.status, data)
+            raise RuntimeError(f'Docker {method} {route.split("?")[0]} returned {response.status}' + (f' ({category})' if category else ''))
         return json.loads(data) if data else None
 
     def save(path, value):

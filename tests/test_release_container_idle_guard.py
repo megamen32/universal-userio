@@ -58,11 +58,31 @@ def test_real_guard_remote_shell(tmp_path, monkeypatch, scenario, allowed):
         script.chmod(0o755)
     env = dict(os.environ, PATH=str(fake) + ':/usr/bin:/bin', SCENARIO=scenario, STATE=str(tmp_path / 'state'))
     monkeypatch.setattr(guard, 'ASTERISK_HOSTS', [('host', 'test-host')])
-    monkeypatch.setattr(guard, 'output', lambda args: subprocess.check_output(['sh', '-c', args[-1]], env=env, text=True).strip())
+    def run(args):
+        result = subprocess.run(['sh', '-c', args[-1]], env=env, text=True, capture_output=True)
+        if result.returncode:
+            raise subprocess.CalledProcessError(result.returncode, args, output=result.stdout, stderr=result.stderr)
+        return result.stdout.strip()
+    monkeypatch.setattr(guard, 'output', run)
     monkeypatch.setattr(guard, 'command', lambda *a, **kw: None)
     monkeypatch.setattr(guard, 'Path', lambda p: tmp_path if p == '/var/lib/universal-userio' else Path(p))
     if allowed:
         guard.assert_idle()
     else:
-        with pytest.raises((RuntimeError, subprocess.CalledProcessError)):
+        expected = {'inventory_changed': 'container_inventory', 'ss_malformed': 'host_listeners',
+                    'permanent_churn': 'container_processes', 'membership_wrong': 'process_identity',
+                    'second_netns': 'namespace_listeners'}.get(scenario, '')
+        with pytest.raises(RuntimeError, match='idle guard refused: ' + expected):
             guard.assert_idle()
+
+
+def test_docker_conflict_category_is_bounded():
+    path = Path(__file__).resolve().parents[1] / 'scripts/container_release.py'
+    spec = importlib.util.spec_from_file_location('release_conflict_test', path)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    classify = guard._docker_error_category
+    assert classify('DELETE', 'containers/userio-backend', 409, b'{"message":"You cannot remove a running container: private data"}') == 'container_running'
+    assert classify('DELETE', 'containers/userio-backend', 409, b'{"message":"removal of container is already in progress"}') == 'removal_in_progress'
+    assert classify('DELETE', 'containers/userio-backend', 409, b'{"message":"private secret"}') == 'conflict_unspecified'
+    assert classify('GET', 'containers/userio-backend', 409, b'{}') == ''
