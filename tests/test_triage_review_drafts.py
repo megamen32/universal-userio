@@ -185,7 +185,9 @@ class _ReactOutbox:
             "chat": chat, "chat_id": chat_id, "account_ref": account_ref,
             "message_id": message_id, "emoji": emoji,
         })
-        return {"ok": True, "slot": "slot-1", "reacted": True}
+        return {"ok": True, "slot": "slot-1", "reacted": True,
+                "account_id": account_ref, "peer_id": chat_id,
+                "message_id": message_id, "removed": emoji == ""}
 
 
 def _review_result() -> dict:

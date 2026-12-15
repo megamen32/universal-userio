@@ -158,6 +158,10 @@ def test_failed_refresh_is_not_cached_and_next_poll_can_retry():
         result = coordinator.refresh(key, fail)
         assert result["status"] == "failed"
         assert result["fresh"] is False
+        cached = coordinator.refresh(key, recover)
+        assert cached['status'] == 'failed' and cached['reused'] is True
+        assert calls == ['failed']
+        coordinator._clock.advance(11)
         recovered = coordinator.refresh(key, recover)
         assert recovered["receipt"] == "history-43"
         assert calls == ["failed", "recovered"]

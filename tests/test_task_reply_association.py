@@ -227,7 +227,8 @@ class FakeMaxClient:
         self.rows = {}
         self.sent = []
 
-    def send(self, *, chat_id, text):
+    def send(self, *, chat_id, text, cid=None):
+        assert isinstance(cid, int)
         message_id = "92001"
         self.rows[message_id] = {
             "id": message_id, "sender": self.own_id, "out": True,
