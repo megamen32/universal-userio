@@ -343,37 +343,31 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
         if type(attachment_index) is not int or not 0<=attachment_index<8:
             raise ValueError('invalid_attachment_index')
         mode = arguments.get('mode','base64')
+        from .mcp_files import max_mcp_file_bytes
+        from .connector_download import configured_download
+        max_bytes = max_mcp_file_bytes()
+        def fetch():
+            file = configured_download(store, service, principal, file_ref, attachment_index, max_bytes)
+            if file is not None:
+                return file
+            channel, _, ref = file_ref.partition(':')
+            if channel == 'telegram':
+                kwargs = {'file_ref': ref, 'max_bytes': max_bytes}
+                if attachment_index: kwargs['attachment_index'] = attachment_index
+                return channels.adapter('telegram').download_for_ai(**kwargs)
+            return channels.download(file_ref=file_ref, attachment_index=attachment_index, max_bytes=max_bytes)
         if mode == 'mcp_resource':
             include_images = arguments.get('include_images',True)
             if type(include_images) is not bool: raise ValueError('include_images_must_be_boolean')
             channel_ref, separator, provider_ref = file_ref.partition(':')
             if not separator or channel_ref not in {'telegram','max','dion'}:
                 raise ValueError('mcp_resource_mode_requires_supported_channel')
-            from .mcp_files import max_mcp_file_bytes, indexed_download
-            max_bytes = max_mcp_file_bytes()
-            if channel_ref=='telegram':
-                download_args={'file_ref':provider_ref,'max_bytes':max_bytes}
-                if attachment_index:
-                    download_args['attachment_index']=attachment_index
-                download=lambda: channels.adapter('telegram').download_for_ai(**download_args)
-            else:
-                download=lambda: channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                                   max_bytes=max_bytes)
-            metadata, blocks = indexed_download(store,principal,channel_ref,provider_ref,attachment_index,download,include_images)
+            from .mcp_files import indexed_download
+            metadata, blocks = indexed_download(store,principal,channel_ref,provider_ref,attachment_index,fetch,include_images)
             return {'ok':True,'file':metadata,'_mcp_content_blocks':blocks}
         if mode != 'base64':
             raise ValueError('invalid_download_mode')
-        from .mcp_files import max_mcp_file_bytes
-        max_bytes = max_mcp_file_bytes()
-        channel_ref,_,provider_ref=file_ref.partition(':')
-        if channel_ref=='telegram':
-            download_args={'file_ref':provider_ref,'max_bytes':max_bytes}
-            if attachment_index:
-                download_args['attachment_index']=attachment_index
-            file=channels.adapter('telegram').download_for_ai(**download_args)
-        else:
-            file = channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                     max_bytes=max_bytes)
+        file = fetch()
         import base64
         return {'ok':True,'file':{'filename':file.filename,'content_type':file.content_type,
             'size':len(file.data),'sha256':hashlib.sha256(file.data).hexdigest(),

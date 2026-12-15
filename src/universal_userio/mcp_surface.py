@@ -634,6 +634,9 @@ class UserIOMcpSurface:
                     return self._include_read_media({'ok': True, **result}, arguments=arguments, user_id=principal.user_id)
             except (PermissionError, ValueError, KeyError) as error:
                 return {'ok': False, 'error': str(error).strip("'")}
+        if name == 'userio.channels.download' and not principal.meeting_recorder and (principal.messenger_accounts is None or principal.messenger_grants is not None):
+            from .mcp_dispatch import UserIOToolDispatcher
+            return UserIOToolDispatcher(self._store, self._service).dispatch(name, arguments, principal=principal)
         if principal.messenger_grants is not None:
             from .scoped_permissions import enforce, dispatch_scoped
             try:
