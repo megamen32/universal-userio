@@ -205,7 +205,7 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     mail_accounts=[a for a in store.accounts() if a['provider']=='gmail' and a['enabled']
                    and str(a['credential_ref']).startswith('himalaya:')]
     addresses=himalaya_mailbox_addresses('/home/roomhacker/.config/himalaya/config.toml',
-        tuple(a['credential_ref'].removeprefix('himalaya:') for a in mail_accounts))
+        tuple(a['credential_ref'].removeprefix('himalaya:') for a in mail_accounts)) if mail_accounts else {}
     for account in mail_accounts:
         alias=account['credential_ref'].removeprefix('himalaya:')
         if addresses.get(alias) and parseaddr(account['display_name'])[1]==addresses[alias]:

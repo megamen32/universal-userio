@@ -69,16 +69,22 @@ class ConnectorRegistry:
         self.registrations = {key: tuple(value) for key, value in registrations.items()}
 
     @classmethod
-    def from_environment(cls):
+    def from_environment(cls, local_factories=None):
         entries = json.loads(os.environ.get('USERIO_CONNECTORS_V1', '[]'))
         if not isinstance(entries, list):
             raise ValueError('invalid connector configuration')
         registrations = {}
         for entry in entries:
-            if not isinstance(entry, dict) or set(entry) != {'user_id', 'account_ref', 'url', 'token_file'} or any(not isinstance(value, str) or not value for value in entry.values()):
+            if not isinstance(entry, dict) or any(not isinstance(value, str) or not value for value in entry.values()):
                 raise ValueError('invalid connector configuration')
             key = (entry['user_id'], entry['account_ref'])
-            registrations.setdefault(key, []).append(HttpConnector(entry['url'], token_file=entry['token_file']))
+            if set(entry) == {'user_id', 'account_ref', 'url', 'token_file'}:
+                connector = HttpConnector(entry['url'], token_file=entry['token_file'])
+            elif set(entry) == {'user_id', 'account_ref', 'adapter'} and entry['adapter'] in (local_factories or {}):
+                connector = local_factories[entry['adapter']](*key)
+            else:
+                raise ValueError('invalid connector configuration')
+            registrations.setdefault(key, []).append(connector)
         return cls(registrations)
 
     def has_account(self, user_id, account_ref):
