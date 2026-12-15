@@ -297,10 +297,47 @@ mod tests {
         session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
         candidate.verify_owned(&IdentityReply(123)).await.unwrap();
         let path=candidate.commit_verified().unwrap();
-        let reopened=SqliteSession::open(path).await.unwrap();
+        let reopened=SqliteSession::open(&path).await.unwrap();
         assert!(matches!(reopened.peer(PeerId::self_user()).await.unwrap(),Some(PeerInfo::User { id:123,is_self:Some(true),.. })));
         let peer=reopened.peer(PeerId::self_user()).await.unwrap().unwrap();
         if let PeerInfo::User { id,.. }=peer { println!("reopened account: {id}"); }
+        drop(reopened);
+        let before=std::fs::read(&path).unwrap();
+        let other=crate::enrollment::Enrollment::begin(account,0,60).unwrap().challenge();
+        let mut pending=crate::enrollment::GuardedEnrollment::begin(root.path(),account,0,60).await.unwrap();
+        let challenge=pending.challenge();
+        assert!(pending.answer(account,&other,1).is_err());
+        assert!(pending.answer("telegram:124",&challenge,1).is_err());
+        drop(pending);
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        let mut expired=crate::enrollment::GuardedEnrollment::begin(root.path(),account,0,60).await.unwrap();
+        let challenge=expired.challenge();
+        assert!(expired.answer(account,&challenge,60).is_err());
+        drop(expired);
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        let mut cancelled=crate::enrollment::GuardedEnrollment::begin(root.path(),account,0,60).await.unwrap();
+        let challenge=cancelled.challenge();
+        cancelled.cancel();
+        assert!(cancelled.answer(account,&challenge,1).is_err());
+        drop(cancelled);
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        let mut pending=crate::enrollment::GuardedEnrollment::begin(root.path(),account,0,60).await.unwrap();
+        let challenge=pending.challenge();
+        let answer=pending.answer(account,&challenge,1).unwrap();
+        assert!(pending.answer(account,&challenge,2).is_err());
+        let mut candidate=answer.into_test_candidate();
+        let session=candidate.session.as_ref().unwrap();
+        let mut dc=data.dc_options.get(&data.home_dc).unwrap().clone();
+        dc.auth_key=Some([43;256]);
+        session.set_home_dc_id(data.home_dc).await.unwrap();
+        session.set_dc_option(&dc).await.unwrap();
+        session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
+        assert_eq!(candidate.verify_owned(&IdentityReply(124)).await,Err("identity mismatch"));
+        assert!(candidate.commit_verified().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        let files=std::fs::read_dir(root.path()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("confirmed-")).count();
+        assert_eq!(files,1);
+        println!("confirmed sessions: {files}; refusal bytes unchanged: {}",std::fs::read(&path).unwrap()==before);
     }
     impl opentele2_grammers::client::Invoker for IdentityReply {
         async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self,request:&R)->Result<R::Return,grammers_mtsender::InvocationError> {

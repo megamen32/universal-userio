@@ -7,4 +7,5 @@ result = subprocess.run(
 )
 assert "running 1 test\n" in result.stdout, result.stdout
 assert "reopened account: 123\n" in result.stdout, result.stdout
+assert "confirmed sessions: 1; refusal bytes unchanged: true\n" in result.stdout, result.stdout
 print("PASS: disposable challenge verified, published and reopened for the expected account")
