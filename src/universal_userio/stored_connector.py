@@ -4,6 +4,22 @@ import hmac
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+
+class StoredConnector:
+    def __init__(self, store, service, user_id, account_ref, provider, adapter):
+        self.store, self.service, self.user_id = store, service, user_id
+        self.account_ref, self.provider, self.adapter = account_ref, provider, adapter
+
+    def capabilities(self):
+        return ['channels.read']
+
+    def execute(self, request):
+        if not isinstance(request, dict) or request.get('account_ref') != self.account_ref:
+            return {'version': 1, 'request_id': request.get('request_id') if isinstance(request, dict) else None,
+                    'ok': False, 'error': {'code': 'not_found'}}
+        return execute(self.store, self.service, self.user_id, request,
+                       provider=self.provider, adapter=self.adapter)
+
 def execute(store, service, user_id, request, *, provider, adapter):
     request_id = request.get('request_id') if isinstance(request, dict) else None
 

@@ -45,6 +45,11 @@ The trusted server environment variable `USERIO_CONNECTORS_V1` is a JSON array, 
 ```json
 [{"user_id":"owner","account_ref":"account","url":"http://127.0.0.1:8080","token_file":"/run/secrets/connector-token"}]
 ```
+For stored Matrix or WhatsApp reads without an additional process, the same trusted configuration may instead contain an explicit in-process registration:
+```json
+[{"user_id":"owner","account_ref":"matrix:account","adapter":"matrix"}]
+```
+The only allowed adapter names are `matrix` and `whatsapp`. Each entry must have exactly one binding type: `adapter`, or both `url` and `token_file`. No adapter is registered by default; unknown names and mixed forms stop startup. The in-process reader uses the same discovery, v1 envelopes, account checks and conflict detection as an HTTP connector. It reads the existing local store and does not open a provider session.
 
 This is operator-controlled service configuration, not user input. The token file is administrator-owned and read on each request. Each registration has its own token. Register only trusted endpoints, and use TLS where the network is not trusted. Unregistered accounts retain their existing local read path without network traffic. Registered reads require an existing locally owned conversation, enabled account read permission, UserIO read capability and applicable token/chat grant before discovery or dispatch. A configured connector must advertise the operation; conflicting eligible registrations, unauthorized targets and unsupported operations fail closed. For an in-process test or application registration, construct `HttpConnector(url, token=token)` or `HttpConnector(url, token_file=path)` and register it with `ConnectorRegistry({(user_id, account_ref): [connector]})`.
 
