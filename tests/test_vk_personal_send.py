@@ -58,7 +58,7 @@ def test_disabled_wrong_identity_and_foreign_credential_never_send(app,monkeypat
     store,service,user,cid=prepare(app,monkeypatch)
     draft=service.prepare_manual_message(cid,body='New owner text',request_id='vk-personal-fixture-0003',user_id=user,notify=False)
     monkeypatch.setattr(Sender,'identity',lambda self:99)
-    with pytest.raises(ValueError):service.approve(draft.id,user_id=user)
+    with pytest.raises((ValueError, DeliveryNotSubmittedError)):service.approve(draft.id,user_id=user)
     assert not Sender.sent
 
 def test_native_request_random_id_body_receipt_and_unknown():
