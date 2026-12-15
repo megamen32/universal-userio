@@ -74,6 +74,7 @@ Never inspect or copy credentials, sessions, private messages or phone numbers.
 | --- | --- | --- |
 | WhatsApp | Python `channels/whatsapp.py` HTTP client and channel; Node `deploy/whatsapp-bridge/` and `deploy/whatsapp-qr-connector/`; synthetic fixtures and `tests/test_channels_whatsapp.py`. | **First cross-language proof:** reuse the existing Node bridge and Python adapter with synthetic fixture, then replace one side with Rust against the agreed neutral contract. No login, network to provider or real sends. Retire old bridge only after account parity and rollback. |
 | Telegram | Python `channels/telegram*.py`, `adapters.py`, Node `deploy/telegram-qr-connector/`; installed `/opt/userio-telegram-qr/package.json` declares GramJS. Dot recovery files are present in published main. | OpenTele2 on grammers in Rust; preserve dot recovery and prove complete account-specific parity before retiring GramJS. Never duplicate live session ownership. Official-source gate applies to every Telegram feature. |
+
 | Matrix | Python `channels/matrix.py`, `matrix_ingress.py`, `matrix_calls.py` and RTC workers. | Move messaging and RTC independently behind capability contract; verify account/room consent and RTC provisioning. |
 | SMS / cellular | Python `channels/sms.py`, `sms_gateway.py`, `sms_ingress.py`; phone/SIP provisioning in `deploy/` and `docs/PHONE-CONNECT.md`. | Separate SMS from cellular voice capabilities; preserve device/transport ownership and receipt semantics. |
 | Email / Gmail / Yandex | Python `channels/email.py`, `gmail.py`, `adapters.py` mail/Yandex wrappers and ingress; existing Himalaya Gmail integration. | Migrate each actual account transport and attachment/receipt behavior; keep aliases separate from account identity. |
@@ -81,6 +82,15 @@ Never inspect or copy credentials, sessions, private messages or phone numbers.
 | Dion / Telemost | `adapters.py:DionChannelAdapter`, `internal/dioncall/`, `tools/dion-call-helper/` (Go); `docs/telemost.md` and meeting runtime. | Separate messaging, meeting join/record and voice capabilities; migrate Go runtime incrementally, not as an assumed generic call. |
 | ChatGPT web | `adapters.py:ChatGPTCDPChannelAdapter` and `ChatGPTWebChannelAdapter`. | Browser/CDP account adapter only where supported; preserve explicit account isolation and distinguish it from messaging providers. |
 | Webhook ingress | `account_connections.py` registers `webhook`; `docs/incoming-webhooks.md` documents ingress. | Inventory its actual supported read/event operations separately; bring applicable capabilities onto the contract without treating ingress as a complete chat provider. |
+
+The Rust enrollment slice has an unwired in-memory account-bound challenge,
+candidate ownership, private same-client identity verification and guarded
+publication. Synthetic verifier responses and disposable publication are separate
+offline proofs, not real authentication. First-user enrollment still needs the
+user-authorized challenge exchange on that same candidate; the challenge alone is
+not authentication. Default startup remains offline stored-read. Draft and reaction
+fixtures do not establish concrete-client write or delivery reconciliation; keep
+GramJS and rollback intact until live account-specific readiness is proven.
 
 `account_onboarding.py` also names IMAP, mail and email aliases, VK personal
 and community variants, and phone/calls aliases; cover each actual transport,
