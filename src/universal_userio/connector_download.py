@@ -7,7 +7,7 @@ from .contracts import ChannelFile
 from .messenger import Messenger
 
 
-def configured_download(store, service, principal, file_ref, attachment_index, max_bytes):
+def configured_download(store, service, principal, file_ref, attachment_index, max_bytes, *, http_media=False):
     registry = getattr(service, 'connector_registry', None)
     if registry is None or not registry.registrations:
         return None
@@ -32,7 +32,8 @@ def configured_download(store, service, principal, file_ref, attachment_index, m
         if grant_for(principal, account, conversation['id']) is None:
             raise PermissionError('chat_or_account_outside_token_scope')
     messenger = Messenger(store, service, principal)
-    result = messenger.media(account, conversation['id'], message['message_id'], attachment_index)
+    result = (messenger._media(account, conversation['id'], message['message_id'], attachment_index, 99)
+              if http_media else messenger.media(account, conversation['id'], message['message_id'], attachment_index))
     content = result['content']
     if not isinstance(content, dict) or content.get('kind') != 'file' or content.get('status') != 'ready' or content.get('partial') is not False:
         raise ValueError('invalid_connector_media')
