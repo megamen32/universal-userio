@@ -68,6 +68,8 @@ The canonical Messenger capability `history` is a read-only v1 operation. Its in
 
 An explicit `dion-history` local registration exposes only the first page via the existing account-bound Dion client and its current `after=""` request. It rejects non-empty cursors and returns `partial:true` with no continuation, including for full or empty pages: native pagination boundaries and completeness remain unverified. It adds no send permission and does not change unregistered accounts or stored history.
 
+An explicit `vk-history` local registration exposes the existing personal-account VK refresh adapter; the account must be enabled, readable and bound to a personal connector credential. The existing opaque offset cursor remains bound to the account, peer and conversation, and pages remain capped at 99. This registration does not add mutation rights or change stored reads or unregistered behavior.
+
 ## WhatsApp reply registration
 
 The explicit `whatsapp-reply` local registration exposes approved plain-text draft replies through the existing account-scoped WhatsApp bridge. The existing `whatsapp` registration remains read-only. Attachments and anchored replies are refused; uncertain sends are not replayed and require exact original-attempt readback.
