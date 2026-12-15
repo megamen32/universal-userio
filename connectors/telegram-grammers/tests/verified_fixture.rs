@@ -5,22 +5,63 @@ use grammers_session::{Session,storages::MemorySession,types::{PeerAuth,PeerInfo
 use opentele2_grammers::client::Invoker;
 use std::sync::Arc;
 
-struct Synthetic;
+struct Synthetic(std::sync::atomic::AtomicBool);
 impl Invoker for Synthetic {
     async fn invoke<R:RemoteCall+Sync>(&self,request:&R)->Result<R::Return,InvocationError> {
         let bytes=request.to_bytes();
         let id=u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        if let Ok(path)=std::env::var("USERIO_TEST_INVOCATIONS") {
+            use std::io::Write;
+            let mut log=std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            writeln!(log,"{id:08x}").unwrap();
+        }
         let result=if id==f::updates::GetState::CONSTRUCTOR_ID {
             e::updates::State::State(t::updates::State { pts:1,qts:2,date:3,seq:4,unread_count:0 }).to_bytes()
         } else if id==f::users::GetUsers::CONSTRUCTOR_ID {
             let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user); (1i32<<10).serialize(&mut user);
             0i32.serialize(&mut user); 123i64.serialize(&mut user);
             vec![e::User::from_bytes(&user).unwrap()].to_bytes()
+        } else if id==f::messages::GetHistory::CONSTRUCTOR_ID {
+            let request=f::messages::GetHistory::from_bytes(&bytes[4..]).unwrap();
+            assert_eq!(request.limit,50);
+            assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 })));
+            let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
+            message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
+            e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+        } else if id==f::messages::SendMessage::CONSTRUCTOR_ID {
+            let request=f::messages::SendMessage::from_bytes(&bytes[4..]).unwrap();
+            assert_eq!(request.message,"synthetic reply");
+            assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 })));
+            if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("before") { std::process::exit(73); }
+            if let Ok(path)=std::env::var("USERIO_TEST_DRAFT_EFFECTS") { use std::io::Write; writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"effect").unwrap(); }
+            if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("after") { std::process::exit(74); }
+            e::Updates::Updates(t::Updates { updates:vec![e::Update::MessageId(t::UpdateMessageId { id:77,random_id:request.random_id })], users:vec![],chats:vec![],date:0,seq:0 }).to_bytes()
+        } else if id==f::messages::SendReaction::CONSTRUCTOR_ID {
+            let request=f::messages::SendReaction::from_bytes(&bytes[4..]).unwrap();
+            assert_eq!(request.msg_id,1);
+            assert_eq!(request.reaction,Some(vec![e::Reaction::Emoji(t::ReactionEmoji { emoticon:"❤️".into() }),e::Reaction::Emoji(t::ReactionEmoji { emoticon:"👍".into() })]));
+            if std::env::var("USERIO_TEST_REACTION_EXIT").ok().as_deref()==Some("before") { std::process::exit(71); }
+            if let Ok(path)=std::env::var("USERIO_TEST_EFFECTS") {
+                use std::io::Write;
+                writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"effect").unwrap();
+            }
+            if std::env::var("USERIO_TEST_REACTION_EXIT").ok().as_deref()==Some("after") { std::process::exit(72); }
+            if std::env::var("USERIO_TEST_NO_READBACK").is_err() { self.0.store(true,std::sync::atomic::Ordering::SeqCst); }
+            e::Updates::TooLong.to_bytes()
+        } else if id==f::upload::GetFile::CONSTRUCTOR_ID {
+            e::upload::File::File(t::upload::File { r#type:e::storage::FileType::FileUnknown,mtime:0,bytes:b"example".to_vec() }).to_bytes()
         } else if id==f::channels::GetMessages::CONSTRUCTOR_ID {
             let request=f::channels::GetMessages::from_bytes(&bytes[4..]).unwrap();
             assert!(matches!(request.channel,e::InputChannel::Channel(t::InputChannel { channel_id:42,access_hash:123 })));
-            let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
+            let document_id=match request.id.as_slice() { [e::InputMessage::Id(t::InputMessageId { id:2|4 })]=>if let e::InputMessage::Id(t::InputMessageId { id })=&request.id[0] { *id } else { unreachable!() }, _=>0 };
+            let e::Message::Message(mut message)=(if document_id>0 { fixtures::raw_message_id(Some(fixtures::document()),document_id) } else { fixtures::raw_message(Some(fixtures::poll())) }) else { unreachable!() };
             message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
+            if document_id==0 {
+                let reaction=|emoji:&str,order:i32| e::ReactionCount::Count(t::ReactionCount { chosen_order:Some(order),reaction:e::Reaction::Emoji(t::ReactionEmoji { emoticon:emoji.into() }),count:1 });
+                let mut results=vec![reaction("❤️",0)];
+                if self.0.load(std::sync::atomic::Ordering::SeqCst) { results.push(reaction("👍",1)); }
+                message.reactions=Some(e::MessageReactions::Reactions(t::MessageReactions { min:std::env::var("USERIO_TEST_INCOMPLETE").is_ok(),can_see_list:false,reactions_as_tags:false,results,recent_reactions:None,top_reactors:None }));
+            }
             e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
         } else { panic!("unexpected request: no vote or read mark allowed") };
         R::Return::from_bytes(&result).map_err(Into::into)
@@ -33,7 +74,7 @@ fn main() {
     let config=userio_telegram_grammers::store::Config::from_environment().unwrap();
     let locks=std::path::Path::new(&config.db).parent().unwrap();
     let guard=userio_telegram_grammers::native::OwnershipGuard::live(locks,&config.account,&[42u8;256]).unwrap();
-    let runner=runtime.block_on(userio_telegram_grammers::lifecycle::launch_with_session(Synthetic,123,guard,session)).unwrap();
+    let runner=runtime.block_on(userio_telegram_grammers::lifecycle::launch_with_session(Synthetic(std::sync::atomic::AtomicBool::new(false)),123,guard,session)).unwrap();
     let owner=userio_telegram_grammers::server::VerifiedOwner::Synthetic(runner);
     let server=tiny_http::Server::http("127.0.0.1:0").unwrap();
     userio_telegram_grammers::server::serve_composed(server,config,&runtime,owner).unwrap();

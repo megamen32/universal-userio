@@ -7,6 +7,10 @@ pub enum Command {
     History(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Read(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    HistoryStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    DownloadStored(PathBuf,String,String,String,usize,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
+    DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -42,6 +46,90 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
                 }.await;
                 let _=reply.send(result);
             }
+            Command::HistoryStored(db,user,account,id,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
+                    let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_conversation(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
+                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
+                    provider::history(&invoker,&scope,&scope.account_ref,50).await.map_err(|_| "read unavailable")
+                }.await;
+                let _=reply.send(result);
+            }
+            Command::DownloadStored(db,user,account,id,index,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") || index!=0 { return Err("scope forbidden"); }
+                    let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
+                    let stored=config.read(&serde_json::json!({"message_id":id})).map_err(|_| "read unavailable")?;
+                    let attachment=stored["message"]["attachments"].as_array().and_then(|a| a.iter().find(|a| a["idx"]==0 && a["kind"]=="document")).ok_or("scope forbidden")?;
+                    if attachment["size"].as_u64().is_none_or(|size| size>1_048_576) { return Err("scope forbidden"); }
+                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let prefix=format!("{}|{}:",account,reference.peer_id);
+                    let legacy=format!("{}:",reference.peer_id);
+                    let raw=reference.message_id.strip_prefix(&prefix).or_else(|| reference.message_id.strip_prefix(&legacy)).unwrap_or(&reference.message_id);
+                    let message_id=raw.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
+                    let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
+                    let message=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "read unavailable")?;
+                    let grammers_tl_types::enums::Message::Message(ref item)=message else { return Err("scope forbidden") };
+                    let Some(grammers_tl_types::enums::MessageMedia::Document(ref media))=item.media else { return Err("scope forbidden") };
+                    let Some(grammers_tl_types::enums::Document::Document(ref document))=media.document else { return Err("scope forbidden") };
+                    let name=document.attributes.iter().find_map(|a| if let grammers_tl_types::enums::DocumentAttribute::Filename(v)=a { Some(v.file_name.as_str()) } else { None });
+                    if name!=attachment["filename"].as_str() || Some(document.mime_type.as_str())!=attachment["content_type"].as_str() || u64::try_from(document.size).ok()!=attachment["size"].as_u64() { return Err("scope forbidden"); }
+                    let data=provider::download(&invoker,&scope,&scope.account_ref,&message,index).await.map_err(|_| "read unavailable")?;
+                    if data["filename"]!=attachment["filename"] || data["mimeType"]!=attachment["content_type"] || data["bytes"]!=attachment["size"] { return Err("scope forbidden"); }
+                    Ok(data)
+                }.await;
+                let _=reply.send(result);
+            }
+            Command::ReactStored(db,user,account,id,emoji,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
+                    let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_message(&id).map_err(|_| "scope unavailable")?.ok_or("scope forbidden")?;
+                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let prefix=format!("{}|{}:",account,reference.peer_id); let legacy=format!("{}:",reference.peer_id);
+                    let raw=id.strip_prefix(&prefix).or_else(||id.strip_prefix(&legacy)).ok_or("scope forbidden")?;
+                    let message_id=raw.parse::<i32>().ok().filter(|v| *v>0).ok_or("scope forbidden")?;
+                    let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
+                    let selected=|message:grammers_tl_types::enums::Message| -> Result<Vec<grammers_tl_types::enums::Reaction>,&'static str> {
+                        use grammers_tl_types::enums as e;
+                        let e::Message::Message(message)=message else { return Err("unknown") };
+                        let Some(e::MessageReactions::Reactions(state))=message.reactions else { return Err("unknown") };
+                        if state.min || state.reactions_as_tags { return Err("unknown") }
+                        let mut chosen=Vec::new();
+                        for e::ReactionCount::Count(item) in state.results { if let Some(order)=item.chosen_order { if order<0 { return Err("unknown") } chosen.push((order,item.reaction)); } }
+                        chosen.sort_by_key(|x| x.0);
+                        if chosen.iter().enumerate().any(|(i,(order,_))| *order!=i as i32) { return Err("unknown") }
+                        Ok(chosen.into_iter().map(|(_,reaction)|reaction).collect())
+                    };
+                    let before=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "unknown")?;
+                    let mut desired=selected(before)?;
+                    let wanted=grammers_tl_types::enums::Reaction::Emoji(grammers_tl_types::types::ReactionEmoji { emoticon:emoji });
+                    if !desired.contains(&wanted) {
+                        desired.push(wanted);
+                        invoker.invoke(&grammers_tl_types::functions::messages::SendReaction { big:false,add_to_recent:false,peer:scope.input_peer.clone(),msg_id:message_id,reaction:Some(desired.clone()) }).await.map_err(|_| "unknown")?;
+                    }
+                    let after=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "unknown")?;
+                    if selected(after)?!=desired { return Err("unknown") }
+                    Ok(())
+                }.await;
+                let _=reply.send(result);
+            }
+            Command::DraftStored(db,user,account,chat,text,random,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("forbidden") }
+                    let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_conversation(&chat).map_err(|_| "unknown")?.ok_or("forbidden")?;
+                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("unknown")?.as_ref(),&reference).await.map_err(|_| "forbidden")?;
+                    let updates=invoker.invoke(&grammers_tl_types::functions::messages::SendMessage { no_webpage:true,silent:false,background:false,clear_draft:false,noforwards:false,update_stickersets_order:false,invert_media:false,allow_paid_floodskip:false,peer:peer.into(),reply_to:None,message:text,random_id:random,reply_markup:None,entities:None,schedule_date:None,schedule_repeat_period:None,send_as:None,quick_reply_shortcut:None,effect:None,allow_paid_stars:None,suggested_post:None,rich_message:None }).await.map_err(|_| "unknown")?;
+                    let list=match updates { grammers_tl_types::enums::Updates::Updates(v)=>v.updates,grammers_tl_types::enums::Updates::Combined(v)=>v.updates,_=>return Err("unknown") };
+                    let ids:Vec<_>=list.into_iter().filter_map(|v| if let grammers_tl_types::enums::Update::MessageId(v)=v { (v.random_id==random && v.id>0).then_some(v.id) } else { None }).collect();
+                    if ids.len()!=1 { return Err("unknown") } Ok(ids[0].to_string())
+                }.await;
+                let _=reply.send(result);
+            }
             Command::Stop(reply) => { let _=reply.send(()); return; }
         }
     }
@@ -49,6 +137,12 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
 
 pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
 impl SyntheticRunner {
+    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
+        let (tx,rx)=oneshot::channel(); self.requests.send(Command::DraftStored(db.into(),user.into(),account.into(),chat.into(),text.into(),random,tx)).await.map_err(|_| "unknown")?; rx.await.map_err(|_| "unknown")?
+    }
+    pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> { request_react(&self.requests,db,user,account,id,emoji).await }
+    pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> { request_download_stored(&self.requests,db,user,account,id,index).await }
+    pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_history_stored(&self.requests,db,user,account,id).await }
     pub async fn read_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_stored(&self.requests,db,user,account,id).await }
     pub async fn read(&self,scope:Scope,id:i32)->Result<serde_json::Value,&'static str> { request_read(&self.requests,scope,id).await }
     pub async fn history(&self,scope:Scope,limit:i32)->Result<serde_json::Value,&'static str> {
@@ -61,6 +155,21 @@ impl SyntheticRunner {
     }
 }
 
+pub async fn request_react(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::ReactStored(db.into(),user.into(),account.into(),id.into(),emoji.into(),tx)).await.map_err(|_| "unknown")?;
+    rx.await.map_err(|_| "unknown")?
+}
+pub async fn request_download_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::DownloadStored(db.into(),user.into(),account.into(),id.into(),index,tx)).await.map_err(|_| "runner closed")?;
+    rx.await.map_err(|_| "runner closed")?
+}
+pub async fn request_history_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::HistoryStored(db.into(),user.into(),account.into(),id.into(),tx)).await.map_err(|_| "runner closed")?;
+    rx.await.map_err(|_| "runner closed")?
+}
 pub async fn request_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
     let (tx,rx)=oneshot::channel();
     requests.send(Command::ReadStored(db.into(),user.into(),account.into(),id.into(),tx)).await.map_err(|_| "runner closed")?;
