@@ -178,6 +178,12 @@ for (const file of readdirSync(sessionsDir)) {
   nextSlot = Math.max(nextSlot, Number(match[1]) + 1);
   void syncAccount(id);
 }
+// An enrollment that never finished keeps its ownership binding without a session
+// file; handing its id out again reads as another user's enrollment and fails the page.
+for (const id of [...Object.keys(enrollmentOwners.owners), ...Object.keys(slotProfiles)]) {
+  const match = /^account-(\d+)$/.exec(id);
+  if (match) nextSlot = Math.max(nextSlot, Number(match[1]) + 1);
+}
 
 function secretPath(name) {
   return `${stateDir}/credentials/${name === "telegram_qr_api_id" ? "api_id" : "api_hash"}.age`;
@@ -1642,7 +1648,18 @@ const boardDotHandler = createBoardDotNodeMount({
   },
 });
 
-http.createServer(async (req, res) => {
+// Every Telegram session lives in this worker: a failing request gets an answer
+// instead of an unhandled rejection, which exits the process (nginx then answers 502).
+function respondSafely(handler) {
+  return (req, res) => handler(req, res).catch((error) => {
+    console.error(`request failed: ${req.method} ${String(req.url || "").split("?")[0]} ${(error && error.message) || error}`);
+    if (res.headersSent) return res.destroy();
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "Не удалось обработать запрос. Повторите попытку." }));
+  });
+}
+
+http.createServer(respondSafely(async (req, res) => {
   if (await boardDotHandler(req, res)) return;
   const url = new URL(req.url, `http://${req.headers.host}`);
   const slot = url.searchParams.get("slot");
@@ -3006,7 +3023,7 @@ http.createServer(async (req, res) => {
   if (url.pathname === "/" && slot) restoreSlot(slot);
   res.setHeader("content-type", "text/html; charset=utf-8");
   return res.end(pageShell.split("__PREFIX__").join(publicPrefix));
-}).listen(port, "127.0.0.1");
+})).listen(port, "127.0.0.1");
 
 // One observer loop for all explicitly bound rooms; no extra provider client.
 setInterval(()=>{void tickDotMirror();void tickGroupMirror();void extraDots.tick().catch(()=>console.error('additional dot mirror requires review'));},15000).unref();
