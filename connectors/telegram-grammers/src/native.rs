@@ -242,6 +242,22 @@ impl opentele2_grammers::client::Invoker for FixtureVerifier<'_> {
             (1i32<<10).serialize(&mut user); 0i32.serialize(&mut user); 123i64.serialize(&mut user);
             vec![e::User::from_bytes(&user).unwrap()].to_bytes()
         } else if id==f::updates::GetDifference::CONSTRUCTOR_ID {
+            if self.0.starts_with("recover-pages") {
+                let request=f::updates::GetDifference::from_bytes(&bytes[4..]).map_err(grammers_mtsender::InvocationError::from)?;
+                let first=request.pts==10;
+                if !first && (request.pts!=12 || request.date!=101 || request.qts!=1) { return Err(grammers_mtsender::InvocationError::Dropped("unexpected continuation")); }
+                let ids=if first { vec![30i32,31] } else { vec![32] };
+                let new_messages=ids.into_iter().map(|id| {
+                    let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
+                    id.serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:if !first && self.0=="recover-pages-unrelated" {99} else {1} }).serialize(&mut bytes);
+                    0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes); e::Message::from_bytes(&bytes).unwrap()
+                }).collect();
+                let state=e::updates::State::State(t::updates::State { pts:if first && self.0=="recover-pages-stall" {10} else if first {12} else {13},qts:1,date:101,seq:2,unread_count:0 });
+                let response=if first { e::updates::Difference::Slice(t::updates::DifferenceSlice { new_messages,new_encrypted_messages:vec![],other_updates:vec![],chats:vec![],users:vec![],intermediate_state:state }) }
+                    else if self.0=="recover-pages-unsupported" { e::updates::Difference::TooLong(t::updates::DifferenceTooLong { pts:99 }) }
+                    else { e::updates::Difference::Difference(t::updates::Difference { new_messages,new_encrypted_messages:vec![],other_updates:vec![],chats:vec![],users:vec![],state }) };
+                return R::Return::from_bytes(&response.to_bytes()).map_err(Into::into);
+            }
             let multi=self.0.starts_with("recover-multi");
             let ids:Vec<i32>=if multi { vec![20,21,22] } else { vec![3] };
             let new_messages=ids.into_iter().map(|id| {

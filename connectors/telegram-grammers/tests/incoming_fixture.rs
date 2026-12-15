@@ -55,12 +55,12 @@ async fn main() {
         let owner=userio_telegram_grammers::native::PreparedClient::resume(&profile,owner_root,"telegram:123",&path).await.unwrap();
         let mode=args[3].as_str();
         let recovery=mode.starts_with("recover");
-        let multi=mode.starts_with("recover-multi");
-        let update=e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,if multi {23} else if recovery {4} else {2}),pts:if multi {14} else if mode=="sequence-gap" {13} else if recovery {12} else {11},pts_count:1 });
+        let multi=mode.starts_with("recover-multi") || mode.starts_with("recover-pages");
+        let update=e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,if mode.starts_with("recover-pages") {33} else if multi {23} else if recovery {4} else {2}),pts:if multi {14} else if mode=="sequence-gap" {13} else if recovery {12} else {11},pts_count:1 });
         let batch=UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update],users:vec![],chats:vec![],date:101,seq:if recovery {3} else {2} }));
         if recovery {
             let result=owner.offline_fixture_recover(conversation,&args[1],&args[2],batch,mode).await;
-            if mode!="recover" && mode!="recover-multi" { assert!(result.is_err(),"expected rejection"); eprintln!("fixture rejection confirmed"); std::process::exit(1); }
+            if mode!="recover" && mode!="recover-multi" && mode!="recover-pages" { assert!(result.is_err(),"expected rejection"); eprintln!("fixture rejection confirmed"); std::process::exit(1); }
             result.unwrap();
         }
         else { owner.offline_fixture_consume(if mode=="sequence-other" {"2"} else {"1"},conversation,&args[1],&args[2],batch).await.unwrap(); }
