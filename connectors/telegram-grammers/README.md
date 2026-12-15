@@ -41,8 +41,8 @@ PYTHONPATH=/path/to/userio/src TELEGRAM_NATIVE_FIXTURE_BINARY="$PWD/target/debug
   /path/to/userio-python tests/native_mcp.py
 ```
 
-`Cargo.lock` is generated in Cargo's normal format. The pending CI change permits
-verified generated lockfiles without exempting source files. No generated source
+`Cargo.lock` is generated in Cargo's normal format. CI permits generated
+Cargo-format lockfiles without exempting source files. No generated source
 is included.
 
 ## Native lifecycle and remaining gaps
@@ -82,7 +82,6 @@ is exposed. A private, currently unwired lifecycle performs a non-authorizing
 `help.getConfig` preflight, checks key ownership, signs in and verifies the
 expected bot using that same client, then stops the runner before releasing
 ownership. Cancellation also waits for runner shutdown in the owning task.
-It cannot flush or promote a candidate.
 For fresh candidates only, the candidate Session wrapper obtains an exclusive
 per-key lock at `set_dc_option` before writing a newly established key. The
 account and migration-admission locks precede pool creation. Grammers uses the
@@ -93,16 +92,16 @@ grammers transport or a Telegram login. The fake identity backend does not prove
 the concrete client's network behavior. Production activation and cross-runtime
 handoff remain disabled.
 The crate-private entry point is `BoundCandidate::authenticate_bot`; it owns its
-worker until runner shutdown even if its caller is dropped. It discards the
-candidate on every outcome. A future durable promotion must instead retain the
-verified candidate and its leases after `run_until_shutdown` completes, then
-perform an independently designed SQLite durability and atomic replacement
-protocol before releasing ownership; no such transition is implemented here.
-Failure-safe candidate-session promotion is not implemented.
-It does not create, convert or replace sessions or provide login. Session paths
-and lock directories must be trusted and private. `start` remains only a passive
+worker until runner shutdown even if its caller is dropped. After same-client
+verification and writer shutdown it publishes a candidate while retaining account
+and key ownership. Renewal requires an unchanged account-bound confirmed session.
+Offline disposable SQLite tests cover restart, renewal, contention, cancellation,
+stale state and sidecars; a post-publication sync failure reports uncertain
+durability. This private flow is not wired into the executable or verified against
+Telegram. Session paths and lock directories must be trusted and private.
+`start` remains only a passive
 runner and exposes no operations; live operations are not wired.
-Owner/bot authentication,
+Production owner/bot authentication,
 new-session provisioning, live history, poll ingestion, sending, reactions,
 uploads, downloads, read receipts, production rollout and cutover are not
 implemented. Synthetic TL fixtures are test-only. Do not retire GramJS.
