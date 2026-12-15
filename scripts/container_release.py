@@ -359,7 +359,7 @@ def assert_idle():
             "stat=$(sudo -n cat \"/proc/$process/stat\"); start=$(printf '%s\\n' \"$stat\" | sed 's/^.*) //' | awk '{print $20}'); "
             "case $start in ''|*[!0-9]*) exit 1;; esac; "
             "membership=$(sudo -n cat \"/proc/$process/cgroup\"); "
-            "printf '%s\\n' \"$membership\" | grep -Fq \"$full\" || exit 1; "
+            "printf '%s\\n' \"$membership\" | awk -F: -v id=\"$full\" 'NF==3 {n=split($3,p,\"/\"); for(i=1;i<=n;i++) if ((p[i]==id && i>1 && p[i-1]==\"docker\") || p[i]==\"docker-\" id \".scope\") found=1} END {exit !found}' || exit 1; "
             "ns=$(sudo -n readlink \"/proc/$process/ns/net\"); "
             "printf '%s\\n' \"$ns\" | grep -Eq '^net:\\[[0-9]+\\]$' || exit 1; "
             "listeners=$(sudo -n nsenter -t \"$process\" -n ss -lntu); check_ss \"$listeners\"; "

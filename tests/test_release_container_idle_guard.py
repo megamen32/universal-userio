@@ -15,6 +15,7 @@ import pytest
     ('second_netns', False), ('namespace_changed', False),
     ('bad_port', False), ('start_changed', False), ('membership_changed', False),
     ('membership_wrong', False), ('valid_listeners', True),
+    ('membership_suffix', False), ('membership_prefix', False), ('systemd_cgroup', True), ('descendant_cgroup', True),
 ])
 def test_real_guard_remote_shell(tmp_path, monkeypatch, scenario, allowed):
     path = Path(__file__).resolve().parents[1] / 'scripts/container_release.py'
@@ -39,7 +40,7 @@ def test_real_guard_remote_shell(tmp_path, monkeypatch, scenario, allowed):
         'readlink': '''if [ "$SCENARIO" = namespace_changed ] && [ -e "$STATE.ns" ]; then echo 'net:[999]'; else echo 'net:[123]'; fi; touch "$STATE.ns"''',
         'cat': '''case "$1" in
           */stat) if [ "$SCENARIO" = start_changed ] && [ -e "$STATE.stat" ]; then echo '123 (postgres) S 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 777 0'; else echo '123 (postgres) S 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 555 0'; fi; touch "$STATE.stat";;
-          */cgroup) if [ "$SCENARIO" = membership_wrong ] || { [ "$SCENARIO" = membership_changed ] && [ -e "$STATE.cg" ]; }; then echo '0::/docker/not-ours'; else echo '0::/docker/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; fi; touch "$STATE.cg";;
+          */cgroup) id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; if [ "$SCENARIO" = membership_wrong ] || { [ "$SCENARIO" = membership_changed ] && [ -e "$STATE.cg" ]; }; then echo '0::/docker/not-ours'; elif [ "$SCENARIO" = membership_suffix ]; then echo "0::/docker/$id-not-the-container"; elif [ "$SCENARIO" = membership_prefix ]; then echo "0::/docker/fake-$id"; elif [ "$SCENARIO" = systemd_cgroup ]; then echo "0::/system.slice/docker-$id.scope"; elif [ "$SCENARIO" = descendant_cgroup ]; then echo "0::/docker/$id/child"; else echo "0::/docker/$id"; fi; touch "$STATE.cg";;
           *) exit 1;; esac''',
         'docker': '''case "$1 $2" in
           'ps -q') [ "$SCENARIO" != ps_failed ] || exit 1; if [ "$SCENARIO" = inventory_changed ] && [ -e "$STATE" ]; then echo changed; else echo abc; fi; touch "$STATE";;
