@@ -1,6 +1,7 @@
 """Trusted connector registrations and the version-one read wire protocol."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,9 @@ import uuid
 
 
 class ConnectorError(ValueError):
-    pass
+    def __init__(self, code, effect='unknown'):
+        super().__init__(code)
+        self.effect = effect
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -81,14 +84,23 @@ class ConnectorRegistry:
     def has_account(self, user_id, account_ref):
         return (user_id, account_ref) in self.registrations
 
-    def read(self, user_id, account_ref, target):
-        candidates = self.registrations[(user_id, account_ref)]
-        if len(candidates) != 1:
-            raise ConnectorError('invalid_request')
-        connector = candidates[0]
-        if 'channels.read' not in connector.capabilities():
+    def advertised(self, user_id, account_ref):
+        try:
+            return [(connector, set(connector.capabilities())) for connector in self.registrations[(user_id, account_ref)]]
+        except Exception:
+            raise ConnectorError('unavailable') from None
+
+    def select(self, user_id, account_ref, operation):
+        eligible = [connector for connector, capabilities in self.advertised(user_id, account_ref) if operation in capabilities]
+        if not eligible:
             raise ConnectorError('unsupported_operation')
-        request = {'version': 1, 'request_id': uuid.uuid4().hex, 'operation': 'channels.read',
+        if len(eligible) != 1:
+            raise ConnectorError('invalid_request')
+        return eligible[0]
+
+    def execute(self, user_id, account_ref, operation, target, request_id=None):
+        connector = self.select(user_id, account_ref, operation)
+        request = {'version': 1, 'request_id': request_id or uuid.uuid4().hex, 'operation': operation,
                    'account_ref': account_ref, 'input': target}
         response = connector.execute(request)
         if not isinstance(response, dict) or type(response.get('version')) is not int or response['version'] != 1 or response.get('request_id') != request['request_id'] or type(response.get('ok')) is not bool:
@@ -96,12 +108,56 @@ class ConnectorRegistry:
         if not response['ok']:
             error = response.get('error')
             code = error.get('code') if isinstance(error, dict) else None
-            raise ConnectorError(code if code in {'unsupported_operation', 'invalid_request', 'forbidden', 'not_found', 'unavailable', 'unknown'} else 'unknown')
+            effect = error.get('effect') if isinstance(error, dict) else None
+            allowed = {'unsupported_operation', 'invalid_request', 'forbidden', 'not_found'}
+            raise ConnectorError(code if code in allowed | {'unavailable', 'unknown'} else 'unknown',
+                                 'none' if effect == 'none' and code in allowed else 'unknown')
         result = response.get('result')
-        key = 'chat' if 'chat_id' in target else 'message'
-        if not isinstance(result, dict) or set(result) != {key} or not isinstance(result[key], dict):
+        draft = operation == 'reply' and target.get('kind') == 'draft'
+        if not isinstance(result, dict) or (operation != 'channels.read' and not draft and response.get('effect') != 'accepted'):
+            raise ConnectorError('unknown')
+        if draft and (
+            result.get('status') != 'sent' or result.get('peer_ref') != target.get('peer_ref')
+            or not isinstance(result.get('message_ref'), str) or not result['message_ref']
+        ):
             raise ConnectorError('unknown')
         return result
+
+    def read(self, user_id, account_ref, target):
+        result = self.execute(user_id, account_ref, 'channels.read', target)
+        key = 'chat' if 'chat_id' in target else 'message'
+        if set(result) != {key} or not isinstance(result[key], dict):
+            raise ConnectorError('unknown')
+        return result
+
+
+class MessengerConnector:
+    def __init__(self, registry, store, user_id, account_ref):
+        self.registry, self.store, self.authorized_user, self.account_ref = registry, store, user_id, account_ref
+
+    @property
+    def operations(self):
+        from .messenger import OPERATIONS
+        advertised = [caps for _, caps in self.registry.advertised(self.authorized_user, self.account_ref)]
+        return {name for name in OPERATIONS if sum(name in caps for caps in advertised) == 1}
+
+    def execute(self, envelope):
+        payload = dict(envelope)
+        if 'upload_id' in envelope['payload']:
+            from .messenger_uploads import MessengerUploads
+            payload['upload_data_base64'] = base64.b64encode(MessengerUploads(self.store, self.authorized_user).data(envelope)).decode('ascii')
+        try:
+            return self.registry.execute(self.authorized_user, self.account_ref, envelope['action'],
+                                         payload, request_id=envelope['request_id'])
+        except ConnectorError as error:
+            if error.effect == 'none':
+                from .contracts import DeliveryNotSubmittedError
+                raise DeliveryNotSubmittedError(str(error)) from error
+            raise
+
+    def media(self, projected, *, attachment_index=0):
+        return self.registry.execute(self.authorized_user, self.account_ref, 'download',
+                                     {'message': projected, 'attachment_index': attachment_index})
 
 
 def configured_read(store, service, principal, arguments):

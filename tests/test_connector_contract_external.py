@@ -91,7 +91,7 @@ def test_external_connector_real_mcp_read(tmp_path):
         service.connector_registry = ConnectorRegistry({(store.owner().user_id, account): [connector, connector]})
         count = len(calls)
         assert read(chat)['error'] == 'invalid_request'
-        assert len(calls) == count
+        assert len(calls) == count + 2
         class InProcess:
             def capabilities(self):
                 return ['channels.read']
@@ -102,6 +102,71 @@ def test_external_connector_real_mcp_read(tmp_path):
 
         service.connector_registry = ConnectorRegistry({(store.owner().user_id, account): [InProcess()]})
         assert read(chat)['chat']['id'] == chat
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_capability_selection_through_mcp(tmp_path):
+    from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+    events = []
+    capabilities = {'read': ['channels.read'], 'other': ['synthetic.other']}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            owner = self.path.split('/')[1]
+            assert self.headers['Authorization'] == 'Bearer ' + owner + '-token'
+            events.append(('discovery', owner))
+            data = json.dumps({'version': 1, 'capabilities': capabilities[owner]}).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            owner = self.path.split('/')[1]
+            assert self.headers['Authorization'] == 'Bearer ' + owner + '-token'
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            events.append(('execute', owner))
+            data = json.dumps({'version': 1, 'request_id': request['request_id'], 'ok': True,
+                               'result': {'chat': {'id': request['input']['chat_id'], 'messages': []}}}).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        store = SQLiteUserIOStore(tmp_path / 'store.sqlite3')
+        service = UserIOService(store, None, None)
+        store.register_account(account_id='a', provider='unseen', display_name='Synthetic',
+                               can_read=True, can_reply=False, credential_ref='synthetic')
+        chat, _ = service.receive(InboxMessage('unseen', 'msg', 'Synthetic', 'offline', 1), route_id='unseen')
+        store.set_conversation_account(chat, 'a')
+        endpoint = f'http://127.0.0.1:{server.server_port}'
+        readers = [HttpConnector(endpoint + '/' + name, token=name + '-token') for name in ('read', 'other')]
+        surface = UserIOMcpSurface(store, service)
+        def read():
+            return json_rpc_response(surface, {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                'params': {'name': 'userio.channels.read', 'arguments': {'chat_id': chat}}})['result']['structuredContent']
+        for connectors in (readers, list(reversed(readers))):
+            service.connector_registry = ConnectorRegistry({(store.owner().user_id, 'a'): connectors})
+            events.clear()
+            assert read().get('chat', {}).get('id') == chat
+            assert sorted(event for event in events if event[0] == 'discovery') == [('discovery', 'other'), ('discovery', 'read')]
+            assert [event for event in events if event[0] == 'execute'] == [('execute', 'read')]
+        capabilities['other'] = ['channels.read']
+        events.clear()
+        assert read()['error'] == 'invalid_request'
+        assert not any(event[0] == 'execute' for event in events)
+        capabilities['other'] = 'invalid'
+        events.clear()
+        assert read()['error'] == 'unavailable'
+        assert not any(event[0] == 'execute' for event in events)
     finally:
         server.shutdown()
         thread.join()

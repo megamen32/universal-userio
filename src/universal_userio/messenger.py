@@ -52,6 +52,10 @@ class Messenger:
     def _provider(self, account_ref):
         provider = getattr(self.service, 'messenger_providers', {}).get(account_ref)
         account=self._account(account_ref)
+        registry = getattr(self.service, 'connector_registry', None)
+        if registry is not None and registry.has_account(self.user, account_ref):
+            from .connector_contract import MessengerConnector
+            return MessengerConnector(registry, self.store, self.user, account_ref)
         if (provider is None and account['provider']=='telegram' and account['enabled']
                 and str(account['credential_ref']).startswith('telegram-qr:')):
             from .messenger_telegram_mirror import TelegramMirrorProvider
@@ -226,6 +230,12 @@ class Messenger:
         return MAX_BYTES
 
     def _allow(self, account_ref, operation):
+        registry = getattr(self.service, 'connector_registry', None)
+        if operation in {'read', 'history', 'has_contacted'} and registry is not None and registry.has_account(self.user, account_ref):
+            account = self._account(account_ref)
+            if not account['enabled'] or 'read' not in account['capabilities'] or not self.store.capability_enabled('read', user_id=self.user):
+                raise PermissionError('account_or_user_read_disabled')
+            return
         capability = self.capabilities(account_ref)['operations'][operation]
         if not capability['allowed']:
             if capability['reason'] == 'provider_authentication_required':

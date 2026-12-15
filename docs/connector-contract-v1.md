@@ -1,6 +1,6 @@
 # Connector contract v1
 
-This is an internal, language-neutral JSON/HTTP contract; it does not change the public UserIO API or MCP. A connector is trusted application configuration, never a URL supplied by an MCP client. Register exactly one connector per `(user_id, account_ref)`; duplicates fail closed. Accounts remain owned and authorized by UserIO. Discovery is not authorization.
+This is an internal, language-neutral JSON/HTTP contract; it does not change the public UserIO API or MCP. A connector is trusted application configuration, never a URL supplied by an MCP client. Multiple connectors may be registered per `(user_id, account_ref)` for disjoint capabilities; the core selects exactly one advertising the requested operation. Overlap and indeterminate discovery fail closed. Accounts remain owned and authorized by UserIO. Discovery is not authorization and does not allow multiple clients to own one provider session.
 
 ## Discovery
 
@@ -32,6 +32,12 @@ For `message_id`, the result contains `message` instead of `chat`. Errors have t
 
 Error codes: `unsupported_operation`, `invalid_request`, `forbidden`, `not_found`, `unavailable`, `unknown`. A timeout or invalid execute response is `unknown`: do not automatically retry with another connector. A discovery failure is `unavailable`. The implementation limits responses and sets network timeouts.
 
+## Existing Messenger operations
+
+Capability names are the existing `OPERATIONS` in `src/universal_userio/messenger.py` (for example `react`, `reply`, `file`, `file_upload`, `download`), not a new catalog. Discovery indicates support only; Messenger still applies account, token, route, source binding, explicit approval and durable receipt policy. File upload is staged locally and its approved bytes are included only in the selected `file` request. The `input` for a Messenger mutation is its existing immutable Messenger action envelope; staged files add `upload_data_base64`. `download` receives `{"message":<existing projected message>,"attachment_index":0}`. Mutation success requires `"effect":"accepted"` alongside `ok:true`; an explicit pre-submission refusal is `ok:false` with `error.code` of `invalid_request`, `forbidden`, `unsupported_operation` or `not_found` and `error.effect` of `none`. Any other or malformed error, missing effect, timeout or wrong request identity is unknown; preserve the durable claim and do not try another connector. `download` success also carries `effect:accepted`.
+
+An approved draft uses the existing `reply` capability, separately from Messenger approval. Its wire input is `{"kind":"draft","conversation_id":"...","peer_ref":"...","text":"...","reply_to":null,"attachments":[]}`; a non-null `reply_to` is `{ "message_ref":"...", "expected_text":"...", "thread_ref":null }`. Each approved attachment is `{ "filename":"...", "mime_type":"...", "size":1, "sha256":"...", "data_base64":"..." }`. Destination and anchor come only from the existing owner-scoped binding; absence or mismatch is an error before submission. A successful draft result is `{ "status":"sent", "peer_ref":"...", "message_ref":"..." }`, with matching destination and nonempty provider message reference; unlike Messenger results this draft shape does not require a top-level effect. All submission occurs behind the original durable approval claim.
+
 ## Registration
 
 The trusted server environment variable `USERIO_CONNECTORS_V1` is a JSON array, for example:
@@ -40,6 +46,6 @@ The trusted server environment variable `USERIO_CONNECTORS_V1` is a JSON array, 
 [{"user_id":"owner","account_ref":"account","url":"http://127.0.0.1:8080","token_file":"/run/secrets/connector-token"}]
 ```
 
-This is operator-controlled service configuration, not user input. The token file is administrator-owned and read on each request. Register only trusted endpoints, and use TLS where the network is not trusted. Unregistered accounts retain their existing local read path without network traffic. Registered reads require an existing locally owned conversation, enabled account read permission, UserIO read capability and applicable token/chat grant before discovery or dispatch. A configured connector must advertise the operation; duplicate registrations, unauthorized targets and unsupported operations fail closed. For an in-process test or application registration, construct `HttpConnector(url, token=token)` or `HttpConnector(url, token_file=path)` and register it with `ConnectorRegistry({(user_id, account_ref): [connector]})`.
+This is operator-controlled service configuration, not user input. The token file is administrator-owned and read on each request. Each registration has its own token. Register only trusted endpoints, and use TLS where the network is not trusted. Unregistered accounts retain their existing local read path without network traffic. Registered reads require an existing locally owned conversation, enabled account read permission, UserIO read capability and applicable token/chat grant before discovery or dispatch. A configured connector must advertise the operation; conflicting eligible registrations, unauthorized targets and unsupported operations fail closed. For an in-process test or application registration, construct `HttpConnector(url, token=token)` or `HttpConnector(url, token_file=path)` and register it with `ConnectorRegistry({(user_id, account_ref): [connector]})`.
 
-V1 currently supports one exact target, not cursor pagination. `before_id` on a configured connector is rejected; `history_limit` is applied by the core to the returned messages. No other connector operation is defined by this document.
+The `channels.read` wire operation supports one exact target, not cursor pagination. `before_id` on a configured connector is rejected; `history_limit` is applied by the core to the returned messages. Stored Messenger history retains its existing offline pagination semantics.
