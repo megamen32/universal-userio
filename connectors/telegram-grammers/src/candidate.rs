@@ -188,6 +188,10 @@ impl Candidate {
 pub struct BoundCandidate { candidate:Candidate, client:Client, pool:SenderPool, profile:ApiProfile }
 
 impl BoundCandidate {
+    pub(crate) async fn verify_identity(&self)->Result<(), &'static str> {
+        self.validate()?;
+        crate::verify::remote(&self.client, self.candidate.expected).await
+    }
     /// Performs no network activity; validates the original candidate binding.
     pub fn validate(&self)->Result<(), &'static str> {
         let current=std::fs::symlink_metadata(&self.candidate.file.path).map_err(|_| "candidate unavailable")?;

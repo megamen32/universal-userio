@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::path::Path;
-use crate::candidate::Candidate;
+use crate::candidate::{Candidate, BoundCandidate};
 
 /// An opaque identity for a pending challenge, not a credential.
 #[derive(Clone)]
@@ -56,6 +56,19 @@ pub struct GuardedAnswer {
 
 impl GuardedAnswer {
     pub fn account(&self) -> &str { self.answer.account() }
+
+    pub(crate) fn bind(self, profile: opentele2_core::api::ApiProfile) -> Result<AnsweredBoundCandidate, &'static str> {
+        Ok(AnsweredBoundCandidate(self._candidate.bind(profile)?))
+    }
+}
+
+pub(crate) struct AnsweredBoundCandidate(BoundCandidate);
+
+impl AnsweredBoundCandidate {
+    pub(crate) async fn verify(self) -> Result<Self, &'static str> {
+        self.0.verify_identity().await?;
+        Ok(self)
+    }
 }
 
 impl GuardedEnrollment {
@@ -82,5 +95,25 @@ impl GuardedEnrollment {
         };
         let candidate = self.candidate.take().ok_or("candidate unavailable")?;
         Ok(GuardedAnswer { _candidate: candidate, answer })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test(flavor="current_thread")]
+    async fn answered_bound_candidate_retains_ownership_without_network() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut pending = GuardedEnrollment::begin(root.path(), "telegram:123", 0, 60).await.unwrap();
+        let challenge = pending.challenge();
+        let answer = pending.answer("telegram:123", &challenge, 1).unwrap();
+        let profile = opentele2_core::api::ApiProfile { api_id:1, api_hash:"synthetic".into(), device_model:"test".into(), system_version:"test".into(), app_version:"test".into(), lang_code:"en".into(), system_lang_code:"en".into(), lang_pack:String::new() };
+        let bound = answer.bind(profile).unwrap();
+        assert!(Candidate::create(root.path(), "telegram:123").await.is_err());
+        drop(bound);
+        assert!(Candidate::create(root.path(), "telegram:123").await.is_ok());
     }
 }
