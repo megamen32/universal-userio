@@ -1,4 +1,5 @@
 """Offline VK history through the existing provider and v1 connector."""
+import pytest
 from universal_userio.contracts import InboxMessage
 from universal_userio.mcp_surface import UserIOMcpSurface
 from universal_userio.service import UserIOService
@@ -26,7 +27,8 @@ def test_legacy_and_registered_vk_history_parity(tmp_path, monkeypatch):
     assert service.connector_registry.select_local_media(store,owner,'vk:42','vk','http.media.download')
     assert not service.connector_registry.has_account(owner,'vk:42')
     from universal_userio.connector_draft import prepare
-    assert prepare(service, None, {'account_ref':'vk:42'}, owner) is None
+    with pytest.raises(ValueError, match='account_reply_unavailable'):
+        prepare(service, None, {'account_ref':'vk:42'}, owner)
     from universal_userio.messenger import Messenger
     api=Messenger(store,service,store.owner())
     first=api.history('vk:42',chat,limit=2,refresh=True)

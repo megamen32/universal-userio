@@ -39,7 +39,8 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     request_id = f'{draft.id}:{generation}'
     snapshot = store.draft_attachment_snapshot(draft.id, user_id=user_id)
     identities = [item[0] for item in snapshot]
-    if identities and (not expected_snapshot or expected_snapshot.get('expected_attachments') != identities):
+    if identities and ((expected_snapshot is None and conversation.get('source') != 'vk')
+                       or (expected_snapshot is not None and expected_snapshot.get('expected_attachments') != identities)):
         raise ValueError('draft_snapshot_conflict')
 
     def send():

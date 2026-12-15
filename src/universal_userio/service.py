@@ -90,6 +90,7 @@ class UserIOService:
         from .max_connector import MaxReplyConnector
         from .dion_history_connector import DionHistoryConnector
         from .vk_history_connector import VKHistoryConnector
+        from .vk_reply_connector import VKReplyConnector
         from .dion_reply_connector import DionReplyConnector
         factories = {
             'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
@@ -99,6 +100,7 @@ class UserIOService:
             'max-reply': lambda user, account: MaxReplyConnector(store, self, user, account, 'max', MaxChannelAdapter),
             'dion-history': lambda user, account: DionHistoryConnector(store, self, user, account),
             'vk-history': lambda user, account: VKHistoryConnector(store, self, user, account),
+            'vk-reply': lambda user, account: VKReplyConnector(store, self, user, account),
             'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
@@ -116,7 +118,8 @@ class UserIOService:
                 metadata_without_attachments=name == 'telegram', registered_metadata=name != 'telegram'))
             for name in RAW
         }
-        self.connector_draft_defaults = {'max': factories['max-reply'], 'matrix': factories['matrix-reply']}
+        self.connector_draft_defaults = {'max': factories['max-reply'], 'matrix': factories['matrix-reply'],
+                                         'vk': factories['vk-reply']}
         self._generator = generator
         self._outbox = outbox
         self._user_generators: dict[str, object] = {}
@@ -2014,8 +2017,7 @@ class UserIOService:
             from .yandex.web import YandexWeb
             return YandexWeb(self,user_id).prepare(conversation,draft)
         if source=='vk' and str(conversation.get('account_ref') or '').startswith('vk:'):
-            from .account_connections import prepare_vk_reply
-            return prepare_vk_reply(self,conversation,draft,user_id=user_id)
+            raise DeliveryUnavailableError('VK connected account is unavailable')
         if source=='dion' and str(conversation.get('account_ref') or '').startswith('dion:'):
             from .dion_chat import prepare_dion_reply
             return prepare_dion_reply(self,conversation,draft,user_id=user_id)
