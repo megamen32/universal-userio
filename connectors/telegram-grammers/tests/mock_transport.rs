@@ -66,3 +66,18 @@ async fn provider_handles_scoped_poll_and_bytes_without_receipts() {
     assert_eq!(file["dataBase64"],"ZXhhbXBsZQ==");
     assert!(provider::download(&Mock,&wrong,"qa",&fixtures::raw_message(Some(fixtures::document())),0).await.is_err());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn oversized_document_is_refused_before_invocation() {
+    struct Never;
+    impl Invoker for Never {
+        async fn invoke<R: RemoteCall + Sync>(&self, _: &R) -> Result<R::Return, InvocationError> { panic!("must not invoke transport") }
+    }
+    let scope = Scope { account_ref:"qa".into(), peer:e::Peer::User(t::PeerUser { user_id:1 }), input_peer:e::InputPeer::User(t::InputPeerUser { user_id:1,access_hash:0 }) };
+    let mut doc = fixtures::raw_message(Some(fixtures::document()));
+    let e::Message::Message(m) = &mut doc else { unreachable!() };
+    let Some(e::MessageMedia::Document(media)) = &mut m.media else { unreachable!() };
+    let Some(e::Document::Document(document)) = &mut media.document else { unreachable!() };
+    document.size = 1_048_577;
+    assert!(matches!(provider::download(&Never,&scope,"qa",&doc,0).await,Err(provider::Error::Unsupported)));
+}

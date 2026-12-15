@@ -1,6 +1,7 @@
 """External MCP native fixture. The binary and database contain synthetic data only."""
 import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -17,9 +18,12 @@ with tempfile.TemporaryDirectory() as directory:
     service = UserIOService(store, None, None)
     account = 'synthetic-account'
     store.register_account(account_id=account, provider='telegram', display_name='Synthetic', can_read=True, can_reply=False, credential_ref='unused')
-    chat, _ = service.receive(InboxMessage('telegram','1:1','Synthetic','stored',1,peer_id='1',attachments=({'kind':'document','filename':'synthetic.txt','content_type':'text/plain','size':7},)),route_id='telegram',account_ref=account)
-    message_id = account + '|1:1'
-    env = dict(os.environ, USERIO_TEST_CHAT=chat, USERIO_TEST_ACCOUNT=account)
+    chat, _ = service.receive(InboxMessage('telegram','1:1','Synthetic','stored poll',1,peer_id='1'),route_id='telegram',account_ref=account)
+    service.receive(InboxMessage('telegram','1:2','Synthetic','stored document',2,peer_id='1',attachments=({'kind':'document','filename':'synthetic.txt','content_type':'text/plain','size':7},)),route_id='telegram',account_ref=account)
+    message_id = account + '|1:2'
+    expected_chat = store.conversation(chat, user_id=store.owner().user_id, text_limit=65536)
+    expected_message = store.message(message_id, source='telegram', user_id=store.owner().user_id, text_limit=65536)
+    env = dict(os.environ, USERIO_TEST_CHAT=chat, USERIO_TEST_ACCOUNT=account, USERIO_TEST_CHAT_PROJECTION=json.dumps(expected_chat), USERIO_TEST_MESSAGE_PROJECTION=json.dumps(expected_message))
     process = subprocess.Popen([os.environ['TELEGRAM_NATIVE_FIXTURE_BINARY']], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         address = process.stdout.readline().strip()
@@ -32,15 +36,25 @@ with tempfile.TemporaryDirectory() as directory:
             return response['result']['structuredContent']
         result = call('userio.channels.read',{'channel':'telegram','chat_id':chat})['chat']
         message = result['messages'][0]
+        expected_chat['messages'][0]['body'] = 'Synthetic message'
+        expected_chat['messages'][0]['received_at'] = 0
+        expected_chat['messages'][0]['poll'] = message['poll']
+        expected_chat['messages'][1]['body'] = 'Synthetic message'
+        expected_chat['messages'][1]['received_at'] = 0
+        assert result == expected_chat, (result, expected_chat)
         assert message['body'] == 'Synthetic message'
         assert message['poll']['question'] == 'Synthetic question?'
         assert message['poll']['options'][0] == {'text':'Yes','votes':3}
         assert 'recent_voters' not in str(result)
+        msg = call('userio.channels.read',{'channel':'telegram','message_id':message_id})['message']
+        expected_message['body'] = 'Synthetic message'
+        expected_message['received_at'] = 0
+        assert msg == expected_message, (msg, expected_message)
         result = call('userio.messenger.media',{'account_ref':account,'conversation_id':chat,'message_id':message_id,'attachment_index':0})
         content = result['content']
         assert base64.b64decode(content['dataBase64']) == b'example'
         assert content['mimeType'] == 'text/plain' and content['sha256'] == hashlib.sha256(b'example').hexdigest()
-        source = {'account_ref':account,'conversation_id':chat,'peer_id':'1','channel':'telegram','message_id':message_id,'provider_message_id':'1'}
+        source = {'account_ref':account,'conversation_id':chat,'peer_id':'1','channel':'telegram','message_id':message_id,'provider_message_id':'2'}
         projected = {'source':source,'media':[{'attachment_index':0,'message_id':message_id,'kind':'document','filename':'synthetic.txt','content_type':'text/plain','size':7}]}
         request = {'version':1,'request_id':'test','account_ref':account,'operation':'download','input':{'message':projected,'attachment_index':0}}
         assert connector.execute(request)['ok']
@@ -52,7 +66,7 @@ with tempfile.TemporaryDirectory() as directory:
         request['account_ref'] = account
         del source['provider_message_id']
         assert connector.execute(request)['error']['code'] == 'invalid_request'
-        source['provider_message_id'] = '1'
+        source['provider_message_id'] = '2'
         del projected['media'][0]['filename']
         assert connector.execute(request)['error']['code'] == 'invalid_request'
         projected['media'] = []

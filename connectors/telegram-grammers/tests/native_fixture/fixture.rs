@@ -5,7 +5,13 @@ use opentele2_grammers::client::Invoker;
 use serde_json::{json, Value};
 use std::io::Read;
 use tiny_http::{Response,Server,StatusCode};
-use userio_telegram_grammers::{native_http::NativeHttp, provider::Scope};
+use userio_telegram_grammers::{native_http::{NativeHttp, StoredProjection}, provider::Scope};
+
+struct SyntheticStore { chat:Value, message:Value }
+impl StoredProjection for SyntheticStore {
+    fn chat(&self,id:&str)->Option<Value> { (self.chat["id"]==id).then(|| self.chat.clone()) }
+    fn message(&self,id:&str)->Option<Value> { (self.message["message_id"]==id).then(|| self.message.clone()) }
+}
 
 struct Mock;
 impl Invoker for Mock {
@@ -13,9 +19,9 @@ impl Invoker for Mock {
         let bytes = request.to_bytes();
         let id = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         let response = if id == f::messages::GetHistory::CONSTRUCTOR_ID {
-            e::messages::Messages::Messages(t::messages::Messages { messages:vec![fixtures::raw_message(Some(fixtures::poll()))], topics:vec![], chats:vec![], users:vec![] }).to_bytes()
+            e::messages::Messages::Messages(t::messages::Messages { messages:vec![fixtures::raw_message(Some(fixtures::poll())),fixtures::raw_message_id(Some(fixtures::document()),2)], topics:vec![], chats:vec![], users:vec![] }).to_bytes()
         } else if id == f::messages::GetMessages::CONSTRUCTOR_ID {
-            e::messages::Messages::Messages(t::messages::Messages { messages:vec![fixtures::raw_message(Some(fixtures::document()))], topics:vec![], chats:vec![], users:vec![] }).to_bytes()
+            e::messages::Messages::Messages(t::messages::Messages { messages:vec![fixtures::raw_message(Some(fixtures::poll())),fixtures::raw_message_id(Some(fixtures::document()),2)], topics:vec![], chats:vec![], users:vec![] }).to_bytes()
         } else if id == f::upload::GetFile::CONSTRUCTOR_ID {
             e::upload::File::File(t::upload::File { r#type:e::storage::FileType::FileUnknown, mtime:0, bytes:b"example".to_vec() }).to_bytes()
         } else { panic!("unexpected synthetic request") };
@@ -25,7 +31,8 @@ impl Invoker for Mock {
 
 fn main() {
     let account = std::env::var("USERIO_TEST_ACCOUNT").unwrap();
-    let native = NativeHttp { invoker:Mock, scope:Scope { account_ref:account, peer:e::Peer::User(t::PeerUser { user_id:1 }), input_peer:e::InputPeer::User(t::InputPeerUser { user_id:1,access_hash:0 }) }, chat_id:std::env::var("USERIO_TEST_CHAT").unwrap(), peer_id:"1".into() };
+    let stored = SyntheticStore { chat:serde_json::from_str(&std::env::var("USERIO_TEST_CHAT_PROJECTION").unwrap()).unwrap(), message:serde_json::from_str(&std::env::var("USERIO_TEST_MESSAGE_PROJECTION").unwrap()).unwrap() };
+    let native = NativeHttp { invoker:Mock, scope:Scope { account_ref:account, peer:e::Peer::User(t::PeerUser { user_id:1 }), input_peer:e::InputPeer::User(t::InputPeerUser { user_id:1,access_hash:0 }) }, chat_id:std::env::var("USERIO_TEST_CHAT").unwrap(), peer_id:"1".into(), stored };
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let server = Server::http("127.0.0.1:0").unwrap();
     println!("{}",server.server_addr());

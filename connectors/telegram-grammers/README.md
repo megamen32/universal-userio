@@ -47,12 +47,13 @@ is included.
 
 ## Native lifecycle and remaining gaps
 
-`native::AccountGuard::acquire` obtains an exclusive advisory file lock, and
-`PreparedClient::own_application(&ApiProfile, guard)` holds it while constructing
-an in-memory grammers `Client` and unstarted `SenderPool` using OpenTele2's
-own-application parameters. The caller must choose a stable per-account lock
-path shared by every provider process; the lock is advisory and does not yet
-coordinate with the existing GramJS runtime. Construction performs no login,
+`native::OwnershipGuard::live(directory, account, key)` is the combined
+cross-runtime admission, account and key guard. The future live lifecycle must
+acquire it before provider connection and retain it through complete pool
+shutdown. `PreparedClient::own_application` currently holds a separate local
+`AccountGuard` while constructing an in-memory `Client` and unstarted pool; it
+does **not** wire the combined guard, and must not start a live pool yet.
+The matching JS admission wiring is a separate integration. Construction performs no login,
 session import or networking. `operations::{history,message,media}` use the
 OpenTele2 `Invoker` boundary with grammers TL requests; isolated tests inject a
 mock invoker. The real `Client` sender pool is not mocked or exercised end-to-end,
@@ -70,9 +71,10 @@ implemented. Synthetic TL fixtures are test-only. Do not retire GramJS.
 An experimental `provider` module has scoped typed read, history, poll and
 single-chunk document handlers. The production executable does not expose or
 advertise them and continues to serve stored reads only. Its poll and message
-JSON is an internal preliminary projection, not yet the public UserIO shape.
+read projection uses an injected canonical stored projection; it fails closed
+when the message or its scope is absent. The poll is an additional field.
 Tests inject an `Invoker` with serialized synthetic TL responses, not a mock
 grammers sender; exact file bytes and mismatched peers are checked there. There
 is a synthetic MCP-to-TL path through a test-only executable, not a production
-runtime. Before any live pool runs, the separate cross-runtime
-admission and account guards must both remain held until complete shutdown.
+runtime. Documents over one MiB are refused before download; partial responses
+are never reported as complete. No multi-chunk download is implemented.
