@@ -45,7 +45,7 @@ def test_real_whatsapp_connector_external_consumer(tmp_path):
         with pytest.raises(HTTPError) as denied:
             request('/v1/capabilities', token='wrong')
         assert denied.value.code == 401
-        assert request('/v1/capabilities') == {'version': 1, 'capabilities': ['channels.read']}
+        assert request('/v1/capabilities') == {'version': 1, 'capabilities': ['channels.read', 'history']}
         result = execute('synthetic-a', chat_id=chat)
         assert result['result']['chat']['messages'][0]['body'] == 'private-a'
         message_id = result['result']['chat']['messages'][0]['message_id']

@@ -120,7 +120,7 @@ class ConnectorRegistry:
                                  'none' if effect == 'none' and code in allowed else 'unknown')
         result = response.get('result')
         draft = operation == 'reply' and target.get('kind') == 'draft'
-        if not isinstance(result, dict) or (operation != 'channels.read' and not draft and response.get('effect') != 'accepted'):
+        if not isinstance(result, dict) or (operation not in {'channels.read', 'history'} and not draft and response.get('effect') != 'accepted'):
             raise ConnectorError('unknown')
         if draft and (
             result.get('status') != 'sent' or result.get('peer_ref') != target.get('peer_ref')
@@ -133,6 +133,19 @@ class ConnectorRegistry:
         result = self.execute(user_id, account_ref, 'channels.read', target)
         key = 'chat' if 'chat_id' in target else 'message'
         if set(result) != {key} or not isinstance(result[key], dict):
+            raise ConnectorError('unknown')
+        return result
+
+    def history(self, user_id, account_ref, target):
+        result = self.execute(user_id, account_ref, 'history', target)
+        if (result.get('schema') != 'userio.messenger.v1' or result.get('account_ref') != account_ref
+                or result.get('conversation_id') != target['conversation_id']
+                or not isinstance(result.get('messages'), list) or len(result['messages']) > target['limit']
+                or not all(isinstance(item, dict) for item in result['messages'])
+                or not isinstance(result.get('next_cursor'), str) or len(result['next_cursor']) > 1024
+                or result.get('mode') != 'stored' or result.get('fresh') is not False
+                or type(result.get('partial')) is not bool or type(result.get('more_stored')) is not bool
+                or 'provider_read_acknowledged' in result and result['provider_read_acknowledged'] is not False):
             raise ConnectorError('unknown')
         return result
 
