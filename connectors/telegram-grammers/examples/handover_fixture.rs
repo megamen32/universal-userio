@@ -49,6 +49,16 @@ fn request(address:&str,method:&str,path:&str,body:&str)->Option<serde_json::Val
 
 fn main() {
     let root = std::env::args().nth(1).unwrap();
+    if std::env::args().nth(2).as_deref()==Some("receipt-barrier") {
+        let args:Vec<_>=std::env::args().collect();
+        let mut child=Command::new(&args[3]).args([&args[4],&args[5],"guarded-stop",&root,&args[6]])
+            .stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let stdout=child.stdout.take().unwrap();
+        for line in BufReader::new(stdout).lines() { let line=line.unwrap(); println!("{line}"); io::stdout().flush().unwrap(); }
+        let status=child.wait().unwrap();
+        if !status.success() { std::process::exit(1); }
+        return;
+    }
     let active = Arc::new(Mutex::new(Some(start(&root, "old","old",false).unwrap())));
     let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
     let address = server.server_addr().to_string();

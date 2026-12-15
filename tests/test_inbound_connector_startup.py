@@ -127,7 +127,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 guarded_root.mkdir(mode=0o700)
                 assert run_fixture('sequence-seed',guarded_root).returncode == 0
                 substitute[0]='barrier'
-                guarded=subprocess.Popen([binary,str(observer.server_port),str(secret),'guarded-stop',str(guarded_root),rust_chat],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                handover_binary=os.environ['USERIO_HANDOVER_FIXTURE_BINARY']
+                guarded=subprocess.Popen([handover_binary,str(guarded_root),'receipt-barrier',binary,str(observer.server_port),str(secret),rust_chat],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 stop_requested=threading.Event()
                 stop_completed=threading.Event()
                 second_accepted=threading.Event()
