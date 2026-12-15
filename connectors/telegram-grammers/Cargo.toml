@@ -2,8 +2,6 @@
 name = "userio-telegram-grammers"
 version = "0.1.0"
 edition = "2021"
-[features]
-incoming-fixture = []
 
 [workspace]
 
@@ -19,7 +17,6 @@ path = "tests/ownership_fixture.rs"
 [[example]]
 name = "incoming-fixture"
 path = "tests/incoming_fixture.rs"
-required-features = ["incoming-fixture"]
 
 [dependencies]
 grammers-client = "=0.11.0"

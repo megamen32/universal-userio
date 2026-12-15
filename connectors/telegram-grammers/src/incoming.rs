@@ -1,4 +1,4 @@
-//! Offline fixture-only mapping; this module is never enabled by default.
+//! Passive update projection; the verified owner's live stream is not yet wired.
 use grammers_session::types::PeerId;
 use grammers_tl_types::enums as e;
 use serde_json::{json, Value};
@@ -6,7 +6,42 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::time::Duration;
 
-pub fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Option<Value> {
+pub struct Binding { account: String, peer: String, port: String, token_file: String }
+
+impl Binding {
+    pub fn new(account: &str, peer: &str, port: &str, token_file: &str) -> Result<Self, &'static str> {
+        if account.is_empty() || peer.parse::<i64>().is_err() || port.parse::<u16>().is_err() || token_file.is_empty() {
+            return Err("invalid binding");
+        }
+        Ok(Self { account: account.into(), peer: peer.into(), port: port.into(), token_file: token_file.into() })
+    }
+}
+
+/// Process injected updates synchronously with no queue; shutdown is checked before every read.
+pub fn consume<I, F>(binding: &Binding, updates: &mut I, mut stopped: F) -> Result<usize, &'static str>
+where I: Iterator<Item = (String, e::Update)>, F: FnMut() -> bool {
+    let mut count = 0;
+    while !stopped() {
+        let Some((account, update)) = updates.next() else { break };
+        if account != binding.account { continue; }
+        if let Some(payload) = map_update(&binding.account, &binding.peer, &update) {
+            if stopped() { break; }
+            post_loopback(&binding.port, &binding.token_file, &payload)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Adapt the owner's grammers update without creating a client or a second update stream.
+pub fn owner_update(update: &grammers_client::update::Update) -> Option<&e::Update> {
+    match update {
+        grammers_client::update::Update::NewMessage(message) => Some(&message.raw),
+        _ => None,
+    }
+}
+
+fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Option<Value> {
     let raw = match update {
         e::Update::NewMessage(v) => &v.message,
         e::Update::NewChannelMessage(v) => &v.message,
@@ -26,7 +61,7 @@ pub fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Opt
         "peer_id":peer,"body":message.message,"direction":"incoming"}}))
 }
 
-pub fn post_loopback(port: &str, token_file: &str, payload: &Value) -> Result<(), &'static str> {
+fn post_loopback(port: &str, token_file: &str, payload: &Value) -> Result<(), &'static str> {
     let port: u16 = port.parse().map_err(|_| "invalid port")?;
     let token = std::fs::read_to_string(token_file).map_err(|_| "token unavailable")?;
     let token = token.trim();
