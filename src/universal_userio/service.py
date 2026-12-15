@@ -90,6 +90,7 @@ class UserIOService:
         from .max_connector import MaxReplyConnector
         from .dion_history_connector import DionHistoryConnector
         from .vk_history_connector import VKHistoryConnector
+        from .dion_reply_connector import DionReplyConnector
         factories = {
             'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
             'matrix-reply': lambda user, account: MatrixStoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
@@ -98,6 +99,7 @@ class UserIOService:
             'max-reply': lambda user, account: MaxReplyConnector(store, self, user, account, 'max', MaxChannelAdapter),
             'dion-history': lambda user, account: DionHistoryConnector(store, self, user, account),
             'vk-history': lambda user, account: VKHistoryConnector(store, self, user, account),
+            'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
         from .http_media_adapters import LocalMedia, RAW, METADATA
