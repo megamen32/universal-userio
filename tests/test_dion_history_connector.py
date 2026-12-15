@@ -76,6 +76,70 @@ runtime.main()
         proc.wait(timeout=10);proc.stderr.close()
 
 
+def test_external_mcp_lost_dion_reply_is_not_replayed_after_restart(tmp_path):
+    import json, os, signal, socket, subprocess, sys, time
+    from urllib.error import URLError
+    from urllib.request import Request, urlopen
+    from universal_userio.personal_tokens import PersonalTokens
+    store=SQLiteUserIOStore(tmp_path/'state.sqlite'); owner=store.owner().user_id; account='dion:org:user'
+    store.register_account(account_id=account,provider='dion',display_name='fixture',can_read=True,can_reply=True,credential_ref='fixture')
+    service=UserIOService(store,None,None)
+    chat,_=service.receive(InboxMessage('dion',account+'|room:m0','peer','seed',1,peer_id='room'),route_id='dion',account_ref=account)
+    token=PersonalTokens(store).create(owner,'fixture',scope='scoped_messenger',grants=[{'account_ref':account,'access':'read_write','chats':None}])['token']
+    store.close()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
+    marker=tmp_path/'events'
+    env={'PATH':os.environ['PATH'],'PYTHONPATH':os.path.join(os.getcwd(),'src'),'HOME':str(tmp_path),
+         'USERIO_DB_PATH':str(tmp_path/'state.sqlite'),'USERIO_API_TOKEN':'fixture','USERIO_AI_ENDPOINT':'http://127.0.0.1:1',
+         'USERIO_AI_TOKEN':'fixture','USERIO_AI_MODEL':'fixture','USERIO_PORT':str(port),'USERIO_OWNER_SEED_FILE':str(tmp_path/'absent'),
+         'USERIO_CONNECTORS_V1':json.dumps([{'user_id':owner,'account_ref':account,'adapter':name} for name in ('dion-history','dion-reply')]),'EVENT_FILE':str(marker)}
+    script="""import json,os
+from universal_userio import dion_chat,runtime
+class Client:
+ def send_text(self,peer,text,*,request_id):
+  with open(os.environ['EVENT_FILE'],'a') as f:f.write(json.dumps([peer,text,request_id])+'\\n')
+  raise dion_chat.DionChatUncertain('synthetic response lost')
+dion_chat._client=lambda *args:(Client(),{'provider_user_id':'user'})
+runtime.main()
+"""
+    def start():
+        return subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON',sys.executable),'-c',script],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    def call(name,args):
+        body={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':name,'arguments':args}}
+        req=Request(f'http://127.0.0.1:{port}/mcp',data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+        with urlopen(req,timeout=2) as response:return json.load(response)['result']['structuredContent']
+    def ready(proc,name,args):
+        for _ in range(150):
+            try:return call(name,args)
+            except URLError:
+                if proc.poll() is not None: raise AssertionError(proc.stderr.read().decode())
+                time.sleep(.02)
+        raise AssertionError('runtime startup failed')
+    def stop(proc):
+        if proc.poll() is None: proc.send_signal(signal.SIGINT)
+        proc.wait(timeout=10);proc.stderr.close()
+    proc=start()
+    try:
+        draft=ready(proc,'userio.messages.prepare',{'conversation_id':chat,'text':'reply','request_id':'dion-unknown-draft-0001'})
+        assert draft['ok'],draft
+        args={'draft_id':draft['draft_id'],'confirm':True,'expected_text':'reply','expected_chat_id':chat,'expected_attachments':[]}
+        first=call('userio.messages.send',args)
+        assert not first.get('sent'),first
+        assert len(marker.read_text().splitlines())==1
+        stop(proc);proc=start()
+        second=ready(proc,'userio.messages.send',args)
+        assert not second.get('sent'),second
+        assert len(marker.read_text().splitlines())==1
+        check=SQLiteUserIOStore(tmp_path/'state.sqlite')
+        try:
+            state=check.draft_delivery_state(draft['draft_id'],user_id=owner)
+            assert state['status']=='sending',state
+        finally: check.close()
+    finally:
+        stop(proc)
+
+
 def test_dion_registered_adapter_reads_first_page_only(tmp_path,monkeypatch):
     calls=[]
     rows=[{'message_id':'m1','conversation_id':'room','creator_id':'peer',
