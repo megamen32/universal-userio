@@ -101,6 +101,7 @@ pub struct PreparedClient {
     pool: SenderPool,
     guard: OwnershipGuard,
     expected: Option<i64>,
+    session: Option<Arc<SqliteSession>>,
 }
 
 impl PreparedClient {
@@ -124,8 +125,8 @@ impl PreparedClient {
         let dc = session.home_dc_id().map_err(|_| "session unavailable")?;
         let option = session.dc_option(dc).map_err(|_| "session unavailable")?.ok_or("unconfirmed session")?;
         if option.auth_key.as_ref().map(|k| k.as_slice()) != Some(key.as_slice()) { return Err("session changed"); }
-        let pool = SenderPool::with_configuration(session,profile.api_id,opentele2_grammers::connection_params(profile));
-        Ok(Self { pool, guard, expected:Some(id) })
+        let pool = SenderPool::with_configuration(session.clone(),profile.api_id,opentele2_grammers::connection_params(profile));
+        Ok(Self { pool, guard, expected:Some(id), session:Some(session) })
     }
     pub fn own_application(profile: &ApiProfile, guard: OwnershipGuard) -> Result<Self, &'static str> {
         if profile.api_id <= 0 || profile.api_hash.is_empty() {
@@ -136,7 +137,7 @@ impl PreparedClient {
         }
         let pool = SenderPool::with_configuration(Arc::new(MemorySession::default()),
             profile.api_id, opentele2_grammers::connection_params(profile));
-        Ok(Self { pool, guard, expected:None })
+        Ok(Self { pool, guard, expected:None, session:None })
     }
 
     pub fn start(self) -> RunningClient {
@@ -151,7 +152,7 @@ impl PreparedClient {
         }
     }
     fn start_inner(self, verify_remote: bool) -> RunningClient {
-        let Self { pool, guard, expected } = self;
+        let Self { pool, guard, expected, session } = self;
         let SenderPool { runner, handle, updates } = pool;
         let client = Client::new(handle.clone());
         let quit = handle.thin.clone();
@@ -165,7 +166,7 @@ impl PreparedClient {
             tokio::pin!(runner_future);
             if let Some(id) = expected.filter(|_| verify_remote) {
                 tokio::select! {
-                    _ = crate::lifecycle::serve(client,id,&guard,receiver,verified) => { task_quit.quit(); runner_future.await; },
+                    _ = crate::lifecycle::serve(client,id,&guard,session,receiver,verified) => { task_quit.quit(); runner_future.await; },
                     _ = &mut runner_future => {},
                 }
             } else {
@@ -184,6 +185,9 @@ pub struct RunningClient {
     requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
 }
 impl RunningClient {
+    pub async fn read_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
+        crate::lifecycle::request_stored(&self.requests,db,user,account,id).await
+    }
     pub async fn read(&self,scope:crate::provider::Scope,id:i32)->Result<serde_json::Value,&'static str> {
         crate::lifecycle::request_read(&self.requests,scope,id).await
     }

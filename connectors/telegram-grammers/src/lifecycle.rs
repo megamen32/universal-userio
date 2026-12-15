@@ -1,14 +1,16 @@
 use opentele2_grammers::client::Invoker;
 use tokio::sync::{mpsc,oneshot};
 use crate::{native::OwnershipGuard,provider::{self,Scope}};
+use std::{path::PathBuf,sync::Arc};
 
 pub enum Command {
     History(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Read(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    ReadStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Stop(oneshot::Sender<()>),
 }
 
-pub async fn serve<I:Invoker>(invoker:I, expected:i64, guard:&OwnershipGuard, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>) {
+pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>) {
     let status = if guard.matches(expected) { crate::verify::remote(&invoker,expected).await } else { Err("ownership identity mismatch") };
     if status.is_err() { let _=ready.send(status); return; }
     if ready.send(Ok(())).is_err() { return; }
@@ -26,6 +28,18 @@ pub async fn serve<I:Invoker>(invoker:I, expected:i64, guard:&OwnershipGuard, mu
                 } else { Err("scope forbidden") };
                 let _=reply.send(result);
             }
+            Command::ReadStored(db,user,account,id,reply) => {
+                let result = async {
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
+                    let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
+                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let message_id=reference.message_id.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
+                    let scope=Scope { account_ref:account, peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }), input_peer:peer.into() };
+                    provider::read(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "read unavailable")
+                }.await;
+                let _=reply.send(result);
+            }
             Command::Stop(reply) => { let _=reply.send(()); return; }
         }
     }
@@ -33,6 +47,7 @@ pub async fn serve<I:Invoker>(invoker:I, expected:i64, guard:&OwnershipGuard, mu
 
 pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
 impl SyntheticRunner {
+    pub async fn read_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_stored(&self.requests,db,user,account,id).await }
     pub async fn read(&self,scope:Scope,id:i32)->Result<serde_json::Value,&'static str> { request_read(&self.requests,scope,id).await }
     pub async fn history(&self,scope:Scope,limit:i32)->Result<serde_json::Value,&'static str> {
         request_history(&self.requests,scope,limit).await
@@ -44,6 +59,11 @@ impl SyntheticRunner {
     }
 }
 
+pub async fn request_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::ReadStored(db.into(),user.into(),account.into(),id.into(),tx)).await.map_err(|_| "runner closed")?;
+    rx.await.map_err(|_| "runner closed")?
+}
 pub async fn request_read(requests:&mpsc::Sender<Command>,scope:Scope,id:i32)->Result<serde_json::Value,&'static str> {
     let (tx,rx)=oneshot::channel();
     requests.send(Command::Read(scope,id,tx)).await.map_err(|_| "runner closed")?;
@@ -57,8 +77,14 @@ pub async fn request_history(requests:&mpsc::Sender<Command>,scope:Scope,limit:i
 }
 
 pub async fn launch<I:Invoker+Send+'static>(invoker:I, expected:i64, guard:OwnershipGuard)->Result<SyntheticRunner,&'static str> {
+    launch_inner(invoker,expected,guard,None::<Arc<grammers_session::storages::MemorySession>>).await
+}
+pub async fn launch_with_session<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, guard:OwnershipGuard,session:Arc<S>)->Result<SyntheticRunner,&'static str> {
+    launch_inner(invoker,expected,guard,Some(session)).await
+}
+async fn launch_inner<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, guard:OwnershipGuard,session:Option<Arc<S>>)->Result<SyntheticRunner,&'static str> {
     let (tx,rx)=mpsc::channel(8); let (ready,result)=oneshot::channel();
-    tokio::spawn(async move { serve(invoker,expected,&guard,rx,ready).await; });
+    tokio::spawn(async move { serve(invoker,expected,&guard,session,rx,ready).await; });
     result.await.map_err(|_| "runner closed")??;
     Ok(SyntheticRunner { requests:tx })
 }

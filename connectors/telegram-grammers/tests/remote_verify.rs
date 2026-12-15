@@ -6,6 +6,25 @@ use userio_telegram_grammers::lifecycle::launch;
 mod fixtures;
 
 struct Fake { id:i64, self_flag:bool, fail:bool }
+
+#[tokio::test(flavor="current_thread")]
+async fn verified_owner_reads_scoped_stored_channel_poll() {
+    use grammers_session::{Session,storages::MemorySession,types::{PeerAuth,PeerInfo}};
+    use std::sync::Arc;
+    let root=tempfile::tempdir().unwrap();
+    let db=root.path().join("store.sqlite");
+    let conn=rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,enabled INTEGER); CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT); CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT); INSERT INTO provider_accounts VALUES('u','telegram:123','telegram',1,1); INSERT INTO conversations VALUES('u','room','telegram:123','telegram','-1000000000042'); INSERT INTO messages VALUES('u','room','telegram','1',NULL);").unwrap();
+    let session=Arc::new(MemorySession::default());
+    session.cache_peer(PeerInfo::Channel { id:42,auth:Some(PeerAuth::from_hash(123)),kind:None }).await.unwrap();
+    let guard=userio_telegram_grammers::native::OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();
+    let runner=userio_telegram_grammers::lifecycle::launch_with_session(Fake{id:123,self_flag:true,fail:false},123,guard,session).await.unwrap();
+    let poll=runner.read_stored(&db,"u","telegram:123","1").await.unwrap();
+    assert_eq!(poll["poll"]["total_voters"],4);
+    assert_eq!(poll["poll"]["options"][0]["votes"],3);
+    assert!(runner.read_stored(&db,"u","telegram:456","1").await.is_err());
+    runner.shutdown().await.unwrap();
+}
 impl Invoker for Fake {
     async fn invoke<R:RemoteCall+Sync>(&self, request:&R)->Result<R::Return,InvocationError> {
         if self.fail { return Err(InvocationError::Dropped("synthetic")); }
@@ -22,6 +41,12 @@ impl Invoker for Fake {
             e::messages::Messages::Messages(t::messages::Messages { messages:vec![], topics:vec![], chats:vec![], users:vec![] }).to_bytes()
         } else if id==f::messages::GetMessages::CONSTRUCTOR_ID {
             e::messages::Messages::Messages(t::messages::Messages { messages:vec![fixtures::raw_message(Some(fixtures::poll()))], topics:vec![], chats:vec![], users:vec![] }).to_bytes()
+        } else if id==f::channels::GetMessages::CONSTRUCTOR_ID {
+            let request=f::channels::GetMessages::from_bytes(&bytes[4..]).unwrap();
+            assert!(matches!(request.channel,e::InputChannel::Channel(t::InputChannel { channel_id:42,access_hash:123 })));
+            let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
+            message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
+            e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)], topics:vec![], chats:vec![], users:vec![] }).to_bytes()
         } else { panic!("unexpected request") };
         R::Return::from_bytes(&result).map_err(Into::into)
     }
