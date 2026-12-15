@@ -107,6 +107,39 @@ def test_telegram_reply_capability_approves_and_projects_exact_reply(tmp_path):
     store.close()
 
 
+def test_channel_creation_is_private_and_generic_proposal_refuses_it(tmp_path):
+    from universal_userio.mcp_surface import UserIOMcpSurface
+
+    class RecordingOutbox(ReplyOutbox):
+        def telegram_admin_prepare(self, **kwargs):
+            self.prepared_payload = dict(kwargs["payload"])
+            return super().telegram_admin_prepare(**kwargs)
+
+        def telegram_admin_execute(self, **kwargs):
+            self.executed_payload = dict(kwargs["payload"])
+            return super().telegram_admin_execute(**kwargs)
+
+    store = SQLiteUserIOStore(tmp_path / "store.sqlite3")
+    account = "telegram:900000101"
+    store.register_account(account_id=account, provider="telegram", display_name="Synthetic",
+                           can_read=True, can_reply=True, credential_ref="telegram-qr:synthetic")
+    outbox = RecordingOutbox()
+    api = UserIOMcpSurface(store, UserIOService(store, object(), object(), telegram_outbox=outbox))
+    args = {"account_ref":account, "operation":"channel_create",
+            "payload":{"title":"Synthetic channel", "about":""},
+            "request_id":"synthetic-channel-create-001"}
+    refused = api.dispatch("userio.messenger.telegram_admin.propose", args, principal=store.owner())
+    assert refused == {"ok":False, "error":"use_telegram_admin_create"}
+    assert outbox.admin_prepares == [] and outbox.admin_calls == []
+    result = api.dispatch("userio.messenger.telegram_admin.create", args, principal=store.owner())
+    assert result["ok"] is True, result
+    assert result["action"]["envelope"]["payload"]["private"] is True
+    assert outbox.prepared_payload["private"] is True
+    assert outbox.executed_payload["private"] is True
+    assert len(outbox.admin_prepares) == 1 and len(outbox.admin_calls) == 1
+    store.close()
+
+
 def test_telegram_admin_proposals_are_exact_account_bound_and_deduplicated(tmp_path):
     store = SQLiteUserIOStore(tmp_path / "store.sqlite3")
     outbox = ReplyOutbox()
