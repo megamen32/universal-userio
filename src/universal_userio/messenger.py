@@ -63,19 +63,8 @@ class Messenger:
             from .connector_contract import ConnectorRegistry
             registry = ConnectorRegistry({(self.user, account_ref): [provider]})
             provider.file_registry = registry
-        if account['provider']=='max' and account['enabled'] and str(account['credential_ref']).startswith('connector:'):
-            from .messenger_max import PersonalMaxMessengerProvider
-            provider=PersonalMaxMessengerProvider(self.service,account_ref,self.user)
-        if (provider is None and account['provider']=='dion' and account['enabled']
-                and str(account['credential_ref']).startswith('connector:')):
-            from .messenger_dion import DionMessengerProvider
-            provider=DionMessengerProvider(self.service,account_ref,self.user)
-        if provider is None:
-            account=self._account(account_ref)
-            if (account['provider']=='vk' and account_ref.startswith('vk:')
-                    and account['enabled'] and str(account['credential_ref']).startswith('connector:')):
-                from .messenger_vk import VKMessengerProvider
-                provider=VKMessengerProvider(self.service,account_ref,self.user)
+        if registry is not None:
+            provider=registry.select_local_messenger(self.user,account_ref,account,provider)
         if provider is not None and getattr(provider,'authorized_user',self.user)!=self.user:
             return None
         return provider

@@ -85,6 +85,13 @@ class ConnectorRegistry:
         self.registrations = {key: tuple(value) for key, value in registrations.items()}
         self.local_media_factories = {}
         self.local_history_factories = {}
+        self.local_messenger_factories = {}
+
+    def select_local_messenger(self, user_id, account_ref, account, injected=None):
+        if self.has_account(user_id, account_ref):
+            return None
+        factory = self.local_messenger_factories.get(account['provider'])
+        return factory(user_id, account_ref, account, injected) if factory else injected
 
     def select_local_history(self, store, user_id, account_ref):
         if self.has_account(user_id, account_ref):
