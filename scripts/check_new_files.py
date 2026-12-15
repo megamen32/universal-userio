@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Check added Git blobs from a GitHub pull request or push event."""
+"""Check added Git blobs from a GitHub pull request or push event.
+
+Size applies to all text blobs; complexity is advisory for new Python files only.
+Rust Clippy requires building targets and dependencies, so it is not run here.
+"""
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -13,8 +18,18 @@ def git(*args, input=None):
 
 def annotation(level, path, message):
     # GitHub annotation properties and messages have different escaping rules.
-    escape = lambda value: value.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+    def escape(value):
+        value = value.encode('utf-8', 'backslashreplace').decode('utf-8').replace('%', '%25')
+        return ''.join(f'%{ord(char):02X}' if ord(char) < 32 or ord(char) == 127 else char for char in value)
     print(f'::{level} file={escape(path).replace(",", "%2C").replace(":", "%3A")}::{escape(message)}')
+
+
+def commit_sha(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{40}', value):
+        raise ValueError('invalid event SHA')
+    if git('cat-file', '-t', value).strip() != b'commit':
+        raise ValueError('event SHA is not a commit')
+    return value
 
 
 def main():
@@ -22,13 +37,15 @@ def main():
         event = json.load(event_file)
     if 'pull_request' in event:
         pr = event['pull_request']
-        head = pr['head']['sha']
-        base = git('merge-base', pr['base']['sha'], head).decode().strip()
+        head = commit_sha(pr['head']['sha'])
+        base = git('merge-base', commit_sha(pr['base']['sha']), head).decode().strip()
     else:
-        head = event['after']
+        head = commit_sha(event['after'])
         base = event['before']
-        if set(base) == {'0'}:
-            base = git('hash-object', '-t', 'tree', '--stdin', input=b'').decode().strip()
+        if base == '0' * 40:
+            base = git('hash-object', '-w', '-t', 'tree', '--stdin', input=b'').decode().strip()
+        else:
+            base = commit_sha(base)
 
     names = git('diff', '--find-renames=100%', '--diff-filter=A', '--name-only', '-z', base, head).split(b'\0')
     failed = False

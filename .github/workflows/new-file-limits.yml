@@ -18,6 +18,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid event base SHA' >&2; exit 1; }
           if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
             git fetch --no-tags origin "$BASE"
           fi

@@ -92,6 +92,20 @@ class NewFileLimitsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertNotIn('existing.txt', result.stdout)
 
+    def test_invalid_event_ref_fails_without_executing_git_option(self):
+        head = self.git('rev-parse', 'HEAD').strip()
+        result = self.check({'before': '--help', 'after': head})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('invalid event SHA', result.stderr)
+
+    def test_path_cannot_forge_github_annotation(self):
+        self.write('bad\n::error::forged.txt', 401)
+        head = self.commit()
+        result = self.check({'before': self.base, 'after': head})
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertNotIn('\n::error::forged', result.stdout)
+        self.assertIn('%0A', result.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()
