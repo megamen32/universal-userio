@@ -61,8 +61,7 @@ class Messenger:
             from .messenger_telegram_mirror import TelegramMirrorProvider
             provider=TelegramMirrorProvider(self.service,account_ref,self.user)
             from .connector_contract import ConnectorRegistry
-            registry = ConnectorRegistry({(self.user, account_ref): [provider]})
-            provider.file_registry = registry
+            provider.file_registry = ConnectorRegistry({(self.user, account_ref): [provider]})
         if registry is not None:
             provider=registry.select_local_messenger(self.user,account_ref,account,provider)
         if provider is not None and getattr(provider,'authorized_user',self.user)!=self.user:
