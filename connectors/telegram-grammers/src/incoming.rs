@@ -91,17 +91,29 @@ pub(crate) async fn recover_ordered<I:opentele2_grammers::client::Invoker>(owner
     let e::Update::NewMessage(ref later_update)=pending.updates[0] else { return Err("unsupported update"); };
     if later_update.pts_count!=1 || later_update.pts.checked_sub(baseline.pts).is_none_or(|gap| !(2..=33).contains(&gap)) { return Err("unsupported gap"); }
     if boxes.process_updates(grammers_session::updates::UpdatesLike::Updates(batch.clone())).is_ok() { return Err("gap not detected"); }
-    let request=boxes.get_difference().ok_or("difference unavailable")?;
-    let difference=invoker.invoke(&request).await.map_err(|_| "difference unavailable")?;
-    let e::updates::Difference::Difference(ref diff)=difference else { return Err("incomplete difference") };
-    let e::updates::State::State(ref state)=diff.state;
-    let count=diff.new_messages.len();
-    if count==0 || count>32 || !diff.new_encrypted_messages.is_empty() || !diff.other_updates.is_empty()
-        || !diff.users.is_empty() || !diff.chats.is_empty() || state.qts!=baseline.qts
-        || state.pts<=baseline.pts || state.pts.checked_add(1)!=Some(later_update.pts) { return Err("unsupported difference"); }
-    let (events,users,chats)=boxes.apply_difference(difference);
-    if events.len()!=count || !users.is_empty() || !chats.is_empty() { return Err("invalid difference"); }
-    let mut payloads:Vec<_>=events.iter().map(|(event,_)|map_update(&binding.account,&binding.peer,event).ok_or("scope forbidden")).collect::<Result<_,_>>()?;
+    let mut payloads=Vec::new();
+    let mut previous=baseline.pts;
+    let mut complete=false;
+    for _ in 0..8 {
+        let request=boxes.get_difference().ok_or("difference unavailable")?;
+        let difference=invoker.invoke(&request).await.map_err(|_| "difference unavailable")?;
+        let (messages,encrypted,updates,users,chats,state,is_complete)=match &difference {
+            e::updates::Difference::Difference(d)=>(&d.new_messages,&d.new_encrypted_messages,&d.other_updates,&d.users,&d.chats,&d.state,true),
+            e::updates::Difference::Slice(d)=>(&d.new_messages,&d.new_encrypted_messages,&d.other_updates,&d.users,&d.chats,&d.intermediate_state,false),
+            _=>return Err("incomplete difference"),
+        };
+        let e::updates::State::State(state)=state;
+        let count=messages.len();
+        if count==0 || payloads.len()+count>32 || !encrypted.is_empty() || !updates.is_empty()
+            || !users.is_empty() || !chats.is_empty() || state.qts!=baseline.qts || state.pts<=previous
+            || state.pts>=later_update.pts || (is_complete && state.pts.checked_add(1)!=Some(later_update.pts)) { return Err("unsupported difference"); }
+        previous=state.pts;
+        let (events,users,chats)=boxes.apply_difference(difference);
+        if events.len()!=count || !users.is_empty() || !chats.is_empty() { return Err("invalid difference"); }
+        payloads.extend(events.iter().map(|(event,_)|map_update(&binding.account,&binding.peer,event).ok_or("scope forbidden")).collect::<Result<Vec<_>,_>>()?);
+        if is_complete { complete=true; break; }
+    }
+    if !complete { return Err("incomplete difference"); }
     let (later,users,chats)=boxes.process_updates(grammers_session::updates::UpdatesLike::Updates(batch)).map_err(|_| "incomplete")?;
     if later.len()!=1 || !users.is_empty() || !chats.is_empty() || !matches!(&later[0].0,e::Update::NewMessage(_)) { return Err("unsupported update"); }
     payloads.push(map_update(&binding.account,&binding.peer,&later[0].0).ok_or("scope forbidden")?);
