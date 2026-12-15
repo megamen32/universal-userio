@@ -1,10 +1,11 @@
-use std::{path::PathBuf,sync::Mutex};
+use std::{path::PathBuf,sync::{Arc,Mutex}};
 use grammers_session::{BoxFuture,Session,storages::SqliteSession,types::{DcOption,PeerId,PeerInfo,UpdateState,UpdatesState}};
 
-pub(crate) struct KeySession { pub inner:SqliteSession, pub directory:PathBuf, keys:Mutex<std::collections::HashMap<[u8;256],std::fs::File>> }
+pub(crate) type KeyLeases = Arc<Mutex<std::collections::HashMap<[u8;256],std::fs::File>>>;
+pub(crate) struct KeySession { pub inner:SqliteSession, pub directory:PathBuf, keys:KeyLeases, _guard:Option<Arc<crate::native::CandidateGuard>> }
 
 impl KeySession {
-    pub fn new(inner:SqliteSession,directory:PathBuf)->Self { Self { inner,directory,keys:Mutex::new(Default::default()) } }
+    pub fn new(inner:SqliteSession,directory:PathBuf,keys:KeyLeases,guard:Option<Arc<crate::native::CandidateGuard>>)->Self { Self { inner,directory,keys,_guard:guard } }
     pub fn owns(&self,key:&[u8;256])->bool { self.keys.lock().map(|m| m.contains_key(key)).unwrap_or(false) }
 }
 impl Session for KeySession {
@@ -40,7 +41,7 @@ mod tests {
         let root=tempfile::tempdir().unwrap();
         let key=[42u8;256];
         let guard=crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key).unwrap();
-        let session=KeySession::new(SqliteSession::open(root.path().join("session.sqlite")).await.unwrap(),root.path().to_path_buf());
+        let session=KeySession::new(SqliteSession::open(root.path().join("session.sqlite")).await.unwrap(),root.path().to_path_buf(),Default::default(),None);
         let data=SessionData::default();
         let mut dc=data.dc_options.get(&data.home_dc).unwrap().clone(); dc.auth_key=Some(key);
         assert!(session.set_dc_option(&dc).await.is_err());

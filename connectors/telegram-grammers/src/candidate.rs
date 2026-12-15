@@ -66,7 +66,8 @@ impl AuthBackend for ConcreteBackend<'_> {
 pub struct Candidate {
     session:Option<Arc<KeySession>>,
     file:CandidateFile,
-    _guard:CandidateGuard,
+    _guard:Arc<CandidateGuard>,
+    _keys:crate::key_session::KeyLeases,
     expected:i64,
 }
 
@@ -83,7 +84,7 @@ impl Candidate {
     pub async fn create(directory:&Path, account:&str)->Result<Self,&'static str> {
         let metadata=std::fs::symlink_metadata(directory).map_err(|_| "directory unavailable")?;
         if !metadata.is_dir() || metadata.permissions().mode()&0o077!=0 { return Err("directory permissions unsafe"); }
-        let guard=CandidateGuard::acquire(directory,account).map_err(|_| "ownership unavailable")?;
+        let guard=Arc::new(CandidateGuard::acquire(directory,account).map_err(|_| "ownership unavailable")?);
         let name:String=Sha256::digest(account.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
         let path=directory.join(format!("candidate-{name}.sqlite"));
         let file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(0x20000).open(&path).map_err(|_| "candidate unavailable")?;
@@ -95,7 +96,8 @@ impl Candidate {
         let current=std::fs::symlink_metadata(&file.path).map_err(|_| "candidate unavailable")?;
         if !current.is_file() || (current.dev(),current.ino())!=inode || current.nlink()!=1 || current.permissions().mode()&0o077!=0 { return Err("candidate changed"); }
         let expected=account.strip_prefix("telegram:").and_then(|v| v.parse::<i64>().ok()).filter(|v| *v>0).ok_or("invalid account")?;
-        Ok(Self { file,session:Some(Arc::new(KeySession::new(session,directory.to_path_buf()))),_guard:guard,expected })
+        let keys=Default::default();
+        Ok(Self { file,session:Some(Arc::new(KeySession::new(session,directory.to_path_buf(),Arc::clone(&keys),Some(Arc::clone(&guard))))),_guard:guard,_keys:keys,expected })
     }
 
     /// Builds a client from this candidate only; it does not start the runner.
@@ -105,6 +107,13 @@ impl Candidate {
         let pool=SenderPool::with_configuration(session,profile.api_id,opentele2_grammers::connection_params(&profile));
         let client=Client::new(pool.handle.clone());
         Ok(BoundCandidate { candidate:self, client, pool, profile })
+    }
+    fn close_writer(&mut self)->Result<(), &'static str> {
+        let session=self.session.take().ok_or("candidate unavailable")?;
+        match Arc::try_unwrap(session) {
+            Ok(session)=> { drop(session); Ok(()) },
+            Err(session)=> { self.session=Some(session); Err("candidate writer still in use") },
+        }
     }
 }
 
@@ -125,13 +134,15 @@ impl BoundCandidate {
     pub(crate) async fn authenticate_bot(self,token:String)->Result<(), &'static str> {
         self.validate()?;
         guarded_entry(move |cancel_rx| async move {
-            let BoundCandidate { candidate,client,pool,profile }=self;
+            let BoundCandidate { mut candidate,client,pool,profile }=self;
             let SenderPool { runner,handle,updates }=pool;
             let session=candidate.session.as_ref().unwrap().clone();
             let backend=ConcreteBackend { client:&client,session:&session,api_hash:&profile.api_hash,token:&token,expected:candidate.expected };
             let action=authorize(&backend);
             let result=run_until_shutdown(action,runner.run(),cancel_rx,|| { handle.quit(); }).await;
-            drop(client); drop(handle); drop(updates); drop(session); drop(candidate);
+            drop(client); drop(handle); drop(updates); drop(session);
+            let result=result.and_then(|()| candidate.close_writer());
+            drop(candidate);
             result
         }).await
     }
@@ -191,6 +202,37 @@ mod tests {
         std::fs::set_permissions(root.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
         let candidate=Candidate::create(root.path(),"telegram:123").await.unwrap();
         (root,candidate.recording([42;256],123,true))
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn closed_writer_retains_candidate_leases_until_owner_drop() {
+        let (root,mut backend)=fixture().await;
+        let confirmed=root.path().join("confirmed.sqlite");
+        std::fs::write(&confirmed,b"last good").unwrap();
+        backend.preflight().await.unwrap();
+        let extra=backend.candidate.session.as_ref().unwrap().clone();
+        assert_eq!(backend.candidate.close_writer(),Err("candidate writer still in use"));
+        drop(extra);
+        let key=backend.key;
+        let path=backend.candidate.file.path.clone();
+        let writer=Arc::downgrade(backend.candidate.session.as_ref().unwrap());
+        let (_cancel_tx,cancel)=tokio::sync::oneshot::channel();
+        let (stop_tx,stop_rx)=tokio::sync::oneshot::channel::<()>();
+        let (quit_tx,quit_rx)=tokio::sync::oneshot::channel::<()>();
+        let stopper=async { quit_rx.await.unwrap(); stop_tx.send(()).unwrap(); };
+        let (result,())=tokio::join!(run_until_shutdown(async { Ok(()) },async { let _=stop_rx.await; },cancel,|| { let _=quit_tx.send(()); }),stopper);
+        assert_eq!(result,Ok(()));
+        backend.candidate.close_writer().unwrap();
+        assert!(writer.upgrade().is_none());
+        let reopened=SqliteSession::open(&path).await.unwrap();
+        assert_eq!(reopened.dc_option(reopened.home_dc_id().unwrap()).unwrap().unwrap().auth_key,Some(key));
+        drop(reopened);
+        assert!(Candidate::create(root.path(),"telegram:123").await.is_err());
+        assert!(crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key).is_err());
+        assert_eq!(std::fs::read(&confirmed).unwrap(),b"last good");
+        drop(backend);
+        assert!(Candidate::create(root.path(),"telegram:123").await.is_ok());
+        assert!(crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key).is_ok());
+        assert_eq!(std::fs::read(&confirmed).unwrap(),b"last good");
     }
     struct Paused { backend:OwnedRecording, phase:&'static str, entered:std::sync::Arc<tokio::sync::Notify> }
     impl Paused {
