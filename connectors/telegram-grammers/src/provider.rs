@@ -1,0 +1,102 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use grammers_tl_types::{enums as e, types as t, Serializable};
+use opentele2_grammers::client::Invoker;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use crate::operations;
+
+pub struct Scope { pub account_ref: String, pub peer: e::Peer, pub input_peer: e::InputPeer }
+
+#[derive(Debug)]
+pub enum Error { Forbidden, NotFound, Unsupported, Unavailable }
+
+fn valid_scope(scope: &Scope, account: &str) -> bool {
+    account == scope.account_ref && match (&scope.peer,&scope.input_peer) {
+        (e::Peer::User(a), e::InputPeer::User(b)) => a.user_id == b.user_id,
+        (e::Peer::Chat(a), e::InputPeer::Chat(b)) => a.chat_id == b.chat_id,
+        (e::Peer::Channel(a), e::InputPeer::Channel(b)) => a.channel_id == b.channel_id,
+        _ => false,
+    }
+}
+
+fn scoped<'a>(scope: &Scope, account: &str, message: &'a e::Message) -> Result<&'a t::Message, Error> {
+    if !valid_scope(scope,account) { return Err(Error::Forbidden); }
+    let e::Message::Message(message) = message else { return Err(Error::NotFound) };
+    if message.peer_id.to_bytes() != scope.peer.to_bytes() { return Err(Error::Forbidden); }
+    Ok(message)
+}
+
+fn text(value: &e::TextWithEntities) -> &str {
+    let e::TextWithEntities::Entities(value) = value; &value.text
+}
+
+fn poll(media: &e::MessageMedia) -> Option<Value> {
+    let e::MessageMedia::Poll(media) = media else { return None };
+    let e::Poll::Poll(poll) = &media.poll;
+    let e::PollResults::Results(results) = &media.results;
+    let options: Vec<_> = poll.answers.iter().filter_map(|item| {
+        let e::PollAnswer::Answer(answer) = item else { return None };
+        let votes = results.results.as_ref().and_then(|items| items.iter().find_map(|item| {
+            let e::PollAnswerVoters::Voters(item) = item;
+            (item.option == answer.option).then_some(item.voters).flatten()
+        }));
+        Some(json!({"text":text(&answer.text),"votes":votes}))
+    }).collect();
+    Some(json!({"question":text(&poll.question),"options":options,"total_voters":results.total_voters}))
+}
+
+fn unpack(response: e::messages::Messages) -> Result<Vec<e::Message>,Error> {
+    match response { e::messages::Messages::Messages(v) => Ok(v.messages), e::messages::Messages::Slice(v) => Ok(v.messages), e::messages::Messages::ChannelMessages(v) => Ok(v.messages), _ => Err(Error::Unavailable) }
+}
+
+pub async fn history<I: Invoker>(invoker: &I, scope: &Scope, account: &str, limit: i32) -> Result<Value,Error> {
+    if !valid_scope(scope,account) { return Err(Error::Forbidden); }
+    if !(1..=100).contains(&limit) { return Err(Error::Unsupported); }
+    let result = operations::history(invoker,scope.input_peer.clone(),limit).await.map_err(|_| Error::Unavailable)?;
+    let mut messages = Vec::new();
+    for item in unpack(result)? {
+        let message = scoped(scope,account,&item)?;
+        let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram"});
+        if let Some(value_poll) = message.media.as_ref().and_then(poll) { value["poll"] = value_poll; }
+        messages.push(value);
+    }
+    Ok(json!({"messages":messages}))
+}
+
+pub async fn read<I: Invoker>(invoker: &I, scope: &Scope, account: &str, id: i32) -> Result<Value,Error> {
+    if !valid_scope(scope,account) { return Err(Error::Forbidden); }
+    let response = match &scope.input_peer {
+        e::InputPeer::Channel(channel) => invoker.invoke(&grammers_tl_types::functions::channels::GetMessages {
+            channel:e::InputChannel::Channel(t::InputChannel { channel_id:channel.channel_id, access_hash:channel.access_hash }),
+            id:vec![e::InputMessage::Id(t::InputMessageId { id })],
+        }).await,
+        _ => operations::message(invoker,id).await,
+    }.map_err(|_| Error::Unavailable)?;
+    let messages = unpack(response)?;
+    let item = messages.iter().find(|item| matches!(item, e::Message::Message(message) if message.id == id)).ok_or(Error::NotFound)?;
+    let message = scoped(scope,account,item)?;
+    let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram"});
+    if let Some(value_poll) = message.media.as_ref().and_then(poll) { value["poll"] = value_poll; }
+    Ok(value)
+}
+
+pub async fn download<I: Invoker>(invoker: &I, scope: &Scope, account: &str, message: &e::Message, index: usize) -> Result<Value,Error> {
+    let message = scoped(scope,account,message)?;
+    if index != 0 { return Err(Error::NotFound); }
+    let Some(e::MessageMedia::Document(media)) = &message.media else { return Err(Error::Unsupported) };
+    let Some(e::Document::Document(document)) = &media.document else { return Err(Error::NotFound) };
+    if !(0..=1_048_576).contains(&document.size) { return Err(Error::Unsupported); }
+    let location = e::InputFileLocation::InputDocumentFileLocation(t::InputDocumentFileLocation { id:document.id, access_hash:document.access_hash, file_reference:document.file_reference.clone(), thumb_size:String::new() });
+    let file = operations::media(invoker, location, 0, 1_048_576).await.map_err(|_| Error::Unavailable)?;
+    let e::upload::File::File(file) = file else { return Err(Error::Unsupported) };
+    if file.bytes.len() as i64 != document.size { return Err(Error::Unavailable); }
+    let name = document.attributes.iter().find_map(|a| if let e::DocumentAttribute::Filename(v) = a { Some(v.file_name.as_str()) } else { None }).unwrap_or("document");
+    let hash: String = Sha256::digest(&file.bytes).iter().map(|b| format!("{b:02x}")).collect();
+    Ok(json!({"kind":"file","status":"ready","filename":name,"mimeType":document.mime_type,"bytes":file.bytes.len(),"sha256":hash,"dataBase64":STANDARD.encode(file.bytes),"partial":false}))
+}
+
+// Compiles the concrete production binding without starting a client.
+pub fn accepts_grammers_client(_: &grammers_client::Client) {
+    fn accepts<T: Invoker>() {}
+    accepts::<grammers_client::Client>();
+}

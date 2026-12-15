@@ -63,3 +63,12 @@ Owner/bot authentication,
 persisted provider sessions, live history, poll ingestion, sending, reactions,
 uploads, downloads, read receipts, production rollout and cutover are not
 implemented. Synthetic TL fixtures are test-only. Do not retire GramJS.
+
+An experimental `provider` module has scoped typed read, history, poll and
+single-chunk document handlers. The production executable does not expose or
+advertise them and continues to serve stored reads only. Its poll and message
+JSON is an internal preliminary projection, not yet the public UserIO shape.
+Tests inject an `Invoker` with serialized synthetic TL responses, not a mock
+grammers sender; exact file bytes and mismatched peers are checked there. There
+is no MCP-to-TL path yet. Before any live pool runs, the separate cross-runtime
+admission and account guards must both remain held until complete shutdown.

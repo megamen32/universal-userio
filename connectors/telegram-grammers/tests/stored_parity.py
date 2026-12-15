@@ -72,6 +72,8 @@ with tempfile.TemporaryDirectory() as directory:
         request.update(operation="reply", input={"chat_id":chat})
         assert connector.execute(request)["error"]["code"] == "unsupported_operation"
         assert connector.capabilities() == ["channels.read"]
+        request.update(operation="download", input={"message":{},"attachment_index":0})
+        assert connector.execute(request)["error"]["code"] == "unsupported_operation"
         store.add_draft(ReplyDraft("synthetic-draft", chat, "draft", "proposed"), user_id=owner)
         snapshot = store.reply_context_snapshot(chat, source="telegram", message_id=msgid, user_id=owner)
         store.bind_draft_context("synthetic-draft", conversation_id=chat, snapshot=snapshot, user_id=owner)
