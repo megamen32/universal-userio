@@ -79,7 +79,8 @@ def test_matrix_unknown_provider_outcome_keeps_claim_and_blocks_repeat(tmp_path,
         attempts.append(req)
         raise TimeoutError('provider may have accepted')
     monkeypatch.setattr(matrix,'_matrix_open',request)
-    with pytest.raises(TimeoutError):
+    from universal_userio.connector_contract import ConnectorError
+    with pytest.raises(ConnectorError, match='unknown'):
         service.approve(draft['draft_id'],user_id=user)
     from universal_userio.service import DeliveryUnavailableError
     with pytest.raises(DeliveryUnavailableError,match='Повтор заблокирован'):
