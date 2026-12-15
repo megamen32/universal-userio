@@ -86,10 +86,12 @@ class UserIOService:
         from .adapters import MatrixChannelAdapter, WhatsAppChannelAdapter
         from .stored_connector import StoredConnector
         from .matrix_connector import MatrixStoredConnector
+        from .whatsapp_connector import WhatsAppReplyConnector
         factories = {
             'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
             'matrix-reply': lambda user, account: MatrixStoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
             'whatsapp': lambda user, account: StoredConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
+            'whatsapp-reply': lambda user, account: WhatsAppReplyConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
         self._generator = generator

@@ -106,6 +106,6 @@ export class WhatsAppSendJournal {
     if (!row || [user_id,account_ref,chat_id].some((value,i)=>value!==
       [row.user_id,row.account_ref,row.chat_id][i])) return null;
     return {attempt_id,state:row.state,message_id:row.state==='sent'?row.message_id:'',
-      account_ref:row.account_ref,chat_id:row.chat_id};
+      account_ref:row.account_ref,chat_id:row.chat_id,body_sha256:row.body_sha256,reply_id:row.reply_id};
   }
 }
