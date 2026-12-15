@@ -20,6 +20,13 @@ def test_legacy_and_registered_vk_history_parity(tmp_path, monkeypatch):
     service=UserIOService(store,None,None)
     seed=vk_personal_message(account_id='vk:42',peer_id=111,row={'id':8,'peer_id':111,'from_id':7,'out':0,'date':1700000008,'text':'seed'},reconciled=True)
     chat,_=service.receive(seed,route_id='vk',account_ref='vk:42')
+    class LocalMedia:
+        def capabilities(self): return ['http.media.download']
+    service.connector_registry.local_media_factories['vk'] = lambda *_: LocalMedia()
+    assert service.connector_registry.select_local_media(store,owner,'vk:42','vk','http.media.download')
+    assert not service.connector_registry.has_account(owner,'vk:42')
+    from universal_userio.connector_draft import prepare
+    assert prepare(service, None, {'account_ref':'vk:42'}, owner) is None
     from universal_userio.messenger import Messenger
     api=Messenger(store,service,store.owner())
     first=api.history('vk:42',chat,limit=2,refresh=True)
