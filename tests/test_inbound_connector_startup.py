@@ -77,7 +77,7 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
         binary = os.environ.get('USERIO_INCOMING_FIXTURE_BINARY')
         if binary:
             observed = []
-            substitute = [False]
+            substitute = [None]
             class Observer(BaseHTTPRequestHandler):
                 def log_message(self, *_): pass
                 def do_POST(self):
@@ -89,9 +89,17 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                         raw = response.read()
                         if substitute[0]:
                             receipt=json.loads(raw)
-                            receipt['conversation_id']='different-conversation'
+                            if substitute[0]=='missing-account': receipt.pop('account_id')
+                            elif substitute[0]=='wrong-account': receipt['account_id']='telegram:999'
+                            elif substitute[0]=='missing-message': receipt.pop('message_id')
+                            elif substitute[0]=='wrong-message': receipt['message_id']='telegram:123|1:999'
+                            elif substitute[0]=='missing-chat': receipt.pop('conversation_id')
+                            elif substitute[0]=='wrong-chat': receipt['conversation_id']='different-conversation'
                             raw=json.dumps(receipt).encode()
-                        self.send_response(response.status)
+                            if substitute[0]=='malformed': raw=b'{'
+                            if substitute[0]=='oversized': raw=b'x'*9000
+                            if substitute[0]=='lost': self.close_connection=True; return
+                        self.send_response(500 if substitute[0]=='refused' else response.status)
                         self.send_header('Content-Length', str(len(raw)))
                         self.end_headers()
                         self.wfile.write(raw)
@@ -139,10 +147,25 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 assert len(observed) == 2
                 assert all(path == '/v1/messages' and entry['account_id'] == account
                            and entry['message']['message_id'] == account + '|1:2' for path, entry in observed)
-                substitute[0]=True
+                substitute[0]='wrong-chat'
                 rejected=run_fixture('normal', gap_root)
                 assert rejected.returncode != 0
                 assert 'unconfirmed' in rejected.stderr, rejected.stderr
+                for scenario in ('missing-account','wrong-account','missing-message','wrong-message','missing-chat','wrong-chat','malformed','oversized','refused','lost'):
+                    substitute[0]=scenario
+                    before=len(observed)
+                    rejected=run_fixture('next',gap_root)
+                    assert rejected.returncode != 0, scenario
+                    assert len(observed)==before+1, scenario
+                    substitute[0]=None
+                    replay=run_fixture('inspect',gap_root)
+                    assert 'delivery_checkpoint=telegram:123|1:2' in replay.stdout, (scenario,replay.stdout)
+                    assert 'gap_incomplete=true' in replay.stdout
+                delivered=run_fixture('next',gap_root)
+                assert delivered.returncode == 0, delivered.stderr
+                confirmed=run_fixture('inspect',gap_root)
+                assert 'delivery_checkpoint=telegram:123|1:3' in confirmed.stdout
+                assert 'gap_incomplete=true' in confirmed.stdout
             finally:
                 observer.shutdown()
                 observer.server_close()
@@ -164,7 +187,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
         if binary:
             status, history = call('/v1/conversations/' + rust_chat, token='synthetic-service')
             assert status == 200
-            assert sum(item['body'] == 'Synthetic message' for item in history['messages']) == 1
+            assert sum(item['message_id'] == account + '|1:2' for item in history['messages']) == 1
+            assert sum(item['message_id'] == account + '|1:3' for item in history['messages']) == 1
             assert not any(item.get('provider_read') for item in history['messages'])
     finally:
         process.send_signal(signal.SIGINT)

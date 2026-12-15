@@ -38,6 +38,7 @@ async fn main() {
     let conversation=args.get(5).map(String::as_str).unwrap_or("");
     if let Some(value)=userio_telegram_grammers::incoming::delivery_checkpoint(&guard,"telegram:123",conversation).unwrap() { println!("delivery_checkpoint={value}"); }
     let binding = Binding::new(&guard,"telegram:123", "1", conversation, &args[1], &args[2]).unwrap();
+    if args.get(3).map(String::as_str)==Some("inspect") { return; }
     if args.get(3).map(String::as_str)==Some("fail-initial") {
         use sha2::{Digest,Sha256};
         let name:String=Sha256::digest(b"telegram:123").iter().map(|b| format!("{b:02x}")).collect();
@@ -47,7 +48,8 @@ async fn main() {
     let (events, mut received) = mpsc::channel(1);
     let (commands, requests) = mpsc::channel(1);
     let (ready, verified) = oneshot::channel();
-    let update = e::Update::NewMessage(t::UpdateNewMessage { message: fixtures::raw_message_id(None,2), pts:1, pts_count:1 });
+    let message_id=if args.get(3).map(String::as_str)==Some("next") {3} else {2};
+    let update = e::Update::NewMessage(t::UpdateNewMessage { message: fixtures::raw_message_id(None,message_id), pts:1, pts_count:1 });
     updates.send(UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update], users:vec![], chats:vec![], date:1, seq:1 }))).await.unwrap();
     let task_guard=guard.clone();
     let task = tokio::spawn(async move {
