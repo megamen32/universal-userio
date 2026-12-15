@@ -1,6 +1,6 @@
 use std::{io::{self, BufRead, BufReader, Read, Write}, process::{Child, Command, Stdio}, sync::{Arc, Mutex}};
 use serde_json::{json, Value};
-use userio_telegram_grammers::handover::{transition, Outcome};
+use userio_telegram_grammers::handover::{transition, Outcome, StartFailure};
 
 struct Owner { child: Child, name: &'static str }
 
@@ -56,13 +56,13 @@ fn main() {
                 let next=if command == "success" { "candidate" } else { "old" };
                 let previous=if command == "success" { "old" } else { "candidate" };
                 let outcome=transition(&mut owner, |old| { stop(old); Ok(()) },
-                    || start(&root,next,false).ok_or(()), || start(&root,previous,false).ok_or(()));
+                    || start(&root,next,false).ok_or(StartFailure::Stopped), || start(&root,previous,false).ok_or(()));
                 releases+=1;
                 assert!(matches!(outcome, Outcome::Candidate)); next
             },
             "fail-candidate" => {
                 let outcome=transition(&mut owner, |old| { stop(old); Ok(()) }, || {
-                    start(&root,"candidate",true).ok_or(())
+                    start(&root,"candidate",true).ok_or(StartFailure::Stopped)
                 }, || start(&root,"old",false).ok_or(()));
                 releases+=1;
                 match outcome { Outcome::RolledBack => "rolled-back", _ => "unavailable" }
