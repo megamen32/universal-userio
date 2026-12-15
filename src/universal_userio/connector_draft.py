@@ -11,10 +11,16 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     store = service._store
     account_ref = str(conversation.get('account_ref') or '')
     registry = service.connector_registry
-    if not account_ref or not registry.has_account(user_id, account_ref):
-        return None
     account = next((item for item in store.accounts(user_id=user_id)
                     if item['id'] == account_ref), None)
+    if not account_ref:
+        return None
+    if not registry.has_account(user_id, account_ref):
+        factory = service.connector_draft_defaults.get((account or {}).get('provider'))
+        if factory is None:
+            return None
+        from .connector_contract import ConnectorRegistry
+        registry = ConnectorRegistry({(user_id, account_ref): [factory(user_id, account_ref)]})
     if not account or not account['enabled'] or 'reply' not in account['capabilities']:
         raise ValueError('account_reply_unavailable')
     peer = str(conversation.get('peer_id') or '')

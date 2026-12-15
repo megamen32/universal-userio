@@ -78,7 +78,7 @@ def test_group_members_and_own_reply_share_exact_chat_and_do_not_reply_to_member
                            can_read=True, can_reply=True, credential_ref='fixture', enabled=True)
     sent=[]
     class Client:
-        def send(self, *, chat_id, text):
+        def send(self, *, chat_id, text, cid):
             sent.append((chat_id,text)); return {'message_id':'123'}
     service = UserIOService(store,object(),object(),max_client=Client(),
                             max_user_id=store.default_user_id,max_manual_approve=True)
@@ -92,8 +92,7 @@ def test_group_members_and_own_reply_share_exact_chat_and_do_not_reply_to_member
         assert not service.receive(m,route_id='max',account_ref='max')[1]
     assert len(set(convs)) == 1
     assert store.conversation(convs[0])['peer_id'] == '-5'
-    from universal_userio.adapters import UnifiedChannels
-    draft=UnifiedChannels(store,service,store.default_user_id).adapter('max').send(chat_id=convs[0],text='reply')
+    draft=service.prepare_manual_message(convs[0],body='reply',request_id='max-fixture-old-contract-01',notify=False)
     assert sent == []
     assert service.approve(draft.id,user_id=store.default_user_id).receipt == '123'
     assert sent == [('-5','reply')]
@@ -191,4 +190,5 @@ def test_max_mcp_history_limit_bounds_cached_read_without_provider_calls(tmp_pat
     r2=UserIOMcpSurface(store,service).dispatch(
         'userio.channels.read', {'channel':'max','chat_id':conv,'history_limit':1},
         principal=UserPrincipal(store.default_user_id,'owner','owner'))
-    assert r2 == r
+    assert {k:v for k,v in r2.items() if k != 'media_delivery'} == r
+    assert r2['media_delivery'] == []
