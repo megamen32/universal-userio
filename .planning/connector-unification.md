@@ -6,6 +6,7 @@ contact policy: [communications architecture](../docs/COMMUNICATIONS-ARCHITECTUR
 No deployment or production account operation is authorized by this plan.
 
 ## Contract and evidence baseline
+- Stored Messenger `history` is now a v1 read capability on the Matrix stored connector, with account-scoped pagination and existing offline fallback for unregistered accounts. Synthetic public-MCP startup exercises both a language-neutral HTTP peer and the real local store. Live provider refresh and other Matrix messaging operations remain separate work.
 - Matrix stored history: an opt-in trusted in-process `channels.read` registration uses the existing Matrix adapter and the same v1 envelope/selection path. Synthetic public-MCP startup, account and room denial, conflicting bindings, offline fallback and shutdown are tested; deployment, live accounts, messaging writes and RTC remain unverified and out of scope.
 - Matrix plain-text draft reply: the explicit `matrix-reply` local binding uses the existing Matrix sender and preserves its transaction identity for delivery readback; existing `matrix` bindings remain read-only. Public MCP fixture proof covers approval, receipt, scope, duplicate submission, unknown-outcome claim retention and exact provider-history reconciliation. Anchored/threaded replies, attachments and encrypted rooms are refused; live delivery remains unverified.
 

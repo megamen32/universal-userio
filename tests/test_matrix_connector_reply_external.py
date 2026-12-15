@@ -184,7 +184,7 @@ def test_existing_matrix_read_registration_cannot_send(tmp_path, monkeypatch):
                        'account_ref': account, 'adapter': 'matrix'}]))
     service = UserIOService(store, None, None)
     connector = service.connector_registry.registrations[(owner, account)][0]
-    assert connector.capabilities() == ['channels.read']
+    assert connector.capabilities() == ['channels.read', 'history']
     assert connector.execute({'version': 1, 'request_id': 'draft:1', 'operation': 'reply',
                               'account_ref': account, 'input': {}})['error']['code'] == 'unsupported_operation'
 

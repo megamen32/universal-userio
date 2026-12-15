@@ -359,12 +359,16 @@ class Messenger:
                 'fresh':True,'provider_read_acknowledged':False}
 
     def history(self, account_ref, conversation_id, *, limit=50, cursor='', refresh=False):
-        self._allow(account_ref, 'history')
+        account = self._account(account_ref)
+        if not account['enabled'] or 'read' not in account['capabilities'] or not self.store.capability_enabled('read', user_id=self.user):
+            raise PermissionError('history_not_allowed')
         conv = self._conversation(account_ref, conversation_id)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('limit_must_be_1_to_100')
         if type(refresh) is not bool: raise ValueError('refresh_must_be_boolean')
+        if not isinstance(cursor, str) or len(cursor) > 1024: raise ValueError('invalid_cursor')
         if refresh:
+            self._allow(account_ref, 'history')
             provider=self._provider(account_ref)
             if getattr(provider, 'authentication_required', False) is True:
                 raise ProviderAuthenticationRequiredError(conv['source'])
@@ -375,6 +379,13 @@ class Messenger:
                 provider.import_projection(p,peer_id=conv['peer_id'],conversation_id=conv['id'],kind=conv['conversation_kind'])
             return {'schema':SCHEMA,'account_ref':account_ref,'conversation_id':conv['id'],
                     **page,'fresh':True,'mode':'provider','provider_read_acknowledged':False}
+        registry = getattr(self.service, 'connector_registry', None)
+        if registry is not None and registry.has_account(self.user, account_ref):
+            return registry.history(self.user, account_ref, {'conversation_id': conv['id'],
+                                                            'limit': limit, 'cursor': cursor})
+        return self._stored_history(account_ref, conv, limit=limit, cursor=cursor)
+
+    def _stored_history(self, account_ref, conv, *, limit, cursor):
         values = [self.user, conv['id']]
         where = ''
         if cursor:

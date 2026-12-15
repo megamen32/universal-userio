@@ -11,7 +11,7 @@ class StoredConnector:
         self.account_ref, self.provider, self.adapter = account_ref, provider, adapter
 
     def capabilities(self):
-        return ['channels.read']
+        return ['channels.read', 'history']
 
     def execute(self, request):
         if not isinstance(request, dict) or request.get('account_ref') != self.account_ref:
@@ -32,11 +32,17 @@ def execute(store, service, user_id, request, *, provider, adapter):
             or not isinstance(request.get('account_ref'), str) or not request['account_ref']
             or not isinstance(request.get('input'), dict)):
         return error('invalid_request')
-    if request['operation'] != 'channels.read':
+    if request['operation'] not in {'channels.read', 'history'}:
         return error('unsupported_operation')
     inputs = request['input']
-    if (set(inputs) not in ({'chat_id'}, {'message_id'})
-            or not all(isinstance(value, str) and value for value in inputs.values())):
+    if request['operation'] == 'history':
+        if (set(inputs) != {'conversation_id', 'limit', 'cursor'}
+                or not isinstance(inputs['conversation_id'], str) or not inputs['conversation_id']
+                or type(inputs['limit']) is not int or not 1 <= inputs['limit'] <= 100
+                or not isinstance(inputs['cursor'], str) or len(inputs['cursor']) > 1024):
+            return error('invalid_request')
+    elif (set(inputs) not in ({'chat_id'}, {'message_id'})
+          or not all(isinstance(value, str) and value for value in inputs.values())):
         return error('invalid_request')
     account_ref = request['account_ref']
     accounts = store.accounts(user_id=user_id)
@@ -44,6 +50,16 @@ def execute(store, service, user_id, request, *, provider, adapter):
                and a['enabled'] and 'read' in a['capabilities'] for a in accounts):
         return error('not_found')
     try:
+        if request['operation'] == 'history':
+            from .contracts import UserPrincipal
+            from .messenger import Messenger
+            chat = store.conversation(inputs['conversation_id'], user_id=user_id)
+            if not chat or chat.get('account_ref') != account_ref or not adapter(store, service, user_id)._matches(str(chat['source'])):
+                return error('not_found')
+            principal = UserPrincipal(user_id, 'connector', 'user')
+            result = Messenger(store, service, principal)._stored_history(account_ref, chat,
+                                             limit=inputs['limit'], cursor=inputs['cursor'])
+            return {'version': 1, 'request_id': request_id, 'ok': True, 'result': result}
         result = adapter(store, service, user_id).read(**inputs)
         chat = result.get('chat')
         if chat is None:
@@ -52,6 +68,8 @@ def execute(store, service, user_id, request, *, provider, adapter):
             return error('not_found')
     except KeyError:
         return error('not_found')
+    except ValueError:
+        return error('invalid_request')
     except Exception:
         return error('unavailable')
     return {'version': 1, 'request_id': request_id, 'ok': True, 'result': result}
@@ -84,7 +102,7 @@ def make_server(address, store, service, user_id, token, *, provider, adapter):
         def do_GET(self):
             if self.authorized():
                 if self.path == '/v1/capabilities':
-                    self.reply(200, {'version': 1, 'capabilities': ['channels.read']})
+                    self.reply(200, {'version': 1, 'capabilities': ['channels.read', 'history']})
                 else:
                     self.reply(404, {'error': 'not_found'})
 

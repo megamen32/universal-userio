@@ -7,7 +7,7 @@ from .stored_connector import StoredConnector
 
 class MatrixStoredConnector(StoredConnector):
     def capabilities(self):
-        return ['channels.read', 'reply']
+        return ['channels.read', 'history', 'reply']
 
     def execute(self, request):
         if not isinstance(request, dict) or request.get('operation') != 'reply':
