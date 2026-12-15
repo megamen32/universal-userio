@@ -100,6 +100,74 @@ def test_normal_web_file_send_repeat_edits_and_download(app,monkeypatch):
     finally:server.shutdown();server.server_close();thread.join()
 
 
+def test_vk_http_metadata_is_offline_and_raw_is_bound_to_message(app, monkeypatch):
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    from urllib.parse import quote
+    from urllib.request import Request, urlopen
+    from universal_userio.contracts import InboxMessage
+    from universal_userio.http_api import handler
+    from universal_userio.vk_web import VKWeb
+    store, service, user, cid = prepare(app, monkeypatch)
+    mid = 'vk:42|111:777'
+    cid, _ = service.receive(InboxMessage('vk', mid, '111', 'fixture', 1760000002, peer_id='111',
+        attachments=({'kind':'file','attachment_id':'doc42_77','filename':'fixture.txt',
+                      'content_type':'text/plain','size':5},)),
+        route_id='vk-personal-read-only', user_id=user, account_ref='vk:42')
+    mid = store.conversation(cid, user_id=user)['messages'][-1]['message_id']
+    calls = []
+    monkeypatch.setattr(VKWeb, 'conversation', lambda self, c, write=False: {'id': c})
+    def download(self, conversation, message):
+        calls.append((conversation, message))
+        return {'data':b'proof','filename':'fixture.txt','content_type':'text/plain'}
+    monkeypatch.setattr(VKWeb, 'download', download)
+    server = ThreadingHTTPServer(('127.0.0.1',0), handler(service,token='fixture'))
+    thread = Thread(target=server.serve_forever,daemon=True);thread.start()
+    root = f'http://127.0.0.1:{server.server_port}/v1/conversations/{quote(cid,safe="")}/media/{quote(mid,safe="")}'
+    def get(url): return urlopen(Request(url,headers={'Authorization':'Bearer '+app[3]}),timeout=5)
+    try:
+        with get(root) as response:
+            metadata=json.load(response)
+            assert metadata['filename']=='fixture.txt' and metadata['available'] and not calls
+        with get(root+'/raw') as response:
+            assert response.read()==b'proof' and response.headers['Content-Type']=='text/plain'
+        assert calls == [(cid,mid)]
+    finally:
+        server.shutdown();server.server_close();thread.join()
+
+
+def test_vk_legacy_http_metadata_does_not_download(app, monkeypatch):
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    from urllib.parse import quote
+    from urllib.request import Request, urlopen
+    from universal_userio.contracts import InboxMessage
+    from universal_userio.http_api import handler
+    from universal_userio.adapters import VKChannelAdapter
+    store, service, user, _, _ = app
+    store.bind_channel_route(user_id=user, source='vk', route_id='vk')
+    cid, _ = service.receive(InboxMessage('vk', 'legacy-message', 'peer', 'fixture', 1760000002,
+        peer_id='peer', attachments=({'kind':'file','attachment_id':'legacy-file',
+        'filename':'fixture.txt','content_type':'text/plain','size':5},)), route_id='vk', user_id=user)
+    calls = []
+    def fetch(self, locator):
+        calls.append(locator)
+        return {'bytes_base64':base64.b64encode(b'proof').decode()}
+    monkeypatch.setattr(VKChannelAdapter, '_fetch_via_agents', fetch)
+    server = ThreadingHTTPServer(('127.0.0.1',0),handler(service,token='fixture'))
+    thread = Thread(target=server.serve_forever,daemon=True); thread.start()
+    root = f'http://127.0.0.1:{server.server_port}/v1/conversations/{quote(cid,safe="")}/media/legacy-message'
+    def get(url): return urlopen(Request(url,headers={'Authorization':'Bearer '+app[3]}),timeout=5)
+    try:
+        with get(root) as response:
+            assert json.load(response)['available'] and not calls
+        with get(root+'/raw') as response:
+            assert response.read()==b'proof'
+        assert len(calls)==1 and calls[0]['msg_id']=='legacy-message'
+    finally:
+        server.shutdown();server.server_close();thread.join()
+
+
 def test_existing_native_attachment_keeps_metadata_on_reconciliation(app,monkeypatch):
     store,service,user,cid=prepare(app,monkeypatch)
     from universal_userio.account_connections import vk_personal_message

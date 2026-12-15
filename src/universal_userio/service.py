@@ -100,6 +100,12 @@ class UserIOService:
             'vk-history': lambda user, account: VKHistoryConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
+        from .http_media_adapters import LocalMedia, RAW, METADATA
+        self.connector_registry.local_media_factories = {
+            name: (lambda user, account, name=name: LocalMedia(self, user, RAW[name], METADATA[name],
+                metadata_without_attachments=name == 'telegram', registered_metadata=name != 'telegram'))
+            for name in RAW
+        }
         self.connector_draft_defaults = {'max': factories['max-reply']}
         self._generator = generator
         self._outbox = outbox

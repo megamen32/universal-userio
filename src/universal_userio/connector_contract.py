@@ -83,6 +83,16 @@ class ConnectorRegistry:
     """Only application configuration may create registrations, never MCP input."""
     def __init__(self, registrations):
         self.registrations = {key: tuple(value) for key, value in registrations.items()}
+        self.local_media_factories = {}
+
+    def select_local_media(self, store, user_id, account_ref, source, operation, *, presentation=False):
+        if self.has_account(user_id, account_ref) and not presentation:
+            return None
+        account = next((a for a in store.accounts(user_id=user_id) if a['id'] == account_ref), None)
+        provider = account['provider'] if account else source if not account_ref else None
+        factory = self.local_media_factories.get(provider)
+        binding = factory(user_id, account_ref) if factory else None
+        return binding if binding is not None and operation in binding.capabilities() and (not presentation or getattr(binding, 'registered_metadata', False)) else None
 
     @classmethod
     def from_environment(cls, local_factories=None):
@@ -147,7 +157,7 @@ class ConnectorRegistry:
                                  'none' if effect == 'none' and code in allowed else 'unknown')
         result = response.get('result')
         draft = operation == 'reply' and target.get('kind') == 'draft'
-        if not isinstance(result, dict) or (operation not in {'channels.read', 'history', 'history.refresh'} and not draft and response.get('effect') != 'accepted'):
+        if not isinstance(result, dict) or (operation not in {'channels.read', 'history', 'history.refresh', 'http.media.metadata'} and not draft and response.get('effect') != 'accepted'):
             raise ConnectorError('unknown')
         if draft and (
             result.get('status') != 'sent' or result.get('peer_ref') != target.get('peer_ref')

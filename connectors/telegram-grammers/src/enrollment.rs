@@ -57,6 +57,9 @@ pub struct GuardedAnswer {
 impl GuardedAnswer {
     pub fn account(&self) -> &str { self.answer.account() }
 
+    #[cfg(test)]
+    pub(crate) fn into_test_candidate(self) -> Candidate { self._candidate }
+
     pub(crate) fn bind(self, profile: opentele2_core::api::ApiProfile) -> Result<AnsweredBoundCandidate, &'static str> {
         Ok(AnsweredBoundCandidate(self._candidate.bind(profile)?))
     }

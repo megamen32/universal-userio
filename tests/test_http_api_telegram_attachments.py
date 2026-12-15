@@ -54,12 +54,12 @@ def telegram_ui(tmp_path, monkeypatch):
             with urlopen(req) as response:return response.status,response.headers,response.read()
         except HTTPError as error:return error.code,error.headers,error.read()
 
-    yield request,path,calls,data
+    yield request,path,calls,data,service,store,account
     server.shutdown();server.server_close();thread.join();store.close()
 
 
 def test_ui_metadata_and_raw_download_address_the_selected_telegram_attachment(telegram_ui):
-    request,path,calls,data=telegram_ui
+    request,path,calls,data,*_=telegram_ui
     status,_,body=request(path+'?attachment_index=1')
     meta=json.loads(body)
     assert status==200 and meta['available'] is True
@@ -75,8 +75,22 @@ def test_ui_metadata_and_raw_download_address_the_selected_telegram_attachment(t
 
 
 def test_ui_telegram_download_requires_owned_conversation_and_valid_index(telegram_ui):
-    request,path,calls,_=telegram_ui
+    request,path,calls,*_=telegram_ui
     assert request(path+'/raw?attachment_index=1',authenticated=False)[0]==401
     assert request('/v1/conversations/foreign/media/message/raw?attachment_index=1')[0]==404
     assert request(path+'/raw?attachment_index=-1')[0]==400
     assert calls==[]
+
+
+def test_registered_metadata_is_no_fetch_and_download_denial_has_no_fallback(telegram_ui):
+    from universal_userio.connector_contract import ConnectorRegistry
+    request,path,calls,_,service,store,account=telegram_ui
+    class Connector:
+        def capabilities(self): return ['download']
+        def execute(self, request):
+            return {'version':1, 'request_id':request['request_id'], 'ok':False,
+                    'error':{'code':'forbidden','effect':'none'}}
+    service.connector_registry=ConnectorRegistry({(store.default_user_id,account):[Connector()]})
+    status,_,body=request(path+'?attachment_index=1')
+    assert status==200 and json.loads(body)['available'] and calls==[]
+    assert request(path+'/raw?attachment_index=1')[0]==503 and calls==[]

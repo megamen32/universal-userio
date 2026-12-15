@@ -76,6 +76,12 @@ is included.
 
 ## Native lifecycle and remaining gaps
 
+The offline passive update path records an account-scoped incomplete marker in
+the guarded owner's local directory before readiness. Missing state is
+uninitialized, not proof of freshness; ordinary later updates do not clear the
+marker. No verified gap recovery is implemented, and the native passive sink
+remains disabled. The loopback fixture is synthetic and does not prove live sync.
+
 `native::OwnershipGuard::live(directory, account, key)` is the combined
 cross-runtime admission, account and key guard. `PreparedClient::own_application`
 requires this guard before constructing an in-memory `Client` and unstarted pool.

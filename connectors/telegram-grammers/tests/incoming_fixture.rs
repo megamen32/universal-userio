@@ -5,7 +5,7 @@ use grammers_session::{storages::MemorySession, updates::UpdatesLike};
 use grammers_tl_types::{enums as e, functions as f, types as t, Deserializable, Identifiable, RemoteCall, Serializable};
 use opentele2_grammers::client::Invoker;
 use tokio::sync::{mpsc, oneshot};
-use userio_telegram_grammers::{incoming::{consume, Binding}, lifecycle::{serve, Command, UpdateEvent}, native::OwnershipGuard};
+use userio_telegram_grammers::{incoming::{consume, Binding}, lifecycle::{serve_with_gap, Command, UpdateEvent}, native::OwnershipGuard};
 
 struct Fake;
 impl Invoker for Fake {
@@ -26,9 +26,21 @@ impl Invoker for Fake {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(root)=args.get(4) {
+        match userio_telegram_grammers::incoming::gap_state(std::path::Path::new(root),"telegram:123").unwrap() {
+            userio_telegram_grammers::incoming::GapState::Uninitialized=>println!("gap_state=uninitialized"),
+            userio_telegram_grammers::incoming::GapState::Incomplete=>println!("gap_incomplete=true"),
+        }
+    }
     let binding = Binding::new("telegram:123", "1", &args[1], &args[2]).unwrap();
     let root = tempfile::tempdir().unwrap();
-    let guard = OwnershipGuard::live(root.path(), "telegram:123", &[42u8;256]).unwrap();
+    let owner_root=args.get(4).map(std::path::Path::new).unwrap_or(root.path());
+    let guard = OwnershipGuard::live(owner_root, "telegram:123", &[42u8;256]).unwrap();
+    if args.get(3).map(String::as_str)==Some("fail-initial") {
+        use sha2::{Digest,Sha256};
+        let name:String=Sha256::digest(b"telegram:123").iter().map(|b| format!("{b:02x}")).collect();
+        std::fs::create_dir(owner_root.join(format!("incoming-gap-{name}"))).unwrap();
+    }
     let (updates, rx) = mpsc::channel(1);
     let (events, mut received) = mpsc::channel(1);
     let (commands, requests) = mpsc::channel(1);
@@ -36,13 +48,29 @@ async fn main() {
     let update = e::Update::NewMessage(t::UpdateNewMessage { message: fixtures::raw_message_id(None,2), pts:1, pts_count:1 });
     updates.send(UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update], users:vec![], chats:vec![], date:1, seq:1 }))).await.unwrap();
     let task = tokio::spawn(async move {
-        serve(Fake,123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await;
+        serve_with_gap(Fake,123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await
     });
-    verified.await.unwrap().unwrap();
+    let readiness=verified.await.unwrap();
+    if args.get(3).map(String::as_str)==Some("fail-initial") {
+        assert_eq!(readiness,Err("gap persistence failed"));
+        assert_eq!(task.await.unwrap(),Err("gap persistence failed"));
+        assert!(received.try_recv().is_err());
+        assert!(OwnershipGuard::live(owner_root,"telegram:123",&[42u8;256]).is_ok());
+        println!("initial failure observed; owner reacquired");
+        return;
+    }
+    readiness.unwrap();
+    if args.get(3).map(String::as_str)==Some("abrupt") { std::process::exit(17); }
     let Some(UpdateEvent::Batch(e::Updates::Updates(batch))) = received.recv().await else { panic!("missing batch") };
     let mut stream = batch.updates.into_iter().map(|update| ("telegram:123".to_string(),update));
     assert_eq!(consume(&binding, &mut stream, || false).unwrap(),1);
+    if args.get(3).map(String::as_str)==Some("gap") {
+        updates.send(UpdatesLike::MalformedUpdates).await.unwrap();
+        assert!(matches!(received.recv().await,Some(UpdateEvent::Gap)));
+        assert_eq!(task.await.unwrap(),Err("update gap"));
+        return;
+    }
     let (done, stopped) = oneshot::channel();
-    commands.send(Command::Stop(done)).await.unwrap(); stopped.await.unwrap(); task.await.unwrap();
+    commands.send(Command::Stop(done)).await.unwrap(); stopped.await.unwrap(); assert_eq!(task.await.unwrap(),Ok(()));
     assert!(updates.is_closed());
 }

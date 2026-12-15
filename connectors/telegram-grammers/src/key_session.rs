@@ -1,7 +1,12 @@
 use std::{path::PathBuf,sync::{Arc,Mutex}};
 use grammers_session::{BoxFuture,Session,storages::SqliteSession,types::{DcOption,PeerId,PeerInfo,UpdateState,UpdatesState}};
 
-pub(crate) type KeyLeases = Arc<Mutex<std::collections::HashMap<[u8;256],std::fs::File>>>;
+#[derive(Default)]
+pub(crate) struct LeaseMap(std::collections::HashMap<[u8;256],std::fs::File>);
+impl std::ops::Deref for LeaseMap { type Target=std::collections::HashMap<[u8;256],std::fs::File>; fn deref(&self)->&Self::Target { &self.0 } }
+impl std::ops::DerefMut for LeaseMap { fn deref_mut(&mut self)->&mut Self::Target { &mut self.0 } }
+impl Drop for LeaseMap { fn drop(&mut self) { for file in self.0.values() { let _=file.unlock(); } } }
+pub(crate) type KeyLeases = Arc<Mutex<LeaseMap>>;
 pub(crate) struct KeySession { pub inner:SqliteSession, pub directory:PathBuf, keys:KeyLeases, _guard:Option<Arc<crate::native::CandidateGuard>> }
 
 impl KeySession {
@@ -36,6 +41,25 @@ impl Session for KeySession {
 mod tests {
     use super::*;
     use grammers_session::SessionData;
+    #[tokio::test(flavor="current_thread")]
+    async fn last_owner_releases_key_even_if_fork_inherited_descriptor() {
+        crate::native::init_sqlite().await.unwrap();
+        let root=tempfile::tempdir().unwrap();
+        let key=[42u8;256];
+        let keys:KeyLeases=Default::default();
+        let session=KeySession::new(SqliteSession::open(root.path().join("session.sqlite")).await.unwrap(),root.path().to_path_buf(),keys.clone(),None);
+        let data=SessionData::default();
+        let mut dc=data.dc_options.get(&data.home_dc).unwrap().clone();
+        dc.auth_key=Some(key);
+        session.set_dc_option(&dc).await.unwrap();
+        let inherited=keys.lock().unwrap().get(&key).unwrap().try_clone().unwrap();
+        assert!(crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key).is_err());
+        drop(session);
+        drop(keys);
+        let reacquired=crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key);
+        assert!(reacquired.is_ok(),"key reacquisition failed: {:?}",reacquired.err().map(|e| e.kind()));
+        drop(inherited);
+    }
     #[tokio::test(flavor="current_thread")]
     async fn contention_refuses_before_key_persistence() {
         crate::native::init_sqlite().await.unwrap();
