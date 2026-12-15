@@ -5,6 +5,21 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, types::ValueRef
 mod scoped_lookup_tests {
     use super::*;
 
+    #[tokio::test(flavor="current_thread")]
+    async fn stored_channel_resolves_only_with_matching_cached_authority() {
+        use grammers_session::{Session,storages::MemorySession,types::{PeerId,PeerInfo,PeerAuth}};
+        let session=MemorySession::default();
+        let reference=ScopedMessage { conversation_id:"room".into(),peer_id:"-1000000000042".into(),message_id:"77".into() };
+        assert!(resolve_channel(&session,&reference).await.is_err());
+        session.cache_peer(PeerInfo::Channel { id:42,auth:None,kind:None }).await.unwrap();
+        assert!(resolve_channel(&session,&reference).await.is_err());
+        session.cache_peer(PeerInfo::Channel { id:42,auth:Some(PeerAuth::from_hash(123)),kind:None }).await.unwrap();
+        let resolved=resolve_channel(&session,&reference).await.unwrap();
+        assert_eq!(resolved.id,PeerId::channel(42).unwrap());
+        let wrong=ScopedMessage { peer_id:"42".into(),..reference };
+        assert!(resolve_channel(&session,&wrong).await.is_err());
+    }
+
     #[test]
     fn scoped_message_reference_requires_exact_persisted_account_and_room() {
         let dir=tempfile::tempdir().unwrap();
@@ -31,6 +46,15 @@ pub struct Config {
 
 #[derive(Debug,PartialEq,Eq)]
 pub(crate) struct ScopedMessage { pub conversation_id:String, pub peer_id:String, pub message_id:String }
+
+pub(crate) async fn resolve_channel<S:grammers_session::Session>(session:&S,reference:&ScopedMessage)->Result<grammers_session::types::PeerRef,()> {
+    use grammers_session::types::{PeerId,PeerInfo};
+    let id=reference.peer_id.parse::<i64>().ok().and_then(PeerId::from_bot_api_dialog_id).ok_or(())?;
+    match session.peer(id).await.map_err(|_| ())? {
+        Some(PeerInfo::Channel { id:actual,auth:Some(auth),.. }) if PeerId::channel(actual)==Some(id) => Ok(grammers_session::types::PeerRef { id,auth }),
+        _=>Err(()),
+    }
+}
 
 impl Config {
     pub(crate) fn scoped_message(&self,id:&str)->rusqlite::Result<Option<ScopedMessage>> {
