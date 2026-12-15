@@ -58,6 +58,10 @@ pub(crate) async fn resolve_channel<S:grammers_session::Session>(session:&S,refe
 }
 
 impl Config {
+    pub(crate) fn scoped_conversation(&self,id:&str)->rusqlite::Result<Option<ScopedMessage>> {
+        let conn=Connection::open_with_flags(&self.db,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.query_row("SELECT c.id,c.peer_id FROM conversations c JOIN provider_accounts a ON a.user_id=c.user_id AND a.id=c.account_ref WHERE c.user_id=?1 AND c.account_ref=?2 AND c.id=?3 AND c.source='telegram' AND a.provider='telegram' AND a.can_read=1 AND a.enabled=1 AND c.peer_id IS NOT NULL AND c.peer_id<>''",params![self.user,self.account,id],|r| Ok(ScopedMessage { conversation_id:r.get(0)?,peer_id:r.get(1)?,message_id:String::new() })).optional()
+    }
     pub(crate) fn scoped_message(&self,id:&str)->rusqlite::Result<Option<ScopedMessage>> {
         let conn=Connection::open_with_flags(&self.db,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut stmt=conn.prepare("SELECT c.id,c.peer_id,m.message_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id JOIN provider_accounts a ON a.user_id=c.user_id AND a.id=c.account_ref WHERE m.user_id=?1 AND c.account_ref=?2 AND a.provider='telegram' AND a.can_read=1 AND a.enabled=1 AND c.source='telegram' AND m.source='telegram' AND m.message_id=?3 AND m.deleted_at IS NULL AND c.peer_id IS NOT NULL AND c.peer_id<>'' LIMIT 2")?;

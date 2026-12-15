@@ -100,10 +100,12 @@ user before reporting success, requiring a matching non-deleted full identity;
 all failures refuse readiness and shut down under the guard. Synthetic TL tests
 exercise this check but not the real network or a complete authenticated runner.
 The guarded lifecycle verifies remote identity before serving requests, and its
-stored-channel message read resolves peer authority from the same session used
+stored-channel message and bounded history reads resolve peer authority from the same session used
 by the client. The ordinary authenticated v1 server can receive a verified
 owner explicitly at composition and overlays the exact scoped stored message
-with the provider's message and aggregate poll. The default executable supplies
+with the provider's message and aggregate poll. History requests at most 50
+messages and only returns messages that already have an exact stored projection;
+missing projections fail closed. The default executable supplies
 no owner and remains offline stored-read only. The external fixture exercises
 the public MCP and ordinary HTTP handler using a synthetic invoker and disposable
 store; it does not prove real Telegram transport.
