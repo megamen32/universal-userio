@@ -15,7 +15,9 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
         raise
     messages = page.get('messages')
     relay = connector is not None and getattr(connector, 'relay_evidence', False) is True
-    expected = {'messages', 'next_cursor', 'partial', 'more_stored', 'page_limit'} | ({'omitted_count'} if relay else set())
+    mirror = connector is not None and getattr(connector, 'mirror_evidence', False) is True
+    mirror_fields = {'exhausted','projection_complete','coverage','native_boundary','observed_at','native_fetched','provider_read_acknowledged'}
+    expected = {'messages', 'next_cursor', 'partial', 'more_stored', 'page_limit'} | ({'omitted_count'} if relay else mirror_fields if mirror else set())
     if (set(page) != expected
             or not isinstance(messages, list) or len(messages) > limit
             or not isinstance(page.get('next_cursor'), str) or len(page['next_cursor']) > 1024
@@ -24,7 +26,21 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             or len(messages) > page['page_limit']
             or relay and (type(page['omitted_count']) is not int or not 0 <= page['omitted_count'] <= limit
                           or len(messages) + page['omitted_count'] > limit
-                          or page['omitted_count'] > 0 and not page['partial'])):
+                          or page['omitted_count'] > 0 and not page['partial'])
+            or mirror and (type(page['exhausted']) is not bool or type(page['projection_complete']) is not bool
+                or page['coverage'] not in {'accessible_provider_history','bounded_native_history_page'}
+                or not isinstance(page['native_boundary'],dict) or type(page['observed_at']) not in (int,float)
+                or not math.isfinite(page['observed_at']) or page['provider_read_acknowledged'] is not False
+                or set(page['native_boundary']) != {'before_id','oldest_id','fetched','terminal_empty'}
+                or type(page['native_boundary']['before_id']) is not int
+                or type(page['native_boundary']['terminal_empty']) is not bool
+                or (page['native_boundary']['oldest_id'] is not None and type(page['native_boundary']['oldest_id']) is not int)
+                or (page['native_boundary']['fetched'] is not None and type(page['native_boundary']['fetched']) is not int)
+                or (page['native_fetched'] is not None and type(page['native_fetched']) is not int)
+                or page['native_fetched'] != page['native_boundary']['fetched']
+                or page['exhausted'] != page['native_boundary']['terminal_empty']
+                or page['exhausted'] and (not page['projection_complete'] or page['partial'])
+                or page['exhausted'] != (page['coverage']=='accessible_provider_history'))):
         raise ValueError('invalid_provider_history')
     prepared = []
     seen = set()
@@ -48,6 +64,8 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
         existing = api.store.message(mid, source=conv['source'], user_id=api.user)
         if existing and existing['conversation_id'] != conv['id']:
             raise ValueError('invalid_provider_history')
+        if mirror and not existing:
+            raise ValueError('invalid_provider_history')
         normalized = api._project(conv, {'message_id':mid, 'direction':source['direction'],
             'sender':author['id'], 'sender_name':author.get('name') or '', 'body':item['text'],
             'received_at':item['at'], 'edited_at':item.get('edited_at', 0), 'attachments':item['media'],
@@ -63,8 +81,9 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'peer_id':conv['peer_id'], 'conversation_kind':conv['conversation_kind'],
             'provider_reply_to':source.get('reply_to_provider_message_id') or '',
             'attachments':item['media'], 'reconciliation':True}, received_at=item['at']))
-    api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
-    if relay:
+    if not mirror:
+        api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
+    if relay or mirror:
         page = {key:value for key,value in page.items() if key not in {'more_stored','page_limit'}}
     return {'schema':'userio.messenger.v1', 'account_ref':account_ref, 'conversation_id':conv['id'],
             **page, 'fresh':True, 'mode':'provider', 'provider_read_acknowledged':False}

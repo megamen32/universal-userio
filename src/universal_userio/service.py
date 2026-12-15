@@ -1377,9 +1377,17 @@ class UserIOService:
     def _relay_history_binding(self, user_id, account_ref):
         from .messenger_relay import RelayMessengerProvider
         from .relay_history_connector import RelayHistoryConnector
+        from .messenger_telegram_mirror import TelegramMirrorProvider
+        from .mirror_history_connector import MirrorHistoryConnector
         provider = self.messenger_providers.get(account_ref)
         if isinstance(provider, RelayMessengerProvider) and provider.authorized_user == user_id:
             return RelayHistoryConnector(self._store, provider, user_id, account_ref)
+        if provider is None:
+            record=next((a for a in self._store.accounts(user_id=user_id) if a['id']==account_ref),None)
+            if record and str(record.get('credential_ref') or '').startswith('telegram-qr:'):
+                provider=TelegramMirrorProvider(self,account_ref,user_id)
+        if isinstance(provider, TelegramMirrorProvider) and provider.authorized_user == user_id:
+            return MirrorHistoryConnector(self._store,provider,user_id,account_ref)
         return None
 
     def max_client_for(self,conversation,user_id):
