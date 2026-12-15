@@ -1,18 +1,23 @@
 use grammers_tl_types::{enums as e, types as t, Serializable, Deserializable};
 
 pub fn message() -> String {
+    match raw_message(None) {
+        e::Message::Message(message) => message.message,
+        _ => unreachable!(),
+    }
+}
+
+pub fn raw_message(media: Option<e::MessageMedia>) -> e::Message {
     let mut bytes = Vec::new();
     0x7600b9d3u32.serialize(&mut bytes);
-    0i32.serialize(&mut bytes);
+    (if media.is_some() { 1i32 << 9 } else { 0 }).serialize(&mut bytes);
     0i32.serialize(&mut bytes);
     1i32.serialize(&mut bytes);
     e::Peer::User(t::PeerUser { user_id: 1 }).serialize(&mut bytes);
     0i32.serialize(&mut bytes);
     "Synthetic message".to_string().serialize(&mut bytes);
-    match e::Message::from_bytes(&bytes).expect("synthetic message parses") {
-        e::Message::Message(message) => message.message,
-        _ => unreachable!(),
-    }
+    if let Some(media) = media { media.serialize(&mut bytes); }
+    e::Message::from_bytes(&bytes).expect("synthetic message parses")
 }
 
 fn text(s: &str) -> e::TextWithEntities {

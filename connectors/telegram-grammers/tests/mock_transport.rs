@@ -2,6 +2,8 @@ use grammers_mtsender::InvocationError;
 use grammers_tl_types::{enums as e, functions as f, types as t, Deserializable, Identifiable, RemoteCall, Serializable};
 use opentele2_grammers::client::Invoker;
 use userio_telegram_grammers::operations;
+mod fixtures;
+mod normalize;
 
 struct Mock;
 
@@ -10,7 +12,7 @@ impl Invoker for Mock {
         let bytes = request.to_bytes();
         let id = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         let response = if id == f::messages::GetHistory::CONSTRUCTOR_ID || id == f::messages::GetMessages::CONSTRUCTOR_ID {
-            e::messages::Messages::Messages(t::messages::Messages { messages: vec![e::Message::Empty(t::MessageEmpty { id: 1, peer_id: None })], topics: vec![], chats: vec![], users: vec![] }).to_bytes()
+            e::messages::Messages::Messages(t::messages::Messages { messages: vec![fixtures::raw_message(Some(fixtures::poll())), fixtures::raw_message(Some(fixtures::document()))], topics: vec![], chats: vec![], users: vec![] }).to_bytes()
         } else if id == f::upload::GetFile::CONSTRUCTOR_ID {
             e::upload::File::File(t::upload::File { r#type: e::storage::FileType::FileUnknown, mtime: 0, bytes: b"synthetic".to_vec() }).to_bytes()
         } else { panic!("unexpected TL request") };
@@ -21,9 +23,13 @@ impl Invoker for Mock {
 #[tokio::test(flavor = "current_thread")]
 async fn tl_requests_use_mocked_transport() {
     let history = operations::history(&Mock, e::InputPeer::PeerSelf, 10).await.unwrap();
-    assert!(matches!(history, e::messages::Messages::Messages(m) if m.messages.len() == 1));
+    let e::messages::Messages::Messages(history) = history else { panic!("unexpected response") };
+    let e::Message::Message(poll_message) = &history.messages[0] else { panic!("missing poll") };
+    assert_eq!(normalize::media(poll_message.media.as_ref().unwrap())["options"][0]["votes"],3);
+    let e::Message::Message(file_message) = &history.messages[1] else { panic!("missing document") };
+    assert_eq!(normalize::media(file_message.media.as_ref().unwrap())["filename"],"synthetic.txt");
     let message = operations::message(&Mock, 1).await.unwrap();
-    assert!(matches!(message, e::messages::Messages::Messages(m) if m.messages.len() == 1));
+    assert!(matches!(message, e::messages::Messages::Messages(m) if m.messages.len() == 2));
     let location = e::InputFileLocation::InputDocumentFileLocation(t::InputDocumentFileLocation { id:1, access_hash:0, file_reference:vec![], thumb_size:String::new() });
     let file = operations::media(&Mock, location, 0, 4096).await.unwrap();
     assert!(matches!(file, e::upload::File::File(f) if f.bytes == b"synthetic"));
