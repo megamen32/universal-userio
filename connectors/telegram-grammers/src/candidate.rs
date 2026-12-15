@@ -145,7 +145,7 @@ impl Candidate {
         let session=self.session.as_ref().ok_or("candidate unavailable")?.clone();
         let pool=SenderPool::with_configuration(session,profile.api_id,opentele2_grammers::connection_params(&profile));
         let client=Client::new(pool.handle.clone());
-        Ok(BoundCandidate { candidate:self, client, pool, profile })
+        Ok(BoundCandidate { candidate:self, client, pool, profile, #[cfg(test)] probe:None })
     }
     fn close_writer(&mut self)->Result<(), &'static str> {
         let session=self.session.take().ok_or("candidate unavailable")?;
@@ -187,7 +187,9 @@ impl Candidate {
 }
 
 /// Internal staging object: no API exposes the client, runner or credentials.
-pub struct BoundCandidate { candidate:Candidate, client:Client, pool:SenderPool, profile:ApiProfile }
+pub struct BoundCandidate { candidate:Candidate, client:Client, pool:SenderPool, profile:ApiProfile, #[cfg(test)] probe:Option<VerifyProbe> }
+#[cfg(test)]
+struct VerifyProbe { ready:tokio::sync::oneshot::Sender<()>, cleanup:tokio::sync::oneshot::Sender<()>, count:Arc<std::sync::atomic::AtomicUsize> }
 
 impl BoundCandidate {
     pub(crate) async fn verify_identity(self)->Result<Candidate, &'static str> {
@@ -195,11 +197,22 @@ impl BoundCandidate {
         let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel();
         let (done_tx,done_rx)=tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let BoundCandidate { candidate,client,pool,profile:_ }=self;
+            let BoundCandidate { candidate,client,pool,profile:_, #[cfg(test)] probe }=self;
             let SenderPool { runner,handle,updates }=pool;
-            let result=run_until_shutdown(crate::verify::remote(&client,candidate.expected),runner.run(),cancel_rx,|| { handle.quit(); }).await;
+            #[cfg(test)]
+            let (ready,cleanup,count)=match probe { Some(probe)=>(Some(probe.ready),Some(probe.cleanup),Some(probe.count)), None=>(None,None,None) };
+            let action=async {
+                #[cfg(test)]
+                if let Some(ready)=ready { let _=ready.send(()); std::future::pending::<()>().await; }
+                #[cfg(test)]
+                if let Some(count)=count { count.fetch_add(1,std::sync::atomic::Ordering::SeqCst); }
+                crate::verify::remote(&client,candidate.expected).await
+            };
+            let result=run_until_shutdown(action,runner.run(),cancel_rx,|| { handle.quit(); }).await;
             drop(client); drop(handle); drop(updates);
             let _=done_tx.send(result.map(|()| candidate));
+            #[cfg(test)]
+            if let Some(cleanup)=cleanup { let _=cleanup.send(()); }
         });
         let result=done_rx.await.map_err(|_| "candidate stopped")?;
         drop(cancel_tx);
@@ -218,7 +231,7 @@ impl BoundCandidate {
     pub(crate) async fn authenticate_bot(self,token:String)->Result<(), &'static str> {
         self.validate()?;
         guarded_entry(move |cancel_rx| async move {
-            let BoundCandidate { mut candidate,client,pool,profile }=self;
+            let BoundCandidate { mut candidate,client,pool,profile, .. }=self;
             let SenderPool { runner,handle,updates }=pool;
             let session=candidate.session.as_ref().unwrap().clone();
             let backend=ConcreteBackend { client:&client,session:&session,api_hash:&profile.api_hash,token:&token,expected:candidate.expected };
@@ -277,30 +290,14 @@ mod tests {
         let before=std::fs::read(&path).unwrap();
         let candidate=Candidate::create(root.path(),account).await.unwrap();
         let profile=ApiProfile { api_id:1,api_hash:"synthetic".into(),device_model:"test".into(),system_version:"test".into(),app_version:"test".into(),lang_code:"en".into(),system_lang_code:"en".into(),lang_pack:String::new() };
-        let bound=candidate.bind(profile).unwrap();
+        let mut bound=candidate.bind(profile).unwrap();
         let (ready_tx,ready_rx)=tokio::sync::oneshot::channel();
-        let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel();
-        let (done_tx,done_rx)=tokio::sync::oneshot::channel();
         let (clean_tx,clean_rx)=tokio::sync::oneshot::channel();
         let count=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let observed=count.clone();
-        tokio::spawn(async move {
-            let BoundCandidate { candidate,client,pool,profile:_ }=bound;
-            let SenderPool { runner,handle,updates }=pool;
-            let action=async {
-                let _=ready_tx.send(());
-                std::future::pending::<()>().await;
-                counted_verify(&observed,crate::verify::remote(&client,candidate.expected)).await
-            };
-            let result=run_until_shutdown(action,runner.run(),cancel_rx,|| { handle.quit(); }).await;
-            drop(client); drop(handle); drop(updates); drop(candidate);
-            let _=done_tx.send(result);
-            let _=clean_tx.send(());
-        });
+        bound.probe=Some(VerifyProbe { ready:ready_tx,cleanup:clean_tx,count:count.clone() });
         let (stop_tx,stop_rx)=tokio::sync::oneshot::channel::<()>();
         let task=tokio::spawn(async move {
-            let result=tokio::select! { result=done_rx=>result, _=stop_rx=>{ drop(cancel_tx); return; } };
-            drop(cancel_tx);
+            let result=tokio::select! { result=bound.verify_identity()=>Some(result), _=stop_rx=>None };
             let _=result;
         });
         ready_rx.await.unwrap();
