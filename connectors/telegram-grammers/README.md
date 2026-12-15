@@ -66,8 +66,13 @@ through the OpenTele2 invoker seam, not through the real client transport.
 `PreparedClient::resume` opens an existing private, confirmed grammers SQLite
 session, checks its self identity and home-key, and acquires combined ownership
 before constructing its pool. The synthetic restart test verifies retained update
-state. It does not create, convert or replace sessions, verify remote authorization,
-or provide login. Session paths and lock directories must be trusted and private.
+state. `start_verified` performs `updates.getState` and fetches the server's self
+user before reporting success, requiring a matching non-deleted full identity;
+all failures refuse readiness and shut down under the guard. Synthetic TL tests
+exercise this check but not the real network or a complete authenticated runner.
+It does not create, convert or replace sessions or provide login. Session paths
+and lock directories must be trusted and private. `start` remains only a passive
+runner and exposes no operations; live operations are not wired.
 Owner/bot authentication,
 new-session provisioning, live history, poll ingestion, sending, reactions,
 uploads, downloads, read receipts, production rollout and cutover are not

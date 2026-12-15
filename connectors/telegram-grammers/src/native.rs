@@ -60,6 +60,7 @@ impl Drop for AccountGuard {
 pub struct PreparedClient {
     pool: SenderPool,
     guard: OwnershipGuard,
+    expected: Option<i64>,
 }
 
 impl PreparedClient {
@@ -84,7 +85,7 @@ impl PreparedClient {
         let option = session.dc_option(dc).map_err(|_| "session unavailable")?.ok_or("unconfirmed session")?;
         if option.auth_key.as_ref().map(|k| k.as_slice()) != Some(key.as_slice()) { return Err("session changed"); }
         let pool = SenderPool::with_configuration(session,profile.api_id,opentele2_grammers::connection_params(profile));
-        Ok(Self { pool, guard })
+        Ok(Self { pool, guard, expected:Some(id) })
     }
     pub fn own_application(profile: &ApiProfile, guard: OwnershipGuard) -> Result<Self, &'static str> {
         if profile.api_id <= 0 || profile.api_hash.is_empty() {
@@ -95,29 +96,54 @@ impl PreparedClient {
         }
         let pool = SenderPool::with_configuration(Arc::new(MemorySession::default()),
             profile.api_id, opentele2_grammers::connection_params(profile));
-        Ok(Self { pool, guard })
+        Ok(Self { pool, guard, expected:None })
     }
 
     pub fn start(self) -> RunningClient {
-        let Self { pool, guard } = self;
+        self.start_inner(false)
+    }
+    pub async fn start_verified(self) -> Result<RunningClient, &'static str> {
+        if self.expected.is_none() { return Err("confirmed session required"); }
+        let mut running = self.start_inner(true);
+        match running.verify().await {
+            Ok(()) => Ok(running),
+            Err(error) => { let _ = running.shutdown().await; Err(error) },
+        }
+    }
+    fn start_inner(self, verify_remote: bool) -> RunningClient {
+        let Self { pool, guard, expected } = self;
         let SenderPool { runner, handle, updates } = pool;
         let client = Client::new(handle.clone());
         let quit = handle.thin.clone();
+        let (verified, result) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let _guard = guard;
-            let _client = client;
             let _updates = updates;
-            runner.run().await;
+            let runner_future = runner.run();
+            tokio::pin!(runner_future);
+            let (identity, stopped) = match expected.filter(|_| verify_remote) {
+                Some(id) => tokio::select! {
+                    result = crate::verify::remote(&client,id) => (result,false),
+                    _ = &mut runner_future => (Err("runner stopped"),true),
+                },
+                None => (Err("identity unavailable"),false),
+            };
+            let _ = verified.send(identity);
+            if !stopped { runner_future.await; }
         });
-        RunningClient { quit, task: Some(task) }
+        RunningClient { quit, task: Some(task), result:Some(result) }
     }
 }
 
 pub struct RunningClient {
     quit: SenderPoolHandle,
     task: Option<tokio::task::JoinHandle<()>>,
+    result: Option<tokio::sync::oneshot::Receiver<Result<(), &'static str>>>,
 }
 impl RunningClient {
+    pub async fn verify(&mut self) -> Result<(), &'static str> {
+        self.result.take().ok_or("verification already consumed")?.await.map_err(|_| "verification unavailable")?
+    }
     pub async fn shutdown(mut self) -> Result<(), tokio::task::JoinError> {
         self.quit.quit();
         self.task.take().unwrap().await
