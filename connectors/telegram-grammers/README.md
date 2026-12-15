@@ -41,19 +41,19 @@ PYTHONPATH=/path/to/userio/src TELEGRAM_NATIVE_FIXTURE_BINARY="$PWD/target/debug
   /path/to/userio-python tests/native_mcp.py
 ```
 
-`Cargo.lock` is generated in Cargo's normal format. The pending CI change permits
-verified generated lockfiles without exempting source files. No generated source
+`Cargo.lock` is generated in Cargo's normal format. CI permits generated
+Cargo-format lockfiles without exempting source files. No generated source
 is included.
 
 ## Native lifecycle and remaining gaps
 
 `native::OwnershipGuard::live(directory, account, key)` is the combined
-cross-runtime admission, account and key guard. The future live lifecycle must
-acquire it before provider connection and retain it through complete pool
-shutdown. `PreparedClient::own_application` currently holds a separate local
-`AccountGuard` while constructing an in-memory `Client` and unstarted pool; it
-does **not** wire the combined guard, and must not start a live pool yet.
-The matching JS admission wiring is a separate integration. Construction performs no login,
+cross-runtime admission, account and key guard. `PreparedClient::own_application`
+requires this guard before constructing an in-memory `Client` and unstarted pool.
+`start` transfers the guard into the runner task; graceful shutdown and dropping
+the caller both request pool shutdown, with the guard retained until the runner
+and its connections stop. The pool and client are not exposed. The matching JS
+admission wiring is a separate integration. Construction performs no login,
 session import or networking. `operations::{history,message,media}` use the
 OpenTele2 `Invoker` boundary with grammers TL requests; isolated tests inject a
 mock invoker. The real `Client` sender pool is not mocked or exercised end-to-end,
@@ -63,8 +63,46 @@ private, and the sender opens `NetStream` directly. It has no injectable sender
 or mock transport seam. The offline real-client test verifies only that a dropped
 pool returns a dropped-request error. Typed successful responses have been tested
 through the OpenTele2 invoker seam, not through the real client transport.
-Owner/bot authentication,
-persisted provider sessions, live history, poll ingestion, sending, reactions,
+`PreparedClient::resume` opens an existing private, confirmed grammers SQLite
+session, checks its self identity and home-key, and acquires combined ownership
+before constructing its pool. The synthetic restart test verifies retained update
+state. `start_verified` performs `updates.getState` and fetches the server's self
+user before reporting success, requiring a matching non-deleted full identity;
+all failures refuse readiness and shut down under the guard. Synthetic TL tests
+exercise this check but not the real network or a complete authenticated runner.
+The generic `lifecycle::Verified` ties remote identity and its first history call
+to the matching ownership guard; synthetic responses exercise that same gate.
+The current runner checks through this gate but discards the verified handle;
+its first live operation and shutdown as one end-to-end path remain unproven.
+`candidate::Candidate::create` is only a prerequisite: it acquires migration
+admission and the account lock, creates a fresh private grammers SQLite file,
+and removes its own unchanged file when dropped. `Candidate::bind` creates an
+unstarted grammers client and pool using only that candidate session; neither
+is exposed. A private, currently unwired lifecycle performs a non-authorizing
+`help.getConfig` preflight, checks key ownership, signs in and verifies the
+expected bot using that same client, then stops the runner before releasing
+ownership. Cancellation also waits for runner shutdown in the owning task.
+For fresh candidates only, the candidate Session wrapper obtains an exclusive
+per-key lock at `set_dc_option` before writing a newly established key. The
+account and migration-admission locks precede pool creation. Grammers uses the
+fresh key for `InitConnection` before this callback; `create_connection` returns
+the callback error instead of dispatching the pending request if locking fails.
+Offline tests exercise the shared ordering and synthetic shutdown, not the real
+grammers transport or a Telegram login. The fake identity backend does not prove
+the concrete client's network behavior. Production activation and cross-runtime
+handoff remain disabled.
+The crate-private entry point is `BoundCandidate::authenticate_bot`; it owns its
+worker until runner shutdown even if its caller is dropped. After same-client
+verification and writer shutdown it publishes a candidate while retaining account
+and key ownership. Renewal requires an unchanged account-bound confirmed session.
+Offline disposable SQLite tests cover restart, renewal, contention, cancellation,
+stale state and sidecars; a post-publication sync failure reports uncertain
+durability. This private flow is not wired into the executable or verified against
+Telegram. Session paths and lock directories must be trusted and private.
+`start` remains only a passive
+runner and exposes no operations; live operations are not wired.
+Production owner/bot authentication,
+new-session provisioning, live history, poll ingestion, sending, reactions,
 uploads, downloads, read receipts, production rollout and cutover are not
 implemented. Synthetic TL fixtures are test-only. Do not retire GramJS.
 
@@ -76,5 +114,9 @@ when the message or its scope is absent. The poll is an additional field.
 Tests inject an `Invoker` with serialized synthetic TL responses, not a mock
 grammers sender; exact file bytes and mismatched peers are checked there. There
 is a synthetic MCP-to-TL path through a test-only executable, not a production
-runtime. Documents over one MiB are refused before download; partial responses
+runtime. A genuine user-initiated own-application login needs an explicit UI and
+secret-safe handoff, own application credentials, user-controlled code or QR
+and optional second factor, safe new-session provisioning, account binding and
+the mixed-runtime ownership handoff before connection. None is implemented; no
+session copying is supported. Documents over one MiB are refused before download; partial responses
 are never reported as complete. No multi-chunk download is implemented.

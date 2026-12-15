@@ -1,14 +1,16 @@
 use grammers_client::Client;
-use grammers_mtsender::SenderPool;
+use grammers_mtsender::{SenderPool, SenderPoolHandle};
 use grammers_session::storages::MemorySession;
 use opentele2_core::api::ApiProfile;
 use std::sync::Arc;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::OpenOptionsExt;
+use grammers_session::{Session, types::{PeerId, PeerInfo}, storages::SqliteSession};
+use rusqlite::{Connection, OpenFlags};
 
-pub struct OwnershipGuard(Vec<std::fs::File>);
+pub struct OwnershipGuard { files:Vec<std::fs::File>, account:String }
 
-fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -> std::io::Result<std::fs::File> {
+pub(crate) fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
     let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
@@ -18,7 +20,47 @@ fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -> std::io::
     Ok(file)
 }
 
-fn hash(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() }
+fn release_admission(mutex: std::fs::File, opposing: std::fs::File) -> std::io::Result<()> {
+    // A concurrent fork can retain the open descriptions until exec.
+    opposing.unlock()?;
+    mutex.unlock()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    #[test]
+    fn release_unlocks_even_when_a_fork_inherits_descriptors() {
+        let directory=tempfile::tempdir().unwrap();
+        let mutex=lock_file(directory.path(),"admission-mutex.lock",false).unwrap();
+        let opposing=lock_file(directory.path(),"unknown-admission.lock",false).unwrap();
+        let inherited=(mutex.try_clone().unwrap(),opposing.try_clone().unwrap());
+        release_admission(mutex,opposing).unwrap();
+        assert!(lock_file(directory.path(),"admission-mutex.lock",false).is_ok());
+        assert!(lock_file(directory.path(),"unknown-admission.lock",false).is_ok());
+        drop(inherited);
+    }
+}
+
+pub(crate) fn hash(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() }
+
+pub(crate) struct CandidateGuard(Vec<std::fs::File>);
+impl CandidateGuard {
+    pub(crate) fn acquire(directory:&std::path::Path,account:&str)->std::io::Result<Self> {
+        let digits=account.strip_prefix("telegram:").unwrap_or("");
+        if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,"invalid account"));
+        }
+        let mutex=lock_file(directory,"admission-mutex.lock",false)?;
+        let opposing=lock_file(directory,"unknown-admission.lock",false)?;
+        let admission=lock_file(directory,"rust-admission.lock",true)?;
+        release_admission(mutex,opposing)?;
+        let account=lock_file(directory,&format!("account-{}.lock",hash(account.as_bytes())),false)?;
+        Ok(Self(vec![admission,account]))
+    }
+}
+impl Drop for CandidateGuard { fn drop(&mut self) { for file in &self.0 { let _=file.unlock(); } } }
 
 impl OwnershipGuard {
     pub fn live(directory: &std::path::Path, account: &str, key: &[u8]) -> std::io::Result<Self> {
@@ -29,15 +71,15 @@ impl OwnershipGuard {
         let mutex = lock_file(directory, "admission-mutex.lock", false)?;
         let opposing = lock_file(directory, "unknown-admission.lock", false)?;
         let admission = lock_file(directory, "rust-admission.lock", true)?;
-        drop(opposing);
-        drop(mutex);
-        Ok(Self(vec![admission, lock_file(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?,
-            lock_file(directory, &format!("{}.lock", hash(key)), false)?]))
+        release_admission(mutex,opposing)?;
+        Ok(Self { files:vec![admission, lock_file(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?,
+            lock_file(directory, &format!("{}.lock", hash(key)), false)?], account:account.into() })
     }
+    pub(crate) fn matches(&self,id:i64)->bool { self.account == format!("telegram:{id}") }
 }
 
 impl Drop for OwnershipGuard {
-    fn drop(&mut self) { for file in &self.0 { let _ = file.unlock(); } }
+    fn drop(&mut self) { for file in &self.files { let _ = file.unlock(); } }
 }
 
 pub struct AccountGuard(std::fs::File);
@@ -56,22 +98,103 @@ impl Drop for AccountGuard {
 
 /// An unstarted pool: constructing it does not read a session or run networking.
 pub struct PreparedClient {
-    client: Client,
     pool: SenderPool,
-    _guard: AccountGuard,
+    guard: OwnershipGuard,
+    expected: Option<i64>,
 }
 
 impl PreparedClient {
-    pub fn own_application(profile: &ApiProfile, guard: AccountGuard) -> Result<Self, &'static str> {
+    pub async fn resume(profile: &ApiProfile, locks: &std::path::Path, account: &str, path: &std::path::Path) -> Result<Self, &'static str> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if profile.api_id <= 0 || profile.api_hash.is_empty() { return Err("own application configuration required"); }
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| "session unavailable")?;
+        if !metadata.file_type().is_file() || metadata.permissions().mode() & 0o077 != 0 || metadata.nlink()!=1 { return Err("session permissions unsafe"); }
+        let id: i64 = account.strip_prefix("telegram:").and_then(|s| s.parse().ok()).filter(|v| *v>0).ok_or("invalid account")?;
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|_| "session unavailable")?;
+        let identity: (i64,Option<i64>) = db.query_row("SELECT count(*),min(peer_id) FROM peer_info WHERE (subtype & 1)!=0", [], |r| Ok((r.get(0)?,r.get(1)?))).map_err(|_| "session unavailable")?;
+        if identity != (1,Some(id)) { return Err("session identity mismatch"); }
+        let key: Vec<u8> = db.query_row("SELECT auth_key FROM dc_option WHERE dc_id=COALESCE((SELECT dc_id FROM dc_home LIMIT 1),2) AND auth_key IS NOT NULL", [], |r| r.get(0)).map_err(|_| "unconfirmed session")?;
+        let guard = OwnershipGuard::live(locks,account,&key).map_err(|_| "ownership unavailable")?;
+        drop(db);
+        let session = Arc::new(SqliteSession::open(path).await.map_err(|_| "session unavailable")?);
+        match session.peer(PeerId::self_user()).await.map_err(|_| "session unavailable")? {
+            Some(PeerInfo::User { id:actual, is_self:Some(true), .. }) if actual == id => (),
+            _ => return Err("session identity mismatch"),
+        }
+        let dc = session.home_dc_id().map_err(|_| "session unavailable")?;
+        let option = session.dc_option(dc).map_err(|_| "session unavailable")?.ok_or("unconfirmed session")?;
+        if option.auth_key.as_ref().map(|k| k.as_slice()) != Some(key.as_slice()) { return Err("session changed"); }
+        let pool = SenderPool::with_configuration(session,profile.api_id,opentele2_grammers::connection_params(profile));
+        Ok(Self { pool, guard, expected:Some(id) })
+    }
+    pub fn own_application(profile: &ApiProfile, guard: OwnershipGuard) -> Result<Self, &'static str> {
         if profile.api_id <= 0 || profile.api_hash.is_empty() {
             return Err("own application configuration required");
         }
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err("tokio runtime required");
+        }
         let pool = SenderPool::with_configuration(Arc::new(MemorySession::default()),
             profile.api_id, opentele2_grammers::connection_params(profile));
-        let client = Client::new(pool.handle.clone());
-        Ok(Self { client, pool, _guard: guard })
+        Ok(Self { pool, guard, expected:None })
     }
 
-    pub fn client(&self) -> &Client { &self.client }
-    pub fn pool(&mut self) -> &mut SenderPool { &mut self.pool }
+    pub fn start(self) -> RunningClient {
+        self.start_inner(false)
+    }
+    pub async fn start_verified(self) -> Result<RunningClient, &'static str> {
+        if self.expected.is_none() { return Err("confirmed session required"); }
+        let mut running = self.start_inner(true);
+        match running.verify().await {
+            Ok(()) => Ok(running),
+            Err(error) => { let _ = running.shutdown().await; Err(error) },
+        }
+    }
+    fn start_inner(self, verify_remote: bool) -> RunningClient {
+        let Self { pool, guard, expected } = self;
+        let SenderPool { runner, handle, updates } = pool;
+        let client = Client::new(handle.clone());
+        let quit = handle.thin.clone();
+        let task_quit = quit.clone();
+        let (verified, result) = tokio::sync::oneshot::channel();
+        let (requests, receiver) = tokio::sync::mpsc::channel(8);
+        let task = tokio::spawn(async move {
+            let guard = guard;
+            let _updates = updates;
+            let runner_future = runner.run();
+            tokio::pin!(runner_future);
+            if let Some(id) = expected.filter(|_| verify_remote) {
+                tokio::select! {
+                    _ = crate::lifecycle::serve(client,id,&guard,receiver,verified) => { task_quit.quit(); runner_future.await; },
+                    _ = &mut runner_future => {},
+                }
+            } else {
+                let _ = verified.send(Err("identity unavailable"));
+                runner_future.await;
+            }
+        });
+        RunningClient { quit, task: Some(task), result:Some(result), requests }
+    }
+}
+
+pub struct RunningClient {
+    quit: SenderPoolHandle,
+    task: Option<tokio::task::JoinHandle<()>>,
+    result: Option<tokio::sync::oneshot::Receiver<Result<(), &'static str>>>,
+    requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
+}
+impl RunningClient {
+    pub async fn history(&self,scope:crate::provider::Scope,limit:i32)->Result<serde_json::Value,&'static str> {
+        crate::lifecycle::request_history(&self.requests,scope,limit).await
+    }
+    pub async fn verify(&mut self) -> Result<(), &'static str> {
+        self.result.take().ok_or("verification already consumed")?.await.map_err(|_| "verification unavailable")?
+    }
+    pub async fn shutdown(mut self) -> Result<(), tokio::task::JoinError> {
+        self.quit.quit();
+        self.task.take().unwrap().await
+    }
+}
+impl Drop for RunningClient {
+    fn drop(&mut self) { self.quit.quit(); }
 }
