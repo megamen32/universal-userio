@@ -86,6 +86,11 @@ class ConnectorRegistry:
         self.local_media_factories = {}
         self.local_history_factories = {}
         self.local_messenger_factories = {}
+        self.http_file_send_policies = {}
+
+    def http_file_send_mode(self, user_id, account_ref, conversation):
+        policy = self.http_file_send_policies.get(conversation.get('source'))
+        return policy(user_id, account_ref, conversation) if policy else None
 
     def select_local_messenger(self, user_id, account_ref, account, injected=None):
         if self.has_account(user_id, account_ref):

@@ -112,6 +112,10 @@ class UserIOService:
             'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
+        self.connector_registry.http_file_send_policies = {
+            'telegram': lambda user, ref, conversation: 'messenger' if ref and any(
+                a['id'] == ref and a['provider'] == 'telegram' for a in store.accounts(user_id=user)) else None,
+        }
         from .messenger_max import PersonalMaxMessengerProvider
         from .messenger_vk import VKMessengerProvider
         from .messenger_dion import DionMessengerProvider

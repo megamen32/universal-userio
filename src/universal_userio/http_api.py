@@ -1534,7 +1534,8 @@ def handler(
                     upload_id=str(payload.get('upload_id') or '')
                     if upload_id:
                         conv=service._store.conversation(conversation_id,user_id=user_id)
-                        if conv and conv.get('source')=='telegram':
+                        if conv and service.connector_registry.http_file_send_mode(
+                                user_id, str(conv.get('account_ref') or ''), conv) == 'messenger':
                             from .messenger import Messenger
                             api=Messenger(service._store,service,principal)
                             account_ref=str(conv.get('account_ref') or '')
