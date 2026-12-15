@@ -16,6 +16,7 @@ import pytest
 
 from test_max_web_delivery import setup
 from universal_userio.http_api import handler
+from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
 
 
 @pytest.fixture
@@ -67,6 +68,96 @@ def test_max_raw_download_uses_exact_index_and_unicode_filename(web, monkeypatch
     assert reads[0]['attachment']['fileId']==8
     assert "filename*=UTF-8''" in headers['Content-Disposition']
     assert unquote(headers['Content-Disposition'].split("filename*=UTF-8''")[1])=='картинка.png'
+
+
+def test_registered_connector_serves_indexed_media_over_http(tmp_path):
+    from http.server import BaseHTTPRequestHandler
+
+    calls = []
+    state = {'data': b'synthetic connector bytes', 'padding': 0, 'denied': False}
+    class Connector(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def reply(self, value):
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def do_GET(self):
+            self.reply({'version': 1, 'capabilities': ['download']})
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            calls.append(request)
+            if state['denied']:
+                self.reply({'version': 1, 'request_id': request['request_id'], 'ok': False,
+                            'error': {'code': 'forbidden', 'effect': 'none'}})
+                return
+            data = state['data']
+            self.reply({'version': 1, 'request_id': request['request_id'], 'ok': True, 'effect': 'accepted',
+                        'result': {'kind': 'file', 'status': 'ready', 'filename': 'картинка.png',
+                                   'mimeType': 'image/png', 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
+                                   'dataBase64': base64.b64encode(data).decode(), 'partial': False,
+                                   'padding': 'x' * state['padding']}})
+
+    store, _, service, cid = setup(tmp_path)
+    service.max_client.get_message = lambda **_: pytest.fail('registered connector fell back to provider')
+    for idx in range(100):
+        store.upsert_attachment(source='max', message_id='max-0-123', user_id=store.default_user_id,
+                                attachment={'idx': idx, 'kind': 'file', 'filename': 'картинка.png', 'size': 8})
+    connector = ThreadingHTTPServer(('127.0.0.1', 0), Connector)
+    thread = threading.Thread(target=connector.serve_forever, daemon=True)
+    thread.start()
+    service.connector_registry = ConnectorRegistry({(store.default_user_id, 'max'): [
+        HttpConnector(f'http://127.0.0.1:{connector.server_port}', token='synthetic')]})
+    session = store.create_oauth_session(store.default_user_id)
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler(service, token='fixture'))
+    web_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    web_thread.start()
+    def get(path):
+        request = Request(f'http://127.0.0.1:{server.server_port}' + path,
+                          headers={'Cookie': 'userio_web_session=' + session})
+        try:
+            with urlopen(request) as response:
+                return response.status, response.headers, response.read()
+        except HTTPError as error:
+            return error.code, error.headers, error.read()
+    try:
+        base = f'/v1/conversations/{cid}/media/max-0-123'
+        status, _, body = get(base + '?attachment_index=1')
+        assert status == 200 and json.loads(body)['available'] and not calls
+        status, headers, body = get(base + '/raw?attachment_index=1')
+        assert status == 200 and body == state['data']
+        assert headers['Content-Type'] == 'image/png'
+        assert int(headers['Content-Length']) == len(state['data'])
+        assert headers['X-Content-SHA256'] == hashlib.sha256(state['data']).hexdigest()
+        assert unquote(headers['Content-Disposition'].split("filename*=UTF-8''")[1]) == 'картинка.png'
+        assert len(calls) == 1 and calls[0]['operation'] == 'download'
+        assert calls[0]['account_ref'] == 'max' and calls[0]['input']['attachment_index'] == 1
+        for index in (8, 99):
+            assert get(base + f'/raw?attachment_index={index}')[0] == 200
+            assert calls[-1]['input']['attachment_index'] == index
+        before = len(calls)
+        assert get(base + '/raw?attachment_index=100')[0] == 400
+        assert get(f'/v1/conversations/foreign/media/max-0-123/raw')[0] == 404
+        assert len(calls) == before
+        state['data'] = b'x' * (2 * 1024 * 1024)
+        assert get(base + '/raw')[2] == state['data']
+        state['data'] += b'x'
+        assert get(base + '/raw')[0] == 503
+        state['data'] = b'x'
+        state['padding'] = 3_000_000
+        assert get(base + '/raw')[0] == 503
+        state['padding'] = 0
+        state['denied'] = True
+        assert get(base + '/raw')[0] == 503
+        state['denied'] = False
+        state['padding'] = 2_000_000
+        with pytest.raises(ValueError):
+            HttpConnector(f'http://127.0.0.1:{connector.server_port}', token='synthetic').execute(
+                {'operation': 'history', 'request_id': 'fixture'})
+    finally:
+        server.shutdown(); server.server_close(); web_thread.join()
+        connector.shutdown(); connector.server_close(); thread.join(); store.close()
 
 
 @pytest.mark.parametrize('suffix',['','/raw'])

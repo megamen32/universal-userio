@@ -523,6 +523,10 @@ class Messenger:
         return projected, digest(binding)
 
     def media(self, account_ref, conversation_id, message_id, attachment_index=0):
+        return self._media(account_ref, conversation_id, message_id, attachment_index, 7)
+
+    def _media(self, account_ref, conversation_id, message_id, attachment_index, max_index):
+        if type(attachment_index) is not int or not 0<=attachment_index<=max_index: raise ValueError('invalid_attachment_index')
         self._allow(account_ref,'download')
         conv=self._conversation(account_ref,conversation_id)
         msg=self._message(conv,message_id)
@@ -530,7 +534,6 @@ class Messenger:
         provider=self._provider(account_ref)
         reader=getattr(provider,'media',None)
         if not callable(reader): raise ValueError('provider_media_unavailable')
-        if type(attachment_index) is not int or not 0<=attachment_index<=7: raise ValueError('invalid_attachment_index')
         return {'schema':SCHEMA,'account_ref':account_ref,'conversation_id':conv['id'],
                 'source':projected['source'],'content':reader(projected,attachment_index=attachment_index),
                 'provider_read_acknowledged':False}

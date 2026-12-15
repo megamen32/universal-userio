@@ -45,9 +45,10 @@ class HttpConnector:
             request = urllib.request.Request(self.base_url + path,
                 data=None if body is None else json.dumps(body).encode(),
                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
+            limit = 4 * ((2 * 1024 * 1024 + 2) // 3) + 65536 if body and body.get('operation') == 'download' else 2_000_000
             with urllib.request.build_opener(_NoRedirect()).open(request, timeout=self.timeout) as response:
-                raw = response.read(2_000_001)
-            if len(raw) > 2_000_000:
+                raw = response.read(limit + 1)
+            if len(raw) > limit:
                 raise ConnectorError('unavailable')
             return json.loads(raw)
         except urllib.error.HTTPError as error:

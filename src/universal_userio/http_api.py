@@ -2601,6 +2601,22 @@ def handler(
                 if message is None or str(message.get("conversation_id") or "") != real_id:
                     self._reply(404, {"error": "message not found"})
                     return
+                registry = getattr(service, 'connector_registry', None)
+                if registry is not None and registry.has_account(user_id, str(conv.get('account_ref') or '')):
+                    attachments = service._store.attachments_for_message(source=source_hint, message_id=message_id, user_id=user_id)
+                    if attachment_index >= len(attachments):
+                        self._reply(404, {'error': 'Вложение не найдено'}); return
+                    from .connector_download import configured_download
+                    try:
+                        file = configured_download(service._store, service, principal, source_hint + ':' + message_id,
+                                                   attachment_index, 2 * 1024 * 1024, http_media=True)
+                        if file is None:
+                            raise ValueError('connector_media_unavailable')
+                    except PermissionError:
+                        self._reply(403, {'error': 'attachment access denied'}); return
+                    except (KeyError, ValueError, RuntimeError, OSError):
+                        self._reply(503, {'error': 'Не удалось скачать вложение. Допустимый размер — до 2 МБ. Попробуйте позже.'}); return
+                    self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
                 if source_hint == 'dion':
                     from .dion_chat import download_owned_attachment, DionChatError, DionReauthRequired, DionAuthError
                     if not service._store.capability_enabled('download', user_id=user_id):
