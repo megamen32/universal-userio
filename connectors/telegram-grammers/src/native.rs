@@ -116,23 +116,25 @@ impl PreparedClient {
         let SenderPool { runner, handle, updates } = pool;
         let client = Client::new(handle.clone());
         let quit = handle.thin.clone();
+        let task_quit = quit.clone();
         let (verified, result) = tokio::sync::oneshot::channel();
+        let (requests, receiver) = tokio::sync::mpsc::channel(8);
         let task = tokio::spawn(async move {
             let guard = guard;
             let _updates = updates;
             let runner_future = runner.run();
             tokio::pin!(runner_future);
-            let (identity, stopped) = match expected.filter(|_| verify_remote) {
-                Some(id) => tokio::select! {
-                    result = crate::lifecycle::Verified::start(client,id,&guard) => (result.map(|verified| { drop(verified); }),false),
-                    _ = &mut runner_future => (Err("runner stopped"),true),
-                },
-                None => (Err("identity unavailable"),false),
-            };
-            let _ = verified.send(identity);
-            if !stopped { runner_future.await; }
+            if let Some(id) = expected.filter(|_| verify_remote) {
+                tokio::select! {
+                    _ = crate::lifecycle::serve(client,id,&guard,receiver,verified) => { task_quit.quit(); runner_future.await; },
+                    _ = &mut runner_future => {},
+                }
+            } else {
+                let _ = verified.send(Err("identity unavailable"));
+                runner_future.await;
+            }
         });
-        RunningClient { quit, task: Some(task), result:Some(result) }
+        RunningClient { quit, task: Some(task), result:Some(result), requests }
     }
 }
 
@@ -140,8 +142,12 @@ pub struct RunningClient {
     quit: SenderPoolHandle,
     task: Option<tokio::task::JoinHandle<()>>,
     result: Option<tokio::sync::oneshot::Receiver<Result<(), &'static str>>>,
+    requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
 }
 impl RunningClient {
+    pub async fn history(&self,scope:crate::provider::Scope,limit:i32)->Result<serde_json::Value,&'static str> {
+        crate::lifecycle::request_history(&self.requests,scope,limit).await
+    }
     pub async fn verify(&mut self) -> Result<(), &'static str> {
         self.result.take().ok_or("verification already consumed")?.await.map_err(|_| "verification unavailable")?
     }

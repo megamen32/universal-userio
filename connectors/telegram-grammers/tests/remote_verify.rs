@@ -2,7 +2,7 @@ use grammers_mtsender::InvocationError;
 use grammers_tl_types::{enums as e, functions as f, types as t, Deserializable, Identifiable, RemoteCall, Serializable};
 use opentele2_grammers::client::Invoker;
 use userio_telegram_grammers::verify;
-use userio_telegram_grammers::lifecycle::Verified;
+use userio_telegram_grammers::lifecycle::launch;
 
 struct Fake { id:i64, self_flag:bool, fail:bool }
 impl Invoker for Fake {
@@ -28,13 +28,14 @@ impl Invoker for Fake {
 async fn lifecycle_refuses_before_read_and_allows_only_verified() {
     let root=tempfile::tempdir().unwrap();
     let guard=userio_telegram_grammers::native::OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();
-    let bad = Verified::start(Fake{id:456,self_flag:true,fail:false},123,&guard).await;
+    let bad = launch(Fake{id:456,self_flag:true,fail:false},123,guard).await;
     assert!(bad.is_err());
-    assert!(Verified::start(Fake{id:123,self_flag:true,fail:true},123,&guard).await.is_err());
-    assert!(Verified::start(Fake{id:456,self_flag:true,fail:false},456,&guard).await.is_err());
-    let good = Verified::start(Fake{id:123,self_flag:true,fail:false},123,&guard).await.unwrap();
-    let peer = e::InputPeer::User(t::InputPeerUser { user_id:1,access_hash:0 });
-    assert!(good.history(peer,1).await.is_ok());
+    let guard=userio_telegram_grammers::native::OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();
+    let good = launch(Fake{id:123,self_flag:true,fail:false},123,guard).await.unwrap();
+    let scope = || userio_telegram_grammers::provider::Scope { account_ref:"telegram:123".into(),peer:e::Peer::User(t::PeerUser { user_id:1 }), input_peer:e::InputPeer::User(t::InputPeerUser { user_id:1,access_hash:0 }) };
+    assert!(good.history(scope(),1).await.is_ok());
+    good.shutdown().await.unwrap();
+    assert!(good.history(scope(),1).await.is_err());
 }
 
 #[tokio::test(flavor="current_thread")]

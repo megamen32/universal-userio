@@ -1,16 +1,50 @@
-use grammers_mtsender::InvocationError;
-use grammers_tl_types::enums;
 use opentele2_grammers::client::Invoker;
+use tokio::sync::{mpsc,oneshot};
+use crate::{native::OwnershipGuard,provider::{self,Scope}};
 
-pub struct Verified<'a,I> { invoker:I, _guard:&'a crate::native::OwnershipGuard }
+pub enum Command {
+    History(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    Stop(oneshot::Sender<()>),
+}
 
-impl<'a,I: Invoker> Verified<'a,I> {
-    pub async fn start(invoker:I, expected:i64, guard:&'a crate::native::OwnershipGuard) -> Result<Self, &'static str> {
-        if !guard.matches(expected) { return Err("ownership identity mismatch"); }
-        crate::verify::remote(&invoker,expected).await?;
-        Ok(Self { invoker, _guard:guard })
+pub async fn serve<I:Invoker>(invoker:I, expected:i64, guard:&OwnershipGuard, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>) {
+    let status = if guard.matches(expected) { crate::verify::remote(&invoker,expected).await } else { Err("ownership identity mismatch") };
+    if status.is_err() { let _=ready.send(status); return; }
+    if ready.send(Ok(())).is_err() { return; }
+    while let Some(command)=requests.recv().await {
+        match command {
+            Command::History(scope,limit,reply) => {
+                let result = if guard.matches(expected) && scope.account_ref==format!("telegram:{expected}") {
+                    provider::history(&invoker,&scope,&scope.account_ref,limit).await.map_err(|_| "read unavailable")
+                } else { Err("scope forbidden") };
+                let _=reply.send(result);
+            }
+            Command::Stop(reply) => { let _=reply.send(()); return; }
+        }
     }
-    pub async fn history(&self, peer:enums::InputPeer, limit:i32) -> Result<enums::messages::Messages,InvocationError> {
-        crate::operations::history(&self.invoker,peer,limit).await
+}
+
+pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
+impl SyntheticRunner {
+    pub async fn history(&self,scope:Scope,limit:i32)->Result<serde_json::Value,&'static str> {
+        request_history(&self.requests,scope,limit).await
     }
+    pub async fn shutdown(&self)->Result<(),&'static str> {
+        let (tx,rx)=oneshot::channel();
+        self.requests.send(Command::Stop(tx)).await.map_err(|_| "runner closed")?;
+        rx.await.map_err(|_| "runner closed")
+    }
+}
+
+pub async fn request_history(requests:&mpsc::Sender<Command>,scope:Scope,limit:i32)->Result<serde_json::Value,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::History(scope,limit,tx)).await.map_err(|_| "runner closed")?;
+    rx.await.map_err(|_| "runner closed")?
+}
+
+pub async fn launch<I:Invoker+Send+'static>(invoker:I, expected:i64, guard:OwnershipGuard)->Result<SyntheticRunner,&'static str> {
+    let (tx,rx)=mpsc::channel(8); let (ready,result)=oneshot::channel();
+    tokio::spawn(async move { serve(invoker,expected,&guard,rx,ready).await; });
+    result.await.map_err(|_| "runner closed")??;
+    Ok(SyntheticRunner { requests:tx })
 }
