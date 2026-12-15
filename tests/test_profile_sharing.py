@@ -110,7 +110,7 @@ def test_restrictions_and_audit_are_bound_to_authenticated_user(env):
     share = create(env)
     from universal_userio.contracts import UserPrincipal
     restricted = UserPrincipal(recipient.user_id, recipient.username, recipient.role, read_only=True)
-    assert run(surface, restricted, 'list')['error'] == 'full_profile_required'
+    assert run(surface, restricted, 'list') == {'ok': False, 'error': 'read_only_token'}
     assert run(surface, outsider, 'audit', share_id=share)['error'] == 'share_not_found'
     assert run(surface, owner, 'audit', share_id=share)['events'][0]['operation'] == 'create'
     assert run(surface, recipient, 'call', share_id=share, operation='userio.messenger.get',
