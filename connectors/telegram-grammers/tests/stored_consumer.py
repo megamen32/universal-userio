@@ -56,6 +56,8 @@ with tempfile.TemporaryDirectory() as directory:
         assert actual == expected, (actual, expected)
         assert len(actual["messages"]) == 1 and len(actual["messages"][0]["attachments"]) == 2
         msgid = actual["messages"][0]["message_id"]
+        message_response = json_rpc_response(surface, {"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"userio.channels.read", "arguments":{"channel":"telegram", "message_id":msgid}}})
+        assert message_response["result"]["structuredContent"]["message"] == store.message(msgid, source="telegram", user_id=owner)
         request = {"version":1,"request_id":"test","operation":"channels.read","account_ref":account,"input":{"message_id":msgid}}
         assert connector.execute(request)["result"]["message"] == store.message(msgid, source="telegram", user_id=owner)
         request["input"] = {"chat_id":secret_chat}
