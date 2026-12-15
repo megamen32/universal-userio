@@ -20,8 +20,9 @@ No deployment or production account operation is authorized by this plan.
   discovery, versioning, errors, streaming/media and account-scoped operations.
   **Owner decision, 2026-12-15:** start with versioned HTTP/JSON capability
   discovery and account-scoped `channels.read` execution; the same semantics
-  apply locally. The contract worker owns the canonical schema: link it here
-  once its repository path is published; do not duplicate that schema here.
+  apply locally. The contract worker owns the canonical schema:
+  [`docs/connector-contract-v1.md`](../docs/connector-contract-v1.md).
+  Do not duplicate that schema here.
   Trusted local registration determines endpoints and account authority; ACL
   runs before dispatch, and discovery grants no privileges. Keep existing
   public read parameters and limits in core; ordinary stored reads work offline.
@@ -66,6 +67,22 @@ Never inspect or copy credentials, sessions, private messages or phone numbers.
 | VK / MAX | Python `channels/vk*.py`, `channels/max*.py`, `adapters.py`, corresponding ingress and tests. | Independent provider adapters; preserve separate personal/community VK and MAX account capabilities. |
 | Dion / Telemost | `adapters.py:DionChannelAdapter`, `internal/dioncall/`, `tools/dion-call-helper/` (Go); `docs/telemost.md` and meeting runtime. | Separate messaging, meeting join/record and voice capabilities; migrate Go runtime incrementally, not as an assumed generic call. |
 | ChatGPT web | `adapters.py:ChatGPTCDPChannelAdapter` and `ChatGPTWebChannelAdapter`. | Browser/CDP account adapter only where supported; preserve explicit account isolation and distinguish it from messaging providers. |
+| Webhook ingress | `account_connections.py` registers `webhook`; `docs/incoming-webhooks.md` documents ingress. | Inventory its actual supported read/event operations separately; bring applicable capabilities onto the contract without treating ingress as a complete chat provider. |
+
+`account_onboarding.py` also names IMAP, mail and email aliases, VK personal
+and community variants, and phone/calls aliases; cover each actual transport,
+not just each displayed name. This inventory covers providers named by the
+onboarding registry, account connections, `UnifiedChannels`, and the separate
+Telemost meeting implementation as of the baseline; recheck those registries
+when adding a provider.
+
+For **repository support**, run each provider's synthetic adapter and MCP
+contract tests and record the precise operations and evidence. Separately, for
+**installed support**, inspect the deployment manifest and installed version on
+the owning host, then use an isolated synthetic endpoint to test capability
+discovery and the common consumer path without contacting real accounts. Record
+unsupported, uninstalled and unverified distinctly. Neither source code nor an
+installed package alone proves an enabled or working production account.
 
 Other integrations are not implicitly connectors: Notice Place owns contact
 policy; Voice/AgentCall is internal media implementation. Asterisk and GSM2SIP
@@ -78,7 +95,7 @@ All estimates are work slices, not calendar deadlines; split further when an
 unknown exceeds an hour. Status/date and proof are updated on completion.
 
 1. **Decided 2026-12-15; implementation pending, 30 min:** contract worker
-   publishes the canonical version-one read schema and its repository path.
+   publishes the canonical version-one read schema at the path linked above.
    No provider SDK object crosses the boundary; later operations and receipt
    semantics require their own contract slices.
 2. **Pending, 45 min:** write failing external synthetic consumer test for
