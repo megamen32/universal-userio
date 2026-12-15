@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as directory:
         service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
         surface = UserIOMcpSurface(store, service)
         reaction = json_rpc_response(surface, {'jsonrpc':'2.0','id':10,'method':'tools/call','params':{'name':'userio.messenger.safe_action','arguments':{'account_ref':account,'conversation_id':chat,'source_message_id':message_id,'action':'react','payload':{'emoji':'👍'},'request_id':'synthetic-react-00001'}}})['result']['structuredContent']
-        assert reaction.get('action',{}).get('status')=='accepted', reaction
+        assert reaction.get('action',{}).get('status')=='accepted', reaction  # exact independent readback proves state
         import sqlite3
         with sqlite3.connect(db) as conn:
             envelope=json.loads(conn.execute('SELECT envelope FROM messenger_actions WHERE request_id=?',('synthetic-react-00001',)).fetchone()[0])
@@ -83,6 +83,18 @@ with tempfile.TemporaryDirectory() as directory:
         assert all(r['ok'] for r in concurrent)
         assert len({r['result']['receipt'] for r in concurrent})==1
         assert effects.read_text().splitlines()==['effect','effect','effect']
+        for setting in ('USERIO_TEST_NO_READBACK','USERIO_TEST_INCOMPLETE'):
+            pending={**request,'request_id':'synthetic-'+setting+'-001','input':{**envelope,'request_id':'synthetic-'+setting+'-001'}}
+            process.terminate(); process.wait(timeout=5)
+            process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env={**env,setting:'1'})
+            connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token')
+            before=len(effects.read_text().splitlines())
+            assert not connector.execute(pending)['ok']
+            after=len(effects.read_text().splitlines())
+            assert after-before==(1 if setting=='USERIO_TEST_NO_READBACK' else 0)
+            assert not connector.execute(pending)['ok']
+            assert len(effects.read_text().splitlines())==after
+        service.connector_registry=ConnectorRegistry({(owner,account):[connector]})
         altered={**request,'input':{**envelope,'payload':{'emoji':'👎'}}}
         assert not connector.execute(altered)['ok']
         changed={**request,'input':{**envelope,'source_message_id':account+'|'+peer+':3','source_provider_message_id':'3'}}
@@ -91,10 +103,10 @@ with tempfile.TemporaryDirectory() as directory:
         Path(directory).chmod(0o755)
         assert not connector.execute(unsafe)['ok']
         Path(directory).chmod(0o700)
-        assert effects.read_text().splitlines()==['effect','effect','effect']
+        assert effects.read_text().splitlines()==['effect']*4
         request['input']={**envelope,'peer_id':'wrong'}
         assert not connector.execute(request)['ok']
-        assert invocations.read_text().splitlines().count('d30d78d4')==4
+        assert invocations.read_text().splitlines().count('d30d78d4')==5
         service.connector_registry=ConnectorRegistry({(owner,account):[connector]})
         media = json_rpc_response(surface, {'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':chat,'message_id':account+'|'+peer+':2','attachment_index':0}}})['result']['structuredContent']
         assert base64.b64decode(media['content']['dataBase64']) == b'example', media

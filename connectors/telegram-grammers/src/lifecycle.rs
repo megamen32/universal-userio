@@ -91,7 +91,27 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
                     let prefix=format!("{}|{}:",account,reference.peer_id); let legacy=format!("{}:",reference.peer_id);
                     let raw=id.strip_prefix(&prefix).or_else(||id.strip_prefix(&legacy)).ok_or("scope forbidden")?;
                     let message_id=raw.parse::<i32>().ok().filter(|v| *v>0).ok_or("scope forbidden")?;
-                    invoker.invoke(&grammers_tl_types::functions::messages::SendReaction { big:false,add_to_recent:false,peer:peer.into(),msg_id:message_id,reaction:Some(vec![grammers_tl_types::enums::Reaction::Emoji(grammers_tl_types::types::ReactionEmoji { emoticon:emoji })]) }).await.map_err(|_| "unknown")?;
+                    let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
+                    let selected=|message:grammers_tl_types::enums::Message| -> Result<Vec<grammers_tl_types::enums::Reaction>,&'static str> {
+                        use grammers_tl_types::enums as e;
+                        let e::Message::Message(message)=message else { return Err("unknown") };
+                        let Some(e::MessageReactions::Reactions(state))=message.reactions else { return Err("unknown") };
+                        if state.min || state.reactions_as_tags { return Err("unknown") }
+                        let mut chosen=Vec::new();
+                        for e::ReactionCount::Count(item) in state.results { if let Some(order)=item.chosen_order { if order<0 { return Err("unknown") } chosen.push((order,item.reaction)); } }
+                        chosen.sort_by_key(|x| x.0);
+                        if chosen.iter().enumerate().any(|(i,(order,_))| *order!=i as i32) { return Err("unknown") }
+                        Ok(chosen.into_iter().map(|(_,reaction)|reaction).collect())
+                    };
+                    let before=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "unknown")?;
+                    let mut desired=selected(before)?;
+                    let wanted=grammers_tl_types::enums::Reaction::Emoji(grammers_tl_types::types::ReactionEmoji { emoticon:emoji });
+                    if !desired.contains(&wanted) {
+                        desired.push(wanted);
+                        invoker.invoke(&grammers_tl_types::functions::messages::SendReaction { big:false,add_to_recent:false,peer:scope.input_peer.clone(),msg_id:message_id,reaction:Some(desired.clone()) }).await.map_err(|_| "unknown")?;
+                    }
+                    let after=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "unknown")?;
+                    if selected(after)?!=desired { return Err("unknown") }
                     Ok(())
                 }.await;
                 let _=reply.send(result);
