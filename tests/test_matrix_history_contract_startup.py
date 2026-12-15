@@ -28,13 +28,15 @@ def test_public_history_over_registered_http_and_local_connector(tmp_path):
     token = PersonalTokens(store).create(owner, 'fixture', scope='scoped_messenger', grants=[
         {'account_ref': account, 'access': 'read_only', 'chats': [{'conversation_id': 'room', 'access': 'read_only'}]}])['token']
     events = []
-    state = {'denied': False, 'history': True}
+    state = {'denied': False, 'history': True, 'auth_status': 0}
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
         def send(self, payload):
             data = json.dumps(payload).encode(); self.send_response(200); self.end_headers(); self.wfile.write(data)
         def do_GET(self):
             assert self.headers['Authorization'] == 'Bearer fixture-token'
+            if state['auth_status']:
+                self.send_response(state['auth_status']); self.end_headers(); return
             events.append('discover'); self.send({'version': 1, 'capabilities': ['history'] if state['history'] else ['react']})
         def do_POST(self):
             assert self.headers['Authorization'] == 'Bearer fixture-token'
@@ -95,6 +97,10 @@ def test_public_history_over_registered_http_and_local_connector(tmp_path):
         dead = {**http, 'url': 'http://127.0.0.1:1'}
         assert not run([http, dead])[0]['ok']
         state['history'] = True
+        for status in (401, 403):
+            state['auth_status'] = status
+            assert not run([http])[0]['ok']
+        state['auth_status'] = 0
         for bindings in ([local], []):
             first, second, denied = run(bindings)
             assert first['messages'][0]['text'] == 'text-2'

@@ -50,6 +50,10 @@ class HttpConnector:
             if len(raw) > 2_000_000:
                 raise ConnectorError('unavailable')
             return json.loads(raw)
+        except urllib.error.HTTPError as error:
+            if body is None and error.code in (401, 403):
+                raise ConnectorError('forbidden') from None
+            raise ConnectorError('unknown' if body is not None else 'unavailable') from None
         except (OSError, ValueError, urllib.error.URLError):
             raise ConnectorError('unknown' if body is not None else 'unavailable') from None
 
@@ -93,6 +97,10 @@ class ConnectorRegistry:
     def advertised(self, user_id, account_ref):
         try:
             return [(connector, set(connector.capabilities())) for connector in self.registrations[(user_id, account_ref)]]
+        except ConnectorError as error:
+            if str(error) == 'forbidden':
+                raise
+            raise ConnectorError('unavailable') from None
         except Exception:
             raise ConnectorError('unavailable') from None
 
