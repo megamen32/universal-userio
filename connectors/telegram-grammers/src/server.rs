@@ -5,6 +5,14 @@ use tiny_http::{Header, Response, Server, StatusCode};
 use std::sync::atomic::{AtomicBool,Ordering};
 static STOP:AtomicBool=AtomicBool::new(false);
 extern "C" fn stop(_:i32) { STOP.store(true,Ordering::Relaxed); }
+fn claim(tx:rusqlite::Transaction<'_>,user:&str,account:&str,key:&str,intent:&str)->Result<Option<Option<String>>,rusqlite::Error> {
+    use rusqlite::OptionalExtension;
+    let prior:Option<(String,Option<String>)>=tx.query_row("SELECT intent,receipt FROM claims WHERE user=?1 AND account=?2 AND request=?3",rusqlite::params![user,account,key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    if let Some((old,receipt))=prior { if old!=intent { return Err(rusqlite::Error::InvalidQuery) } return Ok(Some(receipt)) }
+    tx.execute("INSERT INTO claims(user,account,request,intent) VALUES(?1,?2,?3,?4)",rusqlite::params![user,account,key,intent])?;
+    tx.commit()?;
+    Ok(None)
+}
 
 pub enum VerifiedOwner { Client(crate::native::RunningClient), Synthetic(crate::lifecycle::SyntheticRunner) }
 impl VerifiedOwner {
@@ -63,12 +71,13 @@ fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedOwner,&tokio
         let digest=crate::native::hash(&serde_json::to_vec(&json!(["draft",config.user,config.account,chat,reference.peer_id,text])).unwrap());
         let key=format!("draft:{id}");
         let Ok(tx)=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else { return error("unavailable") };
-        use rusqlite::OptionalExtension;
-        let prior:Result<Option<(String,Option<String>)>,_>=tx.query_row("SELECT intent,receipt FROM claims WHERE user=?1 AND account=?2 AND request=?3",rusqlite::params![config.user,config.account,key],|r|Ok((r.get(0)?,r.get(1)?))).optional();
-        match prior { Ok(Some((old,Some(receipt)))) if old==digest=>return json!({"version":1,"request_id":id,"ok":true,"result":{"status":"sent","peer_ref":reference.peer_id,"message_ref":receipt}}), Ok(Some((old,None))) if old==digest=>return error("unknown"), Ok(Some(_))=>return error("forbidden"), Ok(None)=>(), Err(_)=>return error("unavailable") }
         let active:bool=conn.query_row("SELECT status='sending' AND delivery_state='claimed' FROM drafts WHERE user_id=?1 AND id=?2",rusqlite::params![config.user,draft],|r|r.get(0)).unwrap_or(false);
-        if !active { return error("forbidden") }
-        if tx.execute("INSERT INTO claims(user,account,request,intent) VALUES(?1,?2,?3,?4)",rusqlite::params![config.user,config.account,key,digest]).is_err() || tx.commit().is_err() { return error("unavailable") }
+        if !active {
+            use rusqlite::OptionalExtension;
+            let prior:Option<(String,Option<String>)>=tx.query_row("SELECT intent,receipt FROM claims WHERE user=?1 AND account=?2 AND request=?3",rusqlite::params![config.user,config.account,key],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap_or(None);
+            return match prior { Some((old,Some(receipt))) if old==digest=>json!({"version":1,"request_id":id,"ok":true,"result":{"status":"sent","peer_ref":reference.peer_id,"message_ref":receipt}}), _=>error("forbidden") };
+        }
+        match claim(tx,&config.user,&config.account,&key,&digest) { Ok(Some(Some(receipt)))=>return json!({"version":1,"request_id":id,"ok":true,"result":{"status":"sent","peer_ref":reference.peer_id,"message_ref":receipt}}), Ok(Some(None))=>return error("unknown"), Ok(None)=>(), Err(_)=>return error("unavailable") }
         let hash=crate::native::hash(key.as_bytes()); let random=i64::from_str_radix(&hash[..15],16).unwrap_or(1);
         let Ok(receipt)=runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)) else { return error("unknown") };
         if db.execute("UPDATE claims SET receipt=?1 WHERE user=?2 AND account=?3 AND request=?4 AND intent=?5",rusqlite::params![receipt,config.user,config.account,key,digest]).ok()!=Some(1) { return error("unknown") }
@@ -216,4 +225,39 @@ pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::ru
         let _ = request.respond(response);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+    #[test]
+    fn child_claim() {
+        let Ok(path)=std::env::var("CLAIM_TEST_DB") else { return };
+        let mut db=rusqlite::Connection::open(path).unwrap();
+        let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+        let result=claim(tx,"user","account","fresh","digest").unwrap();
+        if std::env::var("CLAIM_TEST_FIRST").is_ok() {
+            assert_eq!(result,None);
+            std::fs::write(std::env::var("CLAIM_TEST_READY").unwrap(),b"ready").unwrap();
+            while !std::path::Path::new(&std::env::var("CLAIM_TEST_RELEASE").unwrap()).exists() { std::thread::sleep(std::time::Duration::from_millis(10)); }
+            std::fs::write(std::env::var("CLAIM_TEST_EFFECT").unwrap(),b"one").unwrap();
+            db.execute("UPDATE claims SET receipt='receipt' WHERE request='fresh'",[]).unwrap();
+        } else { assert_eq!(result,Some(None)); }
+    }
+    #[test]
+    fn independent_process_claim_contention() {
+        let dir=tempfile::tempdir().unwrap(); let root=dir.path();
+        let dbpath=root.join("journal"); let ready=root.join("ready"); let release=root.join("release"); let effect=root.join("effect");
+        let db=rusqlite::Connection::open(&dbpath).unwrap();
+        db.execute_batch("CREATE TABLE claims(user TEXT,account TEXT,request TEXT,intent TEXT,receipt TEXT,PRIMARY KEY(user,account,request));").unwrap(); drop(db);
+        let spawn=|first:bool| { let mut cmd=std::process::Command::new(std::env::current_exe().unwrap()); cmd.args(["--exact","server::claim_tests::child_claim","--nocapture"]).env("CLAIM_TEST_DB",&dbpath).env("CLAIM_TEST_READY",&ready).env("CLAIM_TEST_RELEASE",&release).env("CLAIM_TEST_EFFECT",&effect); if first { cmd.env("CLAIM_TEST_FIRST","1"); } cmd.spawn().unwrap() };
+        let mut first=spawn(true);
+        for _ in 0..500 { if ready.exists() { break } std::thread::sleep(std::time::Duration::from_millis(10)); }
+        assert!(ready.exists()); assert!(!effect.exists());
+        assert!(spawn(false).wait().unwrap().success()); assert!(!effect.exists());
+        std::fs::write(release,b"go").unwrap(); assert!(first.wait().unwrap().success());
+        assert_eq!(std::fs::read(effect).unwrap(),b"one");
+        let mut db=rusqlite::Connection::open(dbpath).unwrap(); let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+        assert_eq!(claim(tx,"user","account","fresh","digest").unwrap(),Some(Some("receipt".into())));
+    }
 }
