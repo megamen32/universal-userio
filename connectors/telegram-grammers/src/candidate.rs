@@ -3,12 +3,13 @@ use grammers_client::Client;
 use grammers_mtsender::SenderPool;
 use opentele2_core::api::ApiProfile;
 use grammers_session::storages::SqliteSession;
+use crate::key_session::KeySession;
 use sha2::{Digest,Sha256};
 use crate::native::CandidateGuard;
 
 /// Fresh private candidate. No login or promotion operation is exposed yet.
 pub struct Candidate {
-    session:Option<Arc<SqliteSession>>,
+    session:Option<Arc<KeySession>>,
     file:CandidateFile,
     _guard:CandidateGuard,
 }
@@ -37,7 +38,7 @@ impl Candidate {
         let session=SqliteSession::open(&file.path).await.map_err(|_| "candidate unavailable")?;
         let current=std::fs::symlink_metadata(&file.path).map_err(|_| "candidate unavailable")?;
         if !current.is_file() || (current.dev(),current.ino())!=inode || current.nlink()!=1 || current.permissions().mode()&0o077!=0 { return Err("candidate changed"); }
-        Ok(Self { file,session:Some(Arc::new(session)),_guard:guard })
+        Ok(Self { file,session:Some(Arc::new(KeySession::new(session,directory.to_path_buf()))),_guard:guard })
     }
 
     /// Builds a client from this candidate only; it does not start the runner.
@@ -62,6 +63,7 @@ impl BoundCandidate {
         let _=(&self.client,&self.pool);
         Ok(())
     }
+
 }
 
 impl Drop for Candidate {

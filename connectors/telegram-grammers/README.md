@@ -79,6 +79,12 @@ admission and the account lock, creates a fresh private grammers SQLite file,
 and removes its own unchanged file when dropped. `Candidate::bind` creates an
 unstarted grammers client and pool using only that candidate session; neither
 is exposed. It cannot yet start login, verify a server identity, flush or promote it.
+For fresh candidates only, the candidate Session wrapper obtains an exclusive
+per-key lock at `set_dc_option` before writing a newly established key. The
+account and migration-admission locks precede pool creation. Grammers uses the
+fresh key for `InitConnection` before this callback; `create_connection` returns
+the callback error instead of dispatching the pending request if locking fails.
+This ordering is not yet a tested full bot-login or cross-runtime handoff.
 Failure-safe candidate-session promotion is not implemented.
 It does not create, convert or replace sessions or provide login. Session paths
 and lock directories must be trusted and private. `start` remains only a passive

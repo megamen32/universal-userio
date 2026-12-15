@@ -47,3 +47,4 @@ async fn swapped_candidate_is_rejected_without_removing_replacement() {
     drop(prepared);
     assert_eq!(std::fs::read(&path).unwrap(),b"replacement");
 }
+

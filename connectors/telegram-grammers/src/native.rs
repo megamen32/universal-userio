@@ -10,7 +10,7 @@ use rusqlite::{Connection, OpenFlags};
 
 pub struct OwnershipGuard { files:Vec<std::fs::File>, account:String }
 
-fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -> std::io::Result<std::fs::File> {
+pub(crate) fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
     let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
@@ -20,7 +20,7 @@ fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -> std::io::
     Ok(file)
 }
 
-fn hash(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() }
+pub(crate) fn hash(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() }
 
 pub(crate) struct CandidateGuard(Vec<std::fs::File>);
 impl CandidateGuard {
