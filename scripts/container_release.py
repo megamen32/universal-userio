@@ -1548,6 +1548,17 @@ def _stop_backend_for_replacement(api, listeners, *, timeout=30):
     api('DELETE', 'containers/userio-backend')
 
 
+def validate_receipt_rollback(baseline, receipt, current, previous_image):
+    old = baseline['backend']
+    if (receipt.get('status') != 'installed' or current.get('Id') != receipt.get('container_id')
+            or current.get('Image') != receipt.get('image_id')
+            or old.get('Image') != receipt.get('previous_image_id')
+            or old.get('Image') != previous_image
+            or current.get('State', {}).get('Status') not in {'running', 'exited'}):
+        raise RuntimeError('rollback receipt identity conflict')
+    return old
+
+
 def _docker_error_category(method, route, status, data):
     if method != 'DELETE' or route.split('?')[0] != 'containers/userio-backend' or status != 409:
         return ''
