@@ -1,25 +1,16 @@
-"""Run with the core checkout first on PYTHONPATH; no edits to that checkout."""
+"""Exercise the MCP consumer against the actual WhatsApp connector."""
 
-import importlib.util
 import threading
-from pathlib import Path
-
-import pytest
-
-pytest.importorskip('universal_userio.connector_contract', reason='requires staged core connector contract')
 from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
 from universal_userio.contracts import InboxMessage
 from universal_userio.mcp_surface import UserIOMcpSurface
 from universal_userio.mcp_transport import json_rpc_response
 from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
+from universal_userio.whatsapp_connector import make_server
 
 
 def test_core_mcp_reads_real_whatsapp_peer(tmp_path):
-    path = Path(__file__).parents[1] / 'src/universal_userio/whatsapp_connector.py'
-    spec = importlib.util.spec_from_file_location('universal_userio.whatsapp_connector', path)
-    peer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(peer)
     store = SQLiteUserIOStore(tmp_path / 'store.sqlite3')
     service = UserIOService(store, None, None)
     user_id = store.owner().user_id
@@ -28,7 +19,7 @@ def test_core_mcp_reads_real_whatsapp_peer(tmp_path):
                            can_read=True, can_reply=False, credential_ref='synthetic')
     chat, _ = service.receive(InboxMessage('whatsapp', 'message', 'chat', 'offline', 1), route_id='whatsapp')
     store.set_conversation_account(chat, account)
-    server = peer.make_server(('127.0.0.1', 0), store, service, user_id, 'synthetic-token')
+    server = make_server(('127.0.0.1', 0), store, service, user_id, 'synthetic-token')
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
