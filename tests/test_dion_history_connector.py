@@ -66,11 +66,17 @@ runtime.main()
         assert draft['ok'],draft
         assert not marker.exists()
         args={'draft_id':draft['draft_id'],'confirm':True,'expected_text':'reply','expected_chat_id':chat,'expected_attachments':[]}
+        editor=SQLiteUserIOStore(tmp_path/'state.sqlite')
+        try: editor.update_draft(draft['draft_id'],body='revised reply',user_id=owner)
+        finally: editor.close()
+        stale=call('userio.messages.send',args)
+        assert not stale.get('sent') and not marker.exists(),stale
+        args['expected_text']='revised reply'
         sent=call('userio.messages.send',args); assert sent.get('sent'),sent
         replay=call('userio.messages.send',args); assert replay.get('sent'),replay
         assert replay.get('receipt')==sent.get('receipt') and sent.get('receipt')
         events=[json.loads(line) for line in marker.read_text().splitlines()]
-        assert len(events)==1 and events[0][:2]==['room','reply']
+        assert len(events)==1 and events[0][:2]==['room','revised reply']
     finally:
         if proc.poll() is None: proc.send_signal(signal.SIGINT)
         proc.wait(timeout=10);proc.stderr.close()
