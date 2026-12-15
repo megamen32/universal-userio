@@ -58,6 +58,10 @@ an answered call, audible speech or a completed decision round trip.
 
 ## Separate channel capabilities
 
+The incremental language-neutral connector read contract is documented in
+[`connector-contract-v1.md`](connector-contract-v1.md). Existing account and
+channel paths remain in place until their individual cutovers are verified.
+
 - **Telegram:** registered UserIO account sessions are owned by the Telegram QR
   connector. QR, phone and imported sessions converge on its stored GramJS
   session; account operations use that account-scoped connector. The explicit
