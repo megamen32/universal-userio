@@ -154,6 +154,19 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                     assert result.returncode==0 and 'guarded_case_passed' in result.stdout, (mode,result.stderr)
                     assert 'stream_pts=11' in run_fixture('sequence-inspect',guarded_root).stdout
                 substitute[0]=None
+                recovery_guarded=tmp_path / 'guarded-recovery'
+                recovery_guarded.mkdir(mode=0o700)
+                assert run_fixture('sequence-seed',recovery_guarded).returncode==0
+                before=len(observed)
+                substitute[0]='lost-page'
+                first=run_fixture('guarded-recover',recovery_guarded)
+                assert first.returncode != 0
+                assert [entry['message']['message_id'] for _,entry in observed[before:]] == [account+'|1:30',account+'|1:31']
+                assert 'stream_pts=10' in run_fixture('sequence-inspect',recovery_guarded).stdout
+                substitute[0]=None
+                replay=run_fixture('guarded-recover',recovery_guarded)
+                assert replay.returncode==0, replay.stderr
+                assert 'stream_pts=14' in run_fixture('sequence-inspect',recovery_guarded).stdout
                 sequence_root=tmp_path / 'sequence-state'
                 sequence_root.mkdir(mode=0o700)
                 substitute[0]='wrong-chat'

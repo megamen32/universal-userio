@@ -158,7 +158,11 @@ impl PreparedClient {
             while let Some(event)=events.recv().await {
                 let crate::lifecycle::UpdateEvent::Batch(batch)=event else { return Err("update gap") };
                 if let Some(received)=received.take() { let _=received.send(()); }
-                crate::incoming::consume_ordered(&owner,"1",&conversation,&port,&token_file,grammers_session::updates::UpdatesLike::Updates(batch)).await?;
+                let update=grammers_session::updates::UpdatesLike::Updates(batch.clone());
+                match crate::incoming::consume_ordered(&owner,"1",&conversation,&port,&token_file,update).await {
+                    Err("incomplete") => crate::incoming::recover_ordered(&owner,&FixtureVerifier("recover-pages"),"1",&conversation,&port,&token_file,grammers_session::updates::UpdatesLike::Updates(batch)).await?,
+                    result => result?,
+                }
             }
             Ok(())
         }); let _=consumer_done.send(result); result });
@@ -168,10 +172,10 @@ impl PreparedClient {
         verified.await.map_err(|_| "readiness unavailable")??;
         if mode!="guarded-idle" {
         let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
-        (if mode=="guarded-failed" { 50i32 } else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+        (if mode=="guarded-failed" { 50i32 } else if mode=="guarded-recover" {33} else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
         0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
         let message=e::Message::from_bytes(&bytes).map_err(|_| "invalid fixture")?;
-        let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-failed" {12} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" {3} else {2} });
+        let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-recover" {14} else if mode=="guarded-failed" {12} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" || mode=="guarded-recover" {3} else {2} });
         updates_tx.send(grammers_session::updates::UpdatesLike::Updates(batch)).await.map_err(|_| "intake closed")?;
         consumer_received.await.map_err(|_| "missing fixture batch")?;
         }
