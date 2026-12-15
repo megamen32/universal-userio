@@ -16,6 +16,8 @@ import pytest
     ('bad_port', False), ('start_changed', False), ('membership_changed', False),
     ('membership_wrong', False), ('valid_listeners', True),
     ('membership_suffix', False), ('membership_prefix', False), ('systemd_cgroup', True), ('descendant_cgroup', True),
+    ('transient_add', True), ('transient_remove', True), ('transient_sip', False),
+    ('transient_asterisk', False), ('permanent_churn', False), ('generation_changed', False),
 ])
 def test_real_guard_remote_shell(tmp_path, monkeypatch, scenario, allowed):
     path = Path(__file__).resolve().parents[1] / 'scripts/container_release.py'
@@ -35,17 +37,17 @@ def test_real_guard_remote_shell(tmp_path, monkeypatch, scenario, allowed):
           if [ "$SCENARIO" = bad_port ]; then echo 'tcp LISTEN 0 10 0.0.0.0:5060x 0.0.0.0:*'; fi
           if [ "$SCENARIO" = valid_listeners ]; then echo 'udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*'; echo 'tcp LISTEN 0 10 [::1]:443 [::]:*'; fi
           if [ "$SCENARIO" = listener ] && [ "${IN_CONTAINER:-}" = yes ]; then echo "tcp LISTEN 0 10 0.0.0.0:5060 0.0.0.0:*"; fi
-          if [ "$SCENARIO" = second_netns ] && [ "${TARGET:-}" = 124 ]; then echo "tcp LISTEN 0 10 0.0.0.0:5061 0.0.0.0:*"; fi''',
+          if { [ "$SCENARIO" = second_netns ] || [ "$SCENARIO" = transient_sip ]; } && [ "${TARGET:-}" = 124 ]; then echo "tcp LISTEN 0 10 0.0.0.0:5061 0.0.0.0:*"; fi''',
         'nsenter': '[ "$SCENARIO" != namespace_failed ] || exit 1; shift; TARGET=$1; export TARGET; shift; shift; IN_CONTAINER=yes; export IN_CONTAINER; exec "$@"',
         'readlink': '''if [ "$SCENARIO" = namespace_changed ] && [ -e "$STATE.ns" ]; then echo 'net:[999]'; else echo 'net:[123]'; fi; touch "$STATE.ns"''',
         'cat': '''case "$1" in
           */stat) if [ "$SCENARIO" = start_changed ] && [ -e "$STATE.stat" ]; then echo '123 (postgres) S 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 777 0'; else echo '123 (postgres) S 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 555 0'; fi; touch "$STATE.stat";;
           */cgroup) id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; if [ "$SCENARIO" = membership_wrong ] || { [ "$SCENARIO" = membership_changed ] && [ -e "$STATE.cg" ]; }; then echo '0::/docker/not-ours'; elif [ "$SCENARIO" = membership_suffix ]; then echo "0::/docker/$id-not-the-container"; elif [ "$SCENARIO" = membership_prefix ]; then echo "0::/docker/fake-$id"; elif [ "$SCENARIO" = systemd_cgroup ]; then echo "0::/system.slice/docker-$id.scope"; elif [ "$SCENARIO" = descendant_cgroup ]; then echo "0::/docker/$id/child"; else echo "0::/docker/$id"; fi; touch "$STATE.cg";;
-          *) exit 1;; esac''',
+          *) /bin/cat "$@";; esac''',
         'docker': '''case "$1 $2" in
           'ps -q') [ "$SCENARIO" != ps_failed ] || exit 1; if [ "$SCENARIO" = inventory_changed ] && [ -e "$STATE" ]; then echo changed; else echo abc; fi; touch "$STATE";;
-          'inspect --format') [ "$SCENARIO" != inspect_failed ] || exit 1; if [ "$3" = '{{.Id}}' ]; then echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; else echo 123; fi;;
-          'top abc') [ "$SCENARIO" != top_empty ] || exit 0; echo 'PID COMMAND'; [ "$SCENARIO" != top_header ] || exit 0; if [ "$SCENARIO" = asterisk ]; then echo '123 asterisk'; else echo '123 postgres'; fi; [ "$SCENARIO" != second_netns ] || echo '124 helper';;
+          'inspect --format') [ "$SCENARIO" != inspect_failed ] || exit 1; if [ "$3" = '{{.Id}}' ]; then echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; elif [ "$SCENARIO" = generation_changed ] && [ -e "$STATE.gen" ]; then echo 456; else echo 123; touch "$STATE.gen"; fi;;
+          'top abc') [ "$SCENARIO" != top_empty ] || exit 0; echo 'PID COMMAND'; [ "$SCENARIO" != top_header ] || exit 0; if [ "$SCENARIO" = asterisk ]; then echo '123 asterisk'; else echo '123 postgres'; fi; count=0; [ ! -e "$STATE.top" ] || count=$(cat "$STATE.top"); count=$((count+1)); printf %s "$count" > "$STATE.top"; if [ "$SCENARIO" = second_netns ] || { [ "$SCENARIO" = transient_add ] && [ "$count" -ge 2 ]; } || { [ "$SCENARIO" = transient_remove ] && [ "$count" -eq 1 ]; } || { [ "$SCENARIO" = transient_sip ] && [ "$count" -ge 2 ]; } || { [ "$SCENARIO" = permanent_churn ] && [ $((count % 2)) -eq 0 ]; }; then echo '124 helper'; fi; if [ "$SCENARIO" = transient_asterisk ] && [ "$count" -ge 2 ]; then echo '124 asterisk'; fi;;
           *) exit 1;; esac''',
     }
     for name, body in scripts.items():
