@@ -114,9 +114,19 @@ impl Drop for AccountGuard {
 /// An unstarted pool: constructing it does not read a session or run networking.
 pub struct PreparedClient {
     pool: SenderPool,
-    guard: OwnershipGuard,
+    guard: Arc<OwnershipGuard>,
     expected: Option<i64>,
     session: Option<Arc<SqliteSession>>,
+}
+
+enum StartupSource {
+    Native,
+    #[cfg(feature="offline-fixture")]
+    Offline {
+        updates:tokio::sync::mpsc::Receiver<grammers_session::updates::UpdatesLike>,
+        port:String, token_file:String, conversation:String,
+        received:tokio::sync::oneshot::Sender<()>,
+    },
 }
 
 pub(crate) struct VerifiedIncomingOwner<'a> {
@@ -130,46 +140,40 @@ impl VerifiedIncomingOwner<'_> {
     pub(crate) fn account(&self) -> String { format!("telegram:{}", self.expected) }
 }
 
+async fn guarded_receive<I:opentele2_grammers::client::Invoker>(owner:&VerifiedIncomingOwner<'_>, invoker:&I, peer:&str, conversation:&str, port:&str, token_file:&str, mut events:tokio::sync::mpsc::Receiver<crate::lifecycle::UpdateEvent>, started:tokio::sync::oneshot::Sender<()>, received:tokio::sync::oneshot::Sender<()>) -> Result<(), &'static str> {
+    let _binding=crate::incoming::Binding::new(owner.guard(),&owner.account(),peer,conversation,port,token_file).map_err(|_| "binding invalid")?;
+    let _=started.send(());
+    let mut received=Some(received);
+    while let Some(event)=events.recv().await {
+        let crate::lifecycle::UpdateEvent::Batch(batch)=event else { return Err("update gap") };
+        if let Some(received)=received.take() { let _=received.send(()); }
+        let update=grammers_session::updates::UpdatesLike::Updates(batch.clone());
+        match crate::incoming::consume_ordered(owner,peer,conversation,port,token_file,update).await {
+            Err("incomplete") => crate::incoming::recover_ordered(owner,invoker,peer,conversation,port,token_file,grammers_session::updates::UpdatesLike::Updates(batch)).await?,
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
+async fn guarded_start<I:opentele2_grammers::client::Invoker,S:grammers_session::Session>(invoker:I,id:i64,guard:&OwnershipGuard,session:Option<Arc<S>>,requests:tokio::sync::mpsc::Receiver<crate::lifecycle::Command>,ready:tokio::sync::oneshot::Sender<Result<(), &'static str>>,updates:tokio::sync::mpsc::Receiver<grammers_session::updates::UpdatesLike>,sink:Option<tokio::sync::mpsc::Sender<crate::lifecycle::UpdateEvent>>,consumer:Option<tokio::sync::oneshot::Receiver<Result<(), &'static str>>>) -> Result<(), &'static str> {
+    crate::lifecycle::serve_inner(invoker,id,guard,session,requests,ready,updates,sink,consumer).await
+}
+
 impl PreparedClient {
     #[cfg(feature="offline-fixture")]
     pub async fn offline_fixture_guarded(self, port:&str, token_file:&str, conversation:&str, mode:&str)->Result<(), &'static str> {
         use grammers_tl_types::{enums as e,types as t,Deserializable,Serializable};
         use std::io::Write;
         let expected=self.expected.ok_or("confirmed session required")?;
-        let session=self.session.ok_or("session unavailable")?;
+        let session=self.session.clone().ok_or("session unavailable")?;
         let dc=session.home_dc_id().map_err(|_| "session unavailable")?;
         if expected!=123 || session.dc_option(dc).map_err(|_| "session unavailable")?.and_then(|v|v.auth_key)!=Some([42;256]) { return Err("synthetic session required"); }
-        let guard=Arc::new(self.guard);
         let (updates_tx,updates)=tokio::sync::mpsc::channel(1);
-        let (requests,request_rx)=tokio::sync::mpsc::channel(1);
-        let (sink,mut events)=tokio::sync::mpsc::channel(1);
-        let (ready,verified)=tokio::sync::oneshot::channel();
-        let (consumer_done,consumer_result)=tokio::sync::oneshot::channel();
-        let (started,consumer_started)=tokio::sync::oneshot::channel();
         let (received,consumer_received)=tokio::sync::oneshot::channel();
-        let worker_guard=guard.clone(); let worker_session=session.clone();
-        let (port,token_file,conversation)=(port.to_owned(),token_file.to_owned(),conversation.to_owned());
-        let runtime=tokio::runtime::Handle::current();
-        let worker=tokio::task::spawn_blocking(move || { let result=runtime.block_on(async move {
-            let owner=VerifiedIncomingOwner { guard:&worker_guard,session:&worker_session,expected };
-            let _binding=crate::incoming::Binding::new(owner.guard(),&owner.account(),"1",&conversation,&port,&token_file).map_err(|_| "binding invalid")?;
-            let _=started.send(());
-            let mut received=Some(received);
-            while let Some(event)=events.recv().await {
-                let crate::lifecycle::UpdateEvent::Batch(batch)=event else { return Err("update gap") };
-                if let Some(received)=received.take() { let _=received.send(()); }
-                let update=grammers_session::updates::UpdatesLike::Updates(batch.clone());
-                match crate::incoming::consume_ordered(&owner,"1",&conversation,&port,&token_file,update).await {
-                    Err("incomplete") => crate::incoming::recover_ordered(&owner,&FixtureVerifier("recover-pages"),"1",&conversation,&port,&token_file,grammers_session::updates::UpdatesLike::Updates(batch)).await?,
-                    result => result?,
-                }
-            }
-            Ok(())
-        }); let _=consumer_done.send(result); result });
-        consumer_started.await.map_err(|_| "consumer startup failed")?;
-        let task_guard=guard.clone(); let task_session=session.clone();
-        let task=tokio::spawn(async move { crate::lifecycle::serve_inner(FixtureVerifier("recover"),expected,&task_guard,Some(task_session),request_rx,ready,updates,Some(sink),Some(consumer_result)).await });
-        verified.await.map_err(|_| "readiness unavailable")??;
+        let mut running=self.start_inner(true,StartupSource::Offline { updates,port:port.to_owned(),token_file:token_file.to_owned(),conversation:conversation.to_owned(),received });
+        running.verify().await?;
+        let task=running.task.take().ok_or("runner unavailable")?;
         if mode!="guarded-idle" {
         let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
         (if mode=="guarded-failed" { 50i32 } else if mode=="guarded-recover" {33} else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
@@ -181,15 +185,14 @@ impl PreparedClient {
         }
         println!("stop_requested=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
         let (reply,stopped)=tokio::sync::oneshot::channel();
-        requests.send(crate::lifecycle::Command::Stop(reply)).await.map_err(|_| "stop unavailable")?;
+        running.requests.send(crate::lifecycle::Command::Stop(reply)).await.map_err(|_| "stop unavailable")?;
         let stopped=stopped.await;
         if mode=="guarded-failed" {
-            if stopped.is_ok() || task.await.map_err(|_| "runner failed")?.is_ok() || worker.await.map_err(|_| "consumer failed")?.is_ok() { return Err("failure reported as success"); }
+            if stopped.is_ok() || task.await.map_err(|_| "runner failed")?.is_ok() { return Err("failure reported as success"); }
             println!("guarded_case_passed"); return Ok(());
         }
         stopped.map_err(|_| "stop failed")?;
         println!("stop_completed=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
-        worker.await.map_err(|_| "consumer failed")??;
         task.await.map_err(|_| "runner failed")??;
         println!("stop_drained=true");
         println!("guarded_case_passed");
@@ -239,7 +242,7 @@ impl PreparedClient {
         let option = session.dc_option(dc).map_err(|_| "session unavailable")?.ok_or("unconfirmed session")?;
         if option.auth_key.as_ref().map(|k| k.as_slice()) != Some(key.as_slice()) { return Err("session changed"); }
         let pool = SenderPool::with_configuration(session.clone(),profile.api_id,opentele2_grammers::connection_params(profile));
-        Ok(Self { pool, guard, expected:Some(id), session:Some(session) })
+        Ok(Self { pool, guard:Arc::new(guard), expected:Some(id), session:Some(session) })
     }
     pub fn own_application(profile: &ApiProfile, guard: OwnershipGuard) -> Result<Self, &'static str> {
         if profile.api_id <= 0 || profile.api_hash.is_empty() {
@@ -250,35 +253,55 @@ impl PreparedClient {
         }
         let pool = SenderPool::with_configuration(Arc::new(MemorySession::default()),
             profile.api_id, opentele2_grammers::connection_params(profile));
-        Ok(Self { pool, guard, expected:None, session:None })
+        Ok(Self { pool, guard:Arc::new(guard), expected:None, session:None })
     }
 
     pub fn start(self) -> RunningClient {
-        self.start_inner(false)
+        self.start_inner(false,StartupSource::Native)
     }
     pub async fn start_verified(self) -> Result<RunningClient, &'static str> {
         if self.expected.is_none() { return Err("confirmed session required"); }
-        let mut running = self.start_inner(true);
+        let mut running = self.start_inner(true,StartupSource::Native);
         match running.verify().await {
             Ok(()) => Ok(running),
             Err(error) => { let _ = running.shutdown().await; Err(error) },
         }
     }
-    fn start_inner(self, verify_remote: bool) -> RunningClient {
+    fn start_inner(self, verify_remote: bool, source:StartupSource) -> RunningClient {
         let Self { pool, guard, expected, session } = self;
         let SenderPool { runner, handle, updates } = pool;
-        let client = Client::new(handle.clone());
         let quit = handle.thin.clone();
         let task_quit = quit.clone();
         let (verified, result) = tokio::sync::oneshot::channel();
         let (requests, receiver) = tokio::sync::mpsc::channel(8);
+        #[cfg(feature="offline-fixture")]
+        if let StartupSource::Offline { updates, port, token_file, conversation, received }=source {
+            let task=tokio::spawn(async move {
+                let id=expected.filter(|_| verify_remote).ok_or("identity unavailable")?;
+                let session=session.ok_or("session unavailable")?;
+                let (sink,events)=tokio::sync::mpsc::channel(1);
+                let (done,consumer)=tokio::sync::oneshot::channel();
+                let (started,consumer_started)=tokio::sync::oneshot::channel();
+                let worker_guard=guard.clone(); let worker_session=session.clone();
+                let runtime=tokio::runtime::Handle::current();
+                tokio::task::spawn_blocking(move || { let outcome=runtime.block_on(async move {
+                    let owner=VerifiedIncomingOwner { guard:&worker_guard,session:&worker_session,expected:id };
+                    guarded_receive(&owner,&FixtureVerifier("recover-pages"),"1",&conversation,&port,&token_file,events,started,received).await
+                }); let _=done.send(outcome); });
+                if consumer_started.await.is_err() { let _=verified.send(Err("consumer startup failed")); return Err("consumer startup failed"); }
+                guarded_start(FixtureVerifier("recover-pages"),id,&guard,Some(session),receiver,verified,updates,Some(sink),Some(consumer)).await
+            });
+            return RunningClient { quit,task:Some(task),result:Some(result),requests };
+        }
+        let _=source;
+        let client = Client::new(handle.clone());
         let task = tokio::spawn(async move {
             let guard = guard;
             let runner_future = runner.run();
             tokio::pin!(runner_future);
             if let Some(id) = expected.filter(|_| verify_remote) {
                 tokio::select! {
-                    result = crate::lifecycle::serve(client,id,&guard,session,receiver,verified,updates,None) => { task_quit.quit(); runner_future.await; result },
+                    result = guarded_start(client,id,&guard,session,receiver,verified,updates,None,None) => { task_quit.quit(); runner_future.await; result },
                     _ = &mut runner_future => Err("runner stopped"),
                 }
             } else {
