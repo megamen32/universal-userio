@@ -88,12 +88,14 @@ class UserIOService:
         from .matrix_connector import MatrixStoredConnector
         from .whatsapp_connector import WhatsAppReplyConnector
         from .max_connector import MaxReplyConnector
+        from .dion_history_connector import DionHistoryConnector
         factories = {
             'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
             'matrix-reply': lambda user, account: MatrixStoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
             'whatsapp': lambda user, account: StoredConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
             'whatsapp-reply': lambda user, account: WhatsAppReplyConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
             'max-reply': lambda user, account: MaxReplyConnector(store, self, user, account, 'max', MaxChannelAdapter),
+            'dion-history': lambda user, account: DionHistoryConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
         self.connector_draft_defaults = {'max': factories['max-reply']}
