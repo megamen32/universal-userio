@@ -318,8 +318,14 @@ def test_matching_snapshot_claim_blocks_edit_and_duplicate_send(tmp_path):
     store.register_account(account_id="matrix:1", provider="matrix", display_name="Matrix",
                            enabled=True, can_read=True, can_reply=True,
                            credential_ref="connector:matrix", user_id=store.default_user_id)
-    conversation, _ = service.receive(InboxMessage("matrix", "1", "anna", "hello", 1.0),
+    conversation, _ = service.receive(InboxMessage("matrix", "1", "anna", "hello", 1.0, peer_id="synthetic-room"),
                                       route_id="reply", account_ref="matrix:1")
+    class SyntheticRegistry:
+        def has_account(self, user, account): return account == 'matrix:1'
+        def execute(self, user, account, operation, target, request_id=None):
+            return {'status': 'sent', 'peer_ref': target['peer_ref'],
+                    'message_ref': outbox.send_reply()}
+    service.connector_registry = SyntheticRegistry()
     surface = UserIOMcpSurface(store, service)
     draft = surface.dispatch("userio.messages.prepare", {
         "conversation_id": conversation, "text": "exact reply",
@@ -355,8 +361,13 @@ def test_uncertain_delivery_keeps_claim_and_blocks_retry(tmp_path, fail_receipt)
     store.register_account(account_id="matrix:1", provider="matrix", display_name="Matrix",
                            enabled=True, can_read=True, can_reply=True,
                            credential_ref="connector:matrix", user_id=store.default_user_id)
-    conversation, _ = service.receive(InboxMessage("matrix", "1", "anna", "hello", 1.0),
+    conversation, _ = service.receive(InboxMessage("matrix", "1", "anna", "hello", 1.0, peer_id='synthetic-room'),
                                       route_id="reply", account_ref="matrix:1")
+    class SyntheticRegistry:
+        def has_account(self, user, account): return account == 'matrix:1'
+        def execute(self, user, account, operation, target, request_id=None):
+            return {'status': 'sent', 'peer_ref': target['peer_ref'], 'message_ref': outbox.send_reply()}
+    service.connector_registry = SyntheticRegistry()
     surface = UserIOMcpSurface(store, service)
     draft = surface.dispatch("userio.messages.prepare", {
         "conversation_id": conversation, "text": "exact reply",

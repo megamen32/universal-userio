@@ -90,21 +90,26 @@ def setup(tmp_path):
     return store,t,svc,conv
 
 
+def send(svc, conv, *, body, request_id):
+    draft = svc.prepare_manual_message(conv, body=body, request_id=request_id, notify=False)
+    return svc.approve(draft.id, expected_snapshot={'expected_text': draft.body,
+        'expected_chat_id': draft.conversation_id, 'expected_attachments': []})
+
 def test_human_send_is_immediate_idempotent_and_ai_draft_remains_manual(tmp_path):
     store,t,svc,conv=setup(tmp_path)
-    result=svc.send_manual_message(conv,body='hello',request_id='one-request-0000001')
+    result=send(svc,conv,body='hello',request_id='one-request-0000001')
     assert result.status=='approved' and result.receipt=='124'
-    svc.send_manual_message(conv,body='hello',request_id='one-request-0000001')
+    send(svc,conv,body='hello',request_id='one-request-0000001')
     assert len([f for f in t.sent if f['opcode']==64])==1
-    with pytest.raises(ValueError,match='другому'): svc.send_manual_message(conv,body='different',request_id='one-request-0000001')
-    draft=svc.create_manual_draft(conv,body='AI suggestion')
+    with pytest.raises(ValueError,match='другому'): send(svc,conv,body='different',request_id='one-request-0000001')
+    draft=svc.prepare_manual_message(conv,body='AI suggestion',request_id='ai-suggestion-00001',notify=False)
     assert draft.status=='proposed'
     assert len([f for f in t.sent if f['opcode']==64])==1
 
 
 def test_preflight_releases_claim_but_uncertain_provider_write_does_not(tmp_path):
     store,t,svc,conv=setup(tmp_path); t.fail=True
-    with pytest.raises(MaxSendNotSubmittedError): svc.send_manual_message(conv,body='hello',request_id='one-request-0000001')
+    with pytest.raises(MaxSendNotSubmittedError): send(svc,conv,body='hello',request_id='one-request-0000001')
     draft=store.conversation(conv)['drafts'][0]
     assert draft['status']=='proposed'
     t.fail=False
@@ -113,9 +118,9 @@ def test_preflight_releases_claim_but_uncertain_provider_write_does_not(tmp_path
         if json.loads(text)['opcode']==64: raise BrokenPipeError('unknown provider acceptance')
         original(ws,text)
     t.send=broken
-    with pytest.raises(BrokenPipeError): svc.send_manual_message(conv,body='hello',request_id='one-request-0000001')
+    with pytest.raises(BrokenPipeError): send(svc,conv,body='hello',request_id='one-request-0000001')
     assert store.draft(draft['id']).status=='sending'
-    with pytest.raises(ValueError,match='уточняется'): svc.send_manual_message(conv,body='hello',request_id='one-request-0000001')
+    with pytest.raises(ValueError,match='уточняется'): send(svc,conv,body='hello',request_id='one-request-0000001')
 
 
 def test_edit_updates_mirror_same_id_no_new_arrival_and_other_user_denied(tmp_path):
@@ -142,7 +147,7 @@ def test_sent_max_receipt_is_mirrored_before_the_web_refresh(tmp_path):
     store,t,svc,conv=setup(tmp_path)
     svc.max_client.get_message=lambda **kw: {'id':124,'sender':77,'text':'hello',
         'time':1700000002000,'attaches':[{'_type':'SHARE','url':'https://example.com'}]}
-    svc.send_manual_message(conv,body='hello',request_id='mirror-request-00001')
+    send(svc,conv,body='hello',request_id='mirror-request-00001')
     current=store.conversation(conv)
     assert any(m['message_id']=='max-0-124' and m['body']=='hello' and m['direction']=='outgoing'
                for m in current['messages'])
@@ -154,8 +159,8 @@ def test_max_mirror_read_failure_does_not_replay_or_fail_an_accepted_send(tmp_pa
     store,t,svc,conv=setup(tmp_path)
     def unavailable(**kw): raise TimeoutError('provider read delayed')
     svc.max_client.get_message=unavailable
-    first=svc.send_manual_message(conv,body='hello',request_id='mirror-request-00001')
-    second=svc.send_manual_message(conv,body='hello',request_id='mirror-request-00001')
+    first=send(svc,conv,body='hello',request_id='mirror-request-00001')
+    second=send(svc,conv,body='hello',request_id='mirror-request-00001')
     assert first.status==second.status=='approved' and first.receipt==second.receipt=='124'
     assert len([f for f in t.sent if f['opcode']==64])==1
 
@@ -194,7 +199,7 @@ def test_sdk_edit_accepts_native_integer_reference():
 
 def test_concurrent_approval_reports_pending_and_never_replays(tmp_path):
     store,t,svc,conv=setup(tmp_path)
-    draft=svc.create_manual_draft(conv,body='one')
+    draft=svc.prepare_manual_message(conv,body='one',request_id='concurrent-test-0001',notify=False)
     started=threading.Event(); release=threading.Event(); original=t.send; results=[]
     def block(ws,text):
         if json.loads(text)['opcode']==64:
@@ -204,7 +209,7 @@ def test_concurrent_approval_reports_pending_and_never_replays(tmp_path):
     thread=threading.Thread(target=lambda:results.append(svc.approve(draft.id))); thread.start()
     try:
         assert started.wait(2)
-        with pytest.raises(ValueError,match='уточняется'): svc.approve(draft.id)
+        with pytest.raises(ValueError,match='неизвестен'): svc.approve(draft.id)
     finally: release.set(); thread.join(3)
     assert len(results)==1 and results[0].receipt=='124'
     assert len([f for f in t.sent if f['opcode']==64])==1

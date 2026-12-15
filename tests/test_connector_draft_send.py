@@ -121,6 +121,18 @@ def test_staged_attachment_review_is_bound_to_bytes(tmp_path):
     args['expected_attachments'] = [preview['expected_attachments'][0] + 'stale']
     assert not surface.dispatch('userio.messages.send', args)['ok']
     assert not registry.calls
+    args['expected_attachments'] = preview['expected_attachments'] + ['extra']
+    assert not surface.dispatch('userio.messages.send', args)['ok']
+    assert not registry.calls
+    with store._lock, store._connection:
+        store._connection.execute('UPDATE messenger_uploads SET action_id=? WHERE user_id=? AND id=?',
+                                  ('another-draft', user, upload['upload_id']))
+    args['expected_attachments'] = preview['expected_attachments']
+    assert not surface.dispatch('userio.messages.send', args)['ok']
+    assert not registry.calls
+    with store._lock, store._connection:
+        store._connection.execute('UPDATE messenger_uploads SET action_id=? WHERE user_id=? AND id=?',
+                                  (preview['draft_id'], user, upload['upload_id']))
     with store._lock, store._connection:
         store._connection.execute('UPDATE messenger_uploads SET data=? WHERE user_id=? AND id=?',
                                   (b'tampered', user, upload['upload_id']))
@@ -138,7 +150,8 @@ def test_staged_attachment_review_is_bound_to_bytes(tmp_path):
         'data_base64': base64.b64encode(data).decode()}]
 
 
-def test_real_http_connector_through_mcp(tmp_path):
+@pytest.mark.parametrize('mode', ['sent', 'refused', 'unknown', 'wrong_id', 'bad_receipt', 'lost'])
+def test_real_http_connector_through_mcp(tmp_path, mode):
     from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
     calls = []
     class Handler(BaseHTTPRequestHandler):
@@ -154,9 +167,17 @@ def test_real_http_connector_through_mcp(tmp_path):
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             calls.append(request)
-            self.send_json({'version': 1, 'request_id': request['request_id'], 'ok': True,
+            if mode == 'lost':
+                self.close_connection = True
+                return
+            if mode in {'refused', 'unknown'}:
+                self.send_json({'version': 1, 'request_id': request['request_id'], 'ok': False,
+                    'error': {'code': 'forbidden' if mode == 'refused' else 'unknown',
+                              'effect': 'none' if mode == 'refused' else 'unknown'}})
+                return
+            self.send_json({'version': 1, 'request_id': 'wrong' if mode == 'wrong_id' else request['request_id'], 'ok': True,
                 'result': {'status': 'sent', 'peer_ref': request['input']['peer_ref'],
-                           'message_ref': 'synthetic-receipt'}})
+                           'message_ref': '' if mode == 'bad_receipt' else 'synthetic-receipt'}})
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -175,8 +196,19 @@ def test_real_http_connector_through_mcp(tmp_path):
             'text': 'reply', 'request_id': 'synthetic-http-draft-01'})
         args = {'draft_id': preview['draft_id'], 'confirm': True, 'expected_text': 'reply',
                 'expected_chat_id': conversation, 'expected_attachments': preview['expected_attachments']}
-        assert surface.dispatch('userio.messages.send', args)['sent']
-        assert surface.dispatch('userio.messages.send', args)['sent']
+        result = surface.dispatch('userio.messages.send', args)
+        if mode == 'sent':
+            assert result['sent']
+            assert surface.dispatch('userio.messages.send', args)['sent']
+        elif mode == 'refused':
+            assert not result['ok']
+            assert store.draft(preview['draft_id']).status == 'proposed'
+        else:
+            assert not result['ok']
+            assert store.draft(preview['draft_id']).status == 'sending'
+            assert not surface.dispatch('userio.messages.send', args)['ok']
+            reconcile = surface.dispatch('userio.draft.reconcile_delivery', args)
+            assert not reconcile.get('retry_allowed', False)
         assert len(calls) == 1 and calls[0]['operation'] == 'reply'
     finally:
         server.shutdown()

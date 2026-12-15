@@ -3406,9 +3406,20 @@ class SQLiteUserIOStore:
             staged = self._connection.execute(
                 'SELECT * FROM messenger_uploads WHERE user_id=? AND id=?',
                 (user, row['upload_id'])).fetchone()
-            if staged is None or staged['expires_at'] <= time.time() or staged['data'] is None:
+            if staged is None:
                 raise ValueError('upload_expired_or_consumed')
-            MessengerUploads._verify(staged)
+            consumed = staged['data'] is None
+            if consumed and draft.status != 'approved':
+                raise ValueError('upload_expired_or_consumed')
+            if not consumed:
+                if staged['expires_at'] <= time.time():
+                    raise ValueError('upload_expired_or_consumed')
+                MessengerUploads._verify(staged)
+            else:
+                from .messenger import digest
+                if digest({'binding': json.loads(staged['binding']),
+                           'metadata': json.loads(staged['metadata'])}) != staged['hash']:
+                    raise ValueError('upload_metadata_conflict')
             binding = {k: conversation[k] for k in ('id', 'account_ref', 'peer_id')}
             if staged['action_id'] != draft_id or json.loads(staged['binding']) != binding:
                 raise ValueError('draft_attachment_binding_conflict')
@@ -3416,7 +3427,7 @@ class SQLiteUserIOStore:
             identity = json.dumps([user, draft_id, row['upload_id'], metadata],
                                   sort_keys=True, separators=(',', ':'), ensure_ascii=False)
             result.append(('attachment_' + hashlib.sha256(identity.encode()).hexdigest(),
-                           metadata, bytes(staged['data'])))
+                           metadata, None if consumed else bytes(staged['data'])))
         return result
 
     def claim_draft_send(self, draft_id: str, *, user_id: str,

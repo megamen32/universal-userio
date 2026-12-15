@@ -52,7 +52,7 @@ class Tests(unittest.TestCase):
 if __name__=="__main__":unittest.main()
 
 def test_max_matrix_file_uses_manual_delivery_claim_once(tmp_path):
-    from tests.test_max_web_delivery import setup
+    from test_max_web_delivery import setup
     store,transport,service,cid=setup(tmp_path)
     conv=store.conversation(cid)
     upload_calls=[]
@@ -62,8 +62,10 @@ def test_max_matrix_file_uses_manual_delivery_claim_once(tmp_path):
     staged=web.stage(cid,{'filename':'canary.txt','mime_type':'text/plain',
         'data_base64':base64.b64encode(blob).decode(),'sha256':hashlib.sha256(blob).hexdigest(),
         'request_id':'matrix-file-integration-001'})
-    result=service.send_manual_message(cid,body='',request_id='matrix-file-integration-001',upload_id=staged['upload_id'])
-    replay=service.send_manual_message(cid,body='',request_id='matrix-file-integration-001',upload_id=staged['upload_id'])
+    draft=service.prepare_manual_message(cid,body='',request_id='matrix-file-integration-001',upload_id=staged['upload_id'],notify=False)
+    snapshot={'expected_text':'','expected_chat_id':cid,'expected_attachments':[x[0] for x in store.draft_attachment_snapshot(draft.id,user_id=store.default_user_id)]}
+    result=service.approve(draft.id,expected_snapshot=snapshot)
+    replay=service.approve(draft.id,expected_snapshot=snapshot)
     assert result.status=='approved' and result.receipt=='124' and replay.receipt=='124'
     assert len(upload_calls)==1 and upload_calls[0]['data']==blob
     sends=[f for f in transport.sent if f['opcode']==64]
