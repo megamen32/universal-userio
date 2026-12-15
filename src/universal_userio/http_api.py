@@ -2623,13 +2623,12 @@ def handler(
                     status, file = local(service, user_id, conv, message, attachment_index)
                     if status != 200: self._reply(status, file); return
                     self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
-                if attachment_index and source_hint != 'telegram':
+                if attachment_index:
                     self._reply(400, {'error': 'Выбор нескольких вложений пока недоступен для этого сервиса'});return
                 adapter = _adapter_for_message(service, message, user_id)
                 file_ref = message_id
                 try:
-                    file = (adapter.download(file_ref=file_ref, attachment_index=attachment_index)
-                            if source_hint == 'telegram' else adapter.download(file_ref=file_ref))
+                    file = adapter.download(file_ref=file_ref)
                 except KeyError:
                     self._reply(404, {"error": "message not found"})
                     return
@@ -2708,8 +2707,8 @@ def handler(
                         registry.select(user_id, str(conv['account_ref']), 'download')
                     except (PermissionError, KeyError, ValueError):
                         self._reply(403, {'error': 'attachment access denied'}); return
-                    from .http_media_adapters import METADATA
-                    local = METADATA.get(source_hint)
+                    from .http_media_adapters import REGISTERED_METADATA
+                    local = REGISTERED_METADATA.get(source_hint)
                     if local is not None:
                         status, result = local(service, user_id, conv, attachments, payload, attachment_index)
                         self._reply(status, result); return
@@ -2720,18 +2719,17 @@ def handler(
                     payload.update({key: selected[key] for key in ('kind','filename','content_type','size','available','download_url')})
                     payload['reason'] = ''
                     self._reply(200, payload); return
-                from .http_media_adapters import METADATA
+                from .http_media_adapters import METADATA_WITHOUT_ATTACHMENTS, METADATA
                 local = METADATA.get(source_hint)
-                if local is not None and attachments:
+                if local is not None and (attachments or source_hint in METADATA_WITHOUT_ATTACHMENTS):
                     status, result = local(service, user_id, conv, attachments, payload, attachment_index)
                     self._reply(status, result); return
-                if attachment_index and source_hint != 'telegram':
+                if attachment_index:
                     self._reply(400, {'error': 'Выбор нескольких вложений пока недоступен для этого сервиса'});return
                 adapter = _adapter_for_message(service, message, user_id)
                 file_ref = message_id
                 try:
-                    file = (adapter.download(file_ref=file_ref, attachment_index=attachment_index)
-                            if source_hint == 'telegram' else adapter.download(file_ref=file_ref))
+                    file = adapter.download(file_ref=file_ref)
                 except (AdapterNotSupported, KeyError, ValueError) as error:
                     payload["reason"] = str(error)
                 else:
@@ -2742,8 +2740,6 @@ def handler(
                     payload["size"] = len(file.data)
                     download_url=(f"/v1/conversations/{quote(real_id,safe='')}/media/"
                                   f"{quote(message_id,safe='')}/raw")
-                    if source_hint=='telegram':
-                        download_url+=f"?attachment_index={attachment_index}"
                     payload["download_url"] = download_url
                 self._reply(200, payload)
                 return
