@@ -1,6 +1,27 @@
 use serde_json::{json, Value};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, types::ValueRef};
 
+#[cfg(test)]
+mod scoped_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn scoped_message_reference_requires_exact_persisted_account_and_room() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("store.sqlite");
+        let db=Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,enabled INTEGER); CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT,conversation_kind TEXT); CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT); INSERT INTO provider_accounts VALUES('u','a','telegram',1,1),('u','b','telegram',1,1); INSERT INTO conversations VALUES('u','room','a','telegram','-10042','channel'),('other','foreign','a','telegram','-10099','channel'); INSERT INTO messages VALUES('u','room','telegram','77',NULL),('u','foreign','telegram','88',NULL),('u','room','telegram','99','deleted');").unwrap();
+        let config=Config { user:"u".into(),account:"a".into(),db:path.to_string_lossy().into(),token_file:String::new() };
+        let reference=config.scoped_message("77").unwrap().unwrap();
+        assert_eq!((reference.conversation_id.as_str(),reference.peer_id.as_str(),reference.message_id.as_str()),("room","-10042","77"));
+        assert!(config.scoped_message("88").unwrap().is_none());
+        assert!(config.scoped_message("99").unwrap().is_none());
+        assert!(config.scoped_message("missing").unwrap().is_none());
+        let other=Config { account:"b".into(),..config };
+        assert!(other.scoped_message("77").unwrap().is_none());
+    }
+}
+
 pub struct Config {
     pub user: String,
     pub account: String,
@@ -8,7 +29,16 @@ pub struct Config {
     pub token_file: String,
 }
 
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) struct ScopedMessage { pub conversation_id:String, pub peer_id:String, pub message_id:String }
+
 impl Config {
+    pub(crate) fn scoped_message(&self,id:&str)->rusqlite::Result<Option<ScopedMessage>> {
+        let conn=Connection::open_with_flags(&self.db,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut stmt=conn.prepare("SELECT c.id,c.peer_id,m.message_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id JOIN provider_accounts a ON a.user_id=c.user_id AND a.id=c.account_ref WHERE m.user_id=?1 AND c.account_ref=?2 AND a.provider='telegram' AND a.can_read=1 AND a.enabled=1 AND c.source='telegram' AND m.source='telegram' AND m.message_id=?3 AND m.deleted_at IS NULL AND c.peer_id IS NOT NULL AND c.peer_id<>'' LIMIT 2")?;
+        let found=stmt.query_map(params![self.user,self.account,id],|r| Ok(ScopedMessage { conversation_id:r.get(0)?,peer_id:r.get(1)?,message_id:r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(if found.len()==1 { found.into_iter().next() } else { None })
+    }
     pub fn from_environment() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let required = |name| -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
             let value = std::env::var(name)?;
