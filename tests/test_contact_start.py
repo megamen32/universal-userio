@@ -147,8 +147,8 @@ def test_a_known_mail_contact_still_answers_with_in_reply_to(tmp_path):
         InboxMessage('gmail:test', 'gmail-1', 'person@example.com', 'вопрос', 10.0),
         conversation_id='conv_known', policy=policy, account_ref='gmail-test', user_id=user)
 
-    service.send_manual_message('conv_known', body='ответ', request_id='contact-start-0003',
-                                 user_id=user)
+    prepare_and_send(service, user_id=user, conversation_id='conv_known', text='ответ',
+                     request_id='contact-start-0003')
 
     assert gmail.sent[0]['message_id'] == 'gmail-1'
 
@@ -288,14 +288,44 @@ def test_a_scoped_token_may_not_open_a_new_contact(tmp_path):
     gmail = FakeGmailOutbox()
     store, service, user = build(tmp_path, gmail_outbox=gmail)
     register_gmail(store, user)
+    existing, _ = service.receive(
+        InboxMessage('gmail:test', 'existing', 'known@example.com', 'hello', 1.0),
+        route_id='gmail-read-only', user_id=user, account_ref='gmail-test')
     principal = replace(store.owner(), messenger_grants=(
-        {'account_ref': 'gmail-test', 'access': 'read_write', 'chats': []},))
+        {'account_ref': 'gmail-test', 'access': 'read_write',
+         'chats': [{'conversation_id': existing, 'access': 'read_write'}]},))
 
     surface = UserIOMcpSurface(store, service, principal)
-    result = surface.dispatch('userio.contacts.start', {
+    result = surface.dispatch('userio.messages.prepare', {
         'account_ref': 'gmail-test', 'identifier': 'person@example.com',
         'text': 'Привет', 'request_id': 'contact-start-0008',
     })
     assert result['ok'] is False
     assert result['error'] == 'account_scope_required_for_new_contact'
     assert gmail.sent == []
+    assert store.conversation_id_for_key('email:person@example.com', user_id=user) is None
+
+
+def test_account_scoped_token_can_prepare_but_not_send_without_confirmation(tmp_path):
+    gmail = FakeGmailOutbox()
+    store, service, user = build(tmp_path, gmail_outbox=gmail)
+    register_gmail(store, user)
+    principal = replace(store.owner(), messenger_grants=(
+        {'account_ref': 'gmail-test', 'access': 'read_write', 'chats': None},))
+    surface = UserIOMcpSurface(store, service, principal)
+    draft = surface.dispatch('userio.messages.prepare', {
+        'account_ref': 'gmail-test', 'identifier': 'person@example.com',
+        'text': 'Привет', 'request_id': 'contact-start-scope-0001',
+    })
+    assert draft['ok'] and draft['approval_required']
+    assert gmail.sent == []
+    result = surface.dispatch('userio.messages.send', {
+        'draft_id': draft['draft_id'], 'confirm': False, 'expected_text': draft['body'],
+        'expected_chat_id': draft['conversation_id'], 'expected_attachments': [],
+    })
+    assert not result['ok'] and gmail.sent == []
+    result = surface.dispatch('userio.messages.send', {
+        'draft_id': draft['draft_id'], 'confirm': True, 'expected_text': draft['body'],
+        'expected_chat_id': draft['conversation_id'], 'expected_attachments': [],
+    })
+    assert result['ok'] and len(gmail.sent) == 1
