@@ -7,6 +7,7 @@ from universal_userio.store import SQLiteUserIOStore
 from universal_userio.service import UserIOService
 from universal_userio.account_connections import ConnectorSecrets
 from universal_userio.yandex.web import YandexWeb
+from universal_userio.connector_contract import ConnectorError
 
 @pytest.fixture
 def setup(tmp_path,monkeypatch):
@@ -46,7 +47,7 @@ def test_uncertain_send_keeps_claim_and_never_resends(setup,monkeypatch):
     conv=YandexWeb(service,service._store.default_user_id).create_conversation(account,target)
     request='yandex-test-request-0001'
     draft=service.prepare_manual_message(conv['id'],body='Test',request_id=request,notify=False)
-    with pytest.raises(TimeoutError):service.approve(draft.id)
+    with pytest.raises(ConnectorError, match='unknown'):service.approve(draft.id)
     with pytest.raises(Exception):service.approve(draft.id)
     assert len(calls)==1 and calls[0]['chat_id']==own+'_'+target
     assert calls[0]['text']=='Test' and calls[0]['operation']=='send'

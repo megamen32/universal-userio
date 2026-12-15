@@ -13,6 +13,13 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     registry = service.connector_registry
     account = next((item for item in store.accounts(user_id=user_id)
                     if item['id'] == account_ref), None)
+    source = str(conversation.get('source') or '')
+    if source == 'gmail' or source.startswith('gmail:'):
+        alias = 'gmail' if source == 'gmail' else source.partition(':')[2]
+        matched = next((item for item in store.accounts(user_id=user_id)
+                        if item['provider'] == 'gmail' and item['credential_ref'] == 'himalaya:' + alias), None)
+        if matched and account_ref in ('', alias, matched['id']):
+            account, account_ref = matched, matched['id']
     if not account_ref:
         return None
     if not registry.has_account(user_id, account_ref):
@@ -22,8 +29,11 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
         from .connector_contract import ConnectorRegistry
         registry = ConnectorRegistry({(user_id, account_ref): [factory(user_id, account_ref)]})
     if not account or not account['enabled'] or 'reply' not in account['capabilities']:
+        if source == 'gmail' or source.startswith('gmail:'):
+            from .service import DeliveryUnavailableError
+            raise DeliveryUnavailableError('Gmail account is not configured')
         raise ValueError('account_reply_unavailable')
-    peer = str(conversation.get('peer_id') or '')
+    peer = str(conversation.get('peer_id') or (conversation.get('sender') if source == 'gmail' or source.startswith('gmail:') else '') or '')
     if not peer:
         raise ValueError('connector_peer_missing')
     anchor = store.draft_reply_anchor(draft.id, user_id=user_id)
