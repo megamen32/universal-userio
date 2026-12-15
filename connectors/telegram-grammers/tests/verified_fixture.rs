@@ -32,7 +32,9 @@ impl Invoker for Synthetic {
             let request=f::messages::SendMessage::from_bytes(&bytes[4..]).unwrap();
             assert_eq!(request.message,"synthetic reply");
             assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 })));
+            if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("before") { std::process::exit(73); }
             if let Ok(path)=std::env::var("USERIO_TEST_DRAFT_EFFECTS") { use std::io::Write; writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"effect").unwrap(); }
+            if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("after") { std::process::exit(74); }
             e::Updates::Updates(t::Updates { updates:vec![e::Update::MessageId(t::UpdateMessageId { id:77,random_id:request.random_id })], users:vec![],chats:vec![],date:0,seq:0 }).to_bytes()
         } else if id==f::messages::SendReaction::CONSTRUCTOR_ID {
             let request=f::messages::SendReaction::from_bytes(&bytes[4..]).unwrap();

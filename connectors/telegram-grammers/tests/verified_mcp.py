@@ -69,6 +69,17 @@ with tempfile.TemporaryDirectory() as directory:
             assert not connector.execute(test)['ok'], test
             assert draft_effects.read_text().splitlines()==['effect']
         assert b'synthetic reply' not in (Path(directory)/'reaction-claims.sqlite').read_bytes()
+        process.terminate(); process.wait(timeout=5)
+        process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
+        connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token')
+        assert connector.execute(draft_request)['result']==repeated['result']
+        assert draft_effects.read_text().splitlines()==['effect']
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            duplicates=list(pool.map(lambda _: connector.execute(draft_request),range(8)))
+        assert all(item['ok'] and item['result']==repeated['result'] for item in duplicates)
+        assert draft_effects.read_text().splitlines()==['effect']
+        service.connector_registry=ConnectorRegistry({(owner,account):[connector]})
         reaction = json_rpc_response(surface, {'jsonrpc':'2.0','id':10,'method':'tools/call','params':{'name':'userio.messenger.safe_action','arguments':{'account_ref':account,'conversation_id':chat,'source_message_id':message_id,'action':'react','payload':{'emoji':'👍'},'request_id':'synthetic-react-00001'}}})['result']['structuredContent']
         assert reaction.get('action',{}).get('status')=='accepted', reaction  # exact independent readback proves state
         import sqlite3
