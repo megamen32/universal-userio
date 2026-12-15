@@ -36,7 +36,7 @@ async fn main() {
     let owner_root=args.get(4).map(std::path::Path::new).unwrap_or(root.path());
     let conversation=args.get(5).map(String::as_str).unwrap_or("");
     #[cfg(feature="offline-fixture")]
-    if args.get(3).map(String::as_str)==Some("sequence") {
+    if matches!(args.get(3).map(String::as_str),Some("sequence"|"sequence-gap"|"sequence-other")) {
         use grammers_session::{Session,SessionData,storages::SqliteSession,types::{PeerInfo,UpdateState,UpdatesState}};
         use std::os::unix::fs::PermissionsExt;
         let path=owner_root.join("fixture-stream.sqlite");
@@ -52,14 +52,16 @@ async fn main() {
         }
         let profile=opentele2_core::api::ApiProfile { api_id:1,api_hash:"synthetic".into(),device_model:"test".into(),system_version:"test".into(),app_version:"test".into(),lang_code:"en".into(),system_lang_code:"en".into(),lang_pack:String::new() };
         let owner=userio_telegram_grammers::native::PreparedClient::resume(&profile,owner_root,"telegram:123",&path).await.unwrap();
-        let update=e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,2),pts:11,pts_count:1 });
-        owner.offline_fixture_consume(&Fake,"1",conversation,&args[1],&args[2],UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update],users:vec![],chats:vec![],date:101,seq:2 }))).await.unwrap();
+        let mode=args[3].as_str();
+        let update=e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,2),pts:if mode=="sequence-gap" {13} else {11},pts_count:1 });
+        owner.offline_fixture_consume(if mode=="sequence-other" {"2"} else {"1"},conversation,&args[1],&args[2],UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update],users:vec![],chats:vec![],date:101,seq:2 }))).await.unwrap();
         return;
     }
     if args.get(3).map(String::as_str)==Some("sequence-inspect") {
         use grammers_session::{Session,storages::SqliteSession};
         let session=SqliteSession::open(owner_root.join("fixture-stream.sqlite")).await.unwrap();
-        println!("stream_pts={}",session.updates_state().await.unwrap().pts);
+        let state=session.updates_state().await.unwrap();
+        println!("stream_pts={} stream_qts={}",state.pts,state.qts);
         return;
     }
     let guard = std::sync::Arc::new(OwnershipGuard::live(owner_root, "telegram:123", &[42u8;256]).unwrap());
