@@ -168,6 +168,9 @@ def json_rpc_response(
     if modern:
         result = dict(result)
         result.setdefault("resultType", "complete")
+        if method in {"tools/list", "resources/list", "resources/templates/list"}:
+            result.setdefault("ttlMs", 300000)
+            result.setdefault("cacheScope", "private" if principal is not None else "public")
         if method != "server/discover":
             result.setdefault("_meta", {"io.modelcontextprotocol/serverInfo": _SERVER_INFO})
     return {"jsonrpc": "2.0", "id": request_id, "result": result}

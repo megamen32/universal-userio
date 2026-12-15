@@ -536,6 +536,8 @@ def test_mcp_latest_discovery_and_stateless_tool_calls(tmp_path) -> None:
 
     listed = json_rpc_response(surface, _modern_mcp_request(2, "tools/list"))
     assert listed["result"]["resultType"] == "complete"
+    assert listed["result"]["ttlMs"] == 300000
+    assert listed["result"]["cacheScope"] == "public"
     assert listed["result"]["tools"]
 
     called = json_rpc_response(surface, _modern_mcp_request(3, "tools/call", {
