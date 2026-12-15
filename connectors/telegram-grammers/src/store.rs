@@ -20,8 +20,9 @@ mod scoped_lookup_tests {
         assert!(resolve_channel(&session,&wrong).await.is_err());
     }
 
-    #[test]
-    fn scoped_message_reference_requires_exact_persisted_account_and_room() {
+    #[tokio::test(flavor="current_thread")]
+    async fn scoped_message_reference_requires_exact_persisted_account_and_room() {
+        crate::native::init_sqlite().await.unwrap();
         let dir=tempfile::tempdir().unwrap();
         let path=dir.path().join("store.sqlite");
         let db=Connection::open(&path).unwrap();

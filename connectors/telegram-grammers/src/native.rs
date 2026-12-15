@@ -7,6 +7,13 @@ use sha2::{Digest, Sha256};
 use std::os::unix::fs::OpenOptionsExt;
 use grammers_session::{Session, types::{PeerId, PeerInfo}, storages::SqliteSession};
 use rusqlite::{Connection, OpenFlags};
+pub(crate) async fn init_sqlite() -> Result<(), &'static str> {
+    static INIT:tokio::sync::OnceCell<()>=tokio::sync::OnceCell::const_new();
+    INIT.get_or_try_init(|| async {
+        SqliteSession::open(":memory:").await.map_err(|_| "sqlite unavailable")?;
+        Ok(())
+    }).await.map(|_| ())
+}
 
 pub struct OwnershipGuard { files:Vec<std::fs::File>, account:String }
 
@@ -108,6 +115,7 @@ impl PreparedClient {
     pub async fn resume(profile: &ApiProfile, locks: &std::path::Path, account: &str, path: &std::path::Path) -> Result<Self, &'static str> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if profile.api_id <= 0 || profile.api_hash.is_empty() { return Err("own application configuration required"); }
+        init_sqlite().await?;
         let metadata = std::fs::symlink_metadata(path).map_err(|_| "session unavailable")?;
         if !metadata.file_type().is_file() || metadata.permissions().mode() & 0o077 != 0 || metadata.nlink()!=1 { return Err("session permissions unsafe"); }
         let id: i64 = account.strip_prefix("telegram:").and_then(|s| s.parse().ok()).filter(|v| *v>0).ok_or("invalid account")?;

@@ -110,6 +110,7 @@ impl Drop for CandidateFile {
 
 impl Candidate {
     pub async fn create(directory:&Path, account:&str)->Result<Self,&'static str> {
+        crate::native::init_sqlite().await?;
         let metadata=std::fs::symlink_metadata(directory).map_err(|_| "directory unavailable")?;
         if !metadata.is_dir() || metadata.permissions().mode()&0o077!=0 { return Err("directory permissions unsafe"); }
         let guard=Arc::new(CandidateGuard::acquire(directory,account).map_err(|_| "ownership unavailable")?);

@@ -38,6 +38,7 @@ mod tests {
     use grammers_session::SessionData;
     #[tokio::test(flavor="current_thread")]
     async fn contention_refuses_before_key_persistence() {
+        crate::native::init_sqlite().await.unwrap();
         let root=tempfile::tempdir().unwrap();
         let key=[42u8;256];
         let guard=crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key).unwrap();
