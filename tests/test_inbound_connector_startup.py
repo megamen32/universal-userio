@@ -25,6 +25,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
     service = UserIOService(store, None, None)
     chat, _ = service.receive(InboxMessage('telegram', '42:1', 'fixture', 'seed', 1, peer_id='42'),
                               route_id='telegram', account_ref=account)
+    rust_chat, _ = service.receive(InboxMessage('telegram', '1:1', 'fixture', 'seed', 1, peer_id='1'),
+                                   route_id='telegram', account_ref=account)
     secret = tmp_path / 'inbound-secret'
     secret.write_text('synthetic-inbound-secret')
     with socket.socket() as sock:
@@ -68,6 +70,10 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
         assert call('/v1/accounts')[0] in (401, 403)
         assert call('/v1/messages/prepare', {})[0] in (401, 403)
         assert store.conversation(chat, user_id=owner)['messages'][-1]['body'] == 'synthetic update'
+        binary = os.environ.get('USERIO_INCOMING_FIXTURE_BINARY')
+        if binary:
+            for _ in range(2):
+                subprocess.run([binary, str(port), str(secret)], check=True, timeout=10)
         process.send_signal(signal.SIGINT)
         process.wait(timeout=10)
         process.stderr.close()
@@ -82,6 +88,11 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 time.sleep(.02)
         assert status == 200
         assert sum(item['body'] == 'synthetic update' for item in history['messages']) == 1
+        if binary:
+            status, history = call('/v1/conversations/' + rust_chat, token='synthetic-service')
+            assert status == 200
+            assert sum(item['body'] == 'Synthetic message' for item in history['messages']) == 1
+            assert not any(item.get('provider_read') for item in history['messages'])
     finally:
         process.send_signal(signal.SIGINT)
         process.wait(timeout=10)

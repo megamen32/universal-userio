@@ -1,4 +1,6 @@
 pub mod native;
+#[cfg(feature = "incoming-fixture")]
+pub mod incoming;
 pub mod operations;
 pub mod provider;
 pub mod native_http;
