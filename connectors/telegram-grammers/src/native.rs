@@ -20,6 +20,29 @@ pub(crate) fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -
     Ok(file)
 }
 
+fn release_admission(mutex: std::fs::File, opposing: std::fs::File) -> std::io::Result<()> {
+    // A concurrent fork can retain the open descriptions until exec.
+    opposing.unlock()?;
+    mutex.unlock()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    #[test]
+    fn release_unlocks_even_when_a_fork_inherits_descriptors() {
+        let directory=tempfile::tempdir().unwrap();
+        let mutex=lock_file(directory.path(),"admission-mutex.lock",false).unwrap();
+        let opposing=lock_file(directory.path(),"unknown-admission.lock",false).unwrap();
+        let inherited=(mutex.try_clone().unwrap(),opposing.try_clone().unwrap());
+        release_admission(mutex,opposing).unwrap();
+        assert!(lock_file(directory.path(),"admission-mutex.lock",false).is_ok());
+        assert!(lock_file(directory.path(),"unknown-admission.lock",false).is_ok());
+        drop(inherited);
+    }
+}
+
 pub(crate) fn hash(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() }
 
 pub(crate) struct CandidateGuard(Vec<std::fs::File>);
@@ -32,7 +55,7 @@ impl CandidateGuard {
         let mutex=lock_file(directory,"admission-mutex.lock",false)?;
         let opposing=lock_file(directory,"unknown-admission.lock",false)?;
         let admission=lock_file(directory,"rust-admission.lock",true)?;
-        drop(opposing); drop(mutex);
+        release_admission(mutex,opposing)?;
         let account=lock_file(directory,&format!("account-{}.lock",hash(account.as_bytes())),false)?;
         Ok(Self(vec![admission,account]))
     }
@@ -48,8 +71,7 @@ impl OwnershipGuard {
         let mutex = lock_file(directory, "admission-mutex.lock", false)?;
         let opposing = lock_file(directory, "unknown-admission.lock", false)?;
         let admission = lock_file(directory, "rust-admission.lock", true)?;
-        drop(opposing);
-        drop(mutex);
+        release_admission(mutex,opposing)?;
         Ok(Self { files:vec![admission, lock_file(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?,
             lock_file(directory, &format!("{}.lock", hash(key)), false)?], account:account.into() })
     }

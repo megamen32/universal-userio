@@ -49,7 +49,7 @@ async fn guarded_runner_releases_only_after_shutdown() {
     let runner = PreparedClient::own_application(&profile,guard).unwrap().start();
     assert!(OwnershipGuard::live(path,"telegram:123",&key).is_err());
     runner.shutdown().await.unwrap();
-    assert!(OwnershipGuard::live(path,"telegram:123",&key).is_ok());
+    OwnershipGuard::live(path,"telegram:123",&key).expect("ownership must release after runner shutdown");
 }
 
 #[tokio::test(flavor = "current_thread")]
