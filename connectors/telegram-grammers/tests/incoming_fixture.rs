@@ -36,7 +36,7 @@ async fn main() {
     let owner_root=args.get(4).map(std::path::Path::new).unwrap_or(root.path());
     let conversation=args.get(5).map(String::as_str).unwrap_or("");
     #[cfg(feature="offline-fixture")]
-    if matches!(args.get(3).map(String::as_str),Some("sequence"|"sequence-gap"|"sequence-other"|"sequence-seed"|"guarded-stop"|"guarded-idle"|"guarded-failed"|"guarded-recover"|"guarded-cancel"|"guarded-replay")) || args.get(3).is_some_and(|v|v.starts_with("recover")) {
+    if matches!(args.get(3).map(String::as_str),Some("sequence"|"sequence-gap"|"sequence-other"|"sequence-seed"|"guarded-stop"|"guarded-idle"|"guarded-failed"|"guarded-recover"|"guarded-cancel"|"guarded-replay"|"guarded-refuse")) || args.get(3).is_some_and(|v|v.starts_with("recover")) {
         use grammers_session::{Session,SessionData,storages::SqliteSession,types::{ChannelState,PeerInfo,UpdateState,UpdatesState}};
         use std::os::unix::fs::PermissionsExt;
         let path=owner_root.join("fixture-stream.sqlite");
@@ -54,6 +54,7 @@ async fn main() {
         let profile=opentele2_core::api::ApiProfile { api_id:1,api_hash:"synthetic".into(),device_model:"test".into(),system_version:"test".into(),app_version:"test".into(),lang_code:"en".into(),system_lang_code:"en".into(),lang_pack:String::new() };
         let owner=userio_telegram_grammers::native::PreparedClient::resume(&profile,owner_root,"telegram:123",&path).await.unwrap();
         let mode=args[3].as_str();
+        if mode=="guarded-refuse" { assert!(owner.offline_fixture_guarded("invalid",&args[2],conversation,mode).await.is_err()); println!("startup_refused=true"); return; }
         if mode.starts_with("guarded-") { owner.offline_fixture_guarded(&args[1],&args[2],conversation,mode).await.unwrap(); return; }
         let recovery=mode.starts_with("recover");
         let multi=mode.starts_with("recover-multi") || mode.starts_with("recover-pages");

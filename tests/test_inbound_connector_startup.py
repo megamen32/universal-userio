@@ -115,6 +115,14 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             try:
                 def run_fixture(mode, root):
                     return subprocess.run([binary, str(observer.server_port), str(secret), mode, str(root), rust_chat], timeout=10, capture_output=True, text=True)
+                refuse_root=tmp_path / 'guarded-refusal'
+                refuse_root.mkdir(mode=0o700)
+                assert run_fixture('sequence-seed',refuse_root).returncode==0
+                before=len(observed)
+                refused=run_fixture('guarded-refuse',refuse_root)
+                assert refused.returncode==0 and 'startup_refused=true' in refused.stdout and 'stop_completed=true' not in refused.stdout
+                assert len(observed)==before
+                assert 'stream_pts=10' in run_fixture('sequence-inspect',refuse_root).stdout
                 guarded_root=tmp_path / 'guarded-state'
                 guarded_root.mkdir(mode=0o700)
                 assert run_fixture('sequence-seed',guarded_root).returncode == 0
