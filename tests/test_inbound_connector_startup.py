@@ -151,6 +151,43 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 state=run_fixture('sequence-inspect',guarded_root).stdout
                 assert 'stream_pts=12' in state and 'stream_qts=1' in state
                 substitute[0]=None
+                cancel_root=tmp_path / 'guarded-cancel-state'
+                cancel_root.mkdir(mode=0o700)
+                assert run_fixture('sequence-seed',cancel_root).returncode==0
+                receipt_entered.clear()
+                release_receipt.clear()
+                substitute[0]='barrier'
+                cancelled=subprocess.Popen([binary,str(observer.server_port),str(secret),'guarded-cancel',str(cancel_root),rust_chat],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                cancelled_line=threading.Event()
+                consumer_exited=threading.Event()
+                def read_cancelled():
+                    for line in cancelled.stdout:
+                        if 'lifecycle_cancelled=true' in line: cancelled_line.set()
+                        if 'consumer_exited=true' in line: consumer_exited.set()
+                cancel_reader=threading.Thread(target=read_cancelled)
+                cancel_reader.start()
+                try:
+                    assert receipt_entered.wait(5), 'cancellation fixture did not reach receipt'
+                    assert cancelled_line.wait(5), 'lifecycle cancellation not observed'
+                    assert run_fixture('sequence',cancel_root).returncode != 0, 'ownership released while worker still active'
+                finally:
+                    release_receipt.set()
+                assert consumer_exited.wait(5), 'consumer did not terminate'
+                cancelled.wait(timeout=10)
+                cancel_reader.join(timeout=5)
+                assert cancelled.returncode==0, cancelled.stderr.read()
+                substitute[0]=None
+                state=run_fixture('sequence-inspect',cancel_root).stdout
+                assert 'stream_pts=11' in state
+                before=len(observed)
+                resumed=run_fixture('sequence-other',cancel_root)
+                assert resumed.returncode != 0 and 'ownership unavailable' not in resumed.stderr
+                assert len(observed)==before
+                assert 'stream_pts=11' in run_fixture('sequence-inspect',cancel_root).stdout
+                replay=run_fixture('guarded-replay',cancel_root)
+                assert replay.returncode==0, replay.stderr
+                assert [entry['message']['message_id'] for _,entry in observed[before:]] == [account+'|1:51']
+                assert 'stream_pts=12' in run_fixture('sequence-inspect',cancel_root).stdout
                 for mode in ('guarded-idle','guarded-failed'):
                     substitute[0]='refused' if mode=='guarded-failed' else None
                     result=run_fixture(mode,guarded_root)
@@ -344,6 +381,7 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             assert sum(item['message_id'] == account + '|1:2' for item in history['messages']) == 1
             assert sum(item['message_id'] == account + '|1:3' for item in history['messages']) == 1
             assert sum(item['message_id'] == account + '|1:4' for item in history['messages']) == 1
+            assert sum(item['message_id'] == account + '|1:51' for item in history['messages']) == 1
             ids=[item['message_id'] for item in history['messages'] if item['message_id'] in {account+f'|1:{n}' for n in range(20,24)}]
             assert ids == [account+f'|1:{n}' for n in range(20,24)]
             ids=[item['message_id'] for item in history['messages'] if item['message_id'] in {account+f'|1:{n}' for n in range(30,34)}]

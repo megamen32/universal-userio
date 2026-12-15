@@ -36,7 +36,7 @@ async fn main() {
     let owner_root=args.get(4).map(std::path::Path::new).unwrap_or(root.path());
     let conversation=args.get(5).map(String::as_str).unwrap_or("");
     #[cfg(feature="offline-fixture")]
-    if matches!(args.get(3).map(String::as_str),Some("sequence"|"sequence-gap"|"sequence-other"|"sequence-seed"|"guarded-stop"|"guarded-idle"|"guarded-failed"|"guarded-recover")) || args.get(3).is_some_and(|v|v.starts_with("recover")) {
+    if matches!(args.get(3).map(String::as_str),Some("sequence"|"sequence-gap"|"sequence-other"|"sequence-seed"|"guarded-stop"|"guarded-idle"|"guarded-failed"|"guarded-recover"|"guarded-cancel"|"guarded-replay")) || args.get(3).is_some_and(|v|v.starts_with("recover")) {
         use grammers_session::{Session,SessionData,storages::SqliteSession,types::{ChannelState,PeerInfo,UpdateState,UpdatesState}};
         use std::os::unix::fs::PermissionsExt;
         let path=owner_root.join("fixture-stream.sqlite");

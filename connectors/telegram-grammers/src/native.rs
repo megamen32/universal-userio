@@ -126,6 +126,7 @@ enum StartupSource {
         updates:tokio::sync::mpsc::Receiver<grammers_session::updates::UpdatesLike>,
         port:String, token_file:String, conversation:String,
         received:tokio::sync::oneshot::Sender<()>,
+        join:tokio::sync::oneshot::Sender<tokio::task::JoinHandle<()>>,
     },
 }
 
@@ -171,18 +172,20 @@ impl PreparedClient {
         if expected!=123 || session.dc_option(dc).map_err(|_| "session unavailable")?.and_then(|v|v.auth_key)!=Some([42;256]) { return Err("synthetic session required"); }
         let (updates_tx,updates)=tokio::sync::mpsc::channel(1);
         let (received,consumer_received)=tokio::sync::oneshot::channel();
-        let mut running=self.start_inner(true,StartupSource::Offline { updates,port:port.to_owned(),token_file:token_file.to_owned(),conversation:conversation.to_owned(),received });
+        let (join_tx,join_rx)=tokio::sync::oneshot::channel();
+        let mut running=self.start_inner(true,StartupSource::Offline { updates,port:port.to_owned(),token_file:token_file.to_owned(),conversation:conversation.to_owned(),received,join:join_tx });
         running.verify().await?;
+        let worker=join_rx.await.map_err(|_| "worker unavailable")?;
         let task=running.task.take().ok_or("runner unavailable")?;
         if mode!="guarded-idle" {
         let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
-        (if mode=="guarded-failed" { 50i32 } else if mode=="guarded-recover" {33} else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+        (if mode=="guarded-failed" { 50i32 } else if mode=="guarded-recover" {33} else if mode=="guarded-replay" {51} else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
         0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
         let message=e::Message::from_bytes(&bytes).map_err(|_| "invalid fixture")?;
-        let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-recover" {14} else if mode=="guarded-failed" {13} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" {4} else if mode=="guarded-recover" {3} else {2} });
+        let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-recover" {14} else if mode=="guarded-failed" {13} else if mode=="guarded-replay" {12} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" {4} else if mode=="guarded-recover" || mode=="guarded-replay" {3} else {2} });
         updates_tx.send(grammers_session::updates::UpdatesLike::Updates(batch)).await.map_err(|_| "intake closed")?;
         consumer_received.await.map_err(|_| "missing fixture batch")?;
-        if mode=="guarded-stop" {
+        if mode=="guarded-stop" || mode=="guarded-cancel" {
             let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
             51i32.serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
             0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
@@ -190,6 +193,14 @@ impl PreparedClient {
             let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:12,pts_count:1})],users:vec![],chats:vec![],date:102,seq:3 });
             updates_tx.send(grammers_session::updates::UpdatesLike::Updates(batch)).await.map_err(|_| "intake closed")?;
             println!("second_accepted=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+        }
+        if mode=="guarded-cancel" {
+            task.abort();
+            let _=task.await;
+            println!("lifecycle_cancelled=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+            worker.await.map_err(|_| "worker failed")?;
+            println!("consumer_exited=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+            return Ok(());
         }
         }
         println!("stop_requested=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
@@ -203,6 +214,7 @@ impl PreparedClient {
         stopped.map_err(|_| "stop failed")?;
         println!("stop_completed=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
         task.await.map_err(|_| "runner failed")??;
+        worker.await.map_err(|_| "worker failed")?;
         println!("stop_drained=true");
         println!("guarded_case_passed");
         Ok(())
@@ -284,7 +296,7 @@ impl PreparedClient {
         let (verified, result) = tokio::sync::oneshot::channel();
         let (requests, receiver) = tokio::sync::mpsc::channel(8);
         #[cfg(feature="offline-fixture")]
-        if let StartupSource::Offline { updates, port, token_file, conversation, received }=source {
+        if let StartupSource::Offline { updates, port, token_file, conversation, received, join }=source {
             let task=tokio::spawn(async move {
                 let id=expected.filter(|_| verify_remote).ok_or("identity unavailable")?;
                 let session=session.ok_or("session unavailable")?;
@@ -293,10 +305,11 @@ impl PreparedClient {
                 let (started,consumer_started)=tokio::sync::oneshot::channel();
                 let worker_guard=guard.clone(); let worker_session=session.clone();
                 let runtime=tokio::runtime::Handle::current();
-                tokio::task::spawn_blocking(move || { let outcome=runtime.block_on(async move {
+                let worker=tokio::task::spawn_blocking(move || { let outcome=runtime.block_on(async move {
                     let owner=VerifiedIncomingOwner { guard:&worker_guard,session:&worker_session,expected:id };
                     guarded_receive(&owner,&FixtureVerifier("recover-pages"),"1",&conversation,&port,&token_file,events,started,received).await
                 }); let _=done.send(outcome); });
+                let _=join.send(worker);
                 if consumer_started.await.is_err() { let _=verified.send(Err("consumer startup failed")); return Err("consumer startup failed"); }
                 guarded_start(FixtureVerifier("recover-pages"),id,&guard,Some(session),receiver,verified,updates,Some(sink),Some(consumer)).await
             });
