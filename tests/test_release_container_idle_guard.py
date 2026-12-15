@@ -71,7 +71,7 @@ def test_real_guard_remote_shell(tmp_path, monkeypatch, scenario, allowed):
     else:
         expected = {'inventory_changed': 'container_inventory', 'ss_malformed': 'host_listeners',
                     'permanent_churn': 'container_processes', 'membership_wrong': 'process_identity',
-                    'second_netns': 'namespace_listeners'}.get(scenario, '')
+                    'second_netns': 'namespace_listeners', 'generation_changed': 'container_identity'}.get(scenario, '')
         with pytest.raises(RuntimeError, match='idle guard refused: ' + expected):
             guard.assert_idle()
 
