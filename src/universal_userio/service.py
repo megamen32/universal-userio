@@ -927,7 +927,8 @@ class UserIOService:
         self, *, conversation_id: str, message_id: str, emoji: str,
         confirm: bool | None = None, user_id: str | None = None, request_id: str = '', principal=None,
     ) -> dict[str, object]:
-        # Compatibility-only confirm argument: reactions no longer require approval.
+        if confirm is False:
+            return {"ok": False, "error": "exact_confirmation_required"}
         if not isinstance(emoji, str) or len(emoji) > 16 or emoji and not emoji.strip():
             return {"ok": False, "error": "invalid_emoji"}
         emoji = emoji.strip()

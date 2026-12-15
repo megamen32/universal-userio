@@ -195,6 +195,7 @@ TOOL_SPECS = (
     ToolSpec("userio.messages.react", "Set a source-bound reaction immediately without confirmation. Empty emoji removes it only where the provider supports removal. Does not send a message. Reuse request_id for dedup.", _schema({
         "conversation_id": {"type": "string"}, "message_id": {"type": "string"},
         "emoji": {"type": "string", "maxLength": 16},
+        "confirm": {"type": "boolean"},
         "request_id": {"type":"string","minLength":16,"maxLength":128},
     }, ["conversation_id", "message_id", "emoji"])),
     ToolSpec("userio.draft.update", "Edit a proposed user-owned draft.", _schema({
@@ -1010,6 +1011,7 @@ class UserIOMcpSurface:
                     conversation_id=self._required(arguments, "conversation_id"),
                     message_id=self._required(arguments, "message_id"),
                     emoji=arguments.get("emoji"), user_id=user_id,
+                    confirm=arguments.get("confirm"),
                     request_id=arguments.get("request_id", ""), principal=principal,
                 )
             if name == "userio.draft.update":

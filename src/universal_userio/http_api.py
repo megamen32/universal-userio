@@ -1204,6 +1204,7 @@ def handler(
                         conversation_id=str(payload.get("conversation_id") or "").strip(),
                         message_id=str(payload.get("message_id") or "").strip(),
                         emoji=payload.get("emoji"), user_id=user_id,
+                        confirm=payload.get("confirm"),
                         request_id=str(payload.get('request_id') or ''), principal=principal,
                     )
                     self._reply(200, result)
