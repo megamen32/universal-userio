@@ -81,12 +81,27 @@ def register_telegram(store, user, *, can_reply=True):
                            credential_ref='telegram-qr:account-5', user_id=user)
 
 
+def prepare_and_send(service, **arguments):
+    user = arguments.pop('user_id')
+    principal = service._store.user(user)
+    surface = UserIOMcpSurface(service._store, service, principal)
+    prepared = surface.dispatch('userio.messages.prepare', arguments)
+    assert prepared['ok'], prepared
+    result = surface.dispatch('userio.messages.send', {
+        'draft_id': prepared['draft_id'], 'confirm': True,
+        'expected_text': prepared['body'], 'expected_chat_id': prepared['conversation_id'],
+        'expected_attachments': prepared['expected_attachments'],
+    })
+    assert result['ok'], result
+    return {**prepared, **result}
+
+
 def test_mail_contact_opens_a_chat_and_sends_the_first_letter(tmp_path):
     gmail = FakeGmailOutbox()
     store, service, user = build(tmp_path, gmail_outbox=gmail)
     register_gmail(store, user)
 
-    result = service.contact_starter.start(
+    result = prepare_and_send(service,
         user_id=user, account_ref='gmail-test', identifier='New Person <person@example.com>',
         text='Привет, это первое письмо', request_id='contact-start-0001')
 
@@ -107,7 +122,7 @@ def test_the_reply_of_a_new_mail_contact_stays_in_the_same_chat(tmp_path):
     store, service, user = build(tmp_path, gmail_outbox=gmail)
     register_gmail(store, user)
 
-    started = service.contact_starter.start(
+    started = prepare_and_send(service,
         user_id=user, account_ref='gmail-test', identifier='person@example.com',
         text='Привет', request_id='contact-start-0002')
     conversation_id = started['conversation_id']
@@ -143,7 +158,7 @@ def test_sms_contact_opens_a_chat_with_the_native_address(tmp_path):
     store, service, user = build(tmp_path, sms_gateway=sms, sms_user_id='user_owner')
     register_sms(store, user)
 
-    result = service.contact_starter.start(
+    result = prepare_and_send(service,
         user_id=user, account_ref='sms:device', identifier='+7 926 781-78-74',
         text='Привет', request_id='contact-start-0004')
 
@@ -157,7 +172,7 @@ def test_telegram_contact_is_resolved_through_the_connector(tmp_path):
     store, service, user = build(tmp_path, telegram_outbox=telegram)
     register_telegram(store, user)
 
-    result = service.contact_starter.start(
+    result = prepare_and_send(service,
         user_id=user, account_ref='telegram:5045123456', identifier='@new_contact',
         text='Привет', request_id='contact-start-0005')
 
@@ -175,10 +190,10 @@ def test_the_same_request_id_does_not_send_twice(tmp_path):
     store, service, user = build(tmp_path, gmail_outbox=gmail)
     register_gmail(store, user)
 
-    first = service.contact_starter.start(
+    first = prepare_and_send(service,
         user_id=user, account_ref='gmail-test', identifier='person@example.com',
         text='Привет', request_id='contact-start-0006')
-    second = service.contact_starter.start(
+    second = prepare_and_send(service,
         user_id=user, account_ref='gmail-test', identifier='person@example.com',
         text='Привет', request_id='contact-start-0006')
 
@@ -192,7 +207,7 @@ def test_an_account_without_reply_right_cannot_start_a_chat(tmp_path):
     register_gmail(store, user, can_reply=False)
 
     with pytest.raises(ContactStartError) as error:
-        service.contact_starter.start(
+        service.contact_starter.prepare(
             user_id=user, account_ref='gmail-test', identifier='person@example.com',
             text='Привет', request_id='contact-start-0007')
     assert 'reply_capable' in str(error.value)
