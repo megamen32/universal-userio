@@ -25,7 +25,8 @@ async fn full_lifecycle_gates_updates_and_releases_owner() {
     let (updates,rx)=mpsc::channel(2); let (events,mut received)=mpsc::channel(2);
     let (commands,requests)=mpsc::channel(2); let (ready,verified)=oneshot::channel();
     let (release,gate)=oneshot::channel();
-    updates.send(UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![],users:vec![],chats:vec![],date:1,seq:1 }))).await.unwrap();
+    let update=e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,2),pts:1,pts_count:1 });
+    updates.send(UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update],users:vec![],chats:vec![],date:1,seq:1 }))).await.unwrap();
     let task=tokio::spawn(async move {
         let fake=GatedFake { gate:std::sync::Mutex::new(Some(gate)) };
         serve(fake,123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await;
@@ -34,7 +35,14 @@ async fn full_lifecycle_gates_updates_and_releases_owner() {
     tokio::task::yield_now().await;
     assert!(received.try_recv().is_err());
     release.send(()).unwrap(); verified.await.unwrap().unwrap();
-    assert!(matches!(received.recv().await,Some(UpdateEvent::Batch(_))));
+    let Some(UpdateEvent::Batch(e::Updates::Updates(batch)))=received.recv().await else { panic!("missing synthetic batch") };
+    let recorded:Vec<_>=batch.updates.iter().filter_map(|update|
+        userio_telegram_grammers::incoming::map_update("telegram:123","1",update)).collect();
+    assert_eq!(recorded.len(),1);
+    assert_eq!(recorded[0]["account_id"],"telegram:123");
+    assert_eq!(recorded[0]["message"]["peer_id"],"1");
+    assert_eq!(recorded[0]["message"]["message_id"],"telegram:123|1:2");
+    assert_eq!(recorded[0]["message"]["body"],"Synthetic message");
     let (done,joined)=oneshot::channel(); commands.send(Command::Stop(done)).await.unwrap(); joined.await.unwrap(); task.await.unwrap();
     assert!(received.recv().await.is_none()); assert!(updates.is_closed());
     OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();
@@ -50,7 +58,7 @@ async fn full_lifecycle_refuses_bad_verification_and_reports_gaps() {
         let (updates,rx)=mpsc::channel(2); let (events,mut received)=mpsc::channel(2);
         let (_commands,requests)=mpsc::channel::<Command>(2); let (ready,verified)=oneshot::channel();
         let event=if mode==2 { UpdatesLike::ConnectionClosed } else if mode==3 { UpdatesLike::MalformedUpdates }
-            else { UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![],users:vec![],chats:vec![],date:1,seq:1 })) };
+            else { UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,2),pts:1,pts_count:1 })],users:vec![],chats:vec![],date:1,seq:1 })) };
         updates.send(event).await.unwrap();
         let task=tokio::spawn(async move {
             serve(Fake{id:if mode==1 {456} else {123},self_flag:true,fail:mode==0},123,&guard,

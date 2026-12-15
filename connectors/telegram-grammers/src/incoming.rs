@@ -41,7 +41,7 @@ pub fn owner_update(update: &grammers_client::update::Update) -> Option<&e::Upda
     }
 }
 
-fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Option<Value> {
+pub fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Option<Value> {
     let raw = match update {
         e::Update::NewMessage(v) => &v.message,
         e::Update::NewChannelMessage(v) => &v.message,
