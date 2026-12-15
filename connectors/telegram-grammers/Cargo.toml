@@ -11,6 +11,9 @@ path = "tests/native_fixture/fixture.rs"
 [[example]]
 name = "verified-fixture"
 path = "tests/verified_fixture.rs"
+[[example]]
+name = "ownership-fixture"
+path = "tests/ownership_fixture.rs"
 
 [dependencies]
 grammers-client = "=0.11.0"

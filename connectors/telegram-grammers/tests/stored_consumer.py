@@ -43,6 +43,16 @@ with tempfile.TemporaryDirectory() as directory:
     refused = subprocess.run([os.environ['TELEGRAM_FIXTURE_BINARY']], env=explicit, capture_output=True, text=True, timeout=5)
     assert refused.returncode != 0 and not refused.stdout.strip(), 'missing confirmed session must fail before listening'
     assert not list(Path(directory).glob('confirmed-*.sqlite'))
+    fixture = subprocess.Popen([os.environ['TELEGRAM_OWNERSHIP_FIXTURE_BINARY'], directory], stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert fixture.stdout.readline().strip() == 'owned', fixture.stderr.read()
+        refused = subprocess.run([os.environ['TELEGRAM_FIXTURE_BINARY']], env=explicit, capture_output=True, text=True, timeout=5)
+        assert refused.returncode != 0 and not refused.stdout.strip() and 'ownership unavailable' in refused.stderr
+    finally:
+        fixture.stdin.write('\n')
+        fixture.stdin.flush()
+        fixture.wait(timeout=5)
+        assert fixture.returncode == 0
     process = subprocess.Popen([os.environ["TELEGRAM_FIXTURE_BINARY"]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         address = process.stdout.readline().strip()

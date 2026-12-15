@@ -60,7 +60,9 @@ cargo test --locked
 cargo build --locked
 cargo build --locked --example native-fixture
 cargo build --locked --example verified-fixture
+cargo build --locked --example ownership-fixture
 PYTHONPATH=/path/to/userio/src TELEGRAM_FIXTURE_BINARY="$PWD/target/debug/userio-telegram-grammers" \
+  TELEGRAM_OWNERSHIP_FIXTURE_BINARY="$PWD/target/debug/examples/ownership-fixture" \
   /path/to/userio-python tests/stored_consumer.py
 PYTHONPATH=/path/to/userio/src TELEGRAM_NATIVE_FIXTURE_BINARY="$PWD/target/debug/examples/native-fixture" \
   /path/to/userio-python tests/native_mcp.py
@@ -105,6 +107,12 @@ with the provider's message and aggregate poll. The default executable supplies
 no owner and remains offline stored-read only. The external fixture exercises
 the public MCP and ordinary HTTP handler using a synthetic invoker and disposable
 store; it does not prove real Telegram transport.
+The separate ownership fixture creates a disposable confirmed-shaped SQLite
+session and a real grammers client/pool without invoking the provider. It holds
+the real guard while the ordinary executable refuses the competing opt-in,
+then shuts down and reacquires ownership. This does not verify remote identity.
+The existing dropped-pool test exercises the concrete client up to an
+unavailable invocation; synthetic responses start at the separate Invoker seam.
 `candidate::Candidate::create` is only a prerequisite: it acquires migration
 admission and the account lock, creates a fresh private grammers SQLite file,
 and removes its own unchanged file when dropped. `Candidate::bind` creates an
