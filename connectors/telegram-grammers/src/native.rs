@@ -120,11 +120,11 @@ pub struct PreparedClient {
 }
 
 enum StartupSource {
-    Native,
+    Native(Option<IncomingTarget>),
     #[cfg(feature="offline-fixture")]
     Offline {
         updates:tokio::sync::mpsc::Receiver<grammers_session::updates::UpdatesLike>,
-        port:String, token_file:String, conversation:String,
+        peer:String, port:String, token_file:String, conversation:String,
         received:tokio::sync::oneshot::Sender<()>,
         join:tokio::sync::oneshot::Sender<tokio::task::JoinHandle<()>>,
     },
@@ -168,7 +168,13 @@ async fn guarded_start<I:opentele2_grammers::client::Invoker + Clone + Send + 's
     crate::lifecycle::serve_inner(invoker,id,&guard,session,requests,ready,updates,sink,consumer).await
 }
 
-struct IncomingTarget { port:String, token_file:String, conversation:String, received:tokio::sync::oneshot::Sender<()> }
+pub(crate) struct IncomingTarget { peer:String, port:String, token_file:String, conversation:String, received:tokio::sync::oneshot::Sender<()> }
+impl IncomingTarget {
+    pub(crate) fn new(peer:&str,conversation:&str,port:&str,token_file:&str)->Self {
+        let (received,_)=tokio::sync::oneshot::channel();
+        Self { peer:peer.into(),port:port.into(),token_file:token_file.into(),conversation:conversation.into(),received }
+    }
+}
 
 fn assemble_consumer<I:opentele2_grammers::client::Invoker + Send + 'static>(invoker:I,id:i64,guard:Arc<OwnershipGuard>,session:Arc<SqliteSession>,target:IncomingTarget) -> (tokio::sync::mpsc::Sender<crate::lifecycle::UpdateEvent>,tokio::sync::oneshot::Receiver<Result<(), &'static str>>,tokio::sync::oneshot::Receiver<()>,tokio::task::JoinHandle<()>) {
     let (sink,events)=tokio::sync::mpsc::channel(1);
@@ -177,7 +183,7 @@ fn assemble_consumer<I:opentele2_grammers::client::Invoker + Send + 'static>(inv
     let runtime=tokio::runtime::Handle::current();
     let worker=tokio::task::spawn_blocking(move || { let outcome=runtime.block_on(async move {
         let owner=VerifiedIncomingOwner { guard:&guard,session:&session,expected:id };
-        guarded_receive(&owner,&invoker,"1",&target.conversation,&target.port,&target.token_file,events,started,target.received).await
+        guarded_receive(&owner,&invoker,&target.peer,&target.conversation,&target.port,&target.token_file,events,started,target.received).await
     }); let _=done.send(outcome); });
     (sink,consumer,consumer_started,worker)
 }
@@ -191,10 +197,18 @@ impl PreparedClient {
         let session=self.session.clone().ok_or("session unavailable")?;
         let dc=session.home_dc_id().map_err(|_| "session unavailable")?;
         if expected!=123 || session.dc_option(dc).map_err(|_| "session unavailable")?.and_then(|v|v.auth_key)!=Some([42;256]) { return Err("synthetic session required"); }
+        let target=if mode=="guarded-config" {
+            let config=crate::store::Config::from_environment().map_err(|_| "fixture config invalid")?;
+            Some(crate::server::inbound_binding(&config).map_err(|_| "fixture binding invalid")?.ok_or("fixture binding omitted")?)
+        } else { None };
+        let (peer,port,token_file,conversation)=match target {
+            Some(target)=>(target.peer,target.port,target.token_file,target.conversation),
+            None=>("1".into(),port.into(),token_file.into(),conversation.into()),
+        };
         let (updates_tx,updates)=tokio::sync::mpsc::channel(1);
         let (received,consumer_received)=tokio::sync::oneshot::channel();
         let (join_tx,join_rx)=tokio::sync::oneshot::channel();
-        let mut running=self.start_inner(true,StartupSource::Offline { updates,port:port.to_owned(),token_file:token_file.to_owned(),conversation:conversation.to_owned(),received,join:join_tx });
+        let mut running=self.start_inner(true,StartupSource::Offline { updates,peer,port,token_file,conversation,received,join:join_tx });
         running.verify().await?;
         let worker=join_rx.await.map_err(|_| "worker unavailable")?;
         let task=running.task.take().ok_or("runner unavailable")?;
@@ -299,11 +313,14 @@ impl PreparedClient {
     }
 
     pub fn start(self) -> RunningClient {
-        self.start_inner(false,StartupSource::Native)
+        self.start_inner(false,StartupSource::Native(None))
     }
     pub async fn start_verified(self) -> Result<RunningClient, &'static str> {
+        self.start_verified_inbound(None).await
+    }
+    pub(crate) async fn start_verified_inbound(self,target:Option<IncomingTarget>) -> Result<RunningClient, &'static str> {
         if self.expected.is_none() { return Err("confirmed session required"); }
-        let mut running = self.start_inner(true,StartupSource::Native);
+        let mut running = self.start_inner(true,StartupSource::Native(target));
         match running.verify().await {
             Ok(()) => Ok(running),
             Err(error) => { let _ = running.shutdown().await; Err(error) },
@@ -317,14 +334,14 @@ impl PreparedClient {
         let (verified, result) = tokio::sync::oneshot::channel();
         let (requests, receiver) = tokio::sync::mpsc::channel(8);
         #[cfg(feature="offline-fixture")]
-        if let StartupSource::Offline { updates, port, token_file, conversation, received, join }=source {
+        if let StartupSource::Offline { updates, peer, port, token_file, conversation, received, join }=source {
             let task=tokio::spawn(async move {
                 let id=expected.filter(|_| verify_remote).ok_or("identity unavailable")?;
-                guarded_start(FixtureVerifier("recover-pages"),id,guard,session,receiver,verified,updates,Some(IncomingTarget { port,token_file,conversation,received }),Some(join)).await
+                guarded_start(FixtureVerifier("recover-pages"),id,guard,session,receiver,verified,updates,Some(IncomingTarget { peer,port,token_file,conversation,received }),Some(join)).await
             });
             return RunningClient { quit,task:Some(task),result:Some(result),requests };
         }
-        let _=source;
+        let StartupSource::Native(target)=source else { unreachable!() };
         let client = Client::new(handle.clone());
         let task = tokio::spawn(async move {
             let guard = guard;
@@ -332,7 +349,7 @@ impl PreparedClient {
             tokio::pin!(runner_future);
             if let Some(id) = expected.filter(|_| verify_remote) {
                 tokio::select! {
-                    result = guarded_start(client,id,guard,session,receiver,verified,updates,None,None) => { task_quit.quit(); runner_future.await; result },
+                    result = guarded_start(client,id,guard,session,receiver,verified,updates,target,None) => { task_quit.quit(); runner_future.await; result },
                     _ = &mut runner_future => Err("runner stopped"),
                 }
             } else {
@@ -404,6 +421,9 @@ pub struct RunningClient {
     requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
 }
 impl RunningClient {
+    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
+        crate::lifecycle::request_draft(&self.requests,db,user,account,chat,text,random).await
+    }
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> {
         crate::lifecycle::request_react(&self.requests,db,user,account,id,emoji).await
     }
@@ -436,3 +456,5 @@ async fn wait_shutdown(task:tokio::task::JoinHandle<Result<(), &'static str>>)->
 impl Drop for RunningClient {
     fn drop(&mut self) { self.quit.quit(); }
 }
+#[cfg(all(test, feature="offline-fixture"))]
+mod verified_send_regression;

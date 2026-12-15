@@ -40,7 +40,10 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
            'USERIO_AI_MODEL': 'fixture', 'USERIO_PORT': str(port), 'USERIO_OWNER_SEED_FILE': str(tmp_path / 'absent'),
            'USERIO_INBOUND_CONNECTORS': json.dumps([{'user_id': owner, 'account_ref': account,
                                                     'token_file': str(secret)}])}
-    process = subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON', sys.executable), '-m', 'universal_userio.runtime'],
+    startup = ('import runpy; import universal_userio.native_fast_agent as agent; '
+               'agent.FastAgentDraftGenerator = lambda **kwargs: None; '
+               'runpy.run_module("universal_userio.runtime", run_name="__main__")')
+    process = subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON', sys.executable), '-c', startup],
                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     payload = {'route_id': 'telegram', 'account_id': account, 'message': {
         'schema': 'universal.inbox.message.v1', 'source': 'telegram', 'message_id': account + '|42:2',
@@ -115,6 +118,24 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             try:
                 def run_fixture(mode, root):
                     return subprocess.run([binary, str(observer.server_port), str(secret), mode, str(root), rust_chat], timeout=10, capture_output=True, text=True)
+                configured_root=tmp_path / 'configured-state'
+                configured_root.mkdir(mode=0o700)
+                connector_secret=tmp_path / 'connector-secret'
+                connector_secret.write_text('synthetic-connector-secret')
+                configured_env={**os.environ, 'USERIO_CONNECTOR_USER':owner,
+                                'USERIO_CONNECTOR_ACCOUNT':account, 'USERIO_CONNECTOR_DB':str(db),
+                                'USERIO_CONNECTOR_TOKEN_FILE':str(connector_secret),
+                                'USERIO_CONNECTOR_INBOUND_BINDING':json.dumps({'account_ref':account,
+                                    'peer_id':'1','conversation_id':rust_chat,
+                                    'port':str(observer.server_port),'token_file':str(secret)})}
+                configured=subprocess.run([binary, str(observer.server_port), str(secret), 'guarded-config',
+                                           str(configured_root), rust_chat], env=configured_env,
+                                          timeout=10, capture_output=True, text=True)
+                assert configured.returncode == 0, configured.stderr + configured.stdout
+                assert 'guarded_case_passed' in configured.stdout
+                status, public_history=call('/v1/conversations/' + rust_chat, token='synthetic-service')
+                assert status == 200
+                assert sum(item['message_id'] == account + '|1:2' for item in public_history['messages']) == 1
                 refuse_root=tmp_path / 'guarded-refusal'
                 refuse_root.mkdir(mode=0o700)
                 assert run_fixture('sequence-seed',refuse_root).returncode==0
@@ -395,7 +416,7 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
         process.send_signal(signal.SIGINT)
         process.wait(timeout=10)
         process.stderr.close()
-        process = subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON', sys.executable), '-m', 'universal_userio.runtime'],
+        process = subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON', sys.executable), '-c', startup],
                                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         for _ in range(150):
             try:

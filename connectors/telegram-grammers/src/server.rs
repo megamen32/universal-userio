@@ -42,14 +42,15 @@ impl VerifiedOwner {
         }
     }
 }
-fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) -> Value {
+pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) -> Value {
     let id = request.get("request_id").and_then(Value::as_str).unwrap_or("");
     let error = |code| json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}});
     if request.get("version") != Some(&json!(1)) || id.is_empty() { return error("invalid_request"); }
     if request.get("account_ref").and_then(Value::as_str) != Some(&config.account) { return error("forbidden"); }
     if request["operation"]=="reply" {
-        let Some((VerifiedOwner::Synthetic(owner),runtime))=owner else { return error("unsupported_operation") };
-        if std::env::var("USERIO_TEST_DRAFT").ok().as_deref()!=Some("1") { return error("unsupported_operation") }
+        let Some((owner,runtime))=owner else { return error("unsupported_operation") };
+        if matches!(owner,VerifiedOwner::Synthetic(_)) && std::env::var("USERIO_TEST_DRAFT").ok().as_deref()!=Some("1") { return error("unsupported_operation") }
+        if matches!(owner,VerifiedOwner::Client(_)) && !reply_ready(config) { return error("forbidden") }
         let input=&request["input"];
         let Some((draft,generation))=id.rsplit_once(':') else { return error("invalid_request") };
         let Some(chat)=input["conversation_id"].as_str() else { return error("invalid_request") };
@@ -79,7 +80,11 @@ fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedOwner,&tokio
         }
         match claim(tx,&config.user,&config.account,&key,&digest) { Ok(Some(Some(receipt)))=>return json!({"version":1,"request_id":id,"ok":true,"result":{"status":"sent","peer_ref":reference.peer_id,"message_ref":receipt}}), Ok(Some(None))=>return error("unknown"), Ok(None)=>(), Err(_)=>return error("unavailable") }
         let hash=crate::native::hash(key.as_bytes()); let random=i64::from_str_radix(&hash[..15],16).unwrap_or(1);
-        let Ok(receipt)=runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)) else { return error("unknown") };
+        let receipt=match owner {
+            VerifiedOwner::Client(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)),
+            VerifiedOwner::Synthetic(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)),
+        };
+        let Ok(receipt)=receipt else { return error("unknown") };
         if db.execute("UPDATE claims SET receipt=?1 WHERE user=?2 AND account=?3 AND request=?4 AND intent=?5",rusqlite::params![receipt,config.user,config.account,key,digest]).ok()!=Some(1) { return error("unknown") }
         return json!({"version":1,"request_id":id,"ok":true,"result":{"status":"sent","peer_ref":reference.peer_id,"message_ref":receipt}});
     }
@@ -168,8 +173,26 @@ fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedOwner,&tokio
 }
 
 
+pub(crate) fn inbound_binding(config:&Config) -> Result<Option<crate::native::IncomingTarget>, Box<dyn std::error::Error + Send + Sync>> {
+    if let Some(raw)=std::env::var_os("USERIO_CONNECTOR_INBOUND_BINDING") {
+        let value:serde_json::Value=serde_json::from_str(raw.to_str().ok_or("invalid inbound binding")?)?;
+        let object=value.as_object().ok_or("invalid inbound binding")?;
+        let fields=["account_ref","peer_id","conversation_id","port","token_file"];
+        if object.len()!=fields.len() || fields.iter().any(|key| object.get(*key).and_then(|v|v.as_str()).is_none_or(|v|v.is_empty())) { return Err("invalid inbound binding".into()); }
+        let text=|key:&str| object[key].as_str().unwrap();
+        if text("account_ref")!=config.account || text("peer_id").parse::<i64>().is_err() || text("port").parse::<u16>().ok().filter(|v|*v>0).is_none() { return Err("invalid inbound binding".into()); }
+        let ingress=std::fs::read_to_string(text("token_file")).map_err(|_| "inbound credential unavailable")?;
+        let connector=std::fs::read_to_string(&config.token_file).map_err(|_| "connector credential unavailable")?;
+        if ingress.trim().is_empty() || ingress.trim().chars().any(char::is_whitespace) || ingress.trim()==connector.trim() { return Err("invalid inbound credential".into()); }
+        let scope=config.scoped_conversation(text("conversation_id"))?.ok_or("inbound scope unavailable")?;
+        if scope.peer_id!=text("peer_id") { return Err("invalid inbound scope".into()); }
+        return Ok(Some(crate::native::IncomingTarget::new(text("peer_id"),text("conversation_id"),text("port"),text("token_file"))));
+    }
+    Ok(None)
+}
 pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config = Config::from_environment()?;
+    let inbound=inbound_binding(&config)?;
     let address: std::net::SocketAddr = std::env::var("USERIO_CONNECTOR_ADDR")?.parse()?;
     if !address.ip().is_loopback() { return Err("connector requires loopback; use a trusted TLS proxy".into()); }
     let owner_enabled=match std::env::var("USERIO_CONNECTOR_VERIFIED_OWNER") {
@@ -177,7 +200,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(value) if value=="1"=>true,
         _=>return Err("invalid verified owner binding".into()),
     };
-    if !owner_enabled { return serve(Server::http(address)?,config,None); }
+    if !owner_enabled { if inbound.is_some() { return Err("inbound requires verified owner".into()); } return serve(Server::http(address)?,config,None); }
     let directory=std::path::PathBuf::from(std::env::var("USERIO_CONNECTOR_SESSION_DIR")?);
     use std::os::unix::fs::PermissionsExt;
     let metadata=std::fs::symlink_metadata(&directory)?;
@@ -193,7 +216,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let prepared=runtime.block_on(crate::native::PreparedClient::resume(&profile,&directory,&config.account,&path))?;
     let server=Server::http(address)?;
-    let client=runtime.block_on(prepared.start_verified())?;
+    let client=runtime.block_on(prepared.start_verified_inbound(inbound))?;
     serve_composed(server,config,&runtime,VerifiedOwner::Client(client))
 }
 pub fn serve_composed(server:Server,config:Config,runtime:&tokio::runtime::Runtime,owner:VerifiedOwner)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
@@ -214,13 +237,26 @@ pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::ru
     Ok(())
 }
 
-fn handle_request(mut request:tiny_http::Request,config:&Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) {
+fn reply_ready(config:&Config)->bool {
+    use std::os::unix::fs::{MetadataExt,PermissionsExt};
+    let Some(dir)=std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR") else { return false };
+    let Ok(meta)=std::fs::symlink_metadata(&dir) else { return false };
+    if !meta.file_type().is_dir() || meta.permissions().mode()&0o777!=0o700 || meta.uid()!=unsafe { libc_geteuid() } { return false }
+    let path=std::path::Path::new(&dir).join("reaction-claims.sqlite");
+    if let Ok(meta)=std::fs::symlink_metadata(path) {
+        if !meta.file_type().is_file() || meta.nlink()!=1 || meta.permissions().mode()&0o777!=0o600 || meta.uid()!=unsafe { libc_geteuid() } { return false }
+    }
+    let Ok(db)=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
+    db.query_row("SELECT EXISTS(SELECT 1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram' AND enabled=1 AND can_reply=1)",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false)
+}
+unsafe extern "C" { #[link_name="geteuid"] fn libc_geteuid()->u32; }
+pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) {
         let token = std::fs::read_to_string(&config.token_file).ok();
         let authorized = token.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.chars().any(char::is_whitespace))
             .is_some_and(|token| request.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}")));
         let (status, body) = if !authorized { (401, json!({"error":"unauthorized"})) }
         else if request.method().as_str() == "GET" && request.url() == "/v1/capabilities" {
-            (200, if matches!(owner,Some((VerifiedOwner::Synthetic(_),_))) && std::env::var("USERIO_TEST_DRAFT").ok().as_deref()==Some("1") { json!({"version":1,"capabilities":["channels.read","download","react","reply"]}) } else if matches!(owner,Some((VerifiedOwner::Synthetic(_),_))) && std::env::var("USERIO_CONNECTOR_ENABLE_REACT").ok().as_deref()==Some("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some() { json!({"version":1,"capabilities":["channels.read","download","react"]}) } else if owner.is_some() { json!({"version":1,"capabilities":["channels.read","download"]}) } else { json!({"version":1,"capabilities":["channels.read"]}) })
+            (200, if matches!(owner,Some((VerifiedOwner::Synthetic(_),_))) && std::env::var("USERIO_TEST_DRAFT").ok().as_deref()==Some("1") { json!({"version":1,"capabilities":["channels.read","download","react","reply"]}) } else if matches!(owner,Some((VerifiedOwner::Synthetic(_),_))) && std::env::var("USERIO_CONNECTOR_ENABLE_REACT").ok().as_deref()==Some("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some() { json!({"version":1,"capabilities":["channels.read","download","react"]}) } else if matches!(owner,Some((VerifiedOwner::Client(_),_))) && reply_ready(config) { json!({"version":1,"capabilities":["channels.read","download","reply"]}) } else if owner.is_some() { json!({"version":1,"capabilities":["channels.read","download"]}) } else { json!({"version":1,"capabilities":["channels.read"]}) })
         } else if request.method().as_str() == "POST" && request.url() == "/v1/execute" {
             let mut bytes = Vec::new();
             let read = request.as_reader().take(65537).read_to_end(&mut bytes);

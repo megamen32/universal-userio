@@ -276,7 +276,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
 pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
 impl SyntheticRunner {
     pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
-        let (tx,rx)=oneshot::channel(); self.requests.send(Command::DraftStored(db.into(),user.into(),account.into(),chat.into(),text.into(),random,tx)).await.map_err(|_| "unknown")?; rx.await.map_err(|_| "unknown")?
+        request_draft(&self.requests,db,user,account,chat,text,random).await
     }
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> { request_react(&self.requests,db,user,account,id,emoji).await }
     pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> { request_download_stored(&self.requests,db,user,account,id,index).await }
@@ -293,6 +293,11 @@ impl SyntheticRunner {
     }
 }
 
+pub async fn request_draft(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::DraftStored(db.into(),user.into(),account.into(),chat.into(),text.into(),random,tx)).await.map_err(|_| "unknown")?;
+    rx.await.map_err(|_| "unknown")?
+}
 pub async fn request_react(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> {
     let (tx,rx)=oneshot::channel();
     requests.send(Command::ReactStored(db.into(),user.into(),account.into(),id.into(),emoji.into(),tx)).await.map_err(|_| "unknown")?;
