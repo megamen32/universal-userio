@@ -167,6 +167,30 @@ Qdrant/embeddings и секреты остаются в действующем �
 
 ## Плановое обновление только backend
 
+### Receipt-bound recovery after a completed release
+
+For an explicitly authorized recovery of a failed, **exited** backend, use the
+published `rollback-completed-backend` action with the original completed release
+receipt directory, the exact failed container ID and a new protected outcome
+directory. It retains the failed container stopped, preserves the original
+receipt and data volumes, checks the shared release lock and idle guard, and
+restores the recorded image, configuration and Compose bytes. An incomplete
+outcome requires investigation; it is not replayed automatically. A healthy or
+running backend is deliberately refused. This is separate from the historical
+one-time migration rollback.
+
+```bash
+sudo python3 scripts/container_release.py rollback-completed-backend \
+  --receipt-directory /var/backups/universal-userio/<completed-release> \
+  --outcome-directory /var/backups/universal-userio/<new-recovery> \
+  --expected-container <exact-failed-container-id>
+```
+
+For an interrupted outcome, the same command with `--inspect-only` reads the
+recorded intent and observed state without starting or creating containers. A
+subsequent authorized invocation may converge a fully identified stopped or
+healthy restored instance; identity drift and unhealthy observations refuse.
+
 Одноразовый `cutover` не предназначен для обновлений. Используйте
 `replace-backend` с опубликованной ревизией и точным ID текущего контейнера:
 
