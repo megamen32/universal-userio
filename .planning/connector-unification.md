@@ -13,8 +13,8 @@ No deployment or production account operation is authorized by this plan.
   `OPERATIONS` / `READ_OPERATIONS` in `src/universal_userio/messenger.py` and
   `MESSENGER_SPECS` in `src/universal_userio/mcp_catalog.py` are canonical;
   do not add a parallel provider operation catalog. Draft attachments require
-  an approval-bound snapshot before connector dispatch and remain blocked until
-  that existing approval path can represent the exact files.
+  an approval-bound snapshot before connector dispatch; proof and rollout remain
+  pending until the integrated synthetic tests and provider parity pass.
 
 - Rust is the target runtime language, functional where practical, with pure
   transformations separated from I/O. Migrate incrementally, not by bulk rewrite.

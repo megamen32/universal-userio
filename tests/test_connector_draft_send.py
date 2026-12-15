@@ -5,6 +5,9 @@ from universal_userio.store import SQLiteUserIOStore
 import pytest
 import base64
 import hashlib
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Registry:
@@ -115,9 +118,67 @@ def test_staged_attachment_review_is_bound_to_bytes(tmp_path):
             'expected_chat_id': conversation, 'expected_attachments': []}
     assert not surface.dispatch('userio.messages.send', args)['ok']
     assert not registry.calls
+    args['expected_attachments'] = [preview['expected_attachments'][0] + 'stale']
+    assert not surface.dispatch('userio.messages.send', args)['ok']
+    assert not registry.calls
+    with store._lock, store._connection:
+        store._connection.execute('UPDATE messenger_uploads SET data=? WHERE user_id=? AND id=?',
+                                  (b'tampered', user, upload['upload_id']))
+    args['expected_attachments'] = preview['expected_attachments']
+    assert not surface.dispatch('userio.messages.send', args)['ok']
+    assert not registry.calls
+    with store._lock, store._connection:
+        store._connection.execute('UPDATE messenger_uploads SET data=? WHERE user_id=? AND id=?',
+                                  (data, user, upload['upload_id']))
     args['expected_attachments'] = preview['expected_attachments']
     result = surface.dispatch('userio.messages.send', args)
     assert result['sent'], result
     assert registry.calls[0][3]['attachments'] == [{'filename': 'test.txt', 'mime_type': 'text/plain',
         'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
         'data_base64': base64.b64encode(data).decode()}]
+
+
+def test_real_http_connector_through_mcp(tmp_path):
+    from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+    calls = []
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+        def send_json(self, value):
+            data = json.dumps(value).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(data)
+        def do_GET(self):
+            self.send_json({'version': 1, 'capabilities': ['reply']})
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            calls.append(request)
+            self.send_json({'version': 1, 'request_id': request['request_id'], 'ok': True,
+                'result': {'status': 'sent', 'peer_ref': request['input']['peer_ref'],
+                           'message_ref': 'synthetic-receipt'}})
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        store = SQLiteUserIOStore(tmp_path / 'http.sqlite3')
+        user = store.default_user_id
+        store.register_account(account_id='account', provider='synthetic', display_name='Synthetic',
+                               can_read=True, can_reply=True, credential_ref='synthetic', user_id=user)
+        service = UserIOService(store, None, None)
+        service.connector_registry = ConnectorRegistry({(user, 'account'): [
+            HttpConnector(f'http://127.0.0.1:{server.server_port}', token='synthetic-token')]})
+        conversation, _ = service.receive(InboxMessage('synthetic', '1', 'Peer', 'hello', 1,
+            peer_id='peer-1'), route_id='synthetic', account_ref='account', user_id=user)
+        surface = UserIOMcpSurface(store, service)
+        preview = surface.dispatch('userio.messages.prepare', {'conversation_id': conversation,
+            'text': 'reply', 'request_id': 'synthetic-http-draft-01'})
+        args = {'draft_id': preview['draft_id'], 'confirm': True, 'expected_text': 'reply',
+                'expected_chat_id': conversation, 'expected_attachments': preview['expected_attachments']}
+        assert surface.dispatch('userio.messages.send', args)['sent']
+        assert surface.dispatch('userio.messages.send', args)['sent']
+        assert len(calls) == 1 and calls[0]['operation'] == 'reply'
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

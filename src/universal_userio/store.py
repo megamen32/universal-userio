@@ -3384,6 +3384,10 @@ class SQLiteUserIOStore:
         return ReplyDraft(str(row["id"]), str(row["conversation_id"]), str(row["body"]), str(row["status"]), str(row["outbox_receipt"] or ""))
 
     def draft_attachment_snapshot(self, draft_id: str, *, user_id: str):
+        with self._lock:
+            return self._draft_attachment_snapshot(draft_id, user_id=user_id)
+
+    def _draft_attachment_snapshot(self, draft_id: str, *, user_id: str):
         from .messenger_uploads import MessengerUploads
         user = self._user(user_id)
         draft = self.draft(draft_id, user_id=user)
@@ -3399,8 +3403,12 @@ class SQLiteUserIOStore:
                 (user, draft_id)).fetchone()
             if not row:
                 continue
-            uploads = MessengerUploads(self, user)
-            staged = uploads._row(row['upload_id'])
+            staged = self._connection.execute(
+                'SELECT * FROM messenger_uploads WHERE user_id=? AND id=?',
+                (user, row['upload_id'])).fetchone()
+            if staged is None or staged['expires_at'] <= time.time() or staged['data'] is None:
+                raise ValueError('upload_expired_or_consumed')
+            MessengerUploads._verify(staged)
             binding = {k: conversation[k] for k in ('id', 'account_ref', 'peer_id')}
             if staged['action_id'] != draft_id or json.loads(staged['binding']) != binding:
                 raise ValueError('draft_attachment_binding_conflict')
