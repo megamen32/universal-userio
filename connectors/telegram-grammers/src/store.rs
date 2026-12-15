@@ -1,14 +1,11 @@
 use serde_json::{json, Value};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, types::ValueRef};
 
 pub struct Config {
     pub user: String,
     pub account: String,
     pub db: String,
     pub token_file: String,
-    pub python: String,
-    pub helper: String,
 }
 
 impl Config {
@@ -21,17 +18,67 @@ impl Config {
         Ok(Self {
             user: required("USERIO_CONNECTOR_USER")?, account: required("USERIO_CONNECTOR_ACCOUNT")?,
             db: required("USERIO_CONNECTOR_DB")?, token_file: required("USERIO_CONNECTOR_TOKEN_FILE")?,
-            python: required("USERIO_CONNECTOR_PYTHON")?, helper: required("USERIO_CONNECTOR_READ_HELPER")?,
         })
     }
 
     pub fn read(&self, target: &Value) -> Result<Value, ()> {
-        let mut child = Command::new(&self.python).arg(&self.helper)
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| ())?;
-        let input = json!({"db":self.db,"user":self.user,"account":self.account,"target":target});
-        child.stdin.take().ok_or(())?.write_all(input.to_string().as_bytes()).map_err(|_| ())?;
-        let output = child.wait_with_output().map_err(|_| ())?;
-        if !output.status.success() || output.stdout.len() > 2_000_000 { return Err(()); }
-        serde_json::from_slice(&output.stdout).map_err(|_| ())
+        self.read_inner(target).map_err(|_| ())
+    }
+}
+
+pub(crate) fn rows(conn: &Connection, sql: &str, args: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<Vec<Value>> {
+    let mut statement = conn.prepare(sql)?;
+    let names: Vec<String> = statement.column_names().iter().map(|s| s.to_string()).collect();
+    let result = statement.query_map(args, |row| {
+        let mut object = serde_json::Map::new();
+        for (index, name) in names.iter().enumerate() {
+            let value = match row.get_ref(index)? {
+                ValueRef::Null => Value::Null,
+                ValueRef::Integer(v) => json!(v), ValueRef::Real(v) => json!(v),
+                ValueRef::Text(v) => json!(String::from_utf8_lossy(v)),
+                ValueRef::Blob(_) => return Err(rusqlite::Error::InvalidQuery),
+            };
+            object.insert(name.clone(), value);
+        }
+        Ok(Value::Object(object))
+    })?.collect();
+    result
+}
+
+impl Config {
+    fn read_inner(&self, target: &Value) -> rusqlite::Result<Value> {
+        let conn = Connection::open_with_flags(&self.db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.execute_batch("PRAGMA query_only=ON; BEGIN")?;
+        let valid: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram' AND can_read=1 AND enabled=1)", params![self.user,self.account], |r| r.get(0))?;
+        if !valid { return Ok(json!({"error":"forbidden"})); }
+        if let Some(id) = target.get("message_id").and_then(Value::as_str) {
+            let mut result = rows(&conn, "SELECT m.source,m.message_id,m.conversation_id,m.sender,m.body,m.direction,m.received_at,m.seen_at,m.edited_at,m.provider_read,m.provider_reply_to,m.provider_thread_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id WHERE m.user_id=?1 AND c.account_ref=?2 AND c.source='telegram' AND m.source='telegram' AND m.message_id=?3 AND m.deleted_at IS NULL LIMIT 2", &[&self.user,&self.account,&id])?;
+            if result.len()!=1 { return Ok(json!({"error":"not_found"})); }
+            let mut message = result.remove(0);
+            self.attach(&conn, &mut message)?;
+            return Ok(json!({"message":message}));
+        }
+        let id = target["chat_id"].as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+        let chat = rows(&conn, "SELECT id,route_id,response_mode,identity_id,source,sender,coalesce(account_ref,'') account_ref,coalesce(peer_id,'') peer_id,coalesce(nullif(conversation_kind,''),'unknown') conversation_kind FROM conversations WHERE user_id=?1 AND account_ref=?2 AND id=?3 AND source='telegram'", &[&self.user,&self.account,&id])?;
+        if chat.is_empty() { return Ok(json!({"error":"not_found"})); }
+        let mut chat = chat.into_iter().next().unwrap();
+        let mut messages = rows(&conn, "SELECT * FROM (SELECT source,message_id,sender,body,direction,received_at,seen_at,edited_at,provider_read FROM messages WHERE user_id=?1 AND conversation_id=?2 AND deleted_at IS NULL ORDER BY received_at DESC,rowid DESC LIMIT 200) ORDER BY received_at,message_id", &[&self.user,&id])?;
+        for message in &mut messages { self.attach(&conn, message)?; }
+        let sender = chat["sender"].as_str().unwrap_or("");
+        let name: Option<(String,i64)> = conn.query_row("SELECT name,is_explicit FROM contact_names WHERE user_id=?1 AND source='telegram' AND sender=?2", params![self.user,sender], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let profile: Option<(String,String,String,String)> = conn.query_row("SELECT coalesce(username,''),coalesce(first_name,''),coalesce(last_name,''),coalesce(phone,'') FROM search_profiles WHERE user_id=?1 AND conversation_id=?2", params![self.user,id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+        let display = name.as_ref().filter(|n| n.1!=0).map(|n| n.0.clone()).filter(|s| !s.is_empty()).or_else(|| profile.map(|(u,f,l,p)| { let n = [f.trim(),l.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "); if !n.is_empty() { n } else if !u.trim().is_empty() { format!("@{}",u.trim().trim_start_matches('@')) } else { p.trim().into() } }).filter(|s| !s.is_empty())).unwrap_or_else(|| name.map(|n| n.0).unwrap_or_default());
+        let history = rows(&conn, "SELECT oldest_id,complete,fetched_count FROM telegram_history_state WHERE user_id=?1 AND account_ref=?2 AND peer_id=?3", &[&self.user,&self.account,&chat["peer_id"].as_str().unwrap_or("")])?;
+        let history = history.first().map(|h| json!({"status":if h["complete"]==0 {"partial"} else {"complete"},"oldest_id":h["oldest_id"],"fetched_count":h["fetched_count"]})).unwrap_or(json!({"status":"unverified"}));
+        chat["display_name"] = json!(display); chat["history"] = history; chat["messages"] = json!(messages); chat["drafts"] = json!(crate::drafts::read(&conn,&self.user,id)?);
+        Ok(json!({"chat":chat}))
+    }
+
+    fn attach(&self, conn: &Connection, message: &mut Value) -> rusqlite::Result<()> {
+        if let Some(body) = message["body"].as_str() { message["body"] = json!(body.chars().take(65536).collect::<String>()); }
+        let id = message["message_id"].as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+        let attachments = rows(conn,"SELECT idx,kind,content_type,filename,size,src,attachment_id,provider_ref,transcript,transcription_status,transcription_model FROM message_attachments WHERE user_id=?1 AND source='telegram' AND message_id=?2 ORDER BY idx", &[&self.user,&id])?;
+        if !attachments.is_empty() { message["attachments"] = json!(attachments); }
+        Ok(())
     }
 }
