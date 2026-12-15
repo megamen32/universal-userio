@@ -120,7 +120,7 @@ class RelayMessengerProvider:
         if not a.get('id'): raise ValueError('provider_author_unavailable')
         return projected
 
-    def import_projection(self, projected, *, peer_id, conversation_id, kind='group'):
+    def prepare_projection(self, projected, *, peer_id, conversation_id, kind='group'):
         p=self._validated_projection(projected,peer_id,conversation_id);s=p['source'];a=p['author']
         routing={ 'author_id':str(a['id']), 'author_name':str(a.get('name') or ''),
                  'author_username':str(a.get('username') or ''),
@@ -142,6 +142,10 @@ class RelayMessengerProvider:
             conversation_kind=kind,reconciliation=True,attachments=tuple(attachments),
             edited_at=p.get('edited_at') or 0,provider_reply_to=s.get('reply_to_provider_message_id') or '',
             provider_thread_id=s.get('thread_id') or '')
+        return msg
+
+    def import_projection(self, projected, *, peer_id, conversation_id, kind='group'):
+        msg=self.prepare_projection(projected,peer_id=peer_id,conversation_id=conversation_id,kind=kind)
         cid,_=self.service.receive(msg,route_id='telegram',user_id=self.authorized_user,account_ref=self.account_ref)
         if cid!=conversation_id: raise ValueError('canonical conversation identity conflict')
         return cid

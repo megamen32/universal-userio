@@ -73,6 +73,108 @@ def test_history_omits_unbindable_author_without_guessing_or_scope_relaxation(ca
         provider.history(peer_id=peer,conversation_id='fixture',limit=25)
 
 
+def test_injected_relay_uses_registry_history_binding(case):
+    from universal_userio.contracts import InboxMessage
+    store,service,api,provider,ref,peer,_,_=case
+    cid,_=service.receive(InboxMessage('telegram',ref+'|'+peer+':77','42','seed',10,
+        peer_id=peer,conversation_kind='group',reconciliation=True),route_id='telegram',account_ref=ref)
+    actual=provider.message(peer_id=peer,provider_message_id='77',conversation_id=cid)
+    def opener(req,**kwargs):
+        return Response(json.dumps({'messages':[actual],'next_cursor':'older-1','partial':True}).encode())
+    provider.opener=opener
+    called=[]
+    original=service.connector_registry.execute
+    def execute(*args,**kwargs):
+        called.append(args[2]);return original(*args,**kwargs)
+    service.connector_registry.execute=execute
+    result=api.history(ref,cid,limit=25,refresh=True)
+    assert result['omitted_count']==0 and result['next_cursor']=='older-1'
+    assert called==['history.refresh']
+
+
+def test_injected_relay_atomic_rollback_on_second_insert(case):
+    from universal_userio.contracts import InboxMessage
+    store,service,api,provider,ref,peer,_,_=case
+    cid,_=service.receive(InboxMessage('telegram',ref+'|'+peer+':77','42','seed',10,
+        peer_id=peer,conversation_kind='group',reconciliation=True),route_id='telegram',account_ref=ref)
+    template=provider.message(peer_id=peer,provider_message_id='77',conversation_id=cid)
+    import copy
+    rows=[]
+    for n in ('78','79'):
+        p=copy.deepcopy(template);p['source'].update(message_id=ref+'|'+peer+':'+n,provider_message_id=n)
+        rows.append(p)
+    provider.opener=lambda *a,**kw:Response(json.dumps({'messages':rows,'next_cursor':'next','partial':True}).encode())
+    with store._connection:
+        store._connection.execute("CREATE TRIGGER fail_relay BEFORE INSERT ON messages WHEN NEW.message_id LIKE '%:79' BEGIN SELECT RAISE(ABORT, 'relay synthetic failure'); END")
+    with pytest.raises(Exception,match='relay synthetic failure'):
+        api.history(ref,cid,limit=2,refresh=True)
+    assert store.message(ref+'|'+peer+':78',source='telegram',user_id=store.default_user_id) is None
+
+
+def test_external_mcp_with_existing_injected_relay(tmp_path):
+    import os, signal, socket, subprocess, sys, time
+    from urllib.error import URLError
+    from urllib.request import Request, urlopen
+    from universal_userio.contracts import InboxMessage
+    from universal_userio.personal_tokens import PersonalTokens
+    store=SQLiteUserIOStore(tmp_path/'state.sqlite');owner=store.owner().user_id
+    ref='telegram:900000103';peer='-1009000002001'
+    store.register_account(account_id=ref,provider='telegram',display_name='fixture',can_read=True,can_reply=False,credential_ref='relay:current')
+    service=UserIOService(store,None,None)
+    chat,_=service.receive(InboxMessage('telegram',ref+'|'+peer+':77','42','seed',10,peer_id=peer,conversation_kind='group',reconciliation=True),route_id='telegram',account_ref=ref)
+    token=PersonalTokens(store).create(owner,'fixture',scope='scoped_messenger',grants=[{'account_ref':ref,'access':'read_only',
+        'chats':[{'conversation_id':chat,'access':'read_only'}]}])['token']
+    store.close()
+    with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+    env={'PATH':os.environ['PATH'],'PYTHONPATH':os.path.join(os.getcwd(),'src'),'HOME':str(tmp_path),
+         'USERIO_DB_PATH':str(tmp_path/'state.sqlite'),'USERIO_API_TOKEN':'fixture',
+         'USERIO_AI_ENDPOINT':'http://127.0.0.1:1','USERIO_AI_TOKEN':'fixture','USERIO_AI_MODEL':'fixture',
+         'USERIO_PORT':str(port),'USERIO_OWNER_SEED_FILE':str(tmp_path/'absent')}
+    script="""import io,json,os
+from pathlib import Path
+from universal_userio import runtime
+from universal_userio.messenger_relay import RelayMessengerProvider
+orig=runtime.build_service
+def build(env):
+ s=orig(env);ref='telegram:900000103';peer='-1009000002001'
+ token=Path(os.environ['HOME'])/'relay-token';token.write_text('fixture')
+ class Response(io.BytesIO):
+  def __enter__(self):return self
+  def __exit__(self,*a):self.close()
+ def opener(req,**kw):
+  args=json.loads(req.data) if req.data else {}
+  if req.full_url.endswith('/capabilities'):out={'account_ref':ref,'sender_id':'900000103','operations':['history']}
+  else:
+   source={'account_ref':ref,'peer_id':peer,'conversation_id':args['conversation_id'],'message_id':ref+'|'+peer+':78','provider_message_id':'78','channel':'telegram','direction':'incoming','conversation_kind':'group','thread_id':'','reply_to_provider_message_id':''}
+   valid={'source':source,'author':{'id':'42'},'text':'fixture','at':11,'edited_at':0,'media':[]}
+   omitted={'source':dict(source,message_id=ref+'|'+peer+':79',provider_message_id='79'),'author':{'id':''},'text':'','at':12,'edited_at':0,'media':[]}
+   out={'messages':[valid,omitted],'next_cursor':'older','partial':False}
+  return Response(json.dumps(out).encode())
+ s.messenger_providers[ref]=RelayMessengerProvider(service=s,base_url='http://fixture.invalid',token_file=str(token),approval_key='fixture',account_ref=ref,authorized_user=s._store.owner().user_id,opener=opener)
+ return s
+runtime.build_service=build
+runtime.main()
+"""
+    proc=subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON',sys.executable),'-c',script],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    def call(refresh):
+        body={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'userio.messenger.history',
+            'arguments':{'account_ref':ref,'conversation_id':chat,'limit':2,'refresh':refresh}}}
+        req=Request(f'http://127.0.0.1:{port}/mcp',data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+        with urlopen(req,timeout=2) as response:return json.load(response)['result']['structuredContent']
+    try:
+        for _ in range(150):
+            try:page=call(True);break
+            except URLError:
+                if proc.poll() is not None:raise AssertionError(proc.stderr.read().decode())
+                time.sleep(.02)
+        else:raise AssertionError('runtime startup failed')
+        assert page['ok'] and page['fresh'] and page['partial'] and page['omitted_count']==1 and page['next_cursor']=='older'
+        stored=call(False);assert stored['ok'] and not stored['fresh']
+        assert any(x['source']['provider_message_id']=='78' for x in stored['messages'])
+    finally:
+        proc.send_signal(signal.SIGINT);proc.wait(timeout=10);proc.stderr.close()
+
+
 def test_resolve_real_source_sourcebound_hmac_and_actual_voice(case):
     store,service,api,provider,ref,peer,calls,options=case
     resolved=api.resolve(ref,peer,'77');cid=resolved['conversation_id']

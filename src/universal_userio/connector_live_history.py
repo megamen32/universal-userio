@@ -14,12 +14,17 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             raise ValueError('provider_history_unavailable') from None
         raise
     messages = page.get('messages')
-    if (set(page) != {'messages', 'next_cursor', 'partial', 'more_stored', 'page_limit'}
+    relay = connector is not None and getattr(connector, 'relay_evidence', False) is True
+    expected = {'messages', 'next_cursor', 'partial', 'more_stored', 'page_limit'} | ({'omitted_count'} if relay else set())
+    if (set(page) != expected
             or not isinstance(messages, list) or len(messages) > limit
             or not isinstance(page.get('next_cursor'), str) or len(page['next_cursor']) > 1024
             or type(page.get('partial')) is not bool or type(page.get('more_stored')) is not bool
             or type(page.get('page_limit')) is not int or not 1 <= page['page_limit'] <= limit
-            or len(messages) > page['page_limit']):
+            or len(messages) > page['page_limit']
+            or relay and (type(page['omitted_count']) is not int or not 0 <= page['omitted_count'] <= limit
+                          or len(messages) + page['omitted_count'] > limit
+                          or page['omitted_count'] > 0 and not page['partial'])):
         raise ValueError('invalid_provider_history')
     prepared = []
     seen = set()
@@ -51,7 +56,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
         if normalized['source']['provider_message_id'] != provider_id:
             raise ValueError('invalid_provider_history')
         seen.add(mid)
-        prepared.append(inbox_message_from_envelope({'schema':'universal.inbox.message.v1',
+        prepared.append(connector.prepare_projection(item, conv) if relay else inbox_message_from_envelope({'schema':'universal.inbox.message.v1',
             'source':conv['source'], 'message_id':mid, 'sender':author['id'],
             'sender_name':author.get('name') or '', 'body':item['text'], 'received_at':item['at'],
             'direction':source.get('direction'), 'edited_at':item.get('edited_at', 0),
@@ -59,5 +64,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'provider_reply_to':source.get('reply_to_provider_message_id') or '',
             'attachments':item['media'], 'reconciliation':True}, received_at=item['at']))
     api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
+    if relay:
+        page = {key:value for key,value in page.items() if key not in {'more_stored','page_limit'}}
     return {'schema':'userio.messenger.v1', 'account_ref':account_ref, 'conversation_id':conv['id'],
             **page, 'fresh':True, 'mode':'provider', 'provider_read_acknowledged':False}

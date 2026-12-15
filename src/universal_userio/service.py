@@ -106,6 +106,7 @@ class UserIOService:
                     or account == 'max' and user == max_user_id and max_client is not None) else None,
             'vk': lambda user, account, record: factories['vk-history'](user, account)
                 if account.startswith('vk:') and str(record.get('credential_ref') or '').startswith('connector:') else None,
+            'telegram': lambda user, account, record: self._relay_history_binding(user, account),
         }
         from .http_media_adapters import LocalMedia, RAW, METADATA
         self.connector_registry.local_media_factories = {
@@ -1372,6 +1373,14 @@ class UserIOService:
         text = str(body or "").strip()
         first = text.splitlines()[0].strip() if text else ""
         return first[:120] or "Сообщение из UserIO"
+
+    def _relay_history_binding(self, user_id, account_ref):
+        from .messenger_relay import RelayMessengerProvider
+        from .relay_history_connector import RelayHistoryConnector
+        provider = self.messenger_providers.get(account_ref)
+        if isinstance(provider, RelayMessengerProvider) and provider.authorized_user == user_id:
+            return RelayHistoryConnector(self._store, provider, user_id, account_ref)
+        return None
 
     def max_client_for(self,conversation,user_id):
         from .max_accounts import owned_client
