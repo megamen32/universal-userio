@@ -70,6 +70,11 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
                     let message_id=raw.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
                     let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
                     let message=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "read unavailable")?;
+                    let grammers_tl_types::enums::Message::Message(ref item)=message else { return Err("scope forbidden") };
+                    let Some(grammers_tl_types::enums::MessageMedia::Document(ref media))=item.media else { return Err("scope forbidden") };
+                    let Some(grammers_tl_types::enums::Document::Document(ref document))=media.document else { return Err("scope forbidden") };
+                    let name=document.attributes.iter().find_map(|a| if let grammers_tl_types::enums::DocumentAttribute::Filename(v)=a { Some(v.file_name.as_str()) } else { None });
+                    if name!=attachment["filename"].as_str() || Some(document.mime_type.as_str())!=attachment["content_type"].as_str() || u64::try_from(document.size).ok()!=attachment["size"].as_u64() { return Err("scope forbidden"); }
                     let data=provider::download(&invoker,&scope,&scope.account_ref,&message,index).await.map_err(|_| "read unavailable")?;
                     if data["filename"]!=attachment["filename"] || data["mimeType"]!=attachment["content_type"] || data["bytes"]!=attachment["size"] { return Err("scope forbidden"); }
                     Ok(data)

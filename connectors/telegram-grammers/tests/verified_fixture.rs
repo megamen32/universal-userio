@@ -10,6 +10,11 @@ impl Invoker for Synthetic {
     async fn invoke<R:RemoteCall+Sync>(&self,request:&R)->Result<R::Return,InvocationError> {
         let bytes=request.to_bytes();
         let id=u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        if let Ok(path)=std::env::var("USERIO_TEST_INVOCATIONS") {
+            use std::io::Write;
+            let mut log=std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            writeln!(log,"{id:08x}").unwrap();
+        }
         let result=if id==f::updates::GetState::CONSTRUCTOR_ID {
             e::updates::State::State(t::updates::State { pts:1,qts:2,date:3,seq:4,unread_count:0 }).to_bytes()
         } else if id==f::users::GetUsers::CONSTRUCTOR_ID {
@@ -28,8 +33,8 @@ impl Invoker for Synthetic {
         } else if id==f::channels::GetMessages::CONSTRUCTOR_ID {
             let request=f::channels::GetMessages::from_bytes(&bytes[4..]).unwrap();
             assert!(matches!(request.channel,e::InputChannel::Channel(t::InputChannel { channel_id:42,access_hash:123 })));
-            let is_document=matches!(request.id.as_slice(),[e::InputMessage::Id(t::InputMessageId { id:2 })]);
-            let e::Message::Message(mut message)=(if is_document { fixtures::raw_message_id(Some(fixtures::document()),2) } else { fixtures::raw_message(Some(fixtures::poll())) }) else { unreachable!() };
+            let document_id=match request.id.as_slice() { [e::InputMessage::Id(t::InputMessageId { id:2|4 })]=>if let e::InputMessage::Id(t::InputMessageId { id })=&request.id[0] { *id } else { unreachable!() }, _=>0 };
+            let e::Message::Message(mut message)=(if document_id>0 { fixtures::raw_message_id(Some(fixtures::document()),document_id) } else { fixtures::raw_message(Some(fixtures::poll())) }) else { unreachable!() };
             message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
             e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
         } else { panic!("unexpected request: no vote or read mark allowed") };
