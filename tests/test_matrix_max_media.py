@@ -13,7 +13,7 @@ class Tests(unittest.TestCase):
         self.client=SimpleNamespace(get_message=get_message)
         self.service=SimpleNamespace(max_client_for=lambda c,u:self.client)
         self.conv={"peer_id":"507901398","account_ref":"max"}
-        self.msg={"message_id":"max-507901398-99"}
+        self.msg={"message_id":"max-507901398-99", "attachments":[{"idx":0}]}
     def test_image_bytes_come_from_native_exact_message(self):
         with patch("universal_userio.matrix_max_media.fetch_native_url",return_value=(b"image","image/jpeg")) as fetch:
             result=download(self.service,"owner",self.conv,self.msg)
@@ -30,10 +30,17 @@ class Tests(unittest.TestCase):
             download(self.service,"owner",self.conv,self.msg)
     def test_file_uses_native_download_metadata(self):
         attachment={"_type":"FILE","name":"original.txt","fileId":"actual"}
+        self.msg['attachments'][0]['attachment_id'] = 'actual'
         self.client.get_message=lambda **kw:{"id":"99","attaches":[attachment]}
         self.client.media_reference=lambda **kw:{"url":"https://file.mycdn.me/native"}
         with patch("universal_userio.matrix_max_media.fetch_native_url",return_value=(b"original","text/plain")):
             result=download(self.service,"owner",self.conv,self.msg)
         self.assertEqual((result.filename,result.data),("original.txt",b"original"))
+
+    def test_changed_attachment_id_is_refused(self):
+        self.msg['attachments'][0]['attachment_id'] = 'expected'
+        self.client.get_message=lambda **kw:{"id":"99","attaches":[{"_type":"FILE","fileId":"other"}]}
+        with self.assertRaisesRegex(ValueError, 'attachment source changed'):
+            download(self.service, 'owner', self.conv, self.msg)
 
 if __name__=="__main__":unittest.main()
