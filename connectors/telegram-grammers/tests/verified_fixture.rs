@@ -28,6 +28,16 @@ impl Invoker for Synthetic {
             let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
             message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
             e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+        } else if id==f::messages::SendReaction::CONSTRUCTOR_ID {
+            let request=f::messages::SendReaction::from_bytes(&bytes[4..]).unwrap();
+            assert_eq!(request.msg_id,1);
+            if std::env::var("USERIO_TEST_REACTION_EXIT").ok().as_deref()==Some("before") { std::process::exit(71); }
+            if let Ok(path)=std::env::var("USERIO_TEST_EFFECTS") {
+                use std::io::Write;
+                writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"effect").unwrap();
+            }
+            if std::env::var("USERIO_TEST_REACTION_EXIT").ok().as_deref()==Some("after") { std::process::exit(72); }
+            e::Updates::TooLong.to_bytes()
         } else if id==f::upload::GetFile::CONSTRUCTOR_ID {
             e::upload::File::File(t::upload::File { r#type:e::storage::FileType::FileUnknown,mtime:0,bytes:b"example".to_vec() }).to_bytes()
         } else if id==f::channels::GetMessages::CONSTRUCTOR_ID {

@@ -9,6 +9,7 @@ pub enum Command {
     ReadStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     HistoryStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     DownloadStored(PathBuf,String,String,String,usize,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -81,6 +82,20 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
                 }.await;
                 let _=reply.send(result);
             }
+            Command::ReactStored(db,user,account,id,emoji,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
+                    let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_message(&id).map_err(|_| "scope unavailable")?.ok_or("scope forbidden")?;
+                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let prefix=format!("{}|{}:",account,reference.peer_id); let legacy=format!("{}:",reference.peer_id);
+                    let raw=id.strip_prefix(&prefix).or_else(||id.strip_prefix(&legacy)).ok_or("scope forbidden")?;
+                    let message_id=raw.parse::<i32>().ok().filter(|v| *v>0).ok_or("scope forbidden")?;
+                    invoker.invoke(&grammers_tl_types::functions::messages::SendReaction { big:false,add_to_recent:false,peer:peer.into(),msg_id:message_id,reaction:Some(vec![grammers_tl_types::enums::Reaction::Emoji(grammers_tl_types::types::ReactionEmoji { emoticon:emoji })]) }).await.map_err(|_| "unknown")?;
+                    Ok(())
+                }.await;
+                let _=reply.send(result);
+            }
             Command::Stop(reply) => { let _=reply.send(()); return; }
         }
     }
@@ -88,6 +103,7 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
 
 pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
 impl SyntheticRunner {
+    pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> { request_react(&self.requests,db,user,account,id,emoji).await }
     pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> { request_download_stored(&self.requests,db,user,account,id,index).await }
     pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_history_stored(&self.requests,db,user,account,id).await }
     pub async fn read_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_stored(&self.requests,db,user,account,id).await }
@@ -102,6 +118,11 @@ impl SyntheticRunner {
     }
 }
 
+pub async fn request_react(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::ReactStored(db.into(),user.into(),account.into(),id.into(),emoji.into(),tx)).await.map_err(|_| "unknown")?;
+    rx.await.map_err(|_| "unknown")?
+}
 pub async fn request_download_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> {
     let (tx,rx)=oneshot::channel();
     requests.send(Command::DownloadStored(db.into(),user.into(),account.into(),id.into(),index,tx)).await.map_err(|_| "runner closed")?;

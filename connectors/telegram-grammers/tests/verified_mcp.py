@@ -20,19 +20,20 @@ with tempfile.TemporaryDirectory() as directory:
     token = Path(directory) / 'token'
     token.write_text('synthetic-token')
     invocations = Path(directory) / 'invocations'
+    effects = Path(directory) / 'effects'
     store = SQLiteUserIOStore(db)
     service = UserIOService(store, None, None)
     owner = store.owner().user_id
     account = 'telegram:123'
     peer = '-1000000000042'
-    store.register_account(account_id=account, provider='telegram', display_name='Synthetic', can_read=True, can_reply=False, credential_ref='unused')
+    store.register_account(account_id=account, provider='telegram', display_name='Synthetic', can_read=True, can_reply=True, credential_ref='unused')
     chat, _ = service.receive(InboxMessage('telegram', peer + ':1', 'Synthetic', 'offline', 1, peer_id=peer), route_id='telegram', account_ref=account)
     service.receive(InboxMessage('telegram', peer + ':2', 'Synthetic', 'second', 2, peer_id=peer, attachments=({'kind':'document','filename':'synthetic.txt','content_type':'text/plain','size':7},)), route_id='telegram', account_ref=account)
     service.receive(InboxMessage('telegram', peer + ':3', 'Synthetic', 'third', 3, peer_id=peer), route_id='telegram', account_ref=account)
     service.receive(InboxMessage('telegram', peer + ':4', 'Synthetic', 'mismatch', 4, peer_id=peer, attachments=({'kind':'document','filename':'synthetic.txt','content_type':'text/plain','size':8},)), route_id='telegram', account_ref=account)
     other_chat, _ = service.receive(InboxMessage('telegram', '-1000000000043:1', 'Other', 'other', 1, peer_id='-1000000000043'), route_id='telegram', account_ref=account)
     message_id = account + '|' + peer + ':1'
-    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0', USERIO_TEST_INVOCATIONS=str(invocations))
+    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0', USERIO_TEST_INVOCATIONS=str(invocations), USERIO_TEST_EFFECTS=str(effects), USERIO_CONNECTOR_ENABLE_REACT='1', USERIO_CONNECTOR_REACT_JOURNAL_DIR=directory)
     process = subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         address = process.stdout.readline().strip()
@@ -47,6 +48,54 @@ with tempfile.TemporaryDirectory() as directory:
         connector = HttpConnector(url, token='synthetic-token')
         service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
         surface = UserIOMcpSurface(store, service)
+        reaction = json_rpc_response(surface, {'jsonrpc':'2.0','id':10,'method':'tools/call','params':{'name':'userio.messenger.safe_action','arguments':{'account_ref':account,'conversation_id':chat,'source_message_id':message_id,'action':'react','payload':{'emoji':'👍'},'request_id':'synthetic-react-00001'}}})['result']['structuredContent']
+        assert reaction.get('action',{}).get('status')=='accepted', reaction
+        import sqlite3
+        with sqlite3.connect(db) as conn:
+            envelope=json.loads(conn.execute('SELECT envelope FROM messenger_actions WHERE request_id=?',('synthetic-react-00001',)).fetchone()[0])
+        request={'version':1,'request_id':'synthetic-react-00001','operation':'react','account_ref':account,'input':envelope}
+        replay=connector.execute(request)
+        assert replay['ok'] and replay['result']['receipt']==reaction['action']['receipt']['receipt'], (replay,reaction)
+        assert invocations.read_text().splitlines().count('d30d78d4')==1
+        process.terminate(); process.wait(timeout=5)
+        process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
+        connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token')
+        assert connector.execute(request)['result']==replay['result']
+        assert effects.read_text().splitlines()==['effect']
+        for stage in ('before','after'):
+            pending={**request,'request_id':'synthetic-react-'+stage+'-001','input':{**envelope,'request_id':'synthetic-react-'+stage+'-001'}}
+            process.terminate(); process.wait(timeout=5)
+            process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env={**env,'USERIO_TEST_REACTION_EXIT':stage})
+            connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token',timeout=3)
+            try: connector.execute(pending)
+            except Exception: pass
+            process.wait(timeout=5)
+            count=len(effects.read_text().splitlines())
+            process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
+            connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token')
+            assert not connector.execute(pending)['ok']
+            assert len(effects.read_text().splitlines())==count
+        assert effects.read_text().splitlines()==['effect','effect']
+        from concurrent.futures import ThreadPoolExecutor
+        first={**request,'request_id':'synthetic-react-concurrent-01','input':{**envelope,'request_id':'synthetic-react-concurrent-01'}}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            concurrent=list(pool.map(lambda _: connector.execute(first),range(8)))
+        assert all(r['ok'] for r in concurrent)
+        assert len({r['result']['receipt'] for r in concurrent})==1
+        assert effects.read_text().splitlines()==['effect','effect','effect']
+        altered={**request,'input':{**envelope,'payload':{'emoji':'👎'}}}
+        assert not connector.execute(altered)['ok']
+        changed={**request,'input':{**envelope,'source_message_id':account+'|'+peer+':3','source_provider_message_id':'3'}}
+        assert not connector.execute(changed)['ok']
+        unsafe={**request,'request_id':'synthetic-react-unsafe-01','input':{**envelope,'request_id':'synthetic-react-unsafe-01'}}
+        Path(directory).chmod(0o755)
+        assert not connector.execute(unsafe)['ok']
+        Path(directory).chmod(0o700)
+        assert effects.read_text().splitlines()==['effect','effect','effect']
+        request['input']={**envelope,'peer_id':'wrong'}
+        assert not connector.execute(request)['ok']
+        assert invocations.read_text().splitlines().count('d30d78d4')==4
+        service.connector_registry=ConnectorRegistry({(owner,account):[connector]})
         media = json_rpc_response(surface, {'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':chat,'message_id':account+'|'+peer+':2','attachment_index':0}}})['result']['structuredContent']
         assert base64.b64decode(media['content']['dataBase64']) == b'example', media
         assert media['content']['bytes']==7 and media['content']['sha256']==hashlib.sha256(b'example').hexdigest()
