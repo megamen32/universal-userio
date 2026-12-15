@@ -95,5 +95,26 @@ def vk_raw(service, user_id, conv, message, index):
     except (AdapterNotSupported, ValueError) as error: return 503, {'error': str(error)}
 
 
-RAW = {'max': max_raw, 'dion': dion_raw, 'vk': vk_raw}
-METADATA = {'max': max_metadata, 'dion': dion_metadata, 'vk': vk_metadata}
+def telegram_raw(service, user_id, conv, message, index):
+    from .http_api import _adapter_for_message
+    from .channels.core import AdapterNotSupported
+    try:
+        return 200, _adapter_for_message(service, message, user_id).download(file_ref=message['message_id'], attachment_index=index)
+    except KeyError: return 404, {'error': 'message not found'}
+    except (AdapterNotSupported, ValueError) as error: return 503, {'error': str(error)}
+
+
+def telegram_metadata(service, user_id, conv, attachments, payload, index):
+    status, result = telegram_raw(service, user_id, conv, {'message_id': payload['message_id'], 'source': 'telegram'}, index)
+    if status != 200:
+        payload['reason'] = result['error']
+    else:
+        payload.update(available=True, reason='', filename=result.filename, content_type=result.content_type,
+                       size=len(result.data), download_url=f'/v1/conversations/{quote(conv["id"],safe="")}/media/{quote(payload["message_id"],safe="")}/raw?attachment_index={index}')
+    return 200, payload
+
+
+RAW = {'max': max_raw, 'dion': dion_raw, 'vk': vk_raw, 'telegram': telegram_raw}
+METADATA = {'max': max_metadata, 'dion': dion_metadata, 'vk': vk_metadata, 'telegram': telegram_metadata}
+METADATA_WITHOUT_ATTACHMENTS = frozenset({'telegram'})
+REGISTERED_METADATA = {'max': max_metadata, 'dion': dion_metadata, 'vk': vk_metadata}
