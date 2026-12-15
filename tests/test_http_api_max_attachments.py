@@ -202,6 +202,11 @@ def test_other_registered_provider_http_metadata_and_raw(tmp_path):
         with get(root + '/raw') as response:
             assert response.read() == b'other synthetic file'
         assert len(calls) == 1 and calls[0]['account_ref'] == 'synthetic:one'
+        existing = service.connector_registry.registrations[(user, 'synthetic:one')][0]
+        service.connector_registry = ConnectorRegistry({(user, 'synthetic:one'): [existing, existing]})
+        for suffix in ('', '/raw'):
+            with pytest.raises(HTTPError): get(root + suffix)
+        assert len(calls) == 1
     finally:
         server.shutdown(); server.server_close(); thread.join()
         connector.shutdown(); connector.server_close(); ct.join(); store.close()
