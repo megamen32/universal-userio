@@ -91,7 +91,7 @@ impl PreparedClient {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|_| "session unavailable")?;
         let identity: (i64,Option<i64>) = db.query_row("SELECT count(*),min(peer_id) FROM peer_info WHERE (subtype & 1)!=0", [], |r| Ok((r.get(0)?,r.get(1)?))).map_err(|_| "session unavailable")?;
         if identity != (1,Some(id)) { return Err("session identity mismatch"); }
-        let key: Vec<u8> = db.query_row("SELECT auth_key FROM dc_option WHERE dc_id=(SELECT dc_id FROM dc_home LIMIT 1) AND auth_key IS NOT NULL", [], |r| r.get(0)).map_err(|_| "unconfirmed session")?;
+        let key: Vec<u8> = db.query_row("SELECT auth_key FROM dc_option WHERE dc_id=COALESCE((SELECT dc_id FROM dc_home LIMIT 1),2) AND auth_key IS NOT NULL", [], |r| r.get(0)).map_err(|_| "unconfirmed session")?;
         let guard = OwnershipGuard::live(locks,account,&key).map_err(|_| "ownership unavailable")?;
         drop(db);
         let session = Arc::new(SqliteSession::open(path).await.map_err(|_| "session unavailable")?);
