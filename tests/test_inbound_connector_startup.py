@@ -78,6 +78,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
         if binary:
             observed = []
             substitute = [None]
+            receipt_entered = threading.Event()
+            release_receipt = threading.Event()
             class Observer(BaseHTTPRequestHandler):
                 def log_message(self, *_): pass
                 def do_POST(self):
@@ -87,6 +89,9 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                                   headers={'Authorization': self.headers['Authorization'], 'Content-Type': 'application/json'})
                     with urlopen(req, timeout=3) as response:
                         raw = response.read()
+                        if substitute[0]=='barrier':
+                            receipt_entered.set()
+                            assert release_receipt.wait(timeout=10)
                         if substitute[0]:
                             receipt=json.loads(raw)
                             if substitute[0]=='missing-account': receipt.pop('account_id')
@@ -110,6 +115,45 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             try:
                 def run_fixture(mode, root):
                     return subprocess.run([binary, str(observer.server_port), str(secret), mode, str(root), rust_chat], timeout=10, capture_output=True, text=True)
+                guarded_root=tmp_path / 'guarded-state'
+                guarded_root.mkdir(mode=0o700)
+                assert run_fixture('sequence-seed',guarded_root).returncode == 0
+                substitute[0]='barrier'
+                guarded=subprocess.Popen([binary,str(observer.server_port),str(secret),'guarded-stop',str(guarded_root),rust_chat],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                stop_requested=threading.Event()
+                stop_completed=threading.Event()
+                output=[]
+                def read_guarded():
+                    for line in guarded.stdout:
+                        output.append(line)
+                        if 'stop_requested=true' in line: stop_requested.set()
+                        if 'stop_completed=true' in line: stop_completed.set()
+                reader=threading.Thread(target=read_guarded)
+                reader.start()
+                try:
+                    assert receipt_entered.wait(5), 'guarded consumer did not reach receipt'
+                    assert stop_requested.wait(5), 'actual stop not requested'
+                    assert not stop_completed.wait(1), 'actual stop acknowledged before receipt'
+                    assert guarded.poll() is None, 'stop completed before receipt'
+                    contender=run_fixture('sequence',guarded_root)
+                    assert contender.returncode != 0, 'owner released before receipt'
+                finally:
+                    release_receipt.set()
+                guarded.wait(timeout=10)
+                reader.join(timeout=5)
+                stdout=''.join(output)
+                stderr=guarded.stderr.read()
+                assert guarded.returncode == 0, (stdout,stderr)
+                assert 'stop_drained=true' in stdout
+                state=run_fixture('sequence-inspect',guarded_root).stdout
+                assert 'stream_pts=11' in state and 'stream_qts=1' in state
+                substitute[0]=None
+                for mode in ('guarded-idle','guarded-failed'):
+                    substitute[0]='refused' if mode=='guarded-failed' else None
+                    result=run_fixture(mode,guarded_root)
+                    assert result.returncode==0 and 'guarded_case_passed' in result.stdout, (mode,result.stderr)
+                    assert 'stream_pts=11' in run_fixture('sequence-inspect',guarded_root).stdout
+                substitute[0]=None
                 sequence_root=tmp_path / 'sequence-state'
                 sequence_root.mkdir(mode=0o700)
                 substitute[0]='wrong-chat'

@@ -118,6 +118,9 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
     serve_with_gap(invoker,expected,guard,session,requests,ready,updates,sink).await
 }
 pub async fn serve_with_gap<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>) -> Result<(), &'static str> {
+    serve_inner(invoker,expected,guard,session,requests,ready,updates,sink,None).await
+}
+pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>, mut consumer:Option<oneshot::Receiver<Result<(), &'static str>>>) -> Result<(), &'static str> {
     let status = if guard.matches(expected) { crate::verify::remote(&invoker,expected).await } else { Err("ownership identity mismatch") };
     if let Err(error)=status { let _=ready.send(Err(error)); return Err(error); }
     let gap=if sink.is_some() {
@@ -137,11 +140,12 @@ pub async fn serve_with_gap<I:Invoker,S:grammers_session::Session>(invoker:I, ex
             None => { let _updates = updates; std::future::pending().await }
         }
     };
-    tokio::pin!(handoff);
+    let mut handoff=Some(Box::pin(handoff));
     loop {
         let command = tokio::select! { biased;
             command = requests.recv() => match command { Some(command) => command, None => return Ok(()) },
-            result = &mut handoff => return result,
+            result = async { handoff.as_mut().unwrap().await } => return result,
+            result = async { consumer.as_mut().unwrap().await }, if consumer.is_some() => return result.map_err(|_| "consumer failed")?.and(Err("consumer stopped")),
         };
         match command {
             Command::History(scope,limit,reply) => {
@@ -254,7 +258,11 @@ pub async fn serve_with_gap<I:Invoker,S:grammers_session::Session>(invoker:I, ex
                 }.await;
                 let _=reply.send(result);
             }
-            Command::Stop(reply) => { let _=reply.send(()); return Ok(()); }
+            Command::Stop(reply) => {
+                drop(handoff.take());
+                if let Some(consumer)=consumer { consumer.await.map_err(|_| "consumer failed")??; }
+                let _=reply.send(()); return Ok(())
+            }
         }
     }
 }

@@ -132,6 +132,66 @@ impl VerifiedIncomingOwner<'_> {
 
 impl PreparedClient {
     #[cfg(feature="offline-fixture")]
+    pub async fn offline_fixture_guarded(self, port:&str, token_file:&str, conversation:&str, mode:&str)->Result<(), &'static str> {
+        use grammers_tl_types::{enums as e,types as t,Deserializable,Serializable};
+        use std::io::Write;
+        let expected=self.expected.ok_or("confirmed session required")?;
+        let session=self.session.ok_or("session unavailable")?;
+        let dc=session.home_dc_id().map_err(|_| "session unavailable")?;
+        if expected!=123 || session.dc_option(dc).map_err(|_| "session unavailable")?.and_then(|v|v.auth_key)!=Some([42;256]) { return Err("synthetic session required"); }
+        let guard=Arc::new(self.guard);
+        let (updates_tx,updates)=tokio::sync::mpsc::channel(1);
+        let (requests,request_rx)=tokio::sync::mpsc::channel(1);
+        let (sink,mut events)=tokio::sync::mpsc::channel(1);
+        let (ready,verified)=tokio::sync::oneshot::channel();
+        let (consumer_done,consumer_result)=tokio::sync::oneshot::channel();
+        let (started,consumer_started)=tokio::sync::oneshot::channel();
+        let (received,consumer_received)=tokio::sync::oneshot::channel();
+        let worker_guard=guard.clone(); let worker_session=session.clone();
+        let (port,token_file,conversation)=(port.to_owned(),token_file.to_owned(),conversation.to_owned());
+        let runtime=tokio::runtime::Handle::current();
+        let worker=tokio::task::spawn_blocking(move || { let result=runtime.block_on(async move {
+            let owner=VerifiedIncomingOwner { guard:&worker_guard,session:&worker_session,expected };
+            let _binding=crate::incoming::Binding::new(owner.guard(),&owner.account(),"1",&conversation,&port,&token_file).map_err(|_| "binding invalid")?;
+            let _=started.send(());
+            let mut received=Some(received);
+            while let Some(event)=events.recv().await {
+                let crate::lifecycle::UpdateEvent::Batch(batch)=event else { return Err("update gap") };
+                if let Some(received)=received.take() { let _=received.send(()); }
+                crate::incoming::consume_ordered(&owner,"1",&conversation,&port,&token_file,grammers_session::updates::UpdatesLike::Updates(batch)).await?;
+            }
+            Ok(())
+        }); let _=consumer_done.send(result); result });
+        consumer_started.await.map_err(|_| "consumer startup failed")?;
+        let task_guard=guard.clone(); let task_session=session.clone();
+        let task=tokio::spawn(async move { crate::lifecycle::serve_inner(FixtureVerifier("recover"),expected,&task_guard,Some(task_session),request_rx,ready,updates,Some(sink),Some(consumer_result)).await });
+        verified.await.map_err(|_| "readiness unavailable")??;
+        if mode!="guarded-idle" {
+        let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
+        (if mode=="guarded-failed" { 50i32 } else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+        0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
+        let message=e::Message::from_bytes(&bytes).map_err(|_| "invalid fixture")?;
+        let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-failed" {12} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" {3} else {2} });
+        updates_tx.send(grammers_session::updates::UpdatesLike::Updates(batch)).await.map_err(|_| "intake closed")?;
+        consumer_received.await.map_err(|_| "missing fixture batch")?;
+        }
+        println!("stop_requested=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+        let (reply,stopped)=tokio::sync::oneshot::channel();
+        requests.send(crate::lifecycle::Command::Stop(reply)).await.map_err(|_| "stop unavailable")?;
+        let stopped=stopped.await;
+        if mode=="guarded-failed" {
+            if stopped.is_ok() || task.await.map_err(|_| "runner failed")?.is_ok() || worker.await.map_err(|_| "consumer failed")?.is_ok() { return Err("failure reported as success"); }
+            println!("guarded_case_passed"); return Ok(());
+        }
+        stopped.map_err(|_| "stop failed")?;
+        println!("stop_completed=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+        worker.await.map_err(|_| "consumer failed")??;
+        task.await.map_err(|_| "runner failed")??;
+        println!("stop_drained=true");
+        println!("guarded_case_passed");
+        Ok(())
+    }
+    #[cfg(feature="offline-fixture")]
     pub async fn offline_fixture_consume(self, peer:&str, conversation:&str, port:&str, token_file:&str, update:grammers_session::updates::UpdatesLike)->Result<(), &'static str> {
         let expected=self.expected.ok_or("confirmed session required")?;
         let session=self.session.as_ref().ok_or("session unavailable")?;
