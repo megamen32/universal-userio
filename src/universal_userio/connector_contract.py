@@ -34,8 +34,11 @@ class HttpConnector:
     def _request(self, path, body=None):
         try:
             token = self._token if self._token is not None else Path(self._token_file).read_text().strip()
-            if not isinstance(token, str) or not token or any(c.isspace() for c in token):
-                raise ConnectorError('unavailable')
+        except (OSError, UnicodeError):
+            raise ConnectorError('unavailable') from None
+        if not isinstance(token, str) or not token or any(c.isspace() for c in token):
+            raise ConnectorError('unavailable')
+        try:
             request = urllib.request.Request(self.base_url + path,
                 data=None if body is None else json.dumps(body).encode(),
                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})

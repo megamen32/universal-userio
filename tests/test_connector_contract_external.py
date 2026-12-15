@@ -57,12 +57,13 @@ def test_external_connector_real_mcp_read(tmp_path):
         surface = UserIOMcpSurface(store, service)
         def read(chat_id):
             response = json_rpc_response(surface, {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-                'params': {'name': 'userio.channels.read', 'arguments': {'channel': 'unseen', 'chat_id': chat_id}}})
+                'params': {'name': 'userio.channels.read', 'arguments': {'chat_id': chat_id}}})
             return response['result']['structuredContent']
         result = read(chat)
         assert result.get('chat', {}).get('id') == chat, result
         assert calls[-1]['operation'] == 'channels.read'
         assert calls[-1]['account_ref'] == account
+        assert 'synthetic-token' not in json.dumps(calls[-1])
         count = len(calls)
         assert not read('not-owned')['ok']
         assert len(calls) == count
