@@ -112,6 +112,17 @@ class UserIOService:
             'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
+        from .messenger_max import PersonalMaxMessengerProvider
+        from .messenger_vk import VKMessengerProvider
+        from .messenger_dion import DionMessengerProvider
+        self.connector_registry.local_messenger_factories = {
+            'max': lambda user, ref, record, injected: PersonalMaxMessengerProvider(self, ref, user)
+                if record['enabled'] and str(record['credential_ref']).startswith('connector:') else injected,
+            'vk': lambda user, ref, record, injected: injected or VKMessengerProvider(self, ref, user)
+                if ref.startswith('vk:') and record['enabled'] and str(record['credential_ref']).startswith('connector:') else injected,
+            'dion': lambda user, ref, record, injected: injected or DionMessengerProvider(self, ref, user)
+                if record['enabled'] and str(record['credential_ref']).startswith('connector:') else injected,
+        }
         self.connector_registry.local_history_factories = {
             'max': lambda user, account, record: factories['max-reply'](user, account)
                 if (str(record.get('credential_ref') or '').startswith('connector:')
