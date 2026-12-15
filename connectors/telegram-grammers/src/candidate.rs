@@ -24,6 +24,8 @@ async fn authorize<B:AuthBackend>(backend:&B)->Result<(), &'static str> {
 async fn run_until_shutdown<F, R, Q>(action:F, runner:R, mut cancel:tokio::sync::oneshot::Receiver<()>, quit:Q)->Result<(), &'static str>
 where F:std::future::Future<Output=Result<(), &'static str>>, R:std::future::Future<Output=()>, Q:FnOnce() {
     tokio::pin!(runner);
+    let stopped=std::future::poll_fn(|cx| std::task::Poll::Ready(runner.as_mut().poll(cx).is_ready())).await;
+    if stopped { return Err("runner stopped"); }
     let result=tokio::select! { biased; _=&mut cancel=>Err("cancelled"), result=action=>result, _=&mut runner=>return Err("runner stopped") };
     quit();
     runner.await;
@@ -188,9 +190,20 @@ impl Candidate {
 pub struct BoundCandidate { candidate:Candidate, client:Client, pool:SenderPool, profile:ApiProfile }
 
 impl BoundCandidate {
-    pub(crate) async fn verify_identity(&self)->Result<(), &'static str> {
+    pub(crate) async fn verify_identity(self)->Result<Candidate, &'static str> {
         self.validate()?;
-        crate::verify::remote(&self.client, self.candidate.expected).await
+        let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel();
+        let (done_tx,done_rx)=tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let BoundCandidate { candidate,client,pool,profile:_ }=self;
+            let SenderPool { runner,handle,updates }=pool;
+            let result=run_until_shutdown(crate::verify::remote(&client,candidate.expected),runner.run(),cancel_rx,|| { handle.quit(); }).await;
+            drop(client); drop(handle); drop(updates);
+            let _=done_tx.send(result.map(|()| candidate));
+        });
+        let result=done_rx.await.map_err(|_| "candidate stopped")?;
+        drop(cancel_tx);
+        result
     }
     /// Performs no network activity; validates the original candidate binding.
     pub fn validate(&self)->Result<(), &'static str> {
@@ -231,6 +244,80 @@ mod tests {
     use super::*;
     use std::{cell::RefCell,rc::Rc};
     use grammers_session::Session;
+    async fn counted_verify<F:std::future::Future<Output=Result<(), &'static str>>>(count:&std::sync::atomic::AtomicUsize, verification:F)->Result<(), &'static str> {
+        count.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+        verification.await
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn verifier_counter_positive_control() {
+        let count=std::sync::atomic::AtomicUsize::new(0);
+        assert_eq!(counted_verify(&count,async { Ok(()) }).await,Ok(()));
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst),1);
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn actual_runner_is_polled_before_cancelled_probe() {
+        runner_cancel_probe(false).await;
+        runner_cancel_probe(true).await;
+    }
+    async fn runner_cancel_probe(abort_outer:bool) {
+        use grammers_session::{SessionData, types::PeerInfo};
+        let root=tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
+        let account="telegram:123";
+        let path=root.path().join(format!("confirmed-{}.sqlite",crate::native::hash(account.as_bytes())));
+        let session=SqliteSession::open(&path).await.unwrap();
+        let data=SessionData::default();
+        let mut dc=data.dc_options.get(&data.home_dc).unwrap().clone();
+        dc.auth_key=Some([42;256]);
+        session.set_home_dc_id(data.home_dc).await.unwrap();
+        session.set_dc_option(&dc).await.unwrap();
+        session.cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(false),is_self:Some(true) }).await.unwrap();
+        drop(session);
+        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let candidate=Candidate::create(root.path(),account).await.unwrap();
+        let profile=ApiProfile { api_id:1,api_hash:"synthetic".into(),device_model:"test".into(),system_version:"test".into(),app_version:"test".into(),lang_code:"en".into(),system_lang_code:"en".into(),lang_pack:String::new() };
+        let bound=candidate.bind(profile).unwrap();
+        let (ready_tx,ready_rx)=tokio::sync::oneshot::channel();
+        let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel();
+        let (done_tx,done_rx)=tokio::sync::oneshot::channel();
+        let (clean_tx,clean_rx)=tokio::sync::oneshot::channel();
+        let count=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed=count.clone();
+        tokio::spawn(async move {
+            let BoundCandidate { candidate,client,pool,profile:_ }=bound;
+            let SenderPool { runner,handle,updates }=pool;
+            let action=async {
+                let _=ready_tx.send(());
+                std::future::pending::<()>().await;
+                counted_verify(&observed,crate::verify::remote(&client,candidate.expected)).await
+            };
+            let result=run_until_shutdown(action,runner.run(),cancel_rx,|| { handle.quit(); }).await;
+            drop(client); drop(handle); drop(updates); drop(candidate);
+            let _=done_tx.send(result);
+            let _=clean_tx.send(());
+        });
+        let (stop_tx,stop_rx)=tokio::sync::oneshot::channel::<()>();
+        let task=tokio::spawn(async move {
+            let result=tokio::select! { result=done_rx=>result, _=stop_rx=>{ drop(cancel_tx); return; } };
+            drop(cancel_tx);
+            let _=result;
+        });
+        ready_rx.await.unwrap();
+        assert!(Candidate::create(root.path(),account).await.is_err());
+        if abort_outer {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        } else {
+            stop_tx.send(()).unwrap();
+            task.await.unwrap();
+        }
+        clean_rx.await.unwrap();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst),0);
+        let candidate=Candidate::create(root.path(),account).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        drop(candidate);
+    }
 
     struct OwnedRecording {
         candidate:Candidate,

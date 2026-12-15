@@ -63,11 +63,11 @@ impl GuardedAnswer {
 }
 
 pub(crate) struct AnsweredBoundCandidate(BoundCandidate);
+pub(crate) struct VerifiedCandidate(Candidate);
 
 impl AnsweredBoundCandidate {
-    pub(crate) async fn verify(self) -> Result<Self, &'static str> {
-        self.0.verify_identity().await?;
-        Ok(self)
+    pub(crate) async fn verify(self) -> Result<VerifiedCandidate, &'static str> {
+        Ok(VerifiedCandidate(self.0.verify_identity().await?))
     }
 }
 
