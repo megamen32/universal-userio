@@ -116,11 +116,13 @@ class UserIOService:
             'telegram': lambda user, ref, conversation: 'messenger' if ref and any(
                 a['id'] == ref and a['provider'] == 'telegram' for a in store.accounts(user_id=user)) else None,
         }
-        from .messenger_max import PersonalMaxMessengerProvider
         from .messenger_vk import VKMessengerProvider
         from .messenger_dion import DionMessengerProvider
+        def max_messenger(user, ref):
+            from .messenger_max import PersonalMaxMessengerProvider
+            return PersonalMaxMessengerProvider(self, ref, user)
         self.connector_registry.local_messenger_factories = {
-            'max': lambda user, ref, record, injected: PersonalMaxMessengerProvider(self, ref, user)
+            'max': lambda user, ref, record, injected: max_messenger(user, ref)
                 if record['enabled'] and str(record['credential_ref']).startswith('connector:') else injected,
             'vk': lambda user, ref, record, injected: injected or VKMessengerProvider(self, ref, user)
                 if ref.startswith('vk:') and record['enabled'] and str(record['credential_ref']).startswith('connector:') else injected,
