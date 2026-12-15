@@ -73,4 +73,10 @@ def ingest(service, entry, payload, now):
         raise PermissionError('inbound_scope_denied')
     conversation_id, accepted = service.receive(message, route_id=room['route_id'], user_id=user,
                                                  account_ref=account, passive=True)
-    return {'conversation_id': conversation_id, 'accepted': accepted, 'draft': None}
+    stored = service._store.message(message.message_id, source=message.source, user_id=user)
+    if (not stored or stored['conversation_id'] != conversation_id or conversation_id != cid
+            or stored['direction'] != 'incoming' or stored['body'] != message.body
+            or stored['sender'] != message.sender):
+        raise PermissionError('inbound_scope_denied')
+    return {'conversation_id': conversation_id, 'accepted': accepted, 'draft': None,
+            'account_id': room['account_ref'], 'message_id': stored['message_id']}

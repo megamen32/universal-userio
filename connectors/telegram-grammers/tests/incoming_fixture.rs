@@ -32,7 +32,7 @@ async fn main() {
             userio_telegram_grammers::incoming::GapState::Incomplete=>println!("gap_incomplete=true"),
         }
     }
-    let binding = Binding::new("telegram:123", "1", &args[1], &args[2]).unwrap();
+    let binding = Binding::new("telegram:123", "1", args.get(5).map(String::as_str).unwrap_or(""), &args[1], &args[2]).unwrap();
     let root = tempfile::tempdir().unwrap();
     let owner_root=args.get(4).map(std::path::Path::new).unwrap_or(root.path());
     let guard = OwnershipGuard::live(owner_root, "telegram:123", &[42u8;256]).unwrap();
