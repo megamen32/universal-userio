@@ -9,6 +9,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "rust" | "account" => OwnershipGuard::live(dir, &args[3], &vec![u8::from_str_radix(&args[4], 16)?; 256])?,
         _ => return Err("bad fixture".into()),
     };
+    if args.get(5).is_some_and(|arg| arg == "fail-before-ready") {
+        drop(guard);
+        return Err("synthetic startup failure".into());
+    }
     println!("held");
     let mut buf = Vec::new();
     std::io::stdin().read_to_end(&mut buf)?;
