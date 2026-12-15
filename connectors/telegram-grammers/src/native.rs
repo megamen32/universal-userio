@@ -8,7 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use grammers_session::{Session, types::{PeerId, PeerInfo}, storages::SqliteSession};
 use rusqlite::{Connection, OpenFlags};
 
-pub struct OwnershipGuard(Vec<std::fs::File>);
+pub struct OwnershipGuard { files:Vec<std::fs::File>, account:String }
 
 fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::DirBuilderExt;
@@ -33,13 +33,14 @@ impl OwnershipGuard {
         let admission = lock_file(directory, "rust-admission.lock", true)?;
         drop(opposing);
         drop(mutex);
-        Ok(Self(vec![admission, lock_file(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?,
-            lock_file(directory, &format!("{}.lock", hash(key)), false)?]))
+        Ok(Self { files:vec![admission, lock_file(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?,
+            lock_file(directory, &format!("{}.lock", hash(key)), false)?], account:account.into() })
     }
+    pub(crate) fn matches(&self,id:i64)->bool { self.account == format!("telegram:{id}") }
 }
 
 impl Drop for OwnershipGuard {
-    fn drop(&mut self) { for file in &self.0 { let _ = file.unlock(); } }
+    fn drop(&mut self) { for file in &self.files { let _ = file.unlock(); } }
 }
 
 pub struct AccountGuard(std::fs::File);
@@ -117,13 +118,13 @@ impl PreparedClient {
         let quit = handle.thin.clone();
         let (verified, result) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
-            let _guard = guard;
+            let guard = guard;
             let _updates = updates;
             let runner_future = runner.run();
             tokio::pin!(runner_future);
             let (identity, stopped) = match expected.filter(|_| verify_remote) {
                 Some(id) => tokio::select! {
-                    result = crate::verify::remote(&client,id) => (result,false),
+                    result = crate::lifecycle::Verified::start(client,id,&guard) => (result.map(|verified| { drop(verified); }),false),
                     _ = &mut runner_future => (Err("runner stopped"),true),
                 },
                 None => (Err("identity unavailable"),false),

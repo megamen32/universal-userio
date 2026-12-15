@@ -70,6 +70,11 @@ state. `start_verified` performs `updates.getState` and fetches the server's sel
 user before reporting success, requiring a matching non-deleted full identity;
 all failures refuse readiness and shut down under the guard. Synthetic TL tests
 exercise this check but not the real network or a complete authenticated runner.
+The generic `lifecycle::Verified` ties remote identity and its first history call
+to the matching ownership guard; synthetic responses exercise that same gate.
+The current runner checks through this gate but discards the verified handle;
+its first live operation and shutdown as one end-to-end path remain unproven.
+Failure-safe candidate-session promotion is not implemented.
 It does not create, convert or replace sessions or provide login. Session paths
 and lock directories must be trusted and private. `start` remains only a passive
 runner and exposes no operations; live operations are not wired.
