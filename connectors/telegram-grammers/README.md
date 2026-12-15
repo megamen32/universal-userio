@@ -35,10 +35,13 @@ Validation with a disposable store and synthetic data:
 cargo test --locked
 cargo build --locked
 cargo build --locked --example native-fixture
+cargo build --locked --example verified-fixture
 PYTHONPATH=/path/to/userio/src TELEGRAM_FIXTURE_BINARY="$PWD/target/debug/userio-telegram-grammers" \
   /path/to/userio-python tests/stored_consumer.py
 PYTHONPATH=/path/to/userio/src TELEGRAM_NATIVE_FIXTURE_BINARY="$PWD/target/debug/examples/native-fixture" \
   /path/to/userio-python tests/native_mcp.py
+PYTHONPATH=/path/to/userio/src TELEGRAM_VERIFIED_FIXTURE_BINARY="$PWD/target/debug/examples/verified-fixture" \
+  /path/to/userio-python tests/verified_mcp.py
 ```
 
 `Cargo.lock` is generated in Cargo's normal format. CI permits generated
@@ -70,10 +73,14 @@ state. `start_verified` performs `updates.getState` and fetches the server's sel
 user before reporting success, requiring a matching non-deleted full identity;
 all failures refuse readiness and shut down under the guard. Synthetic TL tests
 exercise this check but not the real network or a complete authenticated runner.
-The generic `lifecycle::Verified` ties remote identity and its first history call
-to the matching ownership guard; synthetic responses exercise that same gate.
-The current runner checks through this gate but discards the verified handle;
-its first live operation and shutdown as one end-to-end path remain unproven.
+The guarded lifecycle verifies remote identity before serving requests, and its
+stored-channel message read resolves peer authority from the same session used
+by the client. The ordinary authenticated v1 server can receive a verified
+owner explicitly at composition and overlays the exact scoped stored message
+with the provider's message and aggregate poll. The default executable supplies
+no owner and remains offline stored-read only. The external fixture exercises
+the public MCP and ordinary HTTP handler using a synthetic invoker and disposable
+store; it does not prove real Telegram transport.
 `candidate::Candidate::create` is only a prerequisite: it acquires migration
 admission and the account lock, creates a fresh private grammers SQLite file,
 and removes its own unchanged file when dropped. `Candidate::bind` creates an
@@ -99,21 +106,22 @@ Offline disposable SQLite tests cover restart, renewal, contention, cancellation
 stale state and sidecars; a post-publication sync failure reports uncertain
 durability. This private flow is not wired into the executable or verified against
 Telegram. Session paths and lock directories must be trusted and private.
-`start` remains only a passive
-runner and exposes no operations; live operations are not wired.
-Production owner/bot authentication,
-new-session provisioning, live history, poll ingestion, sending, reactions,
-uploads, downloads, read receipts, production rollout and cutover are not
-implemented. Synthetic TL fixtures are test-only. Do not retire GramJS.
+`start` does not verify identity; only `start_verified` can start a confirmed
+session for guarded provider requests. The default executable has no composition
+or configuration path for attaching that owner. Production login and session
+provisioning, live history, broad poll ingestion, sending, reactions, uploads,
+downloads, read receipts, rollout and cutover remain unwired. Synthetic TL
+fixtures are test-only. Do not retire GramJS.
 
 An experimental `provider` module has scoped typed read, history, poll and
 single-chunk document handlers. The production executable does not expose or
-advertise them and continues to serve stored reads only. Its poll and message
-read projection uses an injected canonical stored projection; it fails closed
-when the message or its scope is absent. The poll is an additional field.
+advertise them and continues to serve stored reads only unless a trusted host
+composes a verified owner. Its single-message poll read overlays the canonical
+stored projection and fails closed when the message or its scope is absent.
+The poll is an additional field.
 Tests inject an `Invoker` with serialized synthetic TL responses, not a mock
 grammers sender; exact file bytes and mismatched peers are checked there. There
-is a synthetic MCP-to-TL path through a test-only executable, not a production
+is a synthetic MCP-to-TL path through the ordinary handler, not a production
 runtime. A genuine user-initiated own-application login needs an explicit UI and
 secret-safe handoff, own application credentials, user-controlled code or QR
 and optional second factor, safe new-session provisioning, account binding and
