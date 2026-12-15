@@ -70,6 +70,33 @@ pub struct Candidate {
     _keys:crate::key_session::KeyLeases,
     expected:i64,
     verified:bool,
+    old:Option<OldState>,
+}
+
+struct OldState { inode:(u64,u64), digest:[u8;32], _key:std::fs::File }
+
+fn no_sidecars(path:&Path)->Result<(), &'static str> {
+    for suffix in ["-wal","-shm","-journal"] {
+        let mut sidecar=path.as_os_str().to_os_string(); sidecar.push(suffix);
+        match std::fs::symlink_metadata(sidecar) { Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(), _=>return Err("unsafe sqlite sidecar") }
+    }
+    Ok(())
+}
+
+fn safe_state(path:&Path,expected:i64)->Result<((u64,u64),[u8;32],Vec<u8>), &'static str> {
+    no_sidecars(path)?;
+    let m=std::fs::symlink_metadata(path).map_err(|_| "confirmed state unavailable")?;
+    if !m.is_file() || m.nlink()!=1 || m.permissions().mode()&0o077!=0 { return Err("confirmed state unsafe"); }
+    let db=rusqlite::Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|_| "confirmed state unavailable")?;
+    let identity:(i64,Option<i64>)=db.query_row("SELECT count(*),min(peer_id) FROM peer_info WHERE (subtype & 1)!=0",[],|r| Ok((r.get(0)?,r.get(1)?))).map_err(|_| "confirmed state invalid")?;
+    if identity!=(1,Some(expected)) { return Err("confirmed state identity mismatch"); }
+    let key:Vec<u8>=db.query_row("SELECT auth_key FROM dc_option WHERE dc_id=COALESCE((SELECT dc_id FROM dc_home LIMIT 1),2) AND auth_key IS NOT NULL",[],|r| r.get(0)).map_err(|_| "confirmed state invalid")?;
+    if key.len()!=256 { return Err("confirmed state invalid"); }
+    drop(db);
+    let bytes=std::fs::read(path).map_err(|_| "confirmed state unavailable")?;
+    let current=std::fs::symlink_metadata(path).map_err(|_| "confirmed state unavailable")?;
+    if (m.dev(),m.ino())!=(current.dev(),current.ino()) { return Err("confirmed state changed"); }
+    Ok(((m.dev(),m.ino()),Sha256::digest(&bytes).into(),key))
 }
 
 struct CandidateFile { path:PathBuf, inode:(u64,u64) }
@@ -87,6 +114,15 @@ impl Candidate {
         if !metadata.is_dir() || metadata.permissions().mode()&0o077!=0 { return Err("directory permissions unsafe"); }
         let guard=Arc::new(CandidateGuard::acquire(directory,account).map_err(|_| "ownership unavailable")?);
         let name:String=Sha256::digest(account.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let expected=account.strip_prefix("telegram:").and_then(|v| v.parse::<i64>().ok()).filter(|v| *v>0).ok_or("invalid account")?;
+        let target=directory.join(format!("confirmed-{name}.sqlite"));
+        let old=match std::fs::symlink_metadata(&target) {
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
+            Err(_)=>return Err("confirmed state unavailable"),
+            Ok(_)=>{ let (inode,digest,key)=safe_state(&target,expected)?;
+                let lease=crate::native::lock_file(directory,&format!("{}.lock",crate::native::hash(&key)),false).map_err(|_| "ownership unavailable")?;
+                Some(OldState { inode,digest,_key:lease }) }
+        };
         let path=directory.join(format!("candidate-{name}.sqlite"));
         let file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(0x20000).open(&path).map_err(|_| "candidate unavailable")?;
         let metadata=file.metadata().map_err(|_| "candidate unavailable")?;
@@ -96,9 +132,8 @@ impl Candidate {
         let session=SqliteSession::open(&file.path).await.map_err(|_| "candidate unavailable")?;
         let current=std::fs::symlink_metadata(&file.path).map_err(|_| "candidate unavailable")?;
         if !current.is_file() || (current.dev(),current.ino())!=inode || current.nlink()!=1 || current.permissions().mode()&0o077!=0 { return Err("candidate changed"); }
-        let expected=account.strip_prefix("telegram:").and_then(|v| v.parse::<i64>().ok()).filter(|v| *v>0).ok_or("invalid account")?;
         let keys=Default::default();
-        Ok(Self { file,session:Some(Arc::new(KeySession::new(session,directory.to_path_buf(),Arc::clone(&keys),Some(Arc::clone(&guard))))),_guard:guard,_keys:keys,expected,verified:false })
+        Ok(Self { file,session:Some(Arc::new(KeySession::new(session,directory.to_path_buf(),Arc::clone(&keys),Some(Arc::clone(&guard))))),_guard:guard,_keys:keys,expected,verified:false,old })
     }
 
     /// Builds a client from this candidate only; it does not start the runner.
@@ -130,10 +165,9 @@ impl Candidate {
                 match std::fs::symlink_metadata(sidecar) { Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(), _=>return Err("unsafe sqlite sidecar") }
             }
         }
-        match std::fs::symlink_metadata(&target) {
-            Ok(_)=>return Err("confirmed state already exists"),
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
-            _=>return Err("confirmed state unsafe"),
+        match &self.old {
+            Some(old)=>{ let (inode,digest,_)=safe_state(&target,self.expected)?; if inode!=old.inode || digest!=old.digest { return Err("confirmed state changed"); } },
+            None=>match std::fs::symlink_metadata(&target) { Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(), _=>return Err("confirmed state already exists") },
         }
         let db=rusqlite::Connection::open_with_flags(source,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|_| "candidate unavailable")?;
         let identity:(i64,Option<i64>)=db.query_row("SELECT count(*),min(peer_id) FROM peer_info WHERE (subtype & 1)!=0",[],|r| Ok((r.get(0)?,r.get(1)?))).map_err(|_| "candidate unverified")?;
@@ -142,8 +176,8 @@ impl Candidate {
         if !self._keys.lock().map_err(|_| "key ownership unavailable")?.keys().any(|k| k.as_slice()==key.as_slice()) { return Err("key ownership unavailable"); }
         drop(db);
         std::fs::File::open(source).and_then(|f| f.sync_all()).map_err(|_| "candidate sync failed")?;
-        std::fs::hard_link(source,&target).map_err(|_| "promotion failed")?;
-        std::fs::remove_file(source).map_err(|_| "promotion committed; durability uncertain")?;
+        if self.old.is_some() { std::fs::rename(source,&target).map_err(|_| "promotion failed")?; }
+        else { std::fs::hard_link(source,&target).map_err(|_| "promotion failed")?; std::fs::remove_file(source).map_err(|_| "promotion committed; durability uncertain")?; }
         std::fs::File::open(parent).and_then(|f| f.sync_all()).map_err(|_| "promotion committed; durability uncertain")?;
         Ok(target)
     }
@@ -234,6 +268,50 @@ mod tests {
         std::fs::set_permissions(root.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
         let candidate=Candidate::create(root.path(),"telegram:123").await.unwrap();
         (root,candidate.recording([42;256],123,true))
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn verified_renewal_survives_restart() {
+        use grammers_session::types::{PeerId,PeerInfo};
+        let (root,mut first)=fixture().await;
+        authorize(&first).await.unwrap();
+        first.candidate.session.as_ref().unwrap().cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(true),is_self:Some(true) }).await.unwrap();
+        first.candidate.verified=true;
+        first.candidate.close_writer().unwrap();
+        let path=first.candidate.promote().unwrap();
+        drop(first);
+        let mut next=Candidate::create(root.path(),"telegram:123").await.unwrap().recording([43;256],123,true);
+        authorize(&next).await.unwrap();
+        next.candidate.session.as_ref().unwrap().cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(true),is_self:Some(true) }).await.unwrap();
+        next.candidate.verified=true;
+        next.candidate.close_writer().unwrap();
+        assert_eq!(next.candidate.promote().unwrap(),path);
+        drop(next);
+        let session=SqliteSession::open(path).await.unwrap();
+        assert!(matches!(session.peer(PeerId::self_user()).await.unwrap(),Some(PeerInfo::User { id:123,.. })));
+        assert_eq!(session.dc_option(session.home_dc_id().unwrap()).unwrap().unwrap().auth_key,Some([43;256]));
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn stale_confirmed_state_and_competing_owner_are_refused() {
+        use grammers_session::types::PeerInfo;
+        let (root,mut first)=fixture().await;
+        authorize(&first).await.unwrap();
+        first.candidate.session.as_ref().unwrap().cache_peer(PeerInfo::User { id:123,auth:None,bot:Some(true),is_self:Some(true) }).await.unwrap();
+        first.candidate.verified=true; first.candidate.close_writer().unwrap();
+        let path=first.candidate.promote().unwrap(); drop(first);
+        let guard=crate::native::OwnershipGuard::live(root.path(),"telegram:123",&[42;256]).unwrap();
+        assert!(Candidate::create(root.path(),"telegram:123").await.is_err());
+        drop(guard);
+        let before=std::fs::read(&path).unwrap();
+        let cancelled=Candidate::create(root.path(),"telegram:123").await.unwrap().recording([43;256],123,true);
+        authorize(&cancelled).await.unwrap();
+        drop(cancelled);
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        let mut next=Candidate::create(root.path(),"telegram:123").await.unwrap().recording([43;256],123,true);
+        authorize(&next).await.unwrap(); next.candidate.verified=true; next.candidate.close_writer().unwrap();
+        let db=rusqlite::Connection::open(&path).unwrap(); db.execute("UPDATE peer_info SET hash=99",[]).unwrap(); drop(db);
+        let changed=std::fs::read(&path).unwrap();
+        assert_eq!(next.candidate.promote(),Err("confirmed state changed"));
+        assert_eq!(std::fs::read(path).unwrap(),changed);
     }
     #[tokio::test(flavor="current_thread")]
     async fn cancellation_during_shutdown_prevents_success() {
