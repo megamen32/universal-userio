@@ -5,8 +5,9 @@ marked otherwise. Authority for product boundaries, account ownership and
 contact policy: [communications architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md).
 No deployment or production account operation is authorized by this plan.
 ## Integrated evidence and remaining core routes
-Baseline: accepted integration `32692d1b` plus published Dion history
-`339e6a09`. These are offline fixture results, not live provider proof.
+Inventory baseline: feature tip `d8b34f23` (descendant of `cb722611`). This is
+branch evidence, not a claim that these changes are on main, installed, or live.
+The cited results use offline synthetic fixtures, not real provider proof.
 - The account registry retains both `max-reply` and `dion-history` factories.
   Dion's registered history refresh is first-page only; its external MCP test
   uses a synthetic transport. MAX reply retains its default factory. See
@@ -15,19 +16,60 @@ Baseline: accepted integration `32692d1b` plus published Dion history
   incoming gap handling. Production activation remains unwired or unvalidated;
   a real provider poll and live update checkpoint/recovery remain pending.
   Keep the existing runtime and account ownership intact.
-- The shared draft connector is attempted first, but legacy direct send paths
-  remain for Matrix fallback, Yandex, VK, Dion, Gmail, ChatGPT, SMS and
-  Telegram. Provider-name reconciliation and Telegram outbox/history logic
-  remain in `service.py` and `provider_readback.py`; migration is not complete.
-- Candidate next slice: Dion draft reply still selects `prepare_dion_reply`
-  directly in `service.py`, while `dion-history` provides read only and Dion
-  is absent from the non-Telegram reconciliation allowlist. Prove an approved
-  draft through public MCP with a synthetic Dion peer, account isolation,
-  duplicate/unknown handling and exact readback before removing that branch.
-  Dependencies: preserve claim and attachment snapshots, define safe
-  account-bound send/receipt evidence, and ensure a read-only registered
-  connector does not shadow reply dispatch. Confirm current ownership before
-  assigning this slice; this document makes no claim about other workers' WIP.
+- `service.py:UserIOService.approve` claims a draft, while
+  `service.py:UserIOService._prepare_claimed_draft` calls
+  `connector_draft.py:prepare` first. Explicit account registrations therefore
+  win, including a refusal or missing capability; they must not fall through.
+  Default local reply factories now cover MAX, Matrix, VK, Yandex, Gmail,
+  ChatGPT and SMS. Their provider implementation remains adapter code, not
+  evidence that every variant or action is generic. Local Telegram text still
+  has provider-specific preparation and anchor/slot selection in core; its
+  already-prepared effect is passed through `TelegramApprovedConnector` and a
+  reply-capability registry. This is not full provider-independent selection.
+- Remaining approved-draft direct branches at this tip:
+  `service.py:UserIOService._prepare_claimed_draft` calls
+  `dion_chat.py:prepare_dion_reply` for an unregistered Dion account, directly
+  selects `whatsapp_outbox.send` for an unregistered WhatsApp route, and has a
+  generic legacy `_outbox.send_reply` fallback. Existing registrations are
+  selected first. An explicit `dion-reply` binding exists; this is not a
+  default factory for unregistered Dion. The named source guards also remain
+  in core even when they now refuse an unavailable connector.
+- **Next priority: attachment/action boundary.** The user-facing
+  `http_api.py:handler` `/v1/conversations/<id>/send` upload branch calls
+  `messenger.py:Messenger.propose` and `Messenger.approve` for Telegram files;
+  `Messenger.approve` calls `Messenger._provider` and `provider.execute` after
+  source/hash/claim checks. `_provider` still selects Telegram, MAX, Dion and
+  VK implementations by provider for unregistered accounts. Trace a synthetic
+  file from the real HTTP consumer through immutable upload, source and
+  capability checks, explicit refusal and unknown/restart; migrate only the
+  actually supported account/operation without sending a real file. Keep VK
+  and MAX draft upload snapshots (`service.py:prepare_manual_message`,
+  `store.py:draft_attachment_snapshot`, `connector_draft.py:prepare`) intact.
+  Registered Messenger connectors are a separate path; neither draft-text
+  evidence nor a `reply` capability grants file permission.
+- Draft reconciliation remains provider-specific, not a generic connector
+  capability: `service.py:UserIOService._reconcile_draft_delivery_once` uses
+  the Telegram outbox attempt journal and, where requested, its separately
+  fenced history fallback; other allowed sources call
+  `provider_readback.py:original_provider_receipt`. That function implements
+  narrow original-operation evidence for Matrix transaction, VK random ID,
+  Yandex payload ID, MAX client ID, Gmail sent copy, SMS callback, personal
+  WhatsApp journal and unscoped CDP ChatGPT only. ChatGPT account-scoped
+  `chatgpt:<slug>` and Dion are outside that non-Telegram allowlist at this tip;
+  unsupported/missing evidence is not proof of delivery or non-delivery.
+  History absence never authorizes replay. Do not describe SMTP acceptance,
+  SMS callback or page observation as recipient delivery confirmation.
+- Consumer evidence at this tip: `tests/test_telegram_runtime_connector_external.py`
+  exercises the real HTTP MCP runtime with an explicit loopback connector,
+  refusal and unknown across restart; `tests/test_telegram_dispatch_registry_external.py`
+  uses an HTTP fixture around `json_rpc_response` for legacy dispatch, not the
+  full runtime. The accepted Telegram feature ran 74 offline tests including
+  `tests/test_http_api_telegram_attachments.py` and five feature CI workflows.
+  Other synthetic MCP controls are `tests/test_matrix_connector_reply_external.py`,
+  `tests/test_vk_reply_external.py`, `tests/test_yandex_reply_external.py`,
+  `tests/test_gmail_reply_connector_external.py`,
+  `tests/test_chatgpt_reply_connector_external.py`, and
+  `tests/test_sms_reply_connector_external.py`. They do not prove live service.
 
 ## Contract and evidence baseline
 - Stored Messenger `history` is now a v1 read capability on the Matrix stored connector, with account-scoped pagination and existing offline fallback for unregistered accounts. Synthetic public-MCP startup exercises both a language-neutral HTTP peer and the real local store. Live provider refresh and other Matrix messaging operations remain separate work.
