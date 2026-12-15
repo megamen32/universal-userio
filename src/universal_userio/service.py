@@ -1961,6 +1961,10 @@ class UserIOService:
         source = str(conversation["source"])
         if source == 'diagnostic':
             raise DeliveryUnavailableError('Diagnostic chats never select an external outbox/provider.')
+        from .connector_draft import prepare as prepare_connector_draft
+        connector_send = prepare_connector_draft(self, draft, conversation, user_id)
+        if connector_send is not None:
+            return connector_send
         if source == 'matrix' or source.startswith('matrix:'):
             from .account_connections import ConnectorSecrets
             from .channels.matrix import MatrixSender

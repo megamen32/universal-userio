@@ -7,6 +7,15 @@ No deployment or production account operation is authorized by this plan.
 
 ## Contract and evidence baseline
 
+- Draft-send migration is active: retain the existing `service.approve` claim,
+  snapshot, routing and reconciliation; only terminal dispatch uses the shared
+  trusted account registry and the existing `reply` operation. Messenger
+  `OPERATIONS` / `READ_OPERATIONS` in `src/universal_userio/messenger.py` and
+  `MESSENGER_SPECS` in `src/universal_userio/mcp_catalog.py` are canonical;
+  do not add a parallel provider operation catalog. Draft attachments require
+  an approval-bound snapshot before connector dispatch and remain blocked until
+  that existing approval path can represent the exact files.
+
 - Rust is the target runtime language, functional where practical, with pure
   transformations separated from I/O. Migrate incrementally, not by bulk rewrite.
   The interface is language-neutral, not a Rust ABI or Python import requirement.
