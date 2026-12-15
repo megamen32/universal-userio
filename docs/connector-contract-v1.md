@@ -54,6 +54,8 @@ Only the explicit `matrix-reply` binding advertises draft `reply` in addition to
 
 This is operator-controlled service configuration, not user input. The token file is administrator-owned and read on each request. Each registration has its own token. Register only trusted endpoints, and use TLS where the network is not trusted. Unregistered accounts retain their existing local read path without network traffic. Registered reads require an existing locally owned conversation, enabled account read permission, UserIO read capability and applicable token/chat grant before discovery or dispatch. A configured connector must advertise the operation; conflicting eligible registrations, unauthorized targets and unsupported operations fail closed. For an in-process test or application registration, construct `HttpConnector(url, token=token)` or `HttpConnector(url, token_file=path)` and register it with `ConnectorRegistry({(user_id, account_ref): [connector]})`.
 
+For a trusted binding needing the existing Dion HTTP media limits, add `"http_download_max_bytes":20971520,"http_download_max_index":7` to that binding's local configuration. The defaults are 2097152 bytes and index 99; allowed byte limits are positive integers up to 20971520 and index limits are integers from 0 to 99. These are local HTTP policy, not remote discovery or request fields. They do not widen MCP limits. A configured limit does not establish provider support or account permission.
+
 The `channels.read` wire operation supports one exact target, not cursor pagination. `before_id` on a configured connector is rejected; `history_limit` is applied by the core to the returned messages. Stored Messenger history retains its existing offline pagination semantics.
 
 ## Stored Messenger history
