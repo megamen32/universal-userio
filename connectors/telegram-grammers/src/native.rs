@@ -114,9 +114,20 @@ impl Drop for AccountGuard {
 /// An unstarted pool: constructing it does not read a session or run networking.
 pub struct PreparedClient {
     pool: SenderPool,
-    guard: OwnershipGuard,
+    guard: Arc<OwnershipGuard>,
     expected: Option<i64>,
     session: Option<Arc<SqliteSession>>,
+}
+
+enum StartupSource {
+    Native,
+    #[cfg(feature="offline-fixture")]
+    Offline {
+        updates:tokio::sync::mpsc::Receiver<grammers_session::updates::UpdatesLike>,
+        port:String, token_file:String, conversation:String,
+        received:tokio::sync::oneshot::Sender<()>,
+        join:tokio::sync::oneshot::Sender<tokio::task::JoinHandle<()>>,
+    },
 }
 
 pub(crate) struct VerifiedIncomingOwner<'a> {
@@ -130,7 +141,105 @@ impl VerifiedIncomingOwner<'_> {
     pub(crate) fn account(&self) -> String { format!("telegram:{}", self.expected) }
 }
 
+async fn guarded_receive<I:opentele2_grammers::client::Invoker>(owner:&VerifiedIncomingOwner<'_>, invoker:&I, peer:&str, conversation:&str, port:&str, token_file:&str, mut events:tokio::sync::mpsc::Receiver<crate::lifecycle::UpdateEvent>, started:tokio::sync::oneshot::Sender<()>, received:tokio::sync::oneshot::Sender<()>) -> Result<(), &'static str> {
+    let _binding=crate::incoming::Binding::new(owner.guard(),&owner.account(),peer,conversation,port,token_file).map_err(|_| "binding invalid")?;
+    let _=started.send(());
+    let mut received=Some(received);
+    while let Some(event)=events.recv().await {
+        let crate::lifecycle::UpdateEvent::Batch(batch)=event else { return Err("update gap") };
+        if let Some(received)=received.take() { let _=received.send(()); }
+        let update=grammers_session::updates::UpdatesLike::Updates(batch.clone());
+        match crate::incoming::consume_ordered(owner,peer,conversation,port,token_file,update).await {
+            Err("incomplete") => crate::incoming::recover_ordered(owner,invoker,peer,conversation,port,token_file,grammers_session::updates::UpdatesLike::Updates(batch)).await?,
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
+async fn guarded_start<I:opentele2_grammers::client::Invoker + Clone + Send + 'static>(invoker:I,id:i64,guard:Arc<OwnershipGuard>,session:Option<Arc<SqliteSession>>,requests:tokio::sync::mpsc::Receiver<crate::lifecycle::Command>,ready:tokio::sync::oneshot::Sender<Result<(), &'static str>>,updates:tokio::sync::mpsc::Receiver<grammers_session::updates::UpdatesLike>,target:Option<IncomingTarget>,join:Option<tokio::sync::oneshot::Sender<tokio::task::JoinHandle<()>>>) -> Result<(), &'static str> {
+    let (sink,consumer)=if let Some(target)=target {
+        let Some(session)=session.clone() else { let _=ready.send(Err("session unavailable")); return Err("session unavailable") };
+        let (sink,consumer,started,worker)=assemble_consumer(invoker.clone(),id,guard.clone(),session,target);
+        if let Some(join)=join { let _=join.send(worker); }
+        if started.await.is_err() { let _=ready.send(Err("consumer startup failed")); return Err("consumer startup failed"); }
+        (Some(sink),Some(consumer))
+    } else { (None,None) };
+    crate::lifecycle::serve_inner(invoker,id,&guard,session,requests,ready,updates,sink,consumer).await
+}
+
+struct IncomingTarget { port:String, token_file:String, conversation:String, received:tokio::sync::oneshot::Sender<()> }
+
+fn assemble_consumer<I:opentele2_grammers::client::Invoker + Send + 'static>(invoker:I,id:i64,guard:Arc<OwnershipGuard>,session:Arc<SqliteSession>,target:IncomingTarget) -> (tokio::sync::mpsc::Sender<crate::lifecycle::UpdateEvent>,tokio::sync::oneshot::Receiver<Result<(), &'static str>>,tokio::sync::oneshot::Receiver<()>,tokio::task::JoinHandle<()>) {
+    let (sink,events)=tokio::sync::mpsc::channel(1);
+    let (done,consumer)=tokio::sync::oneshot::channel();
+    let (started,consumer_started)=tokio::sync::oneshot::channel();
+    let runtime=tokio::runtime::Handle::current();
+    let worker=tokio::task::spawn_blocking(move || { let outcome=runtime.block_on(async move {
+        let owner=VerifiedIncomingOwner { guard:&guard,session:&session,expected:id };
+        guarded_receive(&owner,&invoker,"1",&target.conversation,&target.port,&target.token_file,events,started,target.received).await
+    }); let _=done.send(outcome); });
+    (sink,consumer,consumer_started,worker)
+}
+
 impl PreparedClient {
+    #[cfg(feature="offline-fixture")]
+    pub async fn offline_fixture_guarded(self, port:&str, token_file:&str, conversation:&str, mode:&str)->Result<(), &'static str> {
+        use grammers_tl_types::{enums as e,types as t,Deserializable,Serializable};
+        use std::io::Write;
+        let expected=self.expected.ok_or("confirmed session required")?;
+        let session=self.session.clone().ok_or("session unavailable")?;
+        let dc=session.home_dc_id().map_err(|_| "session unavailable")?;
+        if expected!=123 || session.dc_option(dc).map_err(|_| "session unavailable")?.and_then(|v|v.auth_key)!=Some([42;256]) { return Err("synthetic session required"); }
+        let (updates_tx,updates)=tokio::sync::mpsc::channel(1);
+        let (received,consumer_received)=tokio::sync::oneshot::channel();
+        let (join_tx,join_rx)=tokio::sync::oneshot::channel();
+        let mut running=self.start_inner(true,StartupSource::Offline { updates,port:port.to_owned(),token_file:token_file.to_owned(),conversation:conversation.to_owned(),received,join:join_tx });
+        running.verify().await?;
+        let worker=join_rx.await.map_err(|_| "worker unavailable")?;
+        let task=running.task.take().ok_or("runner unavailable")?;
+        if mode!="guarded-idle" {
+        let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
+        (if mode=="guarded-failed" { 50i32 } else if mode=="guarded-recover" {33} else if mode=="guarded-replay" {61} else if mode=="guarded-cancel" {60} else { 2i32 }).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+        0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
+        let message=e::Message::from_bytes(&bytes).map_err(|_| "invalid fixture")?;
+        let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-recover" {14} else if mode=="guarded-failed" {13} else if mode=="guarded-replay" {12} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" {4} else if mode=="guarded-recover" || mode=="guarded-replay" {3} else {2} });
+        updates_tx.send(grammers_session::updates::UpdatesLike::Updates(batch)).await.map_err(|_| "intake closed")?;
+        consumer_received.await.map_err(|_| "missing fixture batch")?;
+        if mode=="guarded-stop" || mode=="guarded-cancel" {
+            let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
+            (if mode=="guarded-cancel" {61i32} else {51i32}).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+            0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
+            let message=e::Message::from_bytes(&bytes).map_err(|_| "invalid fixture")?;
+            let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:12,pts_count:1})],users:vec![],chats:vec![],date:102,seq:3 });
+            updates_tx.send(grammers_session::updates::UpdatesLike::Updates(batch)).await.map_err(|_| "intake closed")?;
+            println!("second_accepted=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+        }
+        if mode=="guarded-cancel" {
+            task.abort();
+            let _=task.await;
+            println!("lifecycle_cancelled=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+            worker.await.map_err(|_| "worker failed")?;
+            println!("consumer_exited=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+            return Ok(());
+        }
+        }
+        println!("stop_requested=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+        let (reply,stopped)=tokio::sync::oneshot::channel();
+        running.requests.send(crate::lifecycle::Command::Stop(reply)).await.map_err(|_| "stop unavailable")?;
+        let stopped=stopped.await;
+        if mode=="guarded-failed" {
+            if stopped.is_ok() || task.await.map_err(|_| "runner failed")?.is_ok() { return Err("failure reported as success"); }
+            println!("guarded_case_passed"); return Ok(());
+        }
+        stopped.map_err(|_| "stop failed")?;
+        println!("stop_completed=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
+        task.await.map_err(|_| "runner failed")??;
+        worker.await.map_err(|_| "worker failed")?;
+        println!("stop_drained=true");
+        println!("guarded_case_passed");
+        Ok(())
+    }
     #[cfg(feature="offline-fixture")]
     pub async fn offline_fixture_consume(self, peer:&str, conversation:&str, port:&str, token_file:&str, update:grammers_session::updates::UpdatesLike)->Result<(), &'static str> {
         let expected=self.expected.ok_or("confirmed session required")?;
@@ -175,7 +284,7 @@ impl PreparedClient {
         let option = session.dc_option(dc).map_err(|_| "session unavailable")?.ok_or("unconfirmed session")?;
         if option.auth_key.as_ref().map(|k| k.as_slice()) != Some(key.as_slice()) { return Err("session changed"); }
         let pool = SenderPool::with_configuration(session.clone(),profile.api_id,opentele2_grammers::connection_params(profile));
-        Ok(Self { pool, guard, expected:Some(id), session:Some(session) })
+        Ok(Self { pool, guard:Arc::new(guard), expected:Some(id), session:Some(session) })
     }
     pub fn own_application(profile: &ApiProfile, guard: OwnershipGuard) -> Result<Self, &'static str> {
         if profile.api_id <= 0 || profile.api_hash.is_empty() {
@@ -186,35 +295,44 @@ impl PreparedClient {
         }
         let pool = SenderPool::with_configuration(Arc::new(MemorySession::default()),
             profile.api_id, opentele2_grammers::connection_params(profile));
-        Ok(Self { pool, guard, expected:None, session:None })
+        Ok(Self { pool, guard:Arc::new(guard), expected:None, session:None })
     }
 
     pub fn start(self) -> RunningClient {
-        self.start_inner(false)
+        self.start_inner(false,StartupSource::Native)
     }
     pub async fn start_verified(self) -> Result<RunningClient, &'static str> {
         if self.expected.is_none() { return Err("confirmed session required"); }
-        let mut running = self.start_inner(true);
+        let mut running = self.start_inner(true,StartupSource::Native);
         match running.verify().await {
             Ok(()) => Ok(running),
             Err(error) => { let _ = running.shutdown().await; Err(error) },
         }
     }
-    fn start_inner(self, verify_remote: bool) -> RunningClient {
+    fn start_inner(self, verify_remote: bool, source:StartupSource) -> RunningClient {
         let Self { pool, guard, expected, session } = self;
         let SenderPool { runner, handle, updates } = pool;
-        let client = Client::new(handle.clone());
         let quit = handle.thin.clone();
         let task_quit = quit.clone();
         let (verified, result) = tokio::sync::oneshot::channel();
         let (requests, receiver) = tokio::sync::mpsc::channel(8);
+        #[cfg(feature="offline-fixture")]
+        if let StartupSource::Offline { updates, port, token_file, conversation, received, join }=source {
+            let task=tokio::spawn(async move {
+                let id=expected.filter(|_| verify_remote).ok_or("identity unavailable")?;
+                guarded_start(FixtureVerifier("recover-pages"),id,guard,session,receiver,verified,updates,Some(IncomingTarget { port,token_file,conversation,received }),Some(join)).await
+            });
+            return RunningClient { quit,task:Some(task),result:Some(result),requests };
+        }
+        let _=source;
+        let client = Client::new(handle.clone());
         let task = tokio::spawn(async move {
             let guard = guard;
             let runner_future = runner.run();
             tokio::pin!(runner_future);
             if let Some(id) = expected.filter(|_| verify_remote) {
                 tokio::select! {
-                    result = crate::lifecycle::serve(client,id,&guard,session,receiver,verified,updates,None) => { task_quit.quit(); runner_future.await; result },
+                    result = guarded_start(client,id,guard,session,receiver,verified,updates,None,None) => { task_quit.quit(); runner_future.await; result },
                     _ = &mut runner_future => Err("runner stopped"),
                 }
             } else {
@@ -228,6 +346,7 @@ impl PreparedClient {
 }
 
 #[cfg(feature="offline-fixture")]
+#[derive(Clone)]
 struct FixtureVerifier<'a>(&'a str);
 #[cfg(feature="offline-fixture")]
 impl opentele2_grammers::client::Invoker for FixtureVerifier<'_> {
