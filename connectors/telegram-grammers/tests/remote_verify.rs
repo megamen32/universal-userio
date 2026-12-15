@@ -15,7 +15,7 @@ async fn ordinary_serve_propagates_gap_storage_failure_and_releases_owner() {
     let root=tempfile::tempdir().unwrap();
     let account="telegram:123";
     let name:String=Sha256::digest(account.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::create_dir(root.path().join(format!("incoming-gap-{name}"))).unwrap();
+    let marker=root.path().join(format!("incoming-gap-{name}"));
     let key=[42u8;256];
     let guard=OwnershipGuard::live(root.path(),account,&key).unwrap();
     let (updates,rx)=mpsc::channel(1);
@@ -29,6 +29,8 @@ async fn ordinary_serve_propagates_gap_storage_failure_and_releases_owner() {
     });
     verified.await.unwrap().unwrap();
     assert!(OwnershipGuard::live(root.path(),account,&key).is_err());
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::create_dir(&marker).unwrap();
     updates.send(UpdatesLike::MalformedUpdates).await.unwrap();
     assert_eq!(task.await.unwrap(),Err("gap persistence failed"));
     assert!(OwnershipGuard::live(root.path(),account,&key).is_ok());

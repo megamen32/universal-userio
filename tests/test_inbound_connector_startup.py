@@ -94,6 +94,12 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             try:
                 gap_root=tmp_path / 'gap-state'
                 gap_root.mkdir(mode=0o700)
+                abrupt_root=tmp_path / 'abrupt-state'
+                abrupt_root.mkdir(mode=0o700)
+                abrupt=subprocess.run([binary, str(observer.server_port), str(secret), 'abrupt', str(abrupt_root)], timeout=10)
+                assert abrupt.returncode == 17
+                restarted=subprocess.run([binary, str(observer.server_port), str(secret), 'normal', str(abrupt_root)], check=True, timeout=10, capture_output=True, text=True)
+                assert 'gap_incomplete=true' in restarted.stdout, restarted.stdout
                 failed_root=tmp_path / 'not-a-directory'
                 failed_root.write_text('synthetic')
                 failed=subprocess.run([binary, str(observer.server_port), str(secret), 'gap', str(failed_root)], timeout=10, capture_output=True, text=True)

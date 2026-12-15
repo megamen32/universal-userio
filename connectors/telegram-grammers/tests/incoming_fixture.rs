@@ -34,18 +34,19 @@ async fn main() {
     }
     let binding = Binding::new("telegram:123", "1", &args[1], &args[2]).unwrap();
     let root = tempfile::tempdir().unwrap();
-    let guard = OwnershipGuard::live(root.path(), "telegram:123", &[42u8;256]).unwrap();
+    let owner_root=args.get(4).map(std::path::Path::new).unwrap_or(root.path());
+    let guard = OwnershipGuard::live(owner_root, "telegram:123", &[42u8;256]).unwrap();
     let (updates, rx) = mpsc::channel(1);
     let (events, mut received) = mpsc::channel(1);
     let (commands, requests) = mpsc::channel(1);
     let (ready, verified) = oneshot::channel();
     let update = e::Update::NewMessage(t::UpdateNewMessage { message: fixtures::raw_message_id(None,2), pts:1, pts_count:1 });
-    let gap_root=args.get(4).map(std::path::PathBuf::from);
     updates.send(UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update], users:vec![], chats:vec![], date:1, seq:1 }))).await.unwrap();
     let task = tokio::spawn(async move {
-        serve_with_gap(Fake,123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events),gap_root).await
+        serve_with_gap(Fake,123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await
     });
     verified.await.unwrap().unwrap();
+    if args.get(3).map(String::as_str)==Some("abrupt") { std::process::exit(17); }
     let Some(UpdateEvent::Batch(e::Updates::Updates(batch))) = received.recv().await else { panic!("missing batch") };
     let mut stream = batch.updates.into_iter().map(|update| ("telegram:123".to_string(),update));
     assert_eq!(consume(&binding, &mut stream, || false).unwrap(),1);

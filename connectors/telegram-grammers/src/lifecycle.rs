@@ -115,16 +115,25 @@ pub enum Command {
 }
 
 pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>) -> Result<(), &'static str> {
-    serve_with_gap(invoker,expected,guard,session,requests,ready,updates,sink,Some(guard.directory().to_path_buf())).await
+    serve_with_gap(invoker,expected,guard,session,requests,ready,updates,sink).await
 }
-pub async fn serve_with_gap<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>, gap_root:Option<PathBuf>) -> Result<(), &'static str> {
+pub async fn serve_with_gap<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>) -> Result<(), &'static str> {
     let status = if guard.matches(expected) { crate::verify::remote(&invoker,expected).await } else { Err("ownership identity mismatch") };
     if let Err(error)=status { let _=ready.send(Err(error)); return Err(error); }
+    let gap=if sink.is_some() {
+        let root=guard.directory().to_path_buf();
+        let account=format!("telegram:{expected}");
+        if crate::incoming::record_gap(&root,&account).is_err() {
+            let _=ready.send(Err("gap persistence failed"));
+            return Err("gap persistence failed");
+        }
+        Some((root,account))
+    } else { None };
     if ready.send(Ok(())).is_err() { return Err("readiness receiver closed"); }
     let (_stop_tx, stop_rx) = oneshot::channel();
     let handoff = async move {
         match sink {
-            Some(sink) => verified_updates_with_gap(Ok(()), updates, stop_rx, sink, gap_root.map(|root|(root,format!("telegram:{expected}")))).await,
+            Some(sink) => verified_updates_with_gap(Ok(()), updates, stop_rx, sink, gap).await,
             None => { let _updates = updates; std::future::pending().await }
         }
     };
