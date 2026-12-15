@@ -7,6 +7,8 @@ import socket
 import subprocess
 import sys
 import time
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -72,8 +74,33 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
         assert store.conversation(chat, user_id=owner)['messages'][-1]['body'] == 'synthetic update'
         binary = os.environ.get('USERIO_INCOMING_FIXTURE_BINARY')
         if binary:
-            for _ in range(2):
-                subprocess.run([binary, str(port), str(secret)], check=True, timeout=10)
+            observed = []
+            class Observer(BaseHTTPRequestHandler):
+                def log_message(self, *_): pass
+                def do_POST(self):
+                    body = self.rfile.read(int(self.headers['Content-Length']))
+                    observed.append((self.path, json.loads(body)))
+                    req = Request(f'http://127.0.0.1:{port}' + self.path, data=body,
+                                  headers={'Authorization': self.headers['Authorization'], 'Content-Type': 'application/json'})
+                    with urlopen(req, timeout=3) as response:
+                        raw = response.read()
+                        self.send_response(response.status)
+                        self.send_header('Content-Length', str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+            observer = ThreadingHTTPServer(('127.0.0.1', 0), Observer)
+            observer_thread = threading.Thread(target=observer.serve_forever)
+            observer_thread.start()
+            try:
+                for _ in range(2):
+                    subprocess.run([binary, str(observer.server_port), str(secret)], check=True, timeout=10)
+                assert len(observed) == 2
+                assert all(path == '/v1/messages' and entry['account_id'] == account
+                           and entry['message']['message_id'] == account + '|1:2' for path, entry in observed)
+            finally:
+                observer.shutdown()
+                observer.server_close()
+                observer_thread.join()
         process.send_signal(signal.SIGINT)
         process.wait(timeout=10)
         process.stderr.close()
