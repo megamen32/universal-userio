@@ -7,11 +7,56 @@ use crate::key_session::KeySession;
 use sha2::{Digest,Sha256};
 use crate::native::CandidateGuard;
 
+trait AuthBackend {
+    async fn preflight(&self)->Result<(), &'static str>;
+    fn key_owned(&self)->bool;
+    async fn sign_in(&self)->Result<(), &'static str>;
+    async fn verify(&self)->Result<(), &'static str>;
+}
+async fn authorize<B:AuthBackend>(backend:&B)->Result<(), &'static str> {
+    backend.preflight().await?;
+    if !backend.key_owned() { return Err("key ownership unavailable"); }
+    backend.sign_in().await?;
+    if !backend.key_owned() { return Err("key ownership unavailable"); }
+    backend.verify().await
+}
+
+async fn run_until_shutdown<F, R, Q>(action:F, runner:R, mut cancel:tokio::sync::oneshot::Receiver<()>, quit:Q)->Result<(), &'static str>
+where F:std::future::Future<Output=Result<(), &'static str>>, R:std::future::Future<Output=()>, Q:FnOnce() {
+    tokio::pin!(runner);
+    let result=tokio::select! { biased; _=&mut cancel=>Err("cancelled"), result=action=>result, _=&mut runner=>return Err("runner stopped") };
+    quit();
+    runner.await;
+    result
+}
+
+struct ConcreteBackend<'a> { client:&'a Client, session:&'a KeySession, api_hash:&'a str, token:&'a str, expected:i64 }
+impl AuthBackend for ConcreteBackend<'_> {
+    async fn preflight(&self)->Result<(), &'static str> {
+        use grammers_session::Session;
+        let dc=self.session.home_dc_id().map_err(|_| "candidate unavailable")?;
+        if self.session.dc_option(dc).map_err(|_| "candidate unavailable")?.and_then(|v| v.auth_key).is_some() { return Err("candidate is not fresh"); }
+        self.client.invoke(&grammers_tl_types::functions::help::GetConfig {}).await.map_err(|_| "preflight failed")?;
+        Ok(())
+    }
+    fn key_owned(&self)->bool {
+        use grammers_session::Session;
+        self.session.home_dc_id().ok().and_then(|dc| self.session.dc_option(dc).ok().flatten()).and_then(|v| v.auth_key).is_some_and(|key| self.session.owns(&key))
+    }
+    async fn sign_in(&self)->Result<(), &'static str> {
+        let user=self.client.bot_sign_in(self.token,self.api_hash).await.map_err(|_| "authentication failed")?;
+        if user.id().bare_id()!=Some(self.expected) || !user.is_bot() { return Err("identity mismatch"); }
+        Ok(())
+    }
+    async fn verify(&self)->Result<(), &'static str> { crate::verify::remote(self.client,self.expected).await }
+}
+
 /// Fresh private candidate. No login or promotion operation is exposed yet.
 pub struct Candidate {
     session:Option<Arc<KeySession>>,
     file:CandidateFile,
     _guard:CandidateGuard,
+    expected:i64,
 }
 
 struct CandidateFile { path:PathBuf, inode:(u64,u64) }
@@ -38,7 +83,8 @@ impl Candidate {
         let session=SqliteSession::open(&file.path).await.map_err(|_| "candidate unavailable")?;
         let current=std::fs::symlink_metadata(&file.path).map_err(|_| "candidate unavailable")?;
         if !current.is_file() || (current.dev(),current.ino())!=inode || current.nlink()!=1 || current.permissions().mode()&0o077!=0 { return Err("candidate changed"); }
-        Ok(Self { file,session:Some(Arc::new(KeySession::new(session,directory.to_path_buf()))),_guard:guard })
+        let expected=account.strip_prefix("telegram:").and_then(|v| v.parse::<i64>().ok()).filter(|v| *v>0).ok_or("invalid account")?;
+        Ok(Self { file,session:Some(Arc::new(KeySession::new(session,directory.to_path_buf()))),_guard:guard,expected })
     }
 
     /// Builds a client from this candidate only; it does not start the runner.
@@ -64,11 +110,91 @@ impl BoundCandidate {
         Ok(())
     }
 
+    /// Internal guarded flow; never called by the offline executable.
+    pub(crate) async fn authenticate_bot(self,token:String)->Result<(), &'static str> {
+        self.validate()?;
+        let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel::<()>();
+        let (done_tx,done_rx)=tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let BoundCandidate { candidate,client,pool,profile }=self;
+            let SenderPool { runner,handle,updates }=pool;
+            let session=candidate.session.as_ref().unwrap().clone();
+            let backend=ConcreteBackend { client:&client,session:&session,api_hash:&profile.api_hash,token:&token,expected:candidate.expected };
+            let action=authorize(&backend);
+            let result=run_until_shutdown(action,runner.run(),cancel_rx,|| { handle.quit(); }).await;
+            drop(client); drop(handle); drop(updates); drop(session); drop(candidate);
+            let _=done_tx.send(result);
+        });
+        let result=done_rx.await.map_err(|_| "candidate stopped")?;
+        drop(cancel_tx);
+        result
+    }
 }
 
 impl Drop for Candidate {
     fn drop(&mut self) {
         drop(self.session.take());
         let _=&self.file;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell,rc::Rc};
+    #[tokio::test(flavor="current_thread")]
+    async fn cancellation_keeps_candidate_guard_until_runner_stops() {
+        use std::os::unix::fs::PermissionsExt;
+        let root=tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
+        let candidate=Candidate::create(root.path(),"telegram:123").await.unwrap();
+        let (cancel_tx,cancel_rx)=tokio::sync::oneshot::channel();
+        let (stopped_tx,stopped_rx)=tokio::sync::oneshot::channel::<()>();
+        let (quit_tx,quit_rx)=tokio::sync::oneshot::channel::<()>();
+        let task=tokio::spawn(async move {
+            let result=run_until_shutdown(std::future::pending(),async { let _=stopped_rx.await; },cancel_rx,|| { let _=quit_tx.send(()); }).await;
+            drop(candidate);
+            result
+        });
+        drop(cancel_tx);
+        quit_rx.await.unwrap();
+        assert!(Candidate::create(root.path(),"telegram:123").await.is_err());
+        stopped_tx.send(()).unwrap();
+        assert_eq!(task.await.unwrap(),Err("cancelled"));
+        assert!(Candidate::create(root.path(),"telegram:123").await.is_ok());
+    }
+    struct Recording { calls:Rc<RefCell<Vec<&'static str>>>, fail:bool, owned:bool }
+    impl AuthBackend for Recording {
+        async fn preflight(&self)->Result<(), &'static str> { self.calls.borrow_mut().push("preflight"); if self.fail { Err("preflight failed") } else { Ok(()) } }
+        fn key_owned(&self)->bool { self.calls.borrow_mut().push("key"); self.owned }
+        async fn sign_in(&self)->Result<(), &'static str> { self.calls.borrow_mut().push("signin"); Ok(()) }
+        async fn verify(&self)->Result<(), &'static str> { self.calls.borrow_mut().push("verify"); Ok(()) }
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn preflight_and_key_ownership_gate_signin() {
+        for (fail,owned,expected) in [(true,true,vec!["preflight"]),(false,false,vec!["preflight","key"]),(false,true,vec!["preflight","key","signin","key","verify"])] {
+            let calls=Rc::new(RefCell::new(Vec::new()));
+            let result=authorize(&Recording { calls:calls.clone(),fail,owned }).await;
+            assert_eq!(result.is_ok(),!fail&&owned);
+            assert_eq!(*calls.borrow(),expected);
+        }
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    async fn identity_is_checked_on_the_same_candidate_backend() {
+        struct CandidateBackend { calls:RefCell<Vec<(&'static str,u64)>>, candidate:u64, expected:i64, actual:i64, bot:bool }
+        impl AuthBackend for CandidateBackend {
+            async fn preflight(&self)->Result<(), &'static str> { self.calls.borrow_mut().push(("preflight",self.candidate)); Ok(()) }
+            fn key_owned(&self)->bool { self.calls.borrow_mut().push(("key",self.candidate)); true }
+            async fn sign_in(&self)->Result<(), &'static str> { self.calls.borrow_mut().push(("signin",self.candidate)); if self.actual!=self.expected || !self.bot { Err("identity mismatch") } else { Ok(()) } }
+            async fn verify(&self)->Result<(), &'static str> { self.calls.borrow_mut().push(("verify",self.candidate)); if self.actual!=self.expected || !self.bot { Err("identity mismatch") } else { Ok(()) } }
+        }
+        for (actual,bot,success) in [(123,true,true),(124,true,false),(123,false,false)] {
+            let backend=CandidateBackend { calls:RefCell::new(Vec::new()),candidate:7,expected:123,actual,bot };
+            assert_eq!(authorize(&backend).await.is_ok(),success);
+            let calls=backend.calls.borrow();
+            assert!(calls.iter().all(|(_,candidate)| *candidate==7));
+            assert_eq!(calls.iter().any(|(call,_)| *call=="verify"),success);
+        }
     }
 }

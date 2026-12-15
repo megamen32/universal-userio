@@ -78,13 +78,20 @@ its first live operation and shutdown as one end-to-end path remain unproven.
 admission and the account lock, creates a fresh private grammers SQLite file,
 and removes its own unchanged file when dropped. `Candidate::bind` creates an
 unstarted grammers client and pool using only that candidate session; neither
-is exposed. It cannot yet start login, verify a server identity, flush or promote it.
+is exposed. A private, currently unwired lifecycle performs a non-authorizing
+`help.getConfig` preflight, checks key ownership, signs in and verifies the
+expected bot using that same client, then stops the runner before releasing
+ownership. Cancellation also waits for runner shutdown in the owning task.
+It cannot flush or promote a candidate.
 For fresh candidates only, the candidate Session wrapper obtains an exclusive
 per-key lock at `set_dc_option` before writing a newly established key. The
 account and migration-admission locks precede pool creation. Grammers uses the
 fresh key for `InitConnection` before this callback; `create_connection` returns
 the callback error instead of dispatching the pending request if locking fails.
-This ordering is not yet a tested full bot-login or cross-runtime handoff.
+Offline tests exercise the shared ordering and synthetic shutdown, not the real
+grammers transport or a Telegram login. The fake identity backend does not prove
+the concrete client's network behavior. Production activation and cross-runtime
+handoff remain disabled.
 Failure-safe candidate-session promotion is not implemented.
 It does not create, convert or replace sessions or provide login. Session paths
 and lock directories must be trusted and private. `start` remains only a passive
