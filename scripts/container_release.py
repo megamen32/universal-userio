@@ -1643,7 +1643,8 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
                 or sorted(candidate.get('Mounts') or [], key=lambda item: item['Destination']) != sorted(old.get('Mounts') or [], key=lambda item: item['Destination'])):
             raise RuntimeError('rollback baseline provenance conflict')
         original_configured = json.loads(documents['compose.host.json'])
-        if original_configured.get('services', {}).get('backend', {}).get('image') != old['Config']['Image']:
+        compose_image = original_configured.get('services', {}).get('backend', {}).get('image')
+        if not isinstance(compose_image, str) or not compose_image or _archive_image(compose_image)[1].get('Id') != receipt['previous_image_id']:
             raise RuntimeError('rollback compose provenance conflict')
         original_configured['services']['backend']['image'] = receipt['image']
         if hashlib.sha256(json.dumps(original_configured, indent=2).encode()).hexdigest() != receipt.get('compose_sha256'):

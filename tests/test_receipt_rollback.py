@@ -55,7 +55,7 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
     (config / 'compose.host.json').write_bytes(installed)
     (config / 'processes.json').write_text(json.dumps({'processes': [{'name': 'telegram', 'environment': {'USERIO_API_TOKEN': 'synthetic'}}]}))
     candidate_id = 'a' * 64
-    old = {'Id': 'oldid', 'Image': 'oldimage', 'Config': {'Image': 'oldtag'}, 'HostConfig': {'NetworkMode': 'host'}, 'Mounts': []}
+    old = {'Id': 'oldid', 'Image': 'oldimage', 'Config': {'Image': 'oldimmutable'}, 'HostConfig': {'NetworkMode': 'host'}, 'Mounts': []}
     new = {'Id': candidate_id, 'Image': 'newimage', 'Config': release._backend_replacement_config(old['Config'], image='newtag', revision='rev'), 'HostConfig': {'NetworkMode': 'host'}, 'Mounts': [], 'State': {'Status': 'exited', 'Running': False}}
     other = {'Id': 'other', 'Image': 'otherimage', 'Config': {}, 'HostConfig': {}}
     receipt = {'status': 'installed', 'container_id': candidate_id, 'image_id': 'newimage', 'previous_image_id': 'oldimage', 'image': 'newtag', 'revision': 'rev', 'compose_sha256': hashlib.sha256(installed).hexdigest()}
@@ -74,7 +74,12 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
     monkeypatch.setattr(release, 'BACKEND_WHATSAPP_PORT', 0)
     monkeypatch.setattr(release.os, 'getuid', lambda: 0)
     state = {'current': copy.deepcopy(new), 'idle': 0, 'ops': [], 'parked': None, 'interrupted': False}
-    monkeypatch.setattr(release, '_archive_image', lambda _: (b'', {'Id': 'oldimage'}))
+    images = {'oldtag': 'oldimage', 'oldimmutable': 'oldimage', 'different-oldtag': 'wrongimage'}
+    def archive_image(ref):
+        if ref not in images:
+            raise RuntimeError('image metadata is missing or ambiguous')
+        return b'', {'Id': images[ref]}
+    monkeypatch.setattr(release, '_archive_image', archive_image)
     def inspect(name):
         value = state['current'] if name == 'userio-backend' else state['parked'] if name.startswith('userio-backend-failed-') else other
         if value is None: raise RuntimeError('container missing')
@@ -120,6 +125,16 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
     monkeypatch.setattr(http.client.HTTPConnection, 'getresponse', response)
     monkeypatch.setattr(http.client.HTTPConnection, 'close', lambda self: None)
     outcome = root / 'rollback'
+    for ref in ('oldtag', 'oldimmutable'):
+        for value in ('wrongimage', None):
+            saved_image = images.pop(ref)
+            if value is not None:
+                images[ref] = value
+            with pytest.raises(RuntimeError):
+                release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
+            assert not outcome.exists() and not state['ops']
+            assert (config / 'compose.host.json').read_bytes() == installed
+            images[ref] = saved_image
     for name, mutate in (
         ('baseline.json', lambda x: x['backend']['Config'].update(Env=['CHANGED=1'])),
         ('baseline.json', lambda x: x['backend'].update(Mounts=[{'Destination': '/changed'}])),
