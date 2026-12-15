@@ -15,7 +15,7 @@ pub(crate) async fn init_sqlite() -> Result<(), &'static str> {
     }).await.map(|_| ())
 }
 
-pub struct OwnershipGuard { files:Vec<std::fs::File>, account:String }
+pub struct OwnershipGuard { files:Vec<std::fs::File>, account:String, directory:std::path::PathBuf }
 
 pub(crate) fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::DirBuilderExt;
@@ -80,9 +80,10 @@ impl OwnershipGuard {
         let admission = lock_file(directory, "rust-admission.lock", true)?;
         release_admission(mutex,opposing)?;
         Ok(Self { files:vec![admission, lock_file(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?,
-            lock_file(directory, &format!("{}.lock", hash(key)), false)?], account:account.into() })
+            lock_file(directory, &format!("{}.lock", hash(key)), false)?], account:account.into(), directory:directory.to_path_buf() })
     }
     pub(crate) fn matches(&self,id:i64)->bool { self.account == format!("telegram:{id}") }
+    pub(crate) fn directory(&self)->&std::path::Path { &self.directory }
 }
 
 impl Drop for OwnershipGuard {
@@ -173,7 +174,7 @@ impl PreparedClient {
             tokio::pin!(runner_future);
             if let Some(id) = expected.filter(|_| verify_remote) {
                 tokio::select! {
-                    _ = crate::lifecycle::serve(client,id,&guard,session,receiver,verified,updates,None) => { task_quit.quit(); runner_future.await; },
+                    result = crate::lifecycle::serve(client,id,&guard,session,receiver,verified,updates,None) => { task_quit.quit(); runner_future.await; if let Err(error)=result { eprintln!("passive lifecycle: {error}"); } },
                     _ = &mut runner_future => {},
                 }
             } else {

@@ -6,9 +6,18 @@ pub enum UpdateEvent { Batch(grammers_tl_types::enums::Updates), Gap }
 
 pub async fn verified_updates(
     verification: Result<(), &'static str>,
+    updates: mpsc::Receiver<grammers_session::updates::UpdatesLike>,
+    stop: oneshot::Receiver<()>,
+    sink: mpsc::Sender<UpdateEvent>,
+) -> Result<(), &'static str> {
+    verified_updates_with_gap(verification,updates,stop,sink,None).await
+}
+async fn verified_updates_with_gap(
+    verification: Result<(), &'static str>,
     mut updates: mpsc::Receiver<grammers_session::updates::UpdatesLike>,
     mut stop: oneshot::Receiver<()>,
     sink: mpsc::Sender<UpdateEvent>,
+    gap:Option<(PathBuf,String)>,
 ) -> Result<(), &'static str> {
     use grammers_session::updates::UpdatesLike;
     verification?;
@@ -22,6 +31,9 @@ pub async fn verified_updates(
                         sent = sink.send(UpdateEvent::Batch(batch)) => if sent.is_err() { return Err("sink closed") } }
                 }
                 Some(UpdatesLike::ConnectionClosed | UpdatesLike::MalformedUpdates) | None => {
+                    if let Some((root,account))=&gap {
+                        crate::incoming::record_gap(root,account).map_err(|_| "gap persistence failed")?;
+                    }
                     tokio::select! { biased; _ = &mut stop => return Err("stopped"),
                         _ = sink.send(UpdateEvent::Gap) => return Err("update gap") }
                 }
@@ -35,6 +47,23 @@ mod incoming_handoff_tests {
     use super::*;
     use grammers_session::updates::UpdatesLike;
     use grammers_tl_types::{enums as e, types as t};
+    #[tokio::test]
+    async fn gap_persistence_failure_is_not_success() {
+        let root=tempfile::tempdir().unwrap();
+        let (tx,rx)=mpsc::channel(1);
+        let (_stop_tx,stop_rx)=oneshot::channel();
+        let (sink,_sink_rx)=mpsc::channel(1);
+        tx.send(UpdatesLike::MalformedUpdates).await.unwrap();
+        assert_eq!(verified_updates_with_gap(Ok(()),rx,stop_rx,sink,Some((root.path().join("missing"),"telegram:123".into()))).await,Err("gap persistence failed"));
+    }
+    #[test]
+    fn gap_is_account_scoped_and_storage_errors_are_not_healthy() {
+        let root=tempfile::tempdir().unwrap();
+        crate::incoming::record_gap(root.path(),"telegram:123").unwrap();
+        assert_eq!(crate::incoming::gap_state(root.path(),"telegram:123").unwrap(),crate::incoming::GapState::Incomplete);
+        assert_eq!(crate::incoming::gap_state(root.path(),"telegram:456").unwrap(),crate::incoming::GapState::Uninitialized);
+        assert!(crate::incoming::gap_state(&root.path().join("missing"),"telegram:123").is_err());
+    }
     #[tokio::test]
     async fn verified_receiver_handoff_and_gap() {
         let (tx, rx) = mpsc::channel(2);
@@ -85,22 +114,25 @@ pub enum Command {
     Stop(oneshot::Sender<()>),
 }
 
-pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>) {
+pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>) -> Result<(), &'static str> {
+    serve_with_gap(invoker,expected,guard,session,requests,ready,updates,sink,Some(guard.directory().to_path_buf())).await
+}
+pub async fn serve_with_gap<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>, gap_root:Option<PathBuf>) -> Result<(), &'static str> {
     let status = if guard.matches(expected) { crate::verify::remote(&invoker,expected).await } else { Err("ownership identity mismatch") };
-    if status.is_err() { let _=ready.send(status); return; }
-    if ready.send(Ok(())).is_err() { return; }
+    if let Err(error)=status { let _=ready.send(Err(error)); return Err(error); }
+    if ready.send(Ok(())).is_err() { return Err("readiness receiver closed"); }
     let (_stop_tx, stop_rx) = oneshot::channel();
     let handoff = async move {
         match sink {
-            Some(sink) => verified_updates(Ok(()), updates, stop_rx, sink).await,
+            Some(sink) => verified_updates_with_gap(Ok(()), updates, stop_rx, sink, gap_root.map(|root|(root,format!("telegram:{expected}")))).await,
             None => { let _updates = updates; std::future::pending().await }
         }
     };
     tokio::pin!(handoff);
     loop {
         let command = tokio::select! { biased;
-            command = requests.recv() => match command { Some(command) => command, None => return },
-            _ = &mut handoff => return,
+            command = requests.recv() => match command { Some(command) => command, None => return Ok(()) },
+            result = &mut handoff => return result,
         };
         match command {
             Command::History(scope,limit,reply) => {
@@ -213,7 +245,7 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
                 }.await;
                 let _=reply.send(result);
             }
-            Command::Stop(reply) => { let _=reply.send(()); return; }
+            Command::Stop(reply) => { let _=reply.send(()); return Ok(()); }
         }
     }
 }
@@ -279,7 +311,7 @@ pub async fn launch_with_session<I:Invoker+Send+'static,S:grammers_session::Sess
 async fn launch_inner<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, guard:OwnershipGuard,session:Option<Arc<S>>)->Result<SyntheticRunner,&'static str> {
     let (tx,rx)=mpsc::channel(8); let (ready,result)=oneshot::channel();
     let (_updates_tx, updates_rx) = mpsc::channel(1);
-    tokio::spawn(async move { serve(invoker,expected,&guard,session,rx,ready,updates_rx,None).await; });
+    tokio::spawn(async move { let _=serve(invoker,expected,&guard,session,rx,ready,updates_rx,None).await; });
     result.await.map_err(|_| "runner closed")??;
     Ok(SyntheticRunner { requests:tx })
 }
