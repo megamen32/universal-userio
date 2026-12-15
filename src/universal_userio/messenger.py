@@ -381,11 +381,10 @@ class Messenger:
             provider=self._provider(account_ref)
             if getattr(provider, 'authentication_required', False) is True:
                 raise ProviderAuthenticationRequiredError(conv['source'])
-            if not callable(getattr(provider,'history',None)) or not callable(getattr(provider,'import_projection',None)):
-                raise ValueError('provider_history_unavailable')
-            page=provider.history(peer_id=conv['peer_id'],conversation_id=conv['id'],limit=limit,cursor=cursor)
-            for p in page['messages']:
-                provider.import_projection(p,peer_id=conv['peer_id'],conversation_id=conv['id'],kind=conv['conversation_kind'])
+            binding=registry.select_legacy_history(self.store,self.user,account_ref,provider) if registry else None
+            if binding is None: raise ValueError('provider_history_unavailable')
+            page=registry.execute(self.user,account_ref,'history.refresh',
+                {'conversation_id':conv['id'],'limit':limit,'cursor':cursor},connector=binding)
             return {'schema':SCHEMA,'account_ref':account_ref,'conversation_id':conv['id'],
                     **page,'fresh':True,'mode':'provider','provider_read_acknowledged':False}
         registry = getattr(self.service, 'connector_registry', None)
