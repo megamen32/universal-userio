@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install UserIO
-        run: python -m pip install .
+        run: python -m pip install '.[max]'
       - name: Use current Rust stable
         run: |
           rustup update stable
