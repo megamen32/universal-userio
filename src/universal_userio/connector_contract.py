@@ -84,6 +84,16 @@ class ConnectorRegistry:
     def __init__(self, registrations):
         self.registrations = {key: tuple(value) for key, value in registrations.items()}
         self.local_media_factories = {}
+        self.local_history_factories = {}
+
+    def select_local_history(self, store, user_id, account_ref):
+        if self.has_account(user_id, account_ref):
+            return None
+        account = next((a for a in store.accounts(user_id=user_id) if a['id'] == account_ref), None)
+        if not account or not account['enabled'] or 'read' not in account['capabilities']:
+            return None
+        factory = self.local_history_factories.get(account['provider'])
+        return factory(user_id, account_ref, account) if factory else None
 
     def select_local_media(self, store, user_id, account_ref, source, operation, *, presentation=False):
         if self.has_account(user_id, account_ref) and not presentation:

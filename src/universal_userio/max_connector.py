@@ -32,6 +32,9 @@ class MaxReplyConnector(StoredConnector):
             provider.account_ref = self.account_ref
             provider.authorized_user = self.user_id
             provider.client = self.service.max_client_for(chat, self.user_id)
+            if provider.authentication_required:
+                from .contracts import ProviderAuthenticationRequiredError
+                raise ProviderAuthenticationRequiredError('max')
             page = provider.history(peer_id=chat['peer_id'], conversation_id=chat['id'],
                                     limit=target['limit'], cursor=target['cursor'])
             return {'version':1, 'request_id':request_id, 'ok':True, 'result':page}

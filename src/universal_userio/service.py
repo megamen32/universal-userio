@@ -100,6 +100,13 @@ class UserIOService:
             'vk-history': lambda user, account: VKHistoryConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
+        self.connector_registry.local_history_factories = {
+            'max': lambda user, account, record: factories['max-reply'](user, account)
+                if (str(record.get('credential_ref') or '').startswith('connector:')
+                    or account == 'max' and user == max_user_id and max_client is not None) else None,
+            'vk': lambda user, account, record: factories['vk-history'](user, account)
+                if account.startswith('vk:') and str(record.get('credential_ref') or '').startswith('connector:') else None,
+        }
         from .http_media_adapters import LocalMedia, RAW, METADATA
         self.connector_registry.local_media_factories = {
             name: (lambda user, account, name=name: LocalMedia(self, user, RAW[name], METADATA[name],
