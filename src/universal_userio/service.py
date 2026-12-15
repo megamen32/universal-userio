@@ -2069,26 +2069,42 @@ class UserIOService:
                     raise DeliveryUnavailableError(
                         "This delivery route cannot carry the approved reply anchor",
                         code="reply_anchor_unsupported")
-                return prepare(chat=str(conversation["sender"]), chat_id=chat_id,
+                send = prepare(chat=str(conversation["sender"]), chat_id=chat_id,
                     body=draft.body, draft_id=draft.id, user_id=user_id,
                     conversation_id=draft.conversation_id, slot=slot,
                     account_ref=account_ref)
-            send_kwargs = {
-                'chat': str(conversation["sender"]), 'chat_id': chat_id,
-                'body': draft.body, 'draft_id': draft.id,
-                'account_ref': account_ref, 'slot': slot,
-            }
-            if anchor:
-                if not _outbox_reply_capable(self.telegram_outbox):
-                    raise DeliveryUnavailableError(
-                        "This delivery route cannot carry the approved reply anchor",
-                        code="reply_anchor_unsupported")
-                send_kwargs['reply_to'] = {
-                    'message_id': str(anchor.get('provider_message_id') or ''),
-                    'expected_text': str(anchor.get('expected_text') or ''),
-                    'thread_id': str(anchor.get('thread_id') or ''),
+            else:
+                send_kwargs = {
+                    'chat': str(conversation["sender"]), 'chat_id': chat_id,
+                    'body': draft.body, 'draft_id': draft.id,
+                    'account_ref': account_ref, 'slot': slot,
                 }
-            send = partial(self.telegram_outbox.send_reply, **send_kwargs)
+                if anchor:
+                    if not _outbox_reply_capable(self.telegram_outbox):
+                        raise DeliveryUnavailableError(
+                            "This delivery route cannot carry the approved reply anchor",
+                            code="reply_anchor_unsupported")
+                    send_kwargs['reply_to'] = {
+                        'message_id': str(anchor.get('provider_message_id') or ''),
+                        'expected_text': str(anchor.get('expected_text') or ''),
+                        'thread_id': str(anchor.get('thread_id') or ''),
+                    }
+                send = partial(self.telegram_outbox.send_reply, **send_kwargs)
+            from .connector_contract import ConnectorRegistry, ConnectorError
+            from .telegram_approved_connector import TelegramApprovedConnector
+            key = account_ref or 'telegram'
+            local = ConnectorRegistry({(user_id, key): [TelegramApprovedConnector(send)]})
+            connector = local.select(user_id, key, 'reply')
+            def send():
+                target = {'kind': 'draft', 'conversation_id': draft.conversation_id,
+                          'peer_ref': chat_id, 'text': draft.body, 'reply_to': None, 'attachments': []}
+                try:
+                    return self.connector_registry.execute(user_id, key, 'reply', target,
+                        request_id=draft.id, connector=connector)['message_ref']
+                except ConnectorError as error:
+                    if error.effect == 'none':
+                        raise DeliveryNotSubmittedError('connector refused before submission') from None
+                    raise
         elif conversation["source"] == "whatsapp" and self.whatsapp_outbox is not None:
             account_ref=str(conversation.get('account_ref') or '')
             personal=':account-' in account_ref
