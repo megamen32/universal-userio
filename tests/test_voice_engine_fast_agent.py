@@ -400,7 +400,7 @@ class ProviderFallbackRegressionTests(unittest.TestCase):
     """Fast unit: quota routing and no replay; expected <1s, maximum 10s."""
 
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(dir=Path.cwd() / '.tmp')
+        self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         for name in ('fast-agent', 'python', 'helper.py'):
@@ -622,7 +622,7 @@ class RawOpeningFallbackTests(unittest.IsolatedAsyncioTestCase):
     """Fast unit: generated opening and audible assistant history; max 10s."""
 
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(dir=Path.cwd() / '.tmp')
+        self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         environment=patch.dict('os.environ',{'AGENTCALL_RECORDING_DIRECTORY':str(Path(self.directory.name)/'recordings')})
         environment.start();self.addCleanup(environment.stop)
@@ -755,7 +755,7 @@ class CallPeerSnapshotTests(unittest.IsolatedAsyncioTestCase):
     """Fast unit: call-scoped peer identity, no device/LLM/TTS; max 10s."""
 
     def setUp(self):
-        directory=tempfile.TemporaryDirectory(dir=Path.cwd()/'.tmp');self.addCleanup(directory.cleanup)
+        directory=tempfile.TemporaryDirectory();self.addCleanup(directory.cleanup)
         environment=patch.dict('os.environ',{'AGENTCALL_RECORDING_DIRECTORY':directory.name})
         environment.start();self.addCleanup(environment.stop)
         adapter=patch.dict(sys.modules,{'agentcall_recording_transcribe':types.SimpleNamespace(submit_transcription=lambda manifest:{'status':'QUEUED'})})

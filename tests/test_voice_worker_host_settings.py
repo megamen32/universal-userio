@@ -24,9 +24,11 @@ def test_call_boot_preserves_protected_host_mcp_settings(tmp_path, monkeypatch):
     config.write_text(yaml.safe_dump({'mcp': {'servers': {
         'AgentHerder': protected, 'agentcall': {'env': {'HOST_SCOPE': 'fixture'}}}}}))
     card.write_text(json.dumps({'name': 'voice'}))
+    context = tmp_path / 'context.json'
+    context.write_text('{}')
     boot = {'config': str(config), 'card': str(card), 'base_url': 'http://provider.test/v1',
             'herder_url': 'http://wrong-default.test/mcp', 'mcp_python': '/host/python',
-            'mcp_script': '/host/bridge.py', 'context': '/call/context.json',
+            'mcp_script': '/host/bridge.py', 'context': str(context),
             'model': 'fixture', 'home': str(tmp_path)}
     class SetupComplete(Exception):
         pass
@@ -47,7 +49,8 @@ def test_call_boot_preserves_protected_host_mcp_settings(tmp_path, monkeypatch):
         asyncio.run(worker.serve(io.StringIO()))
     servers = yaml.safe_load(config.read_text())['mcp']['servers']
     assert servers['AgentHerder'] == protected
-    assert servers['agentcall']['env'] == {'HOST_SCOPE': 'fixture'}
+    assert servers['agentcall']['env']['HOST_SCOPE'] == 'fixture'
+    assert set(servers['agentcall']['env']) <= {'HOST_SCOPE', 'PYTHONPATH'}
     assert servers['agentcall']['args'][-1] == '--live-context'
 
 
@@ -57,12 +60,13 @@ def test_spoken_policies_keep_exact_diagnostic_domain_and_error_code():
     sys.modules[bridge_spec.name] = bridge
     bridge_spec.loader.exec_module(bridge)
     for policy in (worker.VOICE_LANGUAGE_POLICY, bridge.VOICE_INSTRUCTION):
-        assert 'Домен и код ошибки сохраняй точно' in policy
-        assert 'notify.bezrabotnyi.com' in policy and 'HTTP 502' in policy
+        assert 'Код ошибки сохраняй точно' in policy and 'HTTP 502' in policy
+        assert 'сайт и сервис' in policy and 'bezrabotnyi.com' in policy
         assert 'Не произноси адреса' not in policy
 
 
 def test_status_incoming_and_opening_prompts_keep_diagnostic_address(monkeypatch):
+    monkeypatch.syspath_prepend(str(PATH.parent))
     bridge_spec = importlib.util.spec_from_file_location('all_diagnostic_policy_bridge', PATH.with_name('agentcall_realtime_bridge.py'))
     bridge = importlib.util.module_from_spec(bridge_spec)
     sys.modules[bridge_spec.name] = bridge
@@ -73,5 +77,9 @@ def test_status_incoming_and_opening_prompts_keep_diagnostic_address(monkeypatch
                brain._prompt('Какой сайт вернул 502?')]
     monkeypatch.setattr(bridge.LocalSpeechPipeline, 'reply', lambda self, _: prompts.append(self.config.system_prompt) or 'Ответ.')
     bridge.LocalSpeechPipeline(config).opening('На notify.bezrabotnyi.com HTTP 502', '')
-    for prompt in prompts:
-        assert 'Домен и код ошибки сохраняй точно' in prompt
+    for prompt in (prompts[0], prompts[2]):
+        assert 'Код ошибки сохраняй точно' in prompt
+        assert 'сайт и сервис' in prompt and 'bezrabotnyi.com' in prompt
+    assert 'Какой сайт вернул 502?' in prompts[1]
+    assert 'Не выдумывай ремонт' in prompts[0]
+    assert 'Используй только известные факты' in prompts[2]

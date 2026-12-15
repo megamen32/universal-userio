@@ -81,12 +81,27 @@ def register_telegram(store, user, *, can_reply=True):
                            credential_ref='telegram-qr:account-5', user_id=user)
 
 
+def prepare_and_send(service, **arguments):
+    user = arguments.pop('user_id')
+    principal = service._store.user(user)
+    surface = UserIOMcpSurface(service._store, service, principal)
+    prepared = surface.dispatch('userio.messages.prepare', arguments)
+    assert prepared['ok'], prepared
+    result = surface.dispatch('userio.messages.send', {
+        'draft_id': prepared['draft_id'], 'confirm': True,
+        'expected_text': prepared['body'], 'expected_chat_id': prepared['conversation_id'],
+        'expected_attachments': prepared['expected_attachments'],
+    })
+    assert result['ok'], result
+    return {**prepared, **result}
+
+
 def test_mail_contact_opens_a_chat_and_sends_the_first_letter(tmp_path):
     gmail = FakeGmailOutbox()
     store, service, user = build(tmp_path, gmail_outbox=gmail)
     register_gmail(store, user)
 
-    result = service.contact_starter.start(
+    result = prepare_and_send(service,
         user_id=user, account_ref='gmail-test', identifier='New Person <person@example.com>',
         text='Привет, это первое письмо', request_id='contact-start-0001')
 
@@ -107,7 +122,7 @@ def test_the_reply_of_a_new_mail_contact_stays_in_the_same_chat(tmp_path):
     store, service, user = build(tmp_path, gmail_outbox=gmail)
     register_gmail(store, user)
 
-    started = service.contact_starter.start(
+    started = prepare_and_send(service,
         user_id=user, account_ref='gmail-test', identifier='person@example.com',
         text='Привет', request_id='contact-start-0002')
     conversation_id = started['conversation_id']
@@ -132,8 +147,8 @@ def test_a_known_mail_contact_still_answers_with_in_reply_to(tmp_path):
         InboxMessage('gmail:test', 'gmail-1', 'person@example.com', 'вопрос', 10.0),
         conversation_id='conv_known', policy=policy, account_ref='gmail-test', user_id=user)
 
-    service.send_manual_message('conv_known', body='ответ', request_id='contact-start-0003',
-                                 user_id=user)
+    prepare_and_send(service, user_id=user, conversation_id='conv_known', text='ответ',
+                     request_id='contact-start-0003')
 
     assert gmail.sent[0]['message_id'] == 'gmail-1'
 
@@ -143,7 +158,7 @@ def test_sms_contact_opens_a_chat_with_the_native_address(tmp_path):
     store, service, user = build(tmp_path, sms_gateway=sms, sms_user_id='user_owner')
     register_sms(store, user)
 
-    result = service.contact_starter.start(
+    result = prepare_and_send(service,
         user_id=user, account_ref='sms:device', identifier='+7 926 781-78-74',
         text='Привет', request_id='contact-start-0004')
 
@@ -157,7 +172,7 @@ def test_telegram_contact_is_resolved_through_the_connector(tmp_path):
     store, service, user = build(tmp_path, telegram_outbox=telegram)
     register_telegram(store, user)
 
-    result = service.contact_starter.start(
+    result = prepare_and_send(service,
         user_id=user, account_ref='telegram:5045123456', identifier='@new_contact',
         text='Привет', request_id='contact-start-0005')
 
@@ -175,10 +190,10 @@ def test_the_same_request_id_does_not_send_twice(tmp_path):
     store, service, user = build(tmp_path, gmail_outbox=gmail)
     register_gmail(store, user)
 
-    first = service.contact_starter.start(
+    first = prepare_and_send(service,
         user_id=user, account_ref='gmail-test', identifier='person@example.com',
         text='Привет', request_id='contact-start-0006')
-    second = service.contact_starter.start(
+    second = prepare_and_send(service,
         user_id=user, account_ref='gmail-test', identifier='person@example.com',
         text='Привет', request_id='contact-start-0006')
 
@@ -192,7 +207,7 @@ def test_an_account_without_reply_right_cannot_start_a_chat(tmp_path):
     register_gmail(store, user, can_reply=False)
 
     with pytest.raises(ContactStartError) as error:
-        service.contact_starter.start(
+        service.contact_starter.prepare(
             user_id=user, account_ref='gmail-test', identifier='person@example.com',
             text='Привет', request_id='contact-start-0007')
     assert 'reply_capable' in str(error.value)
@@ -273,14 +288,44 @@ def test_a_scoped_token_may_not_open_a_new_contact(tmp_path):
     gmail = FakeGmailOutbox()
     store, service, user = build(tmp_path, gmail_outbox=gmail)
     register_gmail(store, user)
+    existing, _ = service.receive(
+        InboxMessage('gmail:test', 'existing', 'known@example.com', 'hello', 1.0),
+        route_id='gmail-read-only', user_id=user, account_ref='gmail-test')
     principal = replace(store.owner(), messenger_grants=(
-        {'account_ref': 'gmail-test', 'access': 'read_write', 'chats': []},))
+        {'account_ref': 'gmail-test', 'access': 'read_write',
+         'chats': [{'conversation_id': existing, 'access': 'read_write'}]},))
 
     surface = UserIOMcpSurface(store, service, principal)
-    result = surface.dispatch('userio.contacts.start', {
+    result = surface.dispatch('userio.messages.prepare', {
         'account_ref': 'gmail-test', 'identifier': 'person@example.com',
         'text': 'Привет', 'request_id': 'contact-start-0008',
     })
     assert result['ok'] is False
     assert result['error'] == 'account_scope_required_for_new_contact'
     assert gmail.sent == []
+    assert store.conversation_id_for_key('email:person@example.com', user_id=user) is None
+
+
+def test_account_scoped_token_can_prepare_but_not_send_without_confirmation(tmp_path):
+    gmail = FakeGmailOutbox()
+    store, service, user = build(tmp_path, gmail_outbox=gmail)
+    register_gmail(store, user)
+    principal = replace(store.owner(), messenger_grants=(
+        {'account_ref': 'gmail-test', 'access': 'read_write', 'chats': None},))
+    surface = UserIOMcpSurface(store, service, principal)
+    draft = surface.dispatch('userio.messages.prepare', {
+        'account_ref': 'gmail-test', 'identifier': 'person@example.com',
+        'text': 'Привет', 'request_id': 'contact-start-scope-0001',
+    })
+    assert draft['ok'] and draft['approval_required']
+    assert gmail.sent == []
+    result = surface.dispatch('userio.messages.send', {
+        'draft_id': draft['draft_id'], 'confirm': False, 'expected_text': draft['body'],
+        'expected_chat_id': draft['conversation_id'], 'expected_attachments': [],
+    })
+    assert not result['ok'] and gmail.sent == []
+    result = surface.dispatch('userio.messages.send', {
+        'draft_id': draft['draft_id'], 'confirm': True, 'expected_text': draft['body'],
+        'expected_chat_id': draft['conversation_id'], 'expected_attachments': [],
+    })
+    assert result['ok'] and len(gmail.sent) == 1
