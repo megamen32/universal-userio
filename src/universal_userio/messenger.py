@@ -381,8 +381,10 @@ class Messenger:
                     **page,'fresh':True,'mode':'provider','provider_read_acknowledged':False}
         registry = getattr(self.service, 'connector_registry', None)
         if registry is not None and registry.has_account(self.user, account_ref):
-            return registry.history(self.user, account_ref, {'conversation_id': conv['id'],
-                                                            'limit': limit, 'cursor': cursor})
+            result = registry.history(self.user, account_ref, {'conversation_id': conv['id'],
+                                                                'limit': limit, 'cursor': cursor})
+            if result is not None:
+                return result
         return self._stored_history(account_ref, conv, limit=limit, cursor=cursor)
 
     def _stored_history(self, account_ref, conv, *, limit, cursor):

@@ -104,8 +104,8 @@ class ConnectorRegistry:
             raise ConnectorError('invalid_request')
         return eligible[0]
 
-    def execute(self, user_id, account_ref, operation, target, request_id=None):
-        connector = self.select(user_id, account_ref, operation)
+    def execute(self, user_id, account_ref, operation, target, request_id=None, *, connector=None):
+        connector = connector or self.select(user_id, account_ref, operation)
         request = {'version': 1, 'request_id': request_id or uuid.uuid4().hex, 'operation': operation,
                    'account_ref': account_ref, 'input': target}
         response = connector.execute(request)
@@ -137,7 +137,14 @@ class ConnectorRegistry:
         return result
 
     def history(self, user_id, account_ref, target):
-        result = self.execute(user_id, account_ref, 'history', target)
+        try:
+            connector = self.select(user_id, account_ref, 'history')
+        except ConnectorError as error:
+            if str(error) == 'unsupported_operation' or (str(error) == 'unavailable'
+                    and len(self.registrations[(user_id, account_ref)]) == 1):
+                return None
+            raise
+        result = self.execute(user_id, account_ref, 'history', target, connector=connector)
         if (result.get('schema') != 'userio.messenger.v1' or result.get('account_ref') != account_ref
                 or result.get('conversation_id') != target['conversation_id']
                 or not isinstance(result.get('messages'), list) or len(result['messages']) > target['limit']
