@@ -133,6 +133,9 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 for _ in range(2):
                     result=run_fixture('normal', gap_root)
                     assert result.returncode == 0, result.stderr
+                reopened=run_fixture('normal', gap_root)
+                assert 'delivery_checkpoint=telegram:123|1:2' in reopened.stdout, reopened.stdout
+                observed.pop()
                 assert len(observed) == 2
                 assert all(path == '/v1/messages' and entry['account_id'] == account
                            and entry['message']['message_id'] == account + '|1:2' for path, entry in observed)
