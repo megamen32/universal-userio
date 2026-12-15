@@ -118,3 +118,16 @@ RAW = {'max': max_raw, 'dion': dion_raw, 'vk': vk_raw, 'telegram': telegram_raw}
 METADATA = {'max': max_metadata, 'dion': dion_metadata, 'vk': vk_metadata, 'telegram': telegram_metadata}
 METADATA_WITHOUT_ATTACHMENTS = frozenset({'telegram'})
 REGISTERED_METADATA = {'max': max_metadata, 'dion': dion_metadata, 'vk': vk_metadata}
+
+
+class LocalMedia:
+    def __init__(self, service, user_id, raw, metadata, *, metadata_without_attachments=False, registered_metadata=True):
+        self.service, self.user_id = service, user_id
+        self.raw, self.describe = raw, metadata
+        self.metadata_without_attachments = metadata_without_attachments
+        self.registered_metadata = registered_metadata
+
+    def capabilities(self): return ('http.media.download', 'http.media.metadata')
+    def download(self, conv, message, index): return self.raw(self.service, self.user_id, conv, message, index)
+    def metadata(self, conv, attachments, payload, index):
+        return self.describe(self.service, self.user_id, conv, attachments, payload, index)

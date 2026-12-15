@@ -166,14 +166,19 @@ def test_other_registered_provider_http_metadata_and_raw(tmp_path):
     from universal_userio.store import SQLiteUserIOStore
     from universal_userio.service import UserIOService
     calls = []
+    state = {'metadata': False}
     class Connector(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
         def reply(self, obj):
             raw = json.dumps(obj).encode(); self.send_response(200)
             self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
-        def do_GET(self): self.reply({'version': 1, 'capabilities': ['download']})
+        def do_GET(self): self.reply({'version': 1, 'capabilities': ['download'] + (['http.media.metadata'] if state['metadata'] else [])})
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers['Content-Length']))); calls.append(request)
+            if request['operation'] == 'http.media.metadata':
+                self.reply({'version':1,'request_id':request['request_id'],'ok':True,'effect':'accepted',
+                            'result':{'filename':'declared.txt','content_type':'text/plain','size':20}})
+                return
             data = b'other synthetic file'
             self.reply({'version': 1, 'request_id': request['request_id'], 'ok': True, 'effect': 'accepted',
                 'result': {'kind':'file','status':'ready','partial':False,'filename':'sample.txt',
@@ -202,9 +207,52 @@ def test_other_registered_provider_http_metadata_and_raw(tmp_path):
         with get(root + '/raw') as response:
             assert response.read() == b'other synthetic file'
         assert len(calls) == 1 and calls[0]['account_ref'] == 'synthetic:one'
+        state['metadata'] = True
+        with get(root) as response: assert json.load(response)['filename'] == 'declared.txt'
+        assert len(calls) == 2 and calls[-1]['operation'] == 'http.media.metadata'
+        service.connector_registry.local_media_factories['synthetic'] = lambda *_: pytest.fail('explicit binding fell through')
+        existing = service.connector_registry.registrations[(user, 'synthetic:one')][0]
+        service.connector_registry = ConnectorRegistry({(user, 'synthetic:one'): [existing, existing]})
+        for suffix in ('', '/raw'):
+            with pytest.raises(HTTPError): get(root + suffix)
+        assert len(calls) == 2
     finally:
         server.shutdown(); server.server_close(); thread.join()
         connector.shutdown(); connector.server_close(); ct.join(); store.close()
+
+
+def test_local_binding_capabilities_choose_http_handlers(tmp_path):
+    from universal_userio.contracts import InboxMessage, ChannelFile
+    from universal_userio.store import SQLiteUserIOStore
+    from universal_userio.service import UserIOService
+    store = SQLiteUserIOStore(tmp_path / 'local.sqlite'); user = store.default_user_id
+    store.register_account(account_id='local:fixture', provider='unusual', display_name='fixture',
+                           can_read=True, can_reply=False, credential_ref='fixture')
+    service = UserIOService(store, None, None)
+    cid, _ = service.receive(InboxMessage('unusual', 'item', 'fixture', 'body', 1, peer_id='peer',
+        attachments=({'kind':'file','filename':'saved.txt','content_type':'text/plain','size':4},)),
+        route_id='unusual', account_ref='local:fixture')
+    message = store.conversation(cid, user_id=user)['messages'][0]['message_id']
+    calls = []
+    class Local:
+        def capabilities(self): return ['http.media.metadata', 'http.media.download']
+        def metadata(self, conv, attachments, payload, index):
+            calls.append('metadata'); payload.update(available=True, reason='', filename='local.txt'); return 200, payload
+        def download(self, conv, message, index):
+            calls.append('download'); return 200, ChannelFile('local.txt', 'text/plain', b'data')
+    service.connector_registry.local_media_factories['unusual'] = lambda *_: Local()
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler(service, token='fixture'))
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+    from urllib.parse import quote
+    root = f'http://127.0.0.1:{server.server_port}/v1/conversations/{quote(cid,safe="")}/media/{quote(message,safe="")}'
+    def get(url): return urlopen(Request(url, headers={'Authorization':'Bearer fixture'}), timeout=5)
+    try:
+        with get(root) as response: assert json.load(response)['filename'] == 'local.txt'
+        assert calls == ['metadata']
+        with get(root + '/raw') as response: assert response.read() == b'data'
+        assert calls == ['metadata', 'download']
+    finally:
+        server.shutdown(); server.server_close(); thread.join(); store.close()
 
 
 @pytest.mark.parametrize('suffix',['','/raw'])
