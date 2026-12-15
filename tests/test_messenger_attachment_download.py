@@ -145,6 +145,7 @@ def test_max_document_media_refuses_wrong_owner_and_bad_attachment_index(tmp_pat
 
 
 def test_telegram_media_consumer_downloads_exact_stored_message_file(tmp_path, monkeypatch):
+    monkeypatch.setenv('MAX_MCP_FILE_BYTES', str(4 * 1024 * 1024))
     data = b"PK\x03\x04telegram-xlsx"
     store = SQLiteUserIOStore(tmp_path / "telegram.sqlite3")
     service = UserIOService(store, object(), object())

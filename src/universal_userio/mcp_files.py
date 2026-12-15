@@ -15,6 +15,10 @@ from .limits import Limits, limits_from_sources
 _OCR_SLOT = threading.BoundedSemaphore(1)
 
 
+def max_mcp_file_bytes():
+    return limits_from_sources(os.environ).mcp_file_bytes
+
+
 def indexed_download(store, principal, channel, provider_ref, attachment_index, download, include_images):
     """Index only an unchanged, locally owned attachment after its authorized download."""
     from .search import normalize

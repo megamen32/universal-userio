@@ -343,10 +343,10 @@ class TelegramMirrorProvider:
         if selected is None:
             raise ValueError('invalid_attachment_index')
         from .adapters import TelegramChannelAdapter
-        from .mcp_files import MAX_MCP_FILE_BYTES
+        from .mcp_files import max_mcp_file_bytes
         file=TelegramChannelAdapter(self.service._store,self.service,self.authorized_user).download(
             file_ref=str(source['message_id']),attachment_index=attachment_index,
-            max_bytes=MAX_MCP_FILE_BYTES)
+            max_bytes=max_mcp_file_bytes())
         return {'kind':'file','status':'ready','filename':file.filename,
                 'mimeType':file.content_type,'bytes':len(file.data),
                 'sha256':hashlib.sha256(file.data).hexdigest(),
