@@ -2461,7 +2461,7 @@ class SQLiteUserIOStore:
                         message = replace(message, body=enriched)
                 self.upsert_attachment(
                     source=message.source, message_id=message.message_id, attachment=att,
-                    user_id=user_id, skip_unchanged=True,
+                    user_id=user_id, skip_unchanged=True, _in_transaction=_in_transaction,
                 )
             if message.source == "max" and max_attachment_rows:
                 incoming_indices = {int(att.get("idx") or 0) for att in (message.attachments or ())}
@@ -3079,7 +3079,7 @@ class SQLiteUserIOStore:
 
     def upsert_attachment(
         self, *, source: str, message_id: str, attachment: dict[str, object],
-        user_id: str | None = None, skip_unchanged: bool = False,
+        user_id: str | None = None, skip_unchanged: bool = False, _in_transaction: bool = False,
     ) -> None:
         user_id = self._user(user_id)
         idx = int(attachment.get("idx") or 0)
@@ -3097,7 +3097,7 @@ class SQLiteUserIOStore:
         transcript = attachment.get("transcript")
         transcription_status = attachment.get("transcription_status")
         transcription_model = attachment.get("transcription_model")
-        with self._lock, self._connection:
+        with self._lock, (nullcontext() if _in_transaction else self._connection):
             existing = self._connection.execute(
                 "SELECT * FROM message_attachments WHERE user_id=? AND source=? AND message_id=? AND idx=?",
                 (user_id, source, message_id, idx),
