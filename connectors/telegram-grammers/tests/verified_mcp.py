@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory() as directory:
     store.register_account(account_id=account, provider='telegram', display_name='Synthetic', can_read=True, can_reply=False, credential_ref='unused')
     chat, _ = service.receive(InboxMessage('telegram', peer + ':1', 'Synthetic', 'offline', 1, peer_id=peer), route_id='telegram', account_ref=account)
     service.receive(InboxMessage('telegram', peer + ':2', 'Synthetic', 'second', 2, peer_id=peer), route_id='telegram', account_ref=account)
+    other_chat, _ = service.receive(InboxMessage('telegram', '-1000000000043:1', 'Other', 'other', 1, peer_id='-1000000000043'), route_id='telegram', account_ref=account)
     message_id = account + '|' + peer + ':1'
     env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0')
     process = subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
@@ -41,6 +42,10 @@ with tempfile.TemporaryDirectory() as directory:
         connector = HttpConnector(url, token='synthetic-token')
         service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
         surface = UserIOMcpSurface(store, service)
+        history = json_rpc_response(surface, {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'userio.channels.read','arguments':{'channel':'telegram','chat_id':chat}}})['result']['structuredContent']['chat']
+        assert len(history['messages']) == 1
+        assert history['messages'][0]['body'] == 'Synthetic message', history
+        assert history['messages'][0]['poll']['total_voters'] == 4
         response = json_rpc_response(surface, {'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'userio.channels.read','arguments':{'channel':'telegram','message_id':message_id}}})
         result = response['result']['structuredContent']['message']
         assert result['message_id'] == message_id and result['body'] == 'Synthetic message', result
@@ -50,6 +55,13 @@ with tempfile.TemporaryDirectory() as directory:
         assert 'recent_voters' not in json.dumps(result)
         request = {'version':1,'request_id':'test','operation':'channels.read','account_ref':account,'input':{'message_id':message_id}}
         assert connector.execute(request)['ok']
+        request['input'] = {'chat_id':other_chat}
+        assert connector.execute(request)['error']['code'] == 'unavailable'
+        request['input'] = {'chat_id':'missing'}
+        assert connector.execute(request)['error']['code'] == 'not_found'
+        request['input'] = {'chat_id':chat, 'peer_id':peer}
+        assert connector.execute(request)['error']['code'] == 'invalid_request'
+        request['input'] = {'message_id':message_id}
         request['account_ref'] = 'telegram:456'
         assert connector.execute(request)['error']['code'] == 'forbidden'
         request['account_ref'] = account

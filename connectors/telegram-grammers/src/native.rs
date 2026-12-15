@@ -193,6 +193,9 @@ pub struct RunningClient {
     requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
 }
 impl RunningClient {
+    pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
+        crate::lifecycle::request_history_stored(&self.requests,db,user,account,id).await
+    }
     pub async fn read_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
         crate::lifecycle::request_stored(&self.requests,db,user,account,id).await
     }

@@ -7,6 +7,7 @@ pub enum Command {
     History(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Read(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    HistoryStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -42,6 +43,17 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
                 }.await;
                 let _=reply.send(result);
             }
+            Command::HistoryStored(db,user,account,id,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
+                    let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_conversation(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
+                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
+                    provider::history(&invoker,&scope,&scope.account_ref,50).await.map_err(|_| "read unavailable")
+                }.await;
+                let _=reply.send(result);
+            }
             Command::Stop(reply) => { let _=reply.send(()); return; }
         }
     }
@@ -49,6 +61,7 @@ pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i6
 
 pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
 impl SyntheticRunner {
+    pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_history_stored(&self.requests,db,user,account,id).await }
     pub async fn read_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_stored(&self.requests,db,user,account,id).await }
     pub async fn read(&self,scope:Scope,id:i32)->Result<serde_json::Value,&'static str> { request_read(&self.requests,scope,id).await }
     pub async fn history(&self,scope:Scope,limit:i32)->Result<serde_json::Value,&'static str> {
@@ -61,6 +74,11 @@ impl SyntheticRunner {
     }
 }
 
+pub async fn request_history_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::HistoryStored(db.into(),user.into(),account.into(),id.into(),tx)).await.map_err(|_| "runner closed")?;
+    rx.await.map_err(|_| "runner closed")?
+}
 pub async fn request_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
     let (tx,rx)=oneshot::channel();
     requests.send(Command::ReadStored(db.into(),user.into(),account.into(),id.into(),tx)).await.map_err(|_| "runner closed")?;

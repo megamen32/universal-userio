@@ -16,6 +16,13 @@ impl Invoker for Synthetic {
             let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user); (1i32<<10).serialize(&mut user);
             0i32.serialize(&mut user); 123i64.serialize(&mut user);
             vec![e::User::from_bytes(&user).unwrap()].to_bytes()
+        } else if id==f::messages::GetHistory::CONSTRUCTOR_ID {
+            let request=f::messages::GetHistory::from_bytes(&bytes[4..]).unwrap();
+            assert_eq!(request.limit,50);
+            assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 })));
+            let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
+            message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
+            e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
         } else if id==f::channels::GetMessages::CONSTRUCTOR_ID {
             let request=f::channels::GetMessages::from_bytes(&bytes[4..]).unwrap();
             assert!(matches!(request.channel,e::InputChannel::Channel(t::InputChannel { channel_id:42,access_hash:123 })));

@@ -54,7 +54,9 @@ pub async fn history<I: Invoker>(invoker: &I, scope: &Scope, account: &str, limi
     if !(1..=100).contains(&limit) { return Err(Error::Unsupported); }
     let result = operations::history(invoker,scope.input_peer.clone(),limit).await.map_err(|_| Error::Unavailable)?;
     let mut messages = Vec::new();
-    for item in unpack(result)? {
+    let items=unpack(result)?;
+    if items.len()>limit as usize { return Err(Error::Unavailable); }
+    for item in items {
         let message = scoped(scope,account,&item)?;
         let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram"});
         if let Some(value_poll) = message.media.as_ref().and_then(poll) { value["poll"] = value_poll; }

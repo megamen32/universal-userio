@@ -8,6 +8,13 @@ extern "C" fn stop(_:i32) { STOP.store(true,Ordering::Relaxed); }
 
 pub enum VerifiedOwner { Client(crate::native::RunningClient), Synthetic(crate::lifecycle::SyntheticRunner) }
 impl VerifiedOwner {
+    async fn history(&self,config:&Config,id:&str)->Result<Value,&'static str> {
+        let db=std::path::Path::new(&config.db);
+        match self {
+            Self::Client(owner)=>owner.history_stored(db,&config.user,&config.account,id).await,
+            Self::Synthetic(owner)=>owner.history_stored(db,&config.user,&config.account,id).await,
+        }
+    }
     async fn read(&self, config:&Config, id:&str)->Result<Value,&'static str> {
         let db=std::path::Path::new(&config.db);
         match self {
@@ -28,13 +35,31 @@ fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedOwner,&tokio
         return error("invalid_request");
     }
     let Ok(mut result) = config.read(&Value::Object(input.clone())) else { return error("unavailable") };
-    if let Some(code) = result.get("error").and_then(Value::as_str) { return error(code); }
+    if let Some(code) = result.get("error").and_then(Value::as_str) { return json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}}); }
     if let (Some((owner,runtime)),Some(message_id)) = (owner,input.get("message_id").and_then(Value::as_str)) {
         let Ok(native)=runtime.block_on(owner.read(config,message_id)) else { return error("unavailable") };
         let message=&mut result["message"];
         message["body"]=native["body"].clone();
         message["received_at"]=native["received_at"].clone();
         if let Some(poll)=native.get("poll") { message["poll"]=poll.clone(); }
+    }
+    if let (Some((owner,runtime)),Some(chat_id)) = (owner,input.get("chat_id").and_then(Value::as_str)) {
+        let Ok(native)=runtime.block_on(owner.history(config,chat_id)) else { return error("unavailable") };
+        let Some(items)=native["messages"].as_array() else { return error("unavailable") };
+        let peer=result["chat"]["peer_id"].as_str().unwrap_or("");
+        let prefix=format!("{}|{}:",config.account,peer);
+        let Some(stored)=result["chat"]["messages"].as_array() else { return error("unavailable") };
+        let mut projected=Vec::new();
+        for item in items {
+            let Some(id)=item["message_id"].as_str() else { return error("unavailable") };
+            let Some(mut message)=stored.iter().find(|m| m["message_id"]==format!("{prefix}{id}")).cloned() else { return error("not_found") };
+            message["body"]=item["body"].clone();
+            message["received_at"]=item["received_at"].clone();
+            if let Some(poll)=item.get("poll") { message["poll"]=poll.clone(); }
+            projected.push(message);
+        }
+        projected.reverse();
+        result["chat"]["messages"]=json!(projected);
     }
     json!({"version":1,"request_id":id,"ok":true,"result":result})
 }
