@@ -54,7 +54,7 @@ import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
 import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
 import { acquireSessionLock } from "./session-lock.mjs";
-import { acquireUnknownAdmission } from "./ownership-lock.mjs";
+import { acquireUnknownAdmission, acquireAccountLock } from "./ownership-lock.mjs";
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
@@ -556,7 +556,7 @@ async function finishLogin(loginSlot, client, user) {
     }
     // The login client releases the key before ingestion takes ownership.
     await client.disconnect();
-    void syncAccount(slot);
+    await syncAccountReady(slot);
   });
   accountRegistrations.set(key, pending);
   try { await pending; }
@@ -1292,14 +1292,22 @@ async function stopSync(slot) {
   if (syncs.has(slot)) setSync(slot, { running: false });
 }
 
-async function syncAccount(slot) {
+async function syncAccountReady(slot) {
+  let resolveReady;
+  const ready = new Promise(resolve => { resolveReady=resolve; });
+  void syncAccount(slot,resolveReady);
+  if (!await ready) throw Error('telegram_sync_admission_unavailable');
+}
+
+async function syncAccount(slot, resolveReady = () => {}) {
   const running = syncs.get(slot);
-  if (running && running.running) return;
+  if (running && running.running) { resolveReady(false); return; }
   const control = createSyncControl();
   syncControls.set(slot, control);
-  control.done = runSyncAccount(slot, control);
+  control.done = runSyncAccount(slot, control, resolveReady);
   try { await control.done; }
   finally {
+    resolveReady(false);
     if (syncControls.get(slot) === control) {
       syncControls.delete(slot);
       if (syncs.has(slot)) setSync(slot, { running: false });
@@ -1307,17 +1315,21 @@ async function syncAccount(slot) {
   }
 }
 
-async function runSyncAccount(slot, control) {
+async function runSyncAccount(slot, control, resolveReady = () => {}) {
   setSync(slot, { running: true, status: "starting" });
   const file = `${sessionsDir}/${slot}.session`;
   while (!control.stopped && !disconnectedSlots.has(slot)) {
-    let client, releaseSession;
+    let client, releaseSession, releaseAccount;
     let authTerminal = false;
     try {
+      const known=slotProfiles[slot];
+      releaseAccount=known ? acquireAccountLock(ownershipLockDir,known) : acquireUnknownAdmission(ownershipLockDir);
+      if (!releaseAccount) throw Error('telegram_account_owned_by_another_worker');
       client = newSyncClient(readFileSync(file, "utf8"));
       releaseSession = await lockSavedTelegramSession(client);
       control.client = client;
       if (control.stopped) break;
+      resolveReady(true);
       setSync(slot, { status: "connecting" });
       await client.connect();
       // A revoked auth key and a slow network both make the GramJS boolean
@@ -1388,6 +1400,7 @@ async function runSyncAccount(slot, control) {
         setSync(slot, { status: "live", lastError: "", lastSyncAt: Date.now() });
       }
     } catch (error) {
+      resolveReady(false);
       if (control.stopped || disconnectedSlots.has(slot)) break;
       const authFailure = classifyAuthError(error);
       authTerminal ||= authFailure.terminal;
@@ -1405,6 +1418,7 @@ async function runSyncAccount(slot, control) {
     } finally {
       liveSlots.delete(slot);
       if (client) await disconnectAndRelease(client, releaseSession);
+      releaseAccount?.();
       control.client = null;
     }
     // A revoked session never heals by reconnecting: only a new login can
