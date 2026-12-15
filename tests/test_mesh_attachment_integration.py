@@ -84,7 +84,9 @@ def test_attachment_mesh_and_fallback(tmp_path, monkeypatch, capfd):
         try:
             monkeypatch.setenv("USERIO_MESH_CORE_SOCKET", str(malformed))
             result = download()
-            assert (result["extraction"], result["text"]) == ("oar-ocr", "fallback OCR")
+            assert (result["extraction"], result["extraction_error"]) == ("unavailable", "mesh_outcome_unknown")
+            assert result["mesh_task_id"]
+            assert "text" not in result
             assert "served_by" not in result
         finally:
             thread.join(timeout=5)
