@@ -2617,10 +2617,10 @@ def handler(
                     except (KeyError, ValueError, RuntimeError, OSError):
                         self._reply(503, {'error': 'Не удалось скачать вложение. Допустимый размер — до 2 МБ. Попробуйте позже.'}); return
                     self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
-                from .http_media_adapters import RAW
-                local = RAW.get(source_hint)
+                local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
+                                             source_hint, 'http.media.download') if registry else None
                 if local is not None:
-                    status, file = local(service, user_id, conv, message, attachment_index)
+                    status, file = local.download(conv, message, attachment_index)
                     if status != 200: self._reply(status, file); return
                     self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
                 if attachment_index:
@@ -2705,24 +2705,35 @@ def handler(
                         api._allow(str(conv['account_ref']), 'download')
                         api._conversation(str(conv['account_ref']), real_id)
                         registry.select(user_id, str(conv['account_ref']), 'download')
+                        advertised = registry.advertised(user_id, str(conv['account_ref']))
+                        metadata_claims = [binding for binding, caps in advertised if 'http.media.metadata' in caps]
+                        if len(metadata_claims) > 1: raise ValueError('conflicting_metadata_bindings')
+                        metadata = (registry.execute(user_id, str(conv['account_ref']), 'http.media.metadata',
+                            {'conversation_id': real_id, 'message_id': message_id, 'attachment_index': attachment_index},
+                            connector=metadata_claims[0]) if metadata_claims else None)
                     except (PermissionError, KeyError, ValueError):
                         self._reply(403, {'error': 'attachment access denied'}); return
-                    from .http_media_adapters import REGISTERED_METADATA
-                    local = REGISTERED_METADATA.get(source_hint)
+                    local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
+                                                        source_hint, 'http.media.metadata', presentation=True) if metadata is None else None
                     if local is not None:
-                        status, result = local(service, user_id, conv, attachments, payload, attachment_index)
+                        status, result = local.metadata(conv, attachments, payload, attachment_index)
                         self._reply(status, result); return
                     selected = payload['attachments'][attachment_index]
                     base = f'/v1/conversations/{quote(real_id,safe="")}/media/{quote(message_id,safe="")}/raw'
                     for idx, item in enumerate(payload['attachments']):
                         item.update(available=True, download_url=f'{base}?attachment_index={idx}')
                     payload.update({key: selected[key] for key in ('kind','filename','content_type','size','available','download_url')})
+                    if metadata is not None:
+                        if (not isinstance(metadata.get('filename'), str) or not isinstance(metadata.get('content_type'), str)
+                                or type(metadata.get('size')) is not int or metadata['size'] < 0):
+                            self._reply(503, {'error': 'invalid attachment metadata'}); return
+                        payload.update({key: metadata[key] for key in ('filename', 'content_type', 'size')})
                     payload['reason'] = ''
                     self._reply(200, payload); return
-                from .http_media_adapters import METADATA_WITHOUT_ATTACHMENTS, METADATA
-                local = METADATA.get(source_hint)
-                if local is not None and (attachments or source_hint in METADATA_WITHOUT_ATTACHMENTS):
-                    status, result = local(service, user_id, conv, attachments, payload, attachment_index)
+                local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
+                                             source_hint, 'http.media.metadata') if registry else None
+                if local is not None and (attachments or getattr(local, 'metadata_without_attachments', False)):
+                    status, result = local.metadata(conv, attachments, payload, attachment_index)
                     self._reply(status, result); return
                 if attachment_index:
                     self._reply(400, {'error': 'Выбор нескольких вложений пока недоступен для этого сервиса'});return
