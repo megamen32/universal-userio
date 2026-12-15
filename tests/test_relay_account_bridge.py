@@ -65,7 +65,8 @@ def test_real_projection_import_dedup_and_explicit_source_bound_approval(case):
     store,service,bridge,events,sent,*_=case;uid=store.default_user_id
     first=service.sync_relay_account(user_id=uid);cid=first['conversation_ids'][0]
     assert service.sync_relay_account(user_id=uid)['imported']==0
-    draft=service.create_manual_draft(cid,body="Свежий ответ",user_id=uid)
+    draft=service.prepare_manual_message(cid,body="Свежий ответ",request_id='relay-fixture-draft-0001',user_id=uid,notify=False,
+        reply_to={'message_id':'77','expected_text':events[0]['text']})
     assert not sent and draft.status=='proposed'
     assert store.draft_reply_origin(draft.id,user_id=uid)['provider_message_id']=='77'
     # Later real incoming must not move the already-created reply's origin.
@@ -194,7 +195,7 @@ def test_relay_wrapper_exposes_fallback_reply_and_admin_except_bound_reply_chat(
 def test_bare_draft_id_and_unclaimed_origin_cannot_send(case):
     store,service,bridge,events,sent,*_=case;uid=store.default_user_id
     cid=service.sync_relay_account(user_id=uid)['conversation_ids'][0]
-    draft=service.create_manual_draft(cid,body='x',user_id=uid)
+    draft=service.prepare_manual_message(cid,body='x',request_id='relay-fixture-draft-0002',user_id=uid,notify=False)
     with pytest.raises(ValueError):bridge.send_reply(account_ref=bridge.account_id,chat_id=bridge.peer_id,body='x',draft_id=draft.id)
     with pytest.raises(ValueError):bridge.prepare_reply(chat='x',chat_id=bridge.peer_id,account_ref=bridge.account_id,
         body='x',draft_id=draft.id,user_id=uid,conversation_id=cid)
@@ -204,7 +205,7 @@ def test_bare_draft_id_and_unclaimed_origin_cannot_send(case):
 def test_edited_source_invalidates_approval_before_provider(case):
     store,service,bridge,events,sent,*_=case;uid=store.default_user_id
     cid=service.sync_relay_account(user_id=uid)['conversation_ids'][0]
-    draft=service.create_manual_draft(cid,body='x',user_id=uid)
+    draft=service.prepare_manual_message(cid,body='x',request_id='relay-fixture-draft-0003',user_id=uid,notify=False)
     service.receive(InboxMessage(source='telegram',message_id=f'{bridge.peer_id}:77',sender=bridge.peer_id,
         body='edited',received_at=time.time(),peer_id=bridge.peer_id,conversation_kind='direct',edited_at=time.time()),
         route_id='telegram',user_id=uid,account_ref=bridge.account_id)

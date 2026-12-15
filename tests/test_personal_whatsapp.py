@@ -21,9 +21,10 @@ def test_personal_group_send_is_account_bound_not_author_addressed(tmp_path):
     cid,_=service.receive(InboxMessage('whatsapp',ref+'|group@g.us:in1','member@s.whatsapp.net',
         'incoming',1000,peer_id='group@g.us',conversation_kind='group',reconciliation=True),
         route_id='whatsapp-reply',user_id=user.user_id,account_ref=ref)
-    result=service.send_manual_message(cid,body='new reply',request_id='fixture-personal-wa-send-0001',user_id=user.user_id)
+    draft=service.prepare_manual_message(cid,body='new reply',request_id='fixture-personal-wa-send-0001',user_id=user.user_id,notify=False)
+    result=service.approve(draft.id,user_id=user.user_id)
     assert result.receipt=='accepted-fixture-id'
-    assert sender.calls==[dict(chat_id='group@g.us',text='new reply',user_id=user.user_id,account_ref=ref)]
+    assert sender.calls==[dict(chat_id='group@g.us',text='new reply',user_id=user.user_id,account_ref=ref,attempt_id=draft.id)]
     assert store.conversations(source='whatsapp',user_id=store.default_user_id)==[]
 
 

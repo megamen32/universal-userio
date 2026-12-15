@@ -34,7 +34,7 @@ def test_two_users_own_same_physical_id_independently_and_send_exact_device(tmp_
     assert len(store.accounts(user_id=alice.user_id))==len(store.accounts(user_id=bob.user_id))==1
     assert store.accounts()==[]
     cid,_=svc.receive(InboxMessage('sms','incoming','+79991234567','hello',1),route_id='sms',user_id=alice.user_id,account_ref=a['account_id'])
-    draft=svc.create_manual_draft(cid,body='reply',user_id=alice.user_id)
+    draft=svc.prepare_manual_message(cid,body='reply',request_id='phone-user-fixture-0001',user_id=alice.user_id,notify=False)
     svc.approve(draft.id,user_id=alice.user_id)
     assert gw.sends==[{'to':'+79991234567','body':'reply','device_id':a['account_id'][4:],'idempotency_key':draft.id}]
     assert phone_binding(svc,alice.user_id,a['account_id'])['registered']
@@ -50,7 +50,7 @@ def test_other_user_cannot_select_operator_native_phone(tmp_path):
     store.bind_channel_route(user_id=user.user_id,source='sms',route_id='sms')
     store.register_account(account_id='sms:borrowed',provider='sms',display_name='bad',can_read=True,can_reply=True,credential_ref='sms-native:default',user_id=user.user_id)
     cid,_=svc.receive(InboxMessage('sms','incoming','+79991234567','hi',1),route_id='sms',user_id=user.user_id,account_ref='sms:borrowed')
-    draft=svc.create_manual_draft(cid,body='reply',user_id=user.user_id)
+    draft=svc.prepare_manual_message(cid,body='reply',request_id='phone-user-fixture-0002',user_id=user.user_id,notify=False)
     with pytest.raises(ValueError,match='not bound'):svc.approve(draft.id,user_id=user.user_id)
     assert gw.sends==[]
 

@@ -23,10 +23,10 @@ def test_conversation_read_expires_only_old_proposed_drafts(tmp_path):
         InboxMessage("telegram", "source", "alice", "question", 100.0),
         route_id="telegram",
     )
-    expired = service.create_manual_draft(conversation_id, body="expire me")
-    sending = service.create_manual_draft(conversation_id, body="outcome unknown")
+    expired = service.prepare_manual_message(conversation_id, body="expire me", request_id="retention-expired-0001", notify=False)
+    sending = service.prepare_manual_message(conversation_id, body="outcome unknown", request_id="retention-sending-0001", notify=False)
     store.claim_draft_send(sending.id, user_id=store.default_user_id)
-    approved = service.create_manual_draft(conversation_id, body="sent already")
+    approved = service.prepare_manual_message(conversation_id, body="sent already", request_id="retention-approved-001", notify=False)
     store.approve(approved.id, "durable-receipt", user_id=store.default_user_id)
     now = time.time()
     with store._connection:
@@ -51,7 +51,7 @@ def test_expiration_preserves_triage_draft_with_uncertain_delivery(tmp_path):
         InboxMessage("telegram", "source", "alice", "question", 100.0),
         route_id="telegram",
     )
-    draft = service.create_manual_draft(conversation_id, body="may already be sent")
+    draft = service.prepare_manual_message(conversation_id, body="may already be sent", request_id="retention-unknown-0001", notify=False)
     now = time.time()
     user = store.default_user_id
     with store._connection:

@@ -35,7 +35,7 @@ def test_same_phone_on_two_apks_has_distinct_chats_and_explicit_device_send(tmp_
         store.register_account(account_id='sms:'+device,provider='sms',display_name=device,can_read=True,can_reply=True,credential_ref='sms-agent:'+device)
         cid,_=svc.receive(InboxMessage('sms','1','555','inbound',1),route_id='sms',account_ref='sms:'+device);ids.append(cid)
     assert ids[0]!=ids[1]
-    draft=svc.create_manual_draft(ids[0],body='reply')
+    draft=svc.prepare_manual_message(ids[0],body='reply',request_id='sms-routing-fixture-0001',notify=False)
     svc.approve(draft.id)
     assert gateway.calls==[{'to':'555','body':'reply','device_id':'one','idempotency_key':draft.id}]
 
@@ -49,7 +49,7 @@ def test_native_binding_preserves_old_account_id_without_apk_queue(tmp_path):
     aid='sms:old-android-id'
     store.register_account(account_id=aid,provider='sms',display_name='S21',can_read=True,can_reply=True,credential_ref='sms-native:default')
     cid,_=svc.receive(InboxMessage('sms','one','555','test',1),route_id='sms',account_ref=aid)
-    draft=svc.create_manual_draft(cid,body='native');svc.approve(draft.id)
+    draft=svc.prepare_manual_message(cid,body='native',request_id='sms-routing-fixture-0002',notify=False);svc.approve(draft.id)
     assert gw.calls==[{'to':'555','body':'native','idempotency_key':draft.id}]
 
 

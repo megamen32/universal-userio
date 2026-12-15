@@ -23,7 +23,8 @@ class Gateway:
     def inbound(self) -> list[InboxMessage]:
         return [InboxMessage("sms", "sms-1", "+15551234567", "Need help", 1_700_000_000.0)]
 
-    def send(self, *, to: str, body: str) -> str:
+    def send(self, *, to: str, body: str, idempotency_key: str) -> str:
+        assert idempotency_key
         self.sent.append((to, body))
         return "android-accepted-1"
 
@@ -42,7 +43,7 @@ def test_android_sms_syncs_to_userio_and_approved_draft_uses_gateway(tmp_path) -
     assert chats[0]["channel"] == "sms"
     assert chats[0]["last_message_snippet"] == "Need help"
 
-    draft = channels.adapter("sms").send(chat_id=chats[0]["id"], text="We can help.")
+    draft = service.prepare_manual_message(chats[0]["id"],body="We can help.",request_id="sms-adapter-fixture-0001",notify=False)
     approved = service.approve(draft.id, user_id=store.default_user_id)
     assert approved.status == "approved"
     assert gateway.sent == [("+15551234567", "We can help.")]

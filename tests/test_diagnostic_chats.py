@@ -56,7 +56,8 @@ def test_standard_mcp_and_real_outbox_are_separate(tmp_path):
     dispatcher.dispatch('userio.diagnostic.message',{'conversation_id':cid,'request_id':'diagnostic-message-mcp-01','body':'Новый тест'},principal=principal)
     assert dispatcher.dispatch('userio.diagnostic.get',{'conversation_id':cid},principal=principal)['messages'][0]['body']=='Новый тест'
     with pytest.raises(DeliveryUnavailableError):
-        service.send_manual_message(cid,body='Не отправлять',request_id='diagnostic-standard-send-01')
+        draft=service.prepare_manual_message(cid,body='Не отправлять',request_id='diagnostic-standard-send-01',notify=False)
+        service.approve(draft.id)
     store._connection.execute('DELETE FROM diagnostic_chat_requests')
     with pytest.raises(ValueError,match='conflict'):
         DiagnosticChats(store).message(user_id=principal.user_id,conversation_id=cid,request_id='diagnostic-message-mcp-01',body='Подмена после прерывания')

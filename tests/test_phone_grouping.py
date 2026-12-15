@@ -141,7 +141,7 @@ def test_phone_alias_is_user_scoped_and_contact_search_uses_person(tmp_path):
     assert store.conversation(ids[1],user_id='unrelated') is None
     assert [c['id'] for c in search_conversations(store,'Владелец')] == [ids[0]]
     assert store.group_phone_conversations(account_ref='phone100',call_peers={'a':peer,'b':peer})['groups'] == 0
-    draft = svc.create_manual_draft(ids[1],body='retained proposed')
+    draft = svc.prepare_manual_message(ids[1],body='retained proposed',request_id='phone-group-fixture-0001',notify=False)
     assert draft.conversation_id == ids[0]
 
 

@@ -60,7 +60,7 @@ def test_whatsapp_approved_draft_sends_through_bridge(tmp_path) -> None:
     chats = channels.adapter("whatsapp").list()
     assert [chat["title"] for chat in chats] == ["79990001111@s.whatsapp.net"]
 
-    draft = channels.adapter("whatsapp").send(chat_id=chats[0]["id"], text="We can help.")
+    draft = service.prepare_manual_message(chats[0]["id"],body="We can help.",request_id="whatsapp-adapter-fixture-01",notify=False)
     approved = service.approve(draft.id, user_id=store.default_user_id)
     assert approved.status == "approved"
 
