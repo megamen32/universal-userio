@@ -10,7 +10,9 @@ import pytest
 @pytest.mark.parametrize('scenario,allowed', [
     ('unrelated', True), ('asterisk', False), ('listener', False),
     ('inspect_failed', False), ('inventory_changed', False), ('top_empty', False),
-    ('ps_failed', False), ('namespace_failed', False),
+    ('ps_failed', False), ('namespace_failed', False), ('host_ps_failed', False),
+    ('top_header', False), ('ss_empty', False), ('ss_malformed', False),
+    ('second_netns', False), ('namespace_changed', False),
 ])
 def test_real_guard_remote_shell(tmp_path, monkeypatch, scenario, allowed):
     path = Path(__file__).resolve().parents[1] / 'scripts/container_release.py'
@@ -22,14 +24,19 @@ def test_real_guard_remote_shell(tmp_path, monkeypatch, scenario, allowed):
     scripts = {
         'hostname': 'echo test-host',
         'systemctl': 'echo inactive',
-        'pgrep': 'exit 1',
+        'ps': '[ "$SCENARIO" != host_ps_failed ] || exit 1; echo systemd; echo postgres',
         'sudo': 'shift; exec "$@"',
-        'ss': 'if [ "$SCENARIO" = listener ] && [ "${IN_CONTAINER:-}" = yes ]; then echo "tcp LISTEN 0 10 0.0.0.0:5060 0.0.0.0:*"; fi; exit 0',
-        'nsenter': '[ "$SCENARIO" != namespace_failed ] || exit 1; shift; shift; shift; IN_CONTAINER=yes; export IN_CONTAINER; exec "$@"',
+        'ss': '''[ "$SCENARIO" != ss_empty ] || exit 0
+          if [ "$SCENARIO" = ss_malformed ]; then echo garbage; exit 0; fi
+          echo 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port'
+          if [ "$SCENARIO" = listener ] && [ "${IN_CONTAINER:-}" = yes ]; then echo "tcp LISTEN 0 10 0.0.0.0:5060 0.0.0.0:*"; fi
+          if [ "$SCENARIO" = second_netns ] && [ "${TARGET:-}" = 124 ]; then echo "tcp LISTEN 0 10 0.0.0.0:5061 0.0.0.0:*"; fi''',
+        'nsenter': '[ "$SCENARIO" != namespace_failed ] || exit 1; shift; TARGET=$1; export TARGET; shift; shift; IN_CONTAINER=yes; export IN_CONTAINER; exec "$@"',
+        'readlink': '''if [ "$SCENARIO" = namespace_changed ] && [ -e "$STATE.ns" ]; then echo 'net:[999]'; else echo 'net:[123]'; fi; touch "$STATE.ns"''',
         'docker': '''case "$1 $2" in
           'ps -q') [ "$SCENARIO" != ps_failed ] || exit 1; if [ "$SCENARIO" = inventory_changed ] && [ -e "$STATE" ]; then echo changed; else echo abc; fi; touch "$STATE";;
           'inspect --format') [ "$SCENARIO" != inspect_failed ] || exit 1; echo 123;;
-          'top abc') [ "$SCENARIO" != top_empty ] || exit 0; echo COMMAND; if [ "$SCENARIO" = asterisk ]; then echo asterisk; fi; echo postgres;;
+          'top abc') [ "$SCENARIO" != top_empty ] || exit 0; echo 'PID COMMAND'; [ "$SCENARIO" != top_header ] || exit 0; if [ "$SCENARIO" = asterisk ]; then echo '123 asterisk'; else echo '123 postgres'; fi; [ "$SCENARIO" != second_netns ] || echo '124 helper';;
           *) exit 1;; esac''',
     }
     for name, body in scripts.items():
