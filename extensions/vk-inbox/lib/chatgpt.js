@@ -112,23 +112,8 @@
     return { ok: true, account_id: result.account_id || "", email: identity.email };
   };
 
-  // --- self-pulled inbox sync: no operator push needed --------------------
-
-  const SYNC_ALARM = "userio-gpt-sync";
-
-  lib.start = () => {
-    try {
-      chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 15, delayInMinutes: 1 });
-    } catch (_) {
-      chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 30, delayInMinutes: 1 });
-    }
-    const onAlarm = (a) => {
-      if (a.name === SYNC_ALARM) lib.sync().catch(() => {});
-    };
-    if (!chrome.alarms.onAlarm.hasListener(onAlarm)) {
-      chrome.alarms.onAlarm.addListener(onAlarm);
-    }
-  };
+  // Older extension versions left a persistent alarm behind.
+  lib.start = async () => chrome.alarms.clear('userio-gpt-sync');
 
   lib.sync = async () => ({ok:false,error:"legacy_sync_disabled_use_passive_capture"});
 
