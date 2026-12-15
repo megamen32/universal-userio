@@ -94,6 +94,7 @@ class UserIOService:
         from .yandex_reply_connector import YandexReplyConnector
         from .gmail_reply_connector import GmailReplyConnector
         from .chatgpt_reply_connector import ChatGPTReplyConnector
+        from .sms_reply_connector import SMSReplyConnector
         from .dion_reply_connector import DionReplyConnector
         factories = {
             'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
@@ -107,6 +108,7 @@ class UserIOService:
             'yandex-reply': lambda user, account: YandexReplyConnector(store, self, user, account),
             'gmail-reply': lambda user, account: GmailReplyConnector(store, self, user, account),
             'chatgpt-reply': lambda user, account: ChatGPTReplyConnector(store, self, user, account),
+            'sms-reply': lambda user, account: SMSReplyConnector(store, self, user, account),
             'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
         }
         self.connector_registry = ConnectorRegistry.from_environment(factories)
@@ -126,7 +128,8 @@ class UserIOService:
         }
         self.connector_draft_defaults = {'max': factories['max-reply'], 'matrix': factories['matrix-reply'],
                                          'vk': factories['vk-reply'], 'yandex': factories['yandex-reply'],
-                                         'gmail': factories['gmail-reply'], 'chatgpt': factories['chatgpt-reply']}
+                                         'gmail': factories['gmail-reply'], 'chatgpt': factories['chatgpt-reply'],
+                                         'sms': factories['sms-reply']}
         self._generator = generator
         self._outbox = outbox
         self._user_generators: dict[str, object] = {}
@@ -2040,26 +2043,7 @@ class UserIOService:
         elif str(conversation["source"]).startswith("chatgpt"):
             raise DeliveryUnavailableError("ChatGPT connected account is unavailable")
         elif conversation["source"] == "sms":
-            if self.sms_gateway is None:
-                raise ValueError("Android SMS adapter is not configured for this UserIO user")
-            account_ref = str(conversation.get('account_ref') or '')
-            if account_ref.startswith('sms:'):
-                account = next((a for a in self._store.accounts(user_id=user_id) if a['id']==account_ref and a['enabled'] and 'reply' in a['capabilities']),None)
-                ref=str(account.get('credential_ref') or '') if account else ''
-                if not account or (not ref.startswith('sms-agent:') and ref!='sms-native:default'):
-                    raise ValueError('SMS device account is unavailable')
-                device_id = ref.removeprefix('sms-agent:') if ref.startswith('sms-agent:') else ''
-                if ref.startswith('sms-agent:') and not device_id: raise ValueError('SMS device identity is missing')
-                if user_id != self.sms_user_id:
-                    prefix='user-'+hashlib.sha256(user_id.encode()).hexdigest()[:16]+'-'
-                    if not device_id.startswith(prefix) or account_ref!='sms:'+device_id:
-                        raise ValueError('SMS device is not bound to this UserIO user')
-                send = partial(self.sms_gateway.send,to=str(conversation['sender']),body=draft.body,idempotency_key=draft.id,**({'device_id':device_id} if device_id else {}))
-            else:
-                if user_id != self.sms_user_id:
-                    raise ValueError('Android SMS adapter is not configured for this UserIO user')
-                send = partial(self.sms_gateway.send, to=str(conversation["sender"]),
-                               body=draft.body, idempotency_key=draft.id)
+            raise DeliveryUnavailableError('SMS account is unavailable')
         elif conversation["source"] == "telegram" and self.telegram_outbox is not None:
             messages = list(conversation["messages"])
             chat_id = str(conversation.get("peer_id") or "")
