@@ -31,14 +31,15 @@ fn gap_path(root:&std::path::Path,account:&str)->std::path::PathBuf {
     root.join(format!("incoming-gap-{name}"))
 }
 
-pub struct Binding { account: String, peer: String, port: String, token_file: String }
+pub struct Binding<'a> { account: String, peer: String, conversation: String, port: String, token_file: String, owner:&'a crate::native::OwnershipGuard }
 
-impl Binding {
-    pub fn new(account: &str, peer: &str, port: &str, token_file: &str) -> Result<Self, &'static str> {
-        if account.is_empty() || peer.parse::<i64>().is_err() || port.parse::<u16>().is_err() || token_file.is_empty() {
+impl<'a> Binding<'a> {
+    pub fn new(owner:&'a crate::native::OwnershipGuard, account: &str, peer: &str, conversation:&str, port: &str, token_file: &str) -> Result<Self, &'static str> {
+        if account.is_empty() || peer.parse::<i64>().is_err() || conversation.is_empty() || port.parse::<u16>().is_err() || token_file.is_empty() {
             return Err("invalid binding");
         }
-        Ok(Self { account: account.into(), peer: peer.into(), port: port.into(), token_file: token_file.into() })
+        if !account.strip_prefix("telegram:").and_then(|v| v.parse::<i64>().ok()).is_some_and(|id| owner.matches(id)) { return Err("owner mismatch"); }
+        Ok(Self { account: account.into(), peer: peer.into(), conversation:conversation.into(), port: port.into(), token_file: token_file.into(),owner })
     }
 }
 
@@ -51,11 +52,29 @@ where I: Iterator<Item = (String, e::Update)>, F: FnMut() -> bool {
         if account != binding.account { continue; }
         if let Some(payload) = map_update(&binding.account, &binding.peer, &update) {
             if stopped() { break; }
-            post_loopback(&binding.port, &binding.token_file, &payload)?;
+            post_loopback(&binding.port, &binding.token_file, &binding.conversation, &payload)?;
+            write_checkpoint(binding.owner.directory(),&binding.account,&binding.conversation,payload["message"]["message_id"].as_str().ok_or("unconfirmed")?).map_err(|_| "checkpoint unavailable")?;
             count += 1;
         }
     }
     Ok(count)
+}
+fn checkpoint_path(root:&std::path::Path,account:&str,conversation:&str)->std::path::PathBuf {
+    let digest=Sha256::digest(format!("{account}\0{conversation}").as_bytes());
+    root.join(format!("incoming-receipt-{}",digest.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+pub fn delivery_checkpoint(owner:&crate::native::OwnershipGuard,account:&str,conversation:&str)->std::io::Result<Option<String>> {
+    if !account.strip_prefix("telegram:").and_then(|v|v.parse::<i64>().ok()).is_some_and(|id|owner.matches(id)) { return Err(std::io::Error::other("owner mismatch")); }
+    match std::fs::read_to_string(checkpoint_path(owner.directory(),account,conversation)) { Ok(value)=>Ok(Some(value)),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(e)=>Err(e) }
+}
+fn write_checkpoint(root:&std::path::Path,account:&str,conversation:&str,message:&str)->std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let target=checkpoint_path(root,account,conversation);
+    let temp=target.with_extension("tmp");
+    let mut file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(0x20000).open(&temp)?;
+    let result=(|| { file.write_all(message.as_bytes())?; file.sync_all()?; std::fs::rename(&temp,&target)?; std::fs::File::open(root)?.sync_all() })();
+    if result.is_err() { let _=std::fs::remove_file(&temp); }
+    result
 }
 
 /// Adapt the owner's grammers update without creating a client or a second update stream.
@@ -86,7 +105,7 @@ pub fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Opt
         "peer_id":peer,"body":message.message,"direction":"incoming"}}))
 }
 
-fn post_loopback(port: &str, token_file: &str, payload: &Value) -> Result<(), &'static str> {
+fn post_loopback(port: &str, token_file: &str, conversation:&str, payload: &Value) -> Result<(), &'static str> {
     let port: u16 = port.parse().map_err(|_| "invalid port")?;
     let token = std::fs::read_to_string(token_file).map_err(|_| "token unavailable")?;
     let token = token.trim();
@@ -99,6 +118,13 @@ fn post_loopback(port: &str, token_file: &str, payload: &Value) -> Result<(), &'
     stream.write_all(&body).map_err(|_| "unknown")?;
     let mut response = Vec::new();
     stream.take(8192).read_to_end(&mut response).map_err(|_| "unknown")?;
-    if !response.starts_with(b"HTTP/1.0 202 ") && !response.starts_with(b"HTTP/1.1 202 ") { return Err("refused"); }
+    if response.len()>=8192 { return Err("unconfirmed"); }
+    let split=response.windows(4).position(|v| v==b"\r\n\r\n").ok_or("unconfirmed")?;
+    let headers=&response[..split];
+    if !headers.starts_with(b"HTTP/1.0 202 ") && !headers.starts_with(b"HTTP/1.1 202 ") { return Err("refused"); }
+    let receipt:Value=serde_json::from_slice(&response[split+4..]).map_err(|_| "unconfirmed")?;
+    if receipt["account_id"]!=payload["account_id"] || receipt["message_id"]!=payload["message"]["message_id"]
+        || !receipt["accepted"].is_boolean() || receipt["conversation_id"].as_str()!=Some(conversation)
+        || receipt.get("draft")!=Some(&Value::Null) { return Err("unconfirmed"); }
     Ok(())
 }

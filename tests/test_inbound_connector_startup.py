@@ -62,8 +62,10 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 time.sleep(.02)
         else: raise AssertionError('application did not start')
         assert status == 202 and result['accepted'] is True
+        assert result['account_id'] == account and result['message_id'] == payload['message']['message_id']
         status, result = call('/v1/messages', payload)
         assert status == 202 and result['accepted'] is False
+        assert result['account_id'] == account and result['message_id'] == payload['message']['message_id']
         for changed in ({**payload, 'account_id': 'telegram:other'},
                         {**payload, 'route_id': 'other'},
                         {**payload, 'message': {**payload['message'], 'direction': 'outgoing'}},
@@ -75,6 +77,7 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
         binary = os.environ.get('USERIO_INCOMING_FIXTURE_BINARY')
         if binary:
             observed = []
+            substitute = [None]
             class Observer(BaseHTTPRequestHandler):
                 def log_message(self, *_): pass
                 def do_POST(self):
@@ -84,7 +87,19 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                                   headers={'Authorization': self.headers['Authorization'], 'Content-Type': 'application/json'})
                     with urlopen(req, timeout=3) as response:
                         raw = response.read()
-                        self.send_response(response.status)
+                        if substitute[0]:
+                            receipt=json.loads(raw)
+                            if substitute[0]=='missing-account': receipt.pop('account_id')
+                            elif substitute[0]=='wrong-account': receipt['account_id']='telegram:999'
+                            elif substitute[0]=='missing-message': receipt.pop('message_id')
+                            elif substitute[0]=='wrong-message': receipt['message_id']='telegram:123|1:999'
+                            elif substitute[0]=='missing-chat': receipt.pop('conversation_id')
+                            elif substitute[0]=='wrong-chat': receipt['conversation_id']='different-conversation'
+                            raw=json.dumps(receipt).encode()
+                            if substitute[0]=='malformed': raw=b'{'
+                            if substitute[0]=='oversized': raw=b'x'*9000
+                            if substitute[0]=='lost': self.close_connection=True; return
+                        self.send_response(500 if substitute[0]=='refused' else response.status)
                         self.send_header('Content-Length', str(len(raw)))
                         self.end_headers()
                         self.wfile.write(raw)
@@ -92,37 +107,65 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             observer_thread = threading.Thread(target=observer.serve_forever)
             observer_thread.start()
             try:
+                def run_fixture(mode, root):
+                    return subprocess.run([binary, str(observer.server_port), str(secret), mode, str(root), rust_chat], timeout=10, capture_output=True, text=True)
                 initial_root=tmp_path / 'initial-failure'
                 initial_root.mkdir(mode=0o700)
                 before=len(observed)
-                failed=subprocess.run([binary, str(observer.server_port), str(secret), 'fail-initial', str(initial_root)], check=True, timeout=10, capture_output=True, text=True)
+                failed=run_fixture('fail-initial', initial_root)
+                assert failed.returncode == 0, failed.stderr
                 assert 'initial failure observed; owner reacquired' in failed.stdout
                 assert len(observed)==before
                 gap_root=tmp_path / 'gap-state'
                 gap_root.mkdir(mode=0o700)
                 abrupt_root=tmp_path / 'abrupt-state'
                 abrupt_root.mkdir(mode=0o700)
-                abrupt=subprocess.run([binary, str(observer.server_port), str(secret), 'abrupt', str(abrupt_root)], timeout=10)
+                abrupt=run_fixture('abrupt', abrupt_root)
                 assert abrupt.returncode == 17
-                restarted=subprocess.run([binary, str(observer.server_port), str(secret), 'normal', str(abrupt_root)], check=True, timeout=10, capture_output=True, text=True)
+                restarted=run_fixture('normal', abrupt_root)
+                assert restarted.returncode == 0, restarted.stderr
                 assert 'gap_incomplete=true' in restarted.stdout, restarted.stdout
                 failed_root=tmp_path / 'not-a-directory'
                 failed_root.write_text('synthetic')
-                failed=subprocess.run([binary, str(observer.server_port), str(secret), 'gap', str(failed_root)], timeout=10, capture_output=True, text=True)
+                failed=run_fixture('gap', failed_root)
                 assert failed.returncode != 0
                 failed_root.unlink()
                 failed_root.mkdir(mode=0o700)
-                unknown=subprocess.run([binary, str(observer.server_port), str(secret), 'normal', str(failed_root)], timeout=10, capture_output=True, text=True)
+                unknown=run_fixture('normal', failed_root)
                 assert 'gap_state=uninitialized' in unknown.stdout, unknown.stdout
-                subprocess.run([binary, str(observer.server_port), str(secret), 'gap', str(gap_root)], check=True, timeout=10)
-                result=subprocess.run([binary, str(observer.server_port), str(secret), 'normal', str(gap_root)], check=True, timeout=10, capture_output=True, text=True)
+                assert run_fixture('gap', gap_root).returncode == 0
+                result=run_fixture('normal', gap_root)
+                assert result.returncode == 0, result.stderr
                 assert 'gap_incomplete=true' in result.stdout, result.stdout
                 observed.clear()
                 for _ in range(2):
-                    subprocess.run([binary, str(observer.server_port), str(secret)], check=True, timeout=10)
+                    result=run_fixture('normal', gap_root)
+                    assert result.returncode == 0, result.stderr
+                reopened=run_fixture('normal', gap_root)
+                assert 'delivery_checkpoint=telegram:123|1:2' in reopened.stdout, reopened.stdout
+                observed.pop()
                 assert len(observed) == 2
                 assert all(path == '/v1/messages' and entry['account_id'] == account
                            and entry['message']['message_id'] == account + '|1:2' for path, entry in observed)
+                substitute[0]='wrong-chat'
+                rejected=run_fixture('normal', gap_root)
+                assert rejected.returncode != 0
+                assert 'unconfirmed' in rejected.stderr, rejected.stderr
+                for scenario in ('missing-account','wrong-account','missing-message','wrong-message','missing-chat','wrong-chat','malformed','oversized','refused','lost'):
+                    substitute[0]=scenario
+                    before=len(observed)
+                    rejected=run_fixture('next',gap_root)
+                    assert rejected.returncode != 0, scenario
+                    assert len(observed)==before+1, scenario
+                    substitute[0]=None
+                    replay=run_fixture('inspect',gap_root)
+                    assert 'delivery_checkpoint=telegram:123|1:2' in replay.stdout, (scenario,replay.stdout)
+                    assert 'gap_incomplete=true' in replay.stdout
+                delivered=run_fixture('next',gap_root)
+                assert delivered.returncode == 0, delivered.stderr
+                confirmed=run_fixture('inspect',gap_root)
+                assert 'delivery_checkpoint=telegram:123|1:3' in confirmed.stdout
+                assert 'gap_incomplete=true' in confirmed.stdout
             finally:
                 observer.shutdown()
                 observer.server_close()
@@ -144,7 +187,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
         if binary:
             status, history = call('/v1/conversations/' + rust_chat, token='synthetic-service')
             assert status == 200
-            assert sum(item['body'] == 'Synthetic message' for item in history['messages']) == 1
+            assert sum(item['message_id'] == account + '|1:2' for item in history['messages']) == 1
+            assert sum(item['message_id'] == account + '|1:3' for item in history['messages']) == 1
             assert not any(item.get('provider_read') for item in history['messages'])
     finally:
         process.send_signal(signal.SIGINT)
