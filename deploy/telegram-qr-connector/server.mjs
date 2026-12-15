@@ -1292,19 +1292,19 @@ async function stopSync(slot) {
   if (syncs.has(slot)) setSync(slot, { running: false });
 }
 
-async function syncAccountReady(slot) {
+async function syncAccountReady(slot, lease = null) {
   let resolveReady;
   const ready = new Promise(resolve => { resolveReady=resolve; });
-  void syncAccount(slot,resolveReady);
+  void syncAccount(slot,resolveReady,lease);
   if (!await ready) throw Error('telegram_sync_admission_unavailable');
 }
 
-async function syncAccount(slot, resolveReady = () => {}) {
+async function syncAccount(slot, resolveReady = () => {}, lease = null) {
   const running = syncs.get(slot);
   if (running && running.running) { resolveReady(false); return; }
   const control = createSyncControl();
   syncControls.set(slot, control);
-  control.done = runSyncAccount(slot, control, resolveReady);
+  control.done = runSyncAccount(slot, control, resolveReady,lease);
   try { await control.done; }
   finally {
     resolveReady(false);
@@ -1315,7 +1315,7 @@ async function syncAccount(slot, resolveReady = () => {}) {
   }
 }
 
-async function runSyncAccount(slot, control, resolveReady = () => {}) {
+async function runSyncAccount(slot, control, resolveReady = () => {}, lease = null) {
   setSync(slot, { running: true, status: "starting" });
   const file = `${sessionsDir}/${slot}.session`;
   while (!control.stopped && !disconnectedSlots.has(slot)) {
@@ -1323,7 +1323,8 @@ async function runSyncAccount(slot, control, resolveReady = () => {}) {
     let authTerminal = false;
     try {
       const known=slotProfiles[slot];
-      releaseAccount=known ? acquireAccountLock(ownershipLockDir,known) : acquireUnknownAdmission(ownershipLockDir);
+      releaseAccount=lease ? lease.take(known) : known ? acquireAccountLock(ownershipLockDir,known) : acquireUnknownAdmission(ownershipLockDir);
+      lease=null;
       if (!releaseAccount) throw Error('telegram_account_owned_by_another_worker');
       client = newSyncClient(readFileSync(file, "utf8"));
       releaseSession = await lockSavedTelegramSession(client);
@@ -1755,6 +1756,10 @@ http.createServer(respondSafely(async (req, res) => {
       if (Object.keys(payload).some(k=>k!=='account_id')) throw Error('invalid_request');
       const owner=browserOwner.principal.user_id, profile=profiles[profileKey(owner,accountId)], slot=profile?.slot;
       await reconnectSavedBot({principal:browserOwner.principal,accountId,slot,inFlight:botEnrollments,
+        acquireLease:account=>{
+          const release=acquireAccountLock(ownershipLockDir,account);if(!release)return null;
+          let held=true;return {take:id=>{if(!held||id!==account)throw Error('account_lease_mismatch');held=false;return release;},release:()=>{if(held){held=false;release();}}};
+        },
         owns:(id,user)=>enrollmentOwners.allowed(id,user) && slotProfiles[id]===accountId,
         registered:async id=>(await registeredAccounts(browserOwner.headers)).some(a=>a.provider==='telegram'&&a.id===id),
         disconnected:id=>syncs.get(id)?.status==='relogin-required' && !liveSlots.has(id),
@@ -1775,7 +1780,7 @@ http.createServer(respondSafely(async (req, res) => {
           if (profiles[profileKey(owner,accountId)]?.slot!==id || !enrollmentOwners.allowed(id,owner) || slotProfiles[id]!==accountId || syncs.get(id)?.status!=='relogin-required' || liveSlots.has(id)) throw Error('account_changed');
           if (!(await registeredAccounts(browserOwner.headers)).some(a=>a.provider==='telegram' && a.id===accountId)) throw Error('registration_unconfirmed');
         },
-        adopt:async(id,client,user)=>{
+        adopt:async(id,client,user,lease)=>{
           const key=owner+':'+accountId;
           if(accountRegistrations.has(key))throw Error('account_busy');
           const pending=(async()=>{
@@ -1788,7 +1793,7 @@ http.createServer(respondSafely(async (req, res) => {
             disconnectedSlots.delete(id);
             slots.set(id,{status:'connected',name:profile.name,accountId});
             setSync(id,{running:false,status:'starting',lastError:'',authCode:'',providerCode:'',lastSyncAt:0});
-            await client.disconnect();void syncAccount(id);
+            await client.disconnect();await syncAccountReady(id,lease);
           })();
           accountRegistrations.set(key,pending);
           try{await pending;}finally{if(accountRegistrations.get(key)===pending)accountRegistrations.delete(key);}
