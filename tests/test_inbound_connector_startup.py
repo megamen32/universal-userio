@@ -1,0 +1,113 @@
+"""Loopback acceptance of one narrowly bound connector ingress credential."""
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from universal_userio.contracts import InboxMessage
+from universal_userio.service import UserIOService
+from universal_userio.store import SQLiteUserIOStore
+
+
+def test_inbound_credential_is_account_and_room_bound(tmp_path):
+    db = tmp_path / 'fixture.sqlite'
+    store = SQLiteUserIOStore(db)
+    owner = store.owner().user_id
+    account = 'telegram:123'
+    store.register_account(account_id=account, provider='telegram', display_name='fixture',
+                           can_read=True, can_reply=False, credential_ref='fixture')
+    service = UserIOService(store, None, None)
+    chat, _ = service.receive(InboxMessage('telegram', '42:1', 'fixture', 'seed', 1, peer_id='42'),
+                              route_id='telegram', account_ref=account)
+    secret = tmp_path / 'inbound-secret'
+    secret.write_text('synthetic-inbound-secret')
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    env = {'PATH': os.environ['PATH'], 'PYTHONPATH': str(Path(__file__).parents[1] / 'src'),
+           'HOME': str(tmp_path), 'USERIO_DB_PATH': str(db), 'USERIO_API_TOKEN': 'synthetic-service',
+           'USERIO_AI_ENDPOINT': 'http://127.0.0.1:1', 'USERIO_AI_TOKEN': 'fixture-ai',
+           'USERIO_AI_MODEL': 'fixture', 'USERIO_PORT': str(port), 'USERIO_OWNER_SEED_FILE': str(tmp_path / 'absent'),
+           'USERIO_INBOUND_CONNECTORS': json.dumps([{'user_id': owner, 'account_ref': account,
+                                                    'token_file': str(secret)}])}
+    process = subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON', sys.executable), '-m', 'universal_userio.runtime'],
+                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    payload = {'route_id': 'telegram', 'account_id': account, 'message': {
+        'schema': 'universal.inbox.message.v1', 'source': 'telegram', 'message_id': account + '|42:2',
+        'sender': 'fixture', 'peer_id': '42', 'body': 'synthetic update', 'direction': 'incoming'}}
+    def call(path, data=None, token='synthetic-inbound-secret'):
+        body = None if data is None else json.dumps(data).encode()
+        req = Request(f'http://127.0.0.1:{port}' + path, data=body,
+                      headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        try:
+            with urlopen(req, timeout=3) as response: return response.status, json.load(response)
+        except HTTPError as error: return error.code, json.load(error)
+    try:
+        for _ in range(150):
+            try:
+                status, result = call('/v1/messages', payload)
+                break
+            except URLError:
+                if process.poll() is not None: raise AssertionError(process.stderr.read().decode())
+                time.sleep(.02)
+        else: raise AssertionError('application did not start')
+        assert status == 202 and result['accepted'] is True
+        status, result = call('/v1/messages', payload)
+        assert status == 202 and result['accepted'] is False
+        for changed in ({**payload, 'account_id': 'telegram:other'},
+                        {**payload, 'route_id': 'other'},
+                        {**payload, 'message': {**payload['message'], 'direction': 'outgoing'}},
+                        {**payload, 'message': {**payload['message'], 'peer_id': '99', 'message_id': account + '|99:2'}}):
+            assert call('/v1/messages', changed)[0] in (403, 404)
+        assert call('/v1/accounts')[0] in (401, 403)
+        assert call('/v1/messages/prepare', {})[0] in (401, 403)
+        assert store.conversation(chat, user_id=owner)['messages'][-1]['body'] == 'synthetic update'
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=10)
+        process.stderr.close()
+        process = subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON', sys.executable), '-m', 'universal_userio.runtime'],
+                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        for _ in range(150):
+            try:
+                status, history = call('/v1/conversations/' + chat, token='synthetic-service')
+                break
+            except URLError:
+                if process.poll() is not None: raise AssertionError(process.stderr.read().decode())
+                time.sleep(.02)
+        assert status == 200
+        assert sum(item['body'] == 'synthetic update' for item in history['messages']) == 1
+    finally:
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=10)
+        process.stderr.close()
+        store.close()
+
+
+def test_passive_ingestion_does_not_dispatch_listeners(tmp_path):
+    from universal_userio.inbound_connector import ingest
+    store = SQLiteUserIOStore(tmp_path / 'store.sqlite')
+    service = UserIOService(store, None, None)
+    user = store.owner().user_id
+    account = 'telegram:123'
+    store.register_account(account_id=account, provider='telegram', display_name='fixture',
+                           can_read=True, can_reply=False, credential_ref='fixture')
+    service.receive(InboxMessage('telegram', '42:1', 'fixture', 'seed', 1, peer_id='42'),
+                    route_id='telegram', account_ref=account)
+    calls = []
+    service.add_inbound_listener(lambda *args: calls.append(args))
+    payload = {'route_id': 'telegram', 'account_id': account, 'message': {
+        'schema': 'universal.inbox.message.v1', 'source': 'telegram', 'message_id': account + '|42:2',
+        'sender': 'fixture', 'peer_id': '42', 'body': 'synthetic'}}
+    assert ingest(service, {'user_id': user, 'account_ref': account}, payload, 2)['accepted']
+    assert not calls
+    assert store._connection.execute('SELECT COUNT(*) FROM workspace_events WHERE message_id=?',
+                                     (account + '|42:2',)).fetchone()[0] == 0
+    assert store._connection.execute('SELECT COUNT(*) FROM drafts').fetchone()[0] == 0
+    assert store._connection.execute('SELECT COUNT(*) FROM conversation_secretary_jobs').fetchone()[0] == 0
+    store.close()
