@@ -129,6 +129,22 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 assert reopened.returncode == 0, reopened.stderr
                 assert 'stream_pts=11' in reopened.stdout, reopened.stdout
                 assert 'stream_qts=1' in reopened.stdout and 'gap_incomplete=true' in reopened.stdout
+                recovery_root=tmp_path / 'recovery-state'
+                recovery_root.mkdir(mode=0o700)
+                assert run_fixture('sequence-seed',recovery_root).returncode == 0
+                baseline=run_fixture('sequence-inspect',recovery_root)
+                assert 'stream_pts=10' in baseline.stdout and 'stream_qts=1' in baseline.stdout
+                before=len(observed)
+                substitute[0]='lost'
+                assert run_fixture('recover',recovery_root).returncode != 0
+                assert [entry['message']['message_id'] for _,entry in observed[before:]] == [account+'|1:3']
+                substitute[0]=None
+                interrupted=run_fixture('sequence-inspect',recovery_root)
+                assert 'stream_pts=10' in interrupted.stdout and 'gap_incomplete=true' in interrupted.stdout
+                result=run_fixture('recover',recovery_root)
+                assert result.returncode == 0, result.stderr
+                assert [entry['message']['message_id'] for _,entry in observed[before:]] == [account+'|1:3',account+'|1:3',account+'|1:4']
+                assert 'stream_pts=12' in run_fixture('sequence-inspect',recovery_root).stdout
                 initial_root=tmp_path / 'initial-failure'
                 initial_root.mkdir(mode=0o700)
                 before=len(observed)
@@ -209,6 +225,7 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
             assert status == 200
             assert sum(item['message_id'] == account + '|1:2' for item in history['messages']) == 1
             assert sum(item['message_id'] == account + '|1:3' for item in history['messages']) == 1
+            assert sum(item['message_id'] == account + '|1:4' for item in history['messages']) == 1
             assert not any(item.get('provider_read') for item in history['messages'])
     finally:
         process.send_signal(signal.SIGINT)

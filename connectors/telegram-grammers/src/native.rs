@@ -142,6 +142,17 @@ impl PreparedClient {
         crate::incoming::record_gap(owner.guard().directory(), &owner.account()).map_err(|_| "gap persistence failed")?;
         crate::incoming::consume_ordered(&owner,peer,conversation,port,token_file,update).await
     }
+    #[cfg(feature="offline-fixture")]
+    pub async fn offline_fixture_recover(self, conversation:&str, port:&str, token_file:&str, update:grammers_session::updates::UpdatesLike)->Result<(), &'static str> {
+        let expected=self.expected.ok_or("confirmed session required")?;
+        let session=self.session.as_ref().ok_or("session unavailable")?;
+        let dc=session.home_dc_id().map_err(|_| "session unavailable")?;
+        if expected!=123 || session.dc_option(dc).map_err(|_| "session unavailable")?.and_then(|v|v.auth_key)!=Some([42;256]) { return Err("synthetic session required"); }
+        crate::verify::remote(&FixtureVerifier,expected).await?;
+        let owner=VerifiedIncomingOwner { guard:&self.guard, session:session.as_ref(), expected };
+        crate::incoming::record_gap(owner.guard().directory(), &owner.account()).map_err(|_| "gap persistence failed")?;
+        crate::incoming::recover_ordered(&owner,&FixtureVerifier,"1",conversation,port,token_file,update).await
+    }
     pub async fn resume(profile: &ApiProfile, locks: &std::path::Path, account: &str, path: &std::path::Path) -> Result<Self, &'static str> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if profile.api_id <= 0 || profile.api_hash.is_empty() { return Err("own application configuration required"); }
@@ -230,6 +241,14 @@ impl opentele2_grammers::client::Invoker for FixtureVerifier {
             let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user);
             (1i32<<10).serialize(&mut user); 0i32.serialize(&mut user); 123i64.serialize(&mut user);
             vec![e::User::from_bytes(&user).unwrap()].to_bytes()
+        } else if id==f::updates::GetDifference::CONSTRUCTOR_ID {
+            let new_messages=(3..=3).map(|id| {
+                let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
+                id.serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
+                0i32.serialize(&mut bytes); "Synthetic message".to_string().serialize(&mut bytes);
+                e::Message::from_bytes(&bytes).unwrap()
+            }).collect();
+            e::updates::Difference::Difference(t::updates::Difference { new_messages,new_encrypted_messages:vec![],other_updates:vec![],chats:vec![],users:vec![],state:e::updates::State::State(t::updates::State { pts:11,qts:1,date:101,seq:2,unread_count:0 }) }).to_bytes()
         } else { return Err(grammers_mtsender::InvocationError::Dropped("unsupported fixture request")); };
         R::Return::from_bytes(&response).map_err(Into::into)
     }

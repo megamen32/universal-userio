@@ -36,7 +36,7 @@ async fn main() {
     let owner_root=args.get(4).map(std::path::Path::new).unwrap_or(root.path());
     let conversation=args.get(5).map(String::as_str).unwrap_or("");
     #[cfg(feature="offline-fixture")]
-    if matches!(args.get(3).map(String::as_str),Some("sequence"|"sequence-gap"|"sequence-other")) {
+    if matches!(args.get(3).map(String::as_str),Some("sequence"|"sequence-gap"|"sequence-other"|"recover"|"sequence-seed")) {
         use grammers_session::{Session,SessionData,storages::SqliteSession,types::{PeerInfo,UpdateState,UpdatesState}};
         use std::os::unix::fs::PermissionsExt;
         let path=owner_root.join("fixture-stream.sqlite");
@@ -50,11 +50,14 @@ async fn main() {
             session.set_update_state(UpdateState::All(UpdatesState { pts:10,qts:1,date:100,seq:1,channels:vec![] })).await.unwrap();
             drop(session); std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+        if args[3]=="sequence-seed" { return; }
         let profile=opentele2_core::api::ApiProfile { api_id:1,api_hash:"synthetic".into(),device_model:"test".into(),system_version:"test".into(),app_version:"test".into(),lang_code:"en".into(),system_lang_code:"en".into(),lang_pack:String::new() };
         let owner=userio_telegram_grammers::native::PreparedClient::resume(&profile,owner_root,"telegram:123",&path).await.unwrap();
         let mode=args[3].as_str();
-        let update=e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,2),pts:if mode=="sequence-gap" {13} else {11},pts_count:1 });
-        owner.offline_fixture_consume(if mode=="sequence-other" {"2"} else {"1"},conversation,&args[1],&args[2],UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update],users:vec![],chats:vec![],date:101,seq:2 }))).await.unwrap();
+        let update=e::Update::NewMessage(t::UpdateNewMessage { message:fixtures::raw_message_id(None,if mode=="recover" {4} else {2}),pts:if mode=="sequence-gap" {13} else if mode=="recover" {12} else {11},pts_count:1 });
+        let batch=UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update],users:vec![],chats:vec![],date:101,seq:if mode=="recover" {3} else {2} }));
+        if mode=="recover" { owner.offline_fixture_recover(conversation,&args[1],&args[2],batch).await.unwrap(); }
+        else { owner.offline_fixture_consume(if mode=="sequence-other" {"2"} else {"1"},conversation,&args[1],&args[2],batch).await.unwrap(); }
         return;
     }
     if args.get(3).map(String::as_str)==Some("sequence-inspect") {
