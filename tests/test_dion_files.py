@@ -245,6 +245,95 @@ def test_http_metadata_and_raw_second_attachment(messenger_case, monkeypatch):
         server.shutdown();server.server_close();thread.join(timeout=5)
 
 
+def test_http_registered_dion_keeps_ownership_and_existing_large_file_limit(messenger_case, monkeypatch):
+    import base64
+    import hashlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from urllib.parse import quote
+    from urllib.request import Request, urlopen
+    from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+    from universal_userio.http_api import handler
+
+    api, cid, mid, _ = messenger_case
+    state = {'data': b'x' * (2 * 1024 * 1024 + 1)}
+    calls = []
+    class Connector(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def reply(self, value):
+            body = json.dumps(value).encode()
+            self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers()
+            try: self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError): pass
+        def do_GET(self): self.reply({'version': 1, 'capabilities': ['download']})
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            calls.append(req)
+            data = state['data']
+            self.reply({'version': 1, 'request_id': req['request_id'], 'ok': True, 'effect': 'accepted',
+                        'result': {'kind': 'file', 'status': 'ready', 'partial': False,
+                                   'filename': 'image.png', 'mimeType': 'image/png', 'bytes': len(data),
+                                   'sha256': hashlib.sha256(data).hexdigest(), 'dataBase64': base64.b64encode(data).decode()}})
+    connector = ThreadingHTTPServer(('127.0.0.1', 0), Connector)
+    ct = Thread(target=connector.serve_forever, daemon=True); ct.start()
+    binding = HttpConnector(f'http://127.0.0.1:{connector.server_port}', token='fixture')
+    binding.http_download_policy = (20 * 1024 * 1024, 7)
+    api.service.connector_registry = ConnectorRegistry({(api.user, ACCOUNT): [binding]})
+    for idx in range(2, 9):
+        api.store.upsert_attachment(source='dion', message_id=mid, user_id=api.user,
+            attachment={'idx': idx, 'kind': 'file', 'filename': 'fixture.bin', 'attachment_id': f'file{idx}'})
+    monkeypatch.setattr(dion_chat, 'download_owned_attachment', lambda *a, **k: pytest.fail('provider fallback'))
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler(api.service, token='owner-fixture-token'))
+    thread = Thread(target=server.serve_forever, daemon=True); thread.start()
+    try:
+        root = f'http://127.0.0.1:{server.server_port}/v1/conversations/{quote(cid,safe="")}/media/{quote(mid,safe="")}'
+        def get(url): return urlopen(Request(url, headers={'Authorization': 'Bearer owner-fixture-token'}), timeout=10)
+        with get(root + '?attachment_index=1') as response:
+            assert json.load(response)['available'] and not calls
+        with get(root + '/raw?attachment_index=1') as response:
+            assert response.read() == state['data']
+        assert len(calls) == 1 and calls[0]['input']['attachment_index'] == 1
+        with get(root + '/raw?attachment_index=7') as response:
+            assert response.read() == state['data']
+        before = len(calls)
+        from urllib.error import HTTPError
+        with pytest.raises(HTTPError): get(root + '/raw?attachment_index=8')
+        assert len(calls) == before
+        state['data'] = b'x' * (20 * 1024 * 1024)
+        with get(root + '/raw?attachment_index=1') as response:
+            assert response.read() == state['data']
+        state['data'] += b'x'
+        with pytest.raises(HTTPError) as error:
+            get(root + '/raw?attachment_index=1')
+        assert error.value.code == 503
+    finally:
+        server.shutdown(); server.server_close(); thread.join()
+        connector.shutdown(); connector.server_close(); ct.join()
+
+
+@pytest.mark.parametrize('policy', [
+    {'http_download_max_bytes': 0}, {'http_download_max_bytes': 20971521},
+    {'http_download_max_bytes': True}, {'http_download_max_index': 100},
+    {'http_download_max_index': -1}, {'http_download_max_index': '7'},
+])
+def test_invalid_trusted_http_download_policy_rejected(monkeypatch, policy):
+    from universal_userio.connector_contract import ConnectorRegistry
+    entry = {'user_id': 'owner', 'account_ref': 'synthetic', 'url': 'http://127.0.0.1:1',
+             'token_file': '/not-read', **policy}
+    monkeypatch.setenv('USERIO_CONNECTORS_V1', json.dumps([entry]))
+    with pytest.raises(ValueError, match='invalid_http_download_policy'):
+        ConnectorRegistry.from_environment()
+
+
+def test_trusted_binding_policy_is_local_and_validated(monkeypatch):
+    from universal_userio.connector_contract import ConnectorRegistry
+    entry = {'user_id': 'owner', 'account_ref': 'synthetic-other', 'url': 'http://127.0.0.1:1',
+             'token_file': '/not-read', 'http_download_max_bytes': 20971520, 'http_download_max_index': 7}
+    monkeypatch.setenv('USERIO_CONNECTORS_V1', json.dumps([entry]))
+    connector = ConnectorRegistry.from_environment().registrations[('owner', 'synthetic-other')][0]
+    assert connector.http_download_policy == (20971520, 7)
+
+
 def test_poll_distinguishes_empty_provider_payload_from_confirmed_empty_list(tmp_path,monkeypatch):
     store=SQLiteUserIOStore(tmp_path/"empty.sqlite")
     try:

@@ -10,6 +10,14 @@ import urllib.request
 import urllib.parse
 import uuid
 
+DEFAULT_HTTP_BYTES = 2 * 1024 * 1024
+MAX_HTTP_BYTES = 20 * 1024 * 1024
+
+def http_download_policy(max_bytes=DEFAULT_HTTP_BYTES, max_index=99):
+    if type(max_bytes) is not int or not 0 < max_bytes <= MAX_HTTP_BYTES or type(max_index) is not int or not 0 <= max_index <= 99:
+        raise ValueError('invalid_http_download_policy')
+    return max_bytes, max_index
+
 
 class ConnectorError(ValueError):
     def __init__(self, code, effect='unknown'):
@@ -34,7 +42,7 @@ class HttpConnector:
         self._token_file = token_file
         self.timeout = timeout
 
-    def _request(self, path, body=None):
+    def _request(self, path, body=None, *, download_limit=None):
         try:
             token = self._token if self._token is not None else Path(self._token_file).read_text().strip()
         except (OSError, UnicodeError):
@@ -45,7 +53,7 @@ class HttpConnector:
             request = urllib.request.Request(self.base_url + path,
                 data=None if body is None else json.dumps(body).encode(),
                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
-            limit = 4 * ((2 * 1024 * 1024 + 2) // 3) + 65536 if body and body.get('operation') == 'download' else 2_000_000
+            limit = 4 * (((download_limit or DEFAULT_HTTP_BYTES) + 2) // 3) + 65536 if body and body.get('operation') == 'download' else 2_000_000
             with urllib.request.build_opener(_NoRedirect()).open(request, timeout=self.timeout) as response:
                 raw = response.read(limit + 1)
             if len(raw) > limit:
@@ -67,6 +75,9 @@ class HttpConnector:
     def execute(self, request):
         return self._request('/v1/execute', request)
 
+    def execute_http_download(self, request, max_bytes):
+        return self._request('/v1/execute', request, download_limit=max_bytes)
+
 
 class ConnectorRegistry:
     """Only application configuration may create registrations, never MCP input."""
@@ -80,7 +91,11 @@ class ConnectorRegistry:
             raise ValueError('invalid connector configuration')
         registrations = {}
         for entry in entries:
-            if not isinstance(entry, dict) or any(not isinstance(value, str) or not value for value in entry.values()):
+            if not isinstance(entry, dict):
+                raise ValueError('invalid connector configuration')
+            entry = dict(entry)
+            policy = http_download_policy(entry.pop('http_download_max_bytes', DEFAULT_HTTP_BYTES), entry.pop('http_download_max_index', 99))
+            if any(not isinstance(value, str) or not value for value in entry.values()):
                 raise ValueError('invalid connector configuration')
             key = (entry['user_id'], entry['account_ref'])
             if set(entry) == {'user_id', 'account_ref', 'url', 'token_file'}:
@@ -89,6 +104,8 @@ class ConnectorRegistry:
                 connector = local_factories[entry['adapter']](*key)
             else:
                 raise ValueError('invalid connector configuration')
+            if policy != (DEFAULT_HTTP_BYTES, 99):
+                connector.http_download_policy = policy
             registrations.setdefault(key, []).append(connector)
         return cls(registrations)
 
@@ -113,11 +130,12 @@ class ConnectorRegistry:
             raise ConnectorError('invalid_request')
         return eligible[0]
 
-    def execute(self, user_id, account_ref, operation, target, request_id=None, *, connector=None):
+    def execute(self, user_id, account_ref, operation, target, request_id=None, *, connector=None, http_download_limit=None):
         connector = connector or self.select(user_id, account_ref, operation)
         request = {'version': 1, 'request_id': request_id or uuid.uuid4().hex, 'operation': operation,
                    'account_ref': account_ref, 'input': target}
-        response = connector.execute(request)
+        response = (connector.execute_http_download(request, http_download_limit)
+                    if http_download_limit is not None and isinstance(connector, HttpConnector) else connector.execute(request))
         if not isinstance(response, dict) or type(response.get('version')) is not int or response['version'] != 1 or response.get('request_id') != request['request_id'] or type(response.get('ok')) is not bool:
             raise ConnectorError('unknown')
         if not response['ok']:

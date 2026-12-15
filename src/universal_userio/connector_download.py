@@ -32,9 +32,24 @@ def configured_download(store, service, principal, file_ref, attachment_index, m
         if grant_for(principal, account, conversation['id']) is None:
             raise PermissionError('chat_or_account_outside_token_scope')
     messenger = Messenger(store, service, principal)
-    result = (messenger._media(account, conversation['id'], message['message_id'], attachment_index, 99)
-              if http_media else messenger.media(account, conversation['id'], message['message_id'], attachment_index))
-    content = result['content']
+    if http_media:
+        from .connector_contract import http_download_policy
+        messenger._allow(account, 'download')
+        conversation = messenger._conversation(account, conversation['id'])
+        message = messenger._message(conversation, message['message_id'])
+        connector = registry.select(principal.user_id, account, 'download')
+        max_bytes, max_index = http_download_policy(*getattr(connector, 'http_download_policy', (2 * 1024 * 1024, 99)))
+        if type(attachment_index) is not int or not 0 <= attachment_index <= max_index:
+            raise ValueError('invalid_attachment_index')
+        if not any(item.get('idx') == attachment_index for item in store.attachments_for_message(
+                source=conversation['source'], message_id=message['message_id'], user_id=principal.user_id)):
+            raise KeyError('attachment_not_found')
+        projected = messenger._project(conversation, message)
+        content = registry.execute(principal.user_id, account, 'download',
+                                   {'message': projected, 'attachment_index': attachment_index},
+                                   connector=connector, http_download_limit=max_bytes)
+    else:
+        content = messenger.media(account, conversation['id'], message['message_id'], attachment_index)['content']
     if not isinstance(content, dict) or content.get('kind') != 'file' or content.get('status') != 'ready' or content.get('partial') is not False:
         raise ValueError('invalid_connector_media')
     encoded = content.get('dataBase64')
