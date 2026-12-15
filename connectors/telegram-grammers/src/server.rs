@@ -8,6 +8,13 @@ extern "C" fn stop(_:i32) { STOP.store(true,Ordering::Relaxed); }
 
 pub enum VerifiedOwner { Client(crate::native::RunningClient), Synthetic(crate::lifecycle::SyntheticRunner) }
 impl VerifiedOwner {
+    async fn download(&self,config:&Config,id:&str,index:usize)->Result<Value,&'static str> {
+        let db=std::path::Path::new(&config.db);
+        match self {
+            Self::Client(owner)=>owner.download_stored(db,&config.user,&config.account,id,index).await,
+            Self::Synthetic(owner)=>owner.download_stored(db,&config.user,&config.account,id,index).await,
+        }
+    }
     async fn history(&self,config:&Config,id:&str)->Result<Value,&'static str> {
         let db=std::path::Path::new(&config.db);
         match self {
@@ -28,6 +35,19 @@ fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedOwner,&tokio
     let error = |code| json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}});
     if request.get("version") != Some(&json!(1)) || id.is_empty() { return error("invalid_request"); }
     if request.get("account_ref").and_then(Value::as_str) != Some(&config.account) { return error("forbidden"); }
+    if request.get("operation").and_then(Value::as_str)==Some("download") {
+        let Some((owner,runtime))=owner else { return error("unsupported_operation") };
+        let input=&request["input"]; let source=&input["message"]["source"];
+        let Some(message_id)=source["message_id"].as_str() else { return error("invalid_request") };
+        let Some(index)=input["attachment_index"].as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| *n==0) else { return error("invalid_request") };
+        let Ok(Some(reference))=config.scoped_message(message_id) else { return error("forbidden") };
+        let prefix=format!("{}|{}:",config.account,reference.peer_id);
+        let legacy=format!("{}:",reference.peer_id);
+        let raw=message_id.strip_prefix(&prefix).or_else(||message_id.strip_prefix(&legacy)).unwrap_or(message_id);
+        if source["account_ref"]!=config.account || source["channel"]!="telegram" || source["conversation_id"]!=reference.conversation_id || source["peer_id"]!=reference.peer_id || source["provider_message_id"]!=raw { return error("forbidden"); }
+        let Ok(data)=runtime.block_on(owner.download(config,message_id,index)) else { return error("unavailable") };
+        return json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":data});
+    }
     if request.get("operation").and_then(Value::as_str) != Some("channels.read") { return error("unsupported_operation"); }
     let Some(input) = request.get("input").and_then(Value::as_object) else { return error("invalid_request") };
     if input.len() != 1 || !input.iter().all(|(key, value)|
@@ -110,7 +130,7 @@ pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::ru
             .is_some_and(|token| request.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}")));
         let (status, body) = if !authorized { (401, json!({"error":"unauthorized"})) }
         else if request.method().as_str() == "GET" && request.url() == "/v1/capabilities" {
-            (200, json!({"version":1,"capabilities":["channels.read"]}))
+            (200, if owner.is_some() { json!({"version":1,"capabilities":["channels.read","download"]}) } else { json!({"version":1,"capabilities":["channels.read"]}) })
         } else if request.method().as_str() == "POST" && request.url() == "/v1/execute" {
             let mut bytes = Vec::new();
             let read = request.as_reader().take(65537).read_to_end(&mut bytes);

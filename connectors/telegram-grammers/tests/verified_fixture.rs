@@ -23,10 +23,13 @@ impl Invoker for Synthetic {
             let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
             message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
             e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+        } else if id==f::upload::GetFile::CONSTRUCTOR_ID {
+            e::upload::File::File(t::upload::File { r#type:e::storage::FileType::FileUnknown,mtime:0,bytes:b"example".to_vec() }).to_bytes()
         } else if id==f::channels::GetMessages::CONSTRUCTOR_ID {
             let request=f::channels::GetMessages::from_bytes(&bytes[4..]).unwrap();
             assert!(matches!(request.channel,e::InputChannel::Channel(t::InputChannel { channel_id:42,access_hash:123 })));
-            let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
+            let is_document=matches!(request.id.as_slice(),[e::InputMessage::Id(t::InputMessageId { id:2 })]);
+            let e::Message::Message(mut message)=(if is_document { fixtures::raw_message_id(Some(fixtures::document()),2) } else { fixtures::raw_message(Some(fixtures::poll())) }) else { unreachable!() };
             message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
             e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
         } else { panic!("unexpected request: no vote or read mark allowed") };

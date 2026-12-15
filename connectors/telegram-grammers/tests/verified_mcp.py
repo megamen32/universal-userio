@@ -1,5 +1,7 @@
 """Exercise the public MCP through the ordinary connector with disposable data."""
 import json
+import base64
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -24,7 +26,8 @@ with tempfile.TemporaryDirectory() as directory:
     peer = '-1000000000042'
     store.register_account(account_id=account, provider='telegram', display_name='Synthetic', can_read=True, can_reply=False, credential_ref='unused')
     chat, _ = service.receive(InboxMessage('telegram', peer + ':1', 'Synthetic', 'offline', 1, peer_id=peer), route_id='telegram', account_ref=account)
-    service.receive(InboxMessage('telegram', peer + ':2', 'Synthetic', 'second', 2, peer_id=peer), route_id='telegram', account_ref=account)
+    service.receive(InboxMessage('telegram', peer + ':2', 'Synthetic', 'second', 2, peer_id=peer, attachments=({'kind':'document','filename':'synthetic.txt','content_type':'text/plain','size':7},)), route_id='telegram', account_ref=account)
+    service.receive(InboxMessage('telegram', peer + ':3', 'Synthetic', 'third', 3, peer_id=peer), route_id='telegram', account_ref=account)
     other_chat, _ = service.receive(InboxMessage('telegram', '-1000000000043:1', 'Other', 'other', 1, peer_id='-1000000000043'), route_id='telegram', account_ref=account)
     message_id = account + '|' + peer + ':1'
     env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0')
@@ -42,6 +45,19 @@ with tempfile.TemporaryDirectory() as directory:
         connector = HttpConnector(url, token='synthetic-token')
         service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
         surface = UserIOMcpSurface(store, service)
+        media = json_rpc_response(surface, {'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':chat,'message_id':account+'|'+peer+':2','attachment_index':0}}})['result']['structuredContent']
+        assert base64.b64decode(media['content']['dataBase64']) == b'example', media
+        assert media['content']['bytes']==7 and media['content']['sha256']==hashlib.sha256(b'example').hexdigest()
+        assert media['provider_read_acknowledged'] is False
+        assert not json_rpc_response(surface, {'jsonrpc':'2.0','id':4,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':other_chat,'message_id':account+'|'+peer+':2','attachment_index':0}}})['result']['structuredContent']['ok']
+        assert not json_rpc_response(surface, {'jsonrpc':'2.0','id':5,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':chat,'message_id':account+'|'+peer+':2','attachment_index':1}}})['result']['structuredContent']['ok']
+        import sqlite3
+        with sqlite3.connect(db) as conn:
+            conn.execute('UPDATE message_attachments SET size=1048577 WHERE message_id=?',(account+'|'+peer+':2',))
+        oversized = json_rpc_response(surface, {'jsonrpc':'2.0','id':6,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':chat,'message_id':account+'|'+peer+':2','attachment_index':0}}})['result']['structuredContent']
+        assert not oversized['ok']
+        with sqlite3.connect(db) as conn:
+            conn.execute('UPDATE message_attachments SET size=7 WHERE message_id=?',(account+'|'+peer+':2',))
         history = json_rpc_response(surface, {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'userio.channels.read','arguments':{'channel':'telegram','chat_id':chat}}})['result']['structuredContent']['chat']
         assert len(history['messages']) == 1
         assert history['messages'][0]['body'] == 'Synthetic message', history
@@ -67,8 +83,8 @@ with tempfile.TemporaryDirectory() as directory:
         request['account_ref'] = account
         request['input'] = {'message_id':account + '|' + peer + ':999'}
         assert not connector.execute(request)['ok']
-        request['input'] = {'message_id':account + '|' + peer + ':2'}
-        assert not connector.execute(request)['ok']  # fixture returns message 1, never message 2
+        request['input'] = {'message_id':account + '|' + peer + ':3'}
+        assert not connector.execute(request)['ok']  # fixture returns message 1, never message 3
         request['input'] = {'message_id':message_id, 'peer_id':peer}
         assert connector.execute(request)['error']['code'] == 'invalid_request'
         print('PASS: MCP to authenticated ordinary connector to verified synthetic poll')
