@@ -45,3 +45,4 @@ jobs:
           python tests/stored_parity.py
           python tests/native_mcp.py
           python tests/verified_mcp.py
+          python tests/combined_download.py
