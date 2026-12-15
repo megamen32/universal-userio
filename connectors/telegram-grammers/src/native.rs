@@ -1,5 +1,5 @@
 use grammers_client::Client;
-use grammers_mtsender::SenderPool;
+use grammers_mtsender::{SenderPool, SenderPoolHandle};
 use grammers_session::storages::MemorySession;
 use opentele2_core::api::ApiProfile;
 use std::sync::Arc;
@@ -56,22 +56,48 @@ impl Drop for AccountGuard {
 
 /// An unstarted pool: constructing it does not read a session or run networking.
 pub struct PreparedClient {
-    client: Client,
     pool: SenderPool,
-    _guard: AccountGuard,
+    guard: OwnershipGuard,
 }
 
 impl PreparedClient {
-    pub fn own_application(profile: &ApiProfile, guard: AccountGuard) -> Result<Self, &'static str> {
+    pub fn own_application(profile: &ApiProfile, guard: OwnershipGuard) -> Result<Self, &'static str> {
         if profile.api_id <= 0 || profile.api_hash.is_empty() {
             return Err("own application configuration required");
         }
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err("tokio runtime required");
+        }
         let pool = SenderPool::with_configuration(Arc::new(MemorySession::default()),
             profile.api_id, opentele2_grammers::connection_params(profile));
-        let client = Client::new(pool.handle.clone());
-        Ok(Self { client, pool, _guard: guard })
+        Ok(Self { pool, guard })
     }
 
-    pub fn client(&self) -> &Client { &self.client }
-    pub fn pool(&mut self) -> &mut SenderPool { &mut self.pool }
+    pub fn start(self) -> RunningClient {
+        let Self { pool, guard } = self;
+        let SenderPool { runner, handle, updates } = pool;
+        let client = Client::new(handle.clone());
+        let quit = handle.thin.clone();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            let _client = client;
+            let _updates = updates;
+            runner.run().await;
+        });
+        RunningClient { quit, task: Some(task) }
+    }
+}
+
+pub struct RunningClient {
+    quit: SenderPoolHandle,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+impl RunningClient {
+    pub async fn shutdown(mut self) -> Result<(), tokio::task::JoinError> {
+        self.quit.quit();
+        self.task.take().unwrap().await
+    }
+}
+impl Drop for RunningClient {
+    fn drop(&mut self) { self.quit.quit(); }
 }

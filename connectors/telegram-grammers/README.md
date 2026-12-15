@@ -48,12 +48,12 @@ is included.
 ## Native lifecycle and remaining gaps
 
 `native::OwnershipGuard::live(directory, account, key)` is the combined
-cross-runtime admission, account and key guard. The future live lifecycle must
-acquire it before provider connection and retain it through complete pool
-shutdown. `PreparedClient::own_application` currently holds a separate local
-`AccountGuard` while constructing an in-memory `Client` and unstarted pool; it
-does **not** wire the combined guard, and must not start a live pool yet.
-The matching JS admission wiring is a separate integration. Construction performs no login,
+cross-runtime admission, account and key guard. `PreparedClient::own_application`
+requires this guard before constructing an in-memory `Client` and unstarted pool.
+`start` transfers the guard into the runner task; graceful shutdown and dropping
+the caller both request pool shutdown, with the guard retained until the runner
+and its connections stop. The pool and client are not exposed. The matching JS
+admission wiring is a separate integration. Construction performs no login,
 session import or networking. `operations::{history,message,media}` use the
 OpenTele2 `Invoker` boundary with grammers TL requests; isolated tests inject a
 mock invoker. The real `Client` sender pool is not mocked or exercised end-to-end,
@@ -76,5 +76,9 @@ when the message or its scope is absent. The poll is an additional field.
 Tests inject an `Invoker` with serialized synthetic TL responses, not a mock
 grammers sender; exact file bytes and mismatched peers are checked there. There
 is a synthetic MCP-to-TL path through a test-only executable, not a production
-runtime. Documents over one MiB are refused before download; partial responses
+runtime. A genuine user-initiated own-application login needs an explicit UI and
+secret-safe handoff, own application credentials, user-controlled code or QR
+and optional second factor, durable native session storage, account binding and
+the mixed-runtime ownership handoff before connection. None is implemented; no
+session copying is supported. Documents over one MiB are refused before download; partial responses
 are never reported as complete. No multi-chunk download is implemented.
