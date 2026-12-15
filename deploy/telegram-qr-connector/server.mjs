@@ -91,6 +91,7 @@ const unreadDialogLimit = Math.min(200, Math.max(20, Number(process.env.TG_UNREA
 const syncRetrySeconds = Number(process.env.TG_SYNC_RETRY_SECONDS || 30);
 const slots = new Map();
 const syncs = new Map();
+const syncControls = new Map();
 const unreadRefreshTimers = new Map();
 const unreadRefreshLast = new Map();
 // Live delivery registry: slot -> { client, labelPeers: Map<chat label, entity>,
@@ -159,11 +160,18 @@ async function profileState(browserOwner) {
   const owner = browserOwner.principal.user_id;
   const accounts = (await registeredAccounts(browserOwner.headers)).filter(a => a.provider === "telegram");
   const raw = enrollmentOwners.filter(publicState(), owner);
+  const isBot = accountId => {
+    const id = /^telegram:(\d{5,20})$/.exec(accountId || "")?.[1];
+    if (!id) return false;
+    return [...liveSlots.entries()].some(([slot, live]) => enrollmentOwners.allowed(slot, owner)
+      && live.accountId === accountId && live.self?.bot === true)
+      || existsSync(botCredentialPath(`${stateDir}/credentials/bots`, owner, id));
+  };
   const rows = accounts.map(account => {
     const profile = profiles[profileKey(owner, account.id)];
     const current = raw.find(row => profile ? row.id === profile.slot : row.accountId === account.id);
     return { ...(current || { status: "reconnect-required", sync: "missing-session", qr: "" }),
-      id: account.id, accountId: account.id, profileNumber: profile?.number || 0,
+      id: account.id, accountId: account.id, isBot: isBot(account.id), profileNumber: profile?.number || 0,
       profileName: profile?.name || account.display_name || account.id };
   });
   // Pending login challenges are enrollments, never additional account identities.
@@ -496,14 +504,13 @@ async function finishLogin(loginSlot, client, user) {
     console.log(`telegram login ${loginSlot}: ${accountId} already owns ${slot}; reusing it`);
     const auth = enrollmentOwners.auth.get(loginSlot);
     if (auth) enrollmentOwners.auth.set(slot, auth);
-    // Drop the live client holding the old key so the slot's loop picks up the new session file.
-    if (!syncs.get(slot)?.running) disconnectedSlots.delete(slot);
-    const oldLive = liveSlots.get(slot);
-    if (oldLive?.client) await oldLive.client.disconnect().catch(() => {});
   }
   const key = `${owner}:${accountId}`;
   const previousRegistration = accountRegistrations.get(key) || Promise.resolve();
   const pending = previousRegistration.catch(() => {}).then(async () => {
+    await stopSync(slot);
+    disconnectedSlots.delete(slot);
+    setSync(slot, { running: false, status: 'starting', lastError: '', authCode: '', providerCode: '', lastSyncAt: 0 });
     const displayName = [user.firstName, user.lastName].filter(Boolean).join(" ") || user.username || accountId;
     const file = `${sessionsDir}/${slot}.session`;
     // Publish complete bytes before the account reference can point here.
@@ -1254,17 +1261,54 @@ async function disconnectAndRelease(client, release) {
   }
 }
 
+function createSyncControl() {
+  const control = { stopped: false, wake: null, done: null };
+  control.wait = ms => new Promise(resolve => {
+    if (control.stopped) return resolve();
+    const timer = setTimeout(() => { control.wake = null; resolve(); }, ms);
+    control.wake = () => { clearTimeout(timer); control.wake = null; resolve(); };
+  });
+  control.stop = async () => { control.stopped = true; control.wake?.(); await control.done; };
+  return control;
+}
+
+async function stopSync(slot) {
+  const control = syncControls.get(slot);
+  if (!control) return;
+  control.stopped = true;
+  control.wake?.();
+  if (control.client) await control.client.disconnect();
+  await control.stop();
+  if (syncControls.get(slot) === control) syncControls.delete(slot);
+  if (syncs.has(slot)) setSync(slot, { running: false });
+}
+
 async function syncAccount(slot) {
   const running = syncs.get(slot);
   if (running && running.running) return;
+  const control = createSyncControl();
+  syncControls.set(slot, control);
+  control.done = runSyncAccount(slot, control);
+  try { await control.done; }
+  finally {
+    if (syncControls.get(slot) === control) {
+      syncControls.delete(slot);
+      if (syncs.has(slot)) setSync(slot, { running: false });
+    }
+  }
+}
+
+async function runSyncAccount(slot, control) {
   setSync(slot, { running: true, status: "starting" });
   const file = `${sessionsDir}/${slot}.session`;
-  while (!disconnectedSlots.has(slot)) {
+  while (!control.stopped && !disconnectedSlots.has(slot)) {
     let client, releaseSession;
     let authTerminal = false;
     try {
       client = newSyncClient(readFileSync(file, "utf8"));
       releaseSession = await lockSavedTelegramSession(client);
+      control.client = client;
+      if (control.stopped) break;
       setSync(slot, { status: "connecting" });
       await client.connect();
       // A revoked auth key and a slow network both make the GramJS boolean
@@ -1281,7 +1325,7 @@ async function syncAccount(slot) {
         throw failure;
       }
       const me = await client.getMe();
-      if (disconnectedSlots.has(slot)) break;
+      if (control.stopped || disconnectedSlots.has(slot)) break;
       const accountId = `telegram:${me.id}`;
       saveSlotProfile(slot, accountId);
       const displayName = [me.firstName, me.lastName].filter(Boolean).join(" ") || me.username || accountId;
@@ -1313,7 +1357,7 @@ async function syncAccount(slot) {
         chats = await backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me);
         await refreshUnreadSnapshot(client, accountId).catch(error => console.error("unread snapshot failed"));
       }
-      if (disconnectedSlots.has(slot)) break;
+      if (control.stopped || disconnectedSlots.has(slot)) break;
       setSync(slot, { status: "live", chats, lastError: "", lastSyncAt: Date.now() });
       console.log(`sync ${slot}: live as ${accountId}, ${chats} chats backfilled`);
       // GramJS 2.26 has no runUntilDisconnected; the client keeps itself
@@ -1322,19 +1366,20 @@ async function syncAccount(slot) {
       // reconcile recent messages every few minutes: push updates can be
       // lost when another client shares the session auth key.
       for (let beat = 1; ; beat += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 60000));
-        if (disconnectedSlots.has(slot)) break;
+        await control.wait(60000);
+        if (control.stopped || disconnectedSlots.has(slot)) break;
         await client.getMe();
         if (!me.bot && beat % 60 === 0) await syncContactProfiles(client, accountId, postUserIO).catch(error => console.error(`contact index: ${error.message || error}`));
-            if (!me.bot && beat % 5 === 0) {
+        if (!me.bot && beat % 5 === 0) {
               await refreshUnreadSnapshot(client, accountId).catch(error =>
                 console.error(`unread snapshot periodic: ${error.message || error}`));
               await backfillDialogs(slot, client, accountId, dialogLabels, (liveSlots.get(slot) || {}).labelPeers || null, me, 20);
             }
+        if (control.stopped || disconnectedSlots.has(slot)) break;
         setSync(slot, { status: "live", lastError: "", lastSyncAt: Date.now() });
       }
     } catch (error) {
-      if (disconnectedSlots.has(slot)) break;
+      if (control.stopped || disconnectedSlots.has(slot)) break;
       const authFailure = classifyAuthError(error);
       authTerminal ||= authFailure.terminal;
       setSync(slot, { status: authTerminal ? "relogin-required" : "retrying",
@@ -1351,11 +1396,11 @@ async function syncAccount(slot) {
     } finally {
       liveSlots.delete(slot);
       if (client) await disconnectAndRelease(client, releaseSession);
+      control.client = null;
     }
     // A revoked session never heals by reconnecting: only a new login can
     // replace it, so wait long instead of repeating the same refusal.
-    await new Promise((resolve) => setTimeout(resolve, authRetryDelaySeconds(
-      syncRetrySeconds, { terminal: authTerminal }) * 1000));
+    await control.wait(authRetryDelaySeconds(syncRetrySeconds, { terminal: authTerminal }) * 1000);
   }
 }
 
@@ -1510,6 +1555,8 @@ function accountNotLiveError(accountId) {
 
 function clearSlot(slotId, { preserveProfile = false } = {}) {
   disconnectedSlots.add(slotId);
+  const control = syncControls.get(slotId);
+  if (control) { control.stopped = true; control.wake?.(); }
   const timer = unreadRefreshTimers.get(slotId);
   if (timer) clearTimeout(timer);
   unreadRefreshTimers.delete(slotId);
@@ -1555,10 +1602,10 @@ function card(s){
   if (view.note) html += '<p class="userio-note">'+esc(view.note)+'</p>';
   if (view.reconnect) html += '<a class="userio-setup-button" href="'+a('/new')+'">Переподключить Telegram</a>';
   if (view.action) html += '<div class="userio-setup-actions"><button class="userio-setup-button userio-setup-secondary" type="button" data-account-action="'+esc(view.action.kind)+'" data-account-id="'+esc(view.action.accountId||'')+'" data-slot="'+esc(view.action.slot||'')+'" data-label="'+esc(view.title)+'">'+esc(view.action.label)+'</button><p class="userio-note" data-action-status aria-live="polite"></p></div>';
-  if (s.qr) html += '<img class="userio-qr" src="'+s.qr+'" alt="QR-код входа в Telegram"><p class="userio-note">Telegram \\u2192 Настройки → Устройства → Подключить устройство</p>';
+  if (s.qr && !s.isBot) html += '<img class="userio-qr" src="'+s.qr+'" alt="QR-код входа в Telegram"><p class="userio-note">Telegram \\u2192 Настройки → Устройства → Подключить устройство</p>';
   if (s.status === "code-required") html += '<form method=post action="'+a('/code?slot='+encodeURIComponent(s.id))+'" data-async=1><p>Введите код входа'+(s.codeViaApp?" (пришёл в Telegram)":" (SMS)")+'</p><input name=code inputmode=numeric autocomplete=one-time-code autofocus><button class="userio-setup-button" type=submit>Подтвердить код</button></form>';
   if (s.status === "password-required") html += '<form method=post action="'+a('/password?slot='+encodeURIComponent(s.id))+'" data-async=1><p>Облачный пароль'+(s.passwordHint?" (подсказка: "+esc(s.passwordHint)+")":"")+'</p><input type=password name=password autocomplete=off><button class="userio-setup-button" type=submit>Подтвердить</button></form>';
-  if (s.status === "error") html += '<a class="userio-setup-button userio-setup-secondary" href="'+a('/start?slot='+encodeURIComponent(s.id))+'">Начать заново</a>';
+  if (s.status === "error" && !s.isBot) html += '<a class="userio-setup-button userio-setup-secondary" href="'+a('/start?slot='+encodeURIComponent(s.id))+'">Начать заново</a>';
   html += '</section>';
   return html;
 }
@@ -1585,7 +1632,7 @@ function render(list){
     var account=accounts.get(s.accountId)||{};
     var target=s.sync==='relogin-required'&&!accounts.has(s.accountId)?oldBox:box;
     // PNG headers can match across rotated QR codes; compare the whole image.
-    var sig = [s.status,s.name,s.accountId,s.profileNumber,s.profileName,account.display_name,account.can_disconnect,(s.qr||" "),s.passwordHint,s.phone,s.codeViaApp?1:0,s.promptSeq,s.mode,s.sync,s.syncChats,s.syncError].join("|");
+    var sig = [s.status,s.name,s.accountId,s.isBot,s.profileNumber,s.profileName,account.display_name,account.can_disconnect,(s.qr||" "),s.passwordHint,s.phone,s.codeViaApp?1:0,s.promptSeq,s.mode,s.sync,s.syncChats,s.syncError].join("|");
     if (seen.get(s.id) === sig) return;
     seen.set(s.id, sig);
     var el = document.getElementById("card-"+s.id);
@@ -1961,7 +2008,7 @@ http.createServer(respondSafely(async (req, res) => {
   }
   if (url.pathname === "/account-card.mjs" && req.method === "GET") {
     res.setHeader("content-type", "text/javascript; charset=utf-8");
-    res.setHeader("cache-control", "public, max-age=300");
+    res.setHeader("cache-control", "no-cache");
     return res.end(readFileSync(new URL("./account-card.mjs", import.meta.url)));
   }
   if (url.pathname === "/remove" && req.method === "POST") {

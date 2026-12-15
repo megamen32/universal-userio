@@ -29,13 +29,16 @@ export function telegramAccountCard(session, account = null) {
       : 'Подключение Telegram';
   const managed = account?.can_disconnect === true && !!session.accountId;
   const accountFound = !!account;
+  const botDisconnected = session.isBot === true && (revoked || missing || session.status === 'relogin-required');
 
   return {
     title: session.profileNumber ? `ID ${session.profileNumber} · ${displayName}` : title,
-    reconnect: revoked || missing,
-    status: missing ? 'Ошибка подключения · переподключите Telegram' : revoked ? 'Сессия отключена · Telegram отозвал вход'
+    reconnect: (revoked || missing) && session.isBot !== true,
+    status: botDisconnected ? 'Бот отключён · требуется восстановление' : missing ? 'Ошибка подключения · переподключите Telegram' : revoked ? 'Сессия отключена · Telegram отозвал вход'
       : statusLabels[session.status] || 'Проверяем состояние входа',
-    note: missing
+    note: botDisconnected
+      ? 'Бот не входит через QR-код. Для восстановления существующего бота обратитесь к администратору UserIO; не создавайте нового бота и не меняйте его токен.'
+      : missing
       ? 'Для этого профиля нет сохранённого сеанса. Подключите тот же Telegram-аккаунт заново: его адрес и сохранённые переписки останутся прежними.'
       : revoked
       ? `${displayName ? 'Telegram отозвал эту сессию. Она не подключена; сохранённые переписки останутся в UserIO.' : 'Имя аккаунта не сохранено в UserIO. Telegram уже отозвал вход, поэтому проверить его не удалось. Сессия отключена; сохранённые переписки останутся в UserIO.'}`

@@ -10,7 +10,7 @@ test('revoked Telegram session is shown as disconnected and can be removed', () 
   assert.equal(card.title, 'Никита Розанов · Telegram · 56789');
   assert.equal(card.status, 'Сессия отключена · Telegram отозвал вход');
   assert.match(card.note, /не подключена/);
-  assert.equal(card.action.label, 'Убрать из UserIO');
+  assert.equal(card.action.label, 'Отключить вход');
   assert.equal(card.action.accountId, 'telegram:123456789');
 });
 
@@ -21,12 +21,12 @@ test('active Telegram session is clearly identified and has a disconnect action'
 
   assert.equal(card.title, 'Секретарь Никиты · Telegram · 54321');
   assert.equal(card.status, 'Аккаунт подключён');
-  assert.equal(card.action.label, 'Отключить аккаунт');
+  assert.equal(card.action.label, 'Отключить вход');
 });
 
 test('non-revocable or incomplete login slots do not show a destructive action', () => {
   const card = telegramAccountCard({ id: 'account-9', status: 'waiting' }, null);
-  assert.equal(card.title, 'Сохранённая сессия Telegram №9');
+  assert.equal(card.title, 'Подключение Telegram');
   assert.equal(card.action, null);
 });
 

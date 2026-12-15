@@ -69,7 +69,7 @@ test("ordinary failure releases the import reservation for a later retry", async
 test("a wrapped duplicate RPC error during startup or heartbeat requires login", () => {
   assert.equal(classifyAuthError(new Error("406: AUTH_KEY_DUPLICATED (caused by InvokeWithLayer)")).terminal, true);
   const sync = source.slice(source.indexOf("async function syncAccount"), source.indexOf("// --- operator surface"));
-  assert.match(sync, /catch \(error\) \{\s*if \(disconnectedSlots.has\(slot\)\) break;\s*const authFailure = classifyAuthError\(error\)/);
+  assert.match(sync, /catch \(error\) \{\s*if \(control.stopped \|\| disconnectedSlots.has\(slot\)\) break;\s*const authFailure = classifyAuthError\(error\)/);
 });
 
 
