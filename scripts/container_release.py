@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = Path('/etc/userio-containers')
@@ -1562,14 +1563,32 @@ def validate_receipt_rollback(baseline, receipt, current, previous_image):
     return old
 
 
-def rollback_completed_backend(*, receipt_directory, outcome_directory, expected_container):
+def _rollback_current_container():
+    import http.client
+    class DockerConnection(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.connect('/var/run/docker.sock')
+    connection = DockerConnection('localhost', timeout=30)
+    connection.request('GET', '/v1.55/containers/userio-backend/json')
+    response = connection.getresponse()
+    data = response.read()
+    connection.close()
+    if response.status == 404:
+        return None
+    if response.status != 200:
+        raise RuntimeError(f'rollback container inspection failed: Docker {response.status}')
+    return json.loads(data)
+
+
+def rollback_completed_backend(*, receipt_directory, outcome_directory, expected_container, inspect_only=False):
     """Restore only the recorded pre-release backend; preserve all data volumes."""
     import fcntl
     import tempfile
     import urllib.request
     if os.getuid() != 0:
         raise RuntimeError('backend rollback requires root')
-    with open(BACKEND_RELEASE_LOCK, 'a') as lock:
+    with open(BACKEND_RELEASE_LOCK, 'r' if inspect_only else 'a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
@@ -1608,8 +1627,26 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
         if receipt.get('previous_image_id') != old.get('Image') or receipt.get('status') != 'installed':
             raise RuntimeError('rollback receipt identity conflict')
         previous = _archive_image(old['Config']['Image'])[1]['Id']
-        current = _archive_container('userio-backend')[1]
-        if outcome.exists():
+        source_hash = hashlib.sha256(documents['receipt.json']).hexdigest()
+        resume = outcome.exists()
+        recovery_intent = None
+        if resume:
+            intent_path = outcome / 'intent.json'
+            if outcome.stat().st_uid != os.geteuid() or stat.S_IMODE(outcome.stat().st_mode) != 0o700 or intent_path.is_symlink() or not intent_path.is_file():
+                raise RuntimeError('rollback outcome requires reconciliation')
+            intent_info = intent_path.stat()
+            if intent_info.st_uid != os.geteuid() or stat.S_IMODE(intent_info.st_mode) != 0o600:
+                raise RuntimeError('rollback outcome is unsafe')
+            recovery_intent = json.loads(intent_path.read_text())
+            if (recovery_intent.get('source_receipt_sha256') != source_hash
+                    or recovery_intent.get('candidate_id') != expected_container
+                    or recovery_intent.get('previous_image') != old['Image']
+                    or not re.fullmatch(r'[a-f0-9]{32}', recovery_intent.get('operation_id', ''))):
+                raise RuntimeError('rollback intent identity conflict')
+        current = _rollback_current_container()
+        if current is None and not resume:
+            raise RuntimeError('rollback candidate missing')
+        if outcome.exists() and (outcome / 'receipt.json').exists():
             result_path = outcome / 'receipt.json'
             if not result_path.is_file() or result_path.is_symlink():
                 raise RuntimeError('rollback outcome requires reconciliation')
@@ -1621,28 +1658,41 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
                     or current.get('Id') != result.get('container_id') or current.get('Image') != old['Image']
                     or not current.get('State', {}).get('Running') or (CONFIG / 'compose.host.json').read_bytes() != documents['compose.host.json']):
                 raise RuntimeError('rollback outcome identity conflict')
-            return result
-        validate_receipt_rollback(baseline, receipt, current, previous)
-        if current.get('State', {}).get('Status') != 'exited':
-            raise RuntimeError('rollback candidate must be exited')
-        if (current.get('Config') != candidate.get('Config') or current.get('HostConfig') != candidate.get('HostConfig')
-                or current.get('Mounts') != candidate.get('Mounts')):
-            raise RuntimeError('rollback candidate configuration changed')
+        if not resume:
+            validate_receipt_rollback(baseline, receipt, current, previous)
+            if current.get('State', {}).get('Status') != 'exited':
+                raise RuntimeError('rollback candidate must be exited')
+            if (current.get('Config') != candidate.get('Config') or current.get('HostConfig') != candidate.get('HostConfig')
+                    or current.get('Mounts') != candidate.get('Mounts')):
+                raise RuntimeError('rollback candidate configuration changed')
         if (intent.get('expected_container') != old.get('Id') or baseline.get('image_id') != receipt.get('image_id')
                 or candidate.get('Image') != receipt.get('image_id')):
             raise RuntimeError('rollback receipt provenance conflict')
         configured = json.loads(documents['compose.host.json'])
         configured.setdefault('services', {}).setdefault('backend', {})['image'] = receipt['image']
         expected_compose = json.dumps(configured, indent=2).encode()
-        if (CONFIG / 'compose.host.json').read_bytes() != expected_compose:
+        compose_now = (CONFIG / 'compose.host.json').read_bytes()
+        if compose_now != expected_compose and not (resume and compose_now == documents['compose.host.json']):
             raise RuntimeError('rollback compose changed')
         for name, saved in baseline['others'].items():
             now = _archive_container(name)[1]
             if any(now.get(k) != saved.get(k) for k in ('Id', 'Image', 'Config', 'HostConfig')):
                 raise RuntimeError('rollback unrelated container changed')
-        assert_idle()
-        if _archive_container('userio-backend')[1] != current:
-            raise RuntimeError('rollback candidate changed after idle check')
+        parked = 'userio-backend-failed-' + expected_container[:12]
+        if resume:
+            parked_info = _archive_container(parked)[1]
+            if (parked_info.get('Id') != expected_container or parked_info.get('Image') != receipt['image_id']
+                    or parked_info.get('State', {}).get('Status') != 'exited'
+                    or any(parked_info.get(k) != candidate.get(k) for k in ('Config', 'HostConfig', 'Mounts'))):
+                raise RuntimeError('rollback preserved candidate identity conflict')
+            if (parked_info.get('HostConfig', {}).get('RestartPolicy') or {}).get('Name', 'no') != 'no':
+                raise RuntimeError('rollback preserved candidate may restart')
+        else:
+            assert_idle()
+            if _archive_container('userio-backend')[1] != current:
+                raise RuntimeError('rollback candidate changed after idle check')
+            if (current.get('HostConfig', {}).get('RestartPolicy') or {}).get('Name', 'no') != 'no':
+                raise RuntimeError('rollback preserved candidate may restart')
         processes = json.loads((CONFIG / 'processes.json').read_text())['processes']
         ports = []
         for item in processes:
@@ -1652,36 +1702,59 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
                 ports.append(int(port))
         if len(ports) != len(set(ports)):
             raise RuntimeError('rollback worker ports conflict')
-        with socket.socket() as probe:
-            probe.bind(('127.0.0.1', BACKEND_WHATSAPP_PORT))
         if _archive_image(old['Config']['Image'])[1]['Id'] != old['Image']:
             raise RuntimeError('rollback image changed')
-        outcome.mkdir(mode=0o700, parents=False, exist_ok=False)
-        private_json(outcome / 'intent.json', {'source_receipt_sha256': hashlib.sha256(documents['receipt.json']).hexdigest(),
-                                              'candidate_id': expected_container, 'previous_image': old['Image']})
-        # A stopped candidate is retained under a unique name for inspection and reversal.
-        parked = 'userio-backend-failed-' + expected_container[:12]
-        command(['docker', 'rename', expected_container, parked], capture_output=True)
-        body = dict(old['Config'], HostConfig=old['HostConfig'])
+        if not resume:
+            outcome.mkdir(mode=0o700, parents=False, exist_ok=False)
+            recovery_intent = {'source_receipt_sha256': source_hash, 'candidate_id': expected_container,
+                               'previous_image': old['Image'], 'operation_id': uuid.uuid4().hex}
+            private_json(outcome / 'intent.json', recovery_intent)
+            command(['docker', 'rename', expected_container, parked], capture_output=True)
+            current = None
+        expected_config = dict(old['Config'])
+        expected_config['Labels'] = dict(expected_config.get('Labels') or {}, **{'userio.rollback.operation': recovery_intent['operation_id']})
+        body = dict(expected_config, HostConfig=old['HostConfig'])
+        if inspect_only and current is None:
+            return {'status': 'interrupted', 'candidate_id': expected_container, 'canonical_status': 'absent'}
         import http.client
         class DockerConnection(http.client.HTTPConnection):
             def connect(self):
                 self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.sock.connect('/var/run/docker.sock')
-        conn = DockerConnection('localhost', timeout=90)
-        conn.request('POST', '/v1.55/containers/create?name=userio-backend', json.dumps(body), {'Content-Type': 'application/json'})
-        response = conn.getresponse()
-        data = response.read()
-        conn.close()
-        if response.status >= 300:
-            raise RuntimeError(f'rollback create failed: Docker {response.status}; reconcile intent')
-        new_id = json.loads(data)['Id']
-        restored = _archive_container('userio-backend')[1]
-        if restored['Image'] != old['Image'] or restored['Config'] != old['Config'] or restored['HostConfig'] != old['HostConfig'] or restored['Mounts'] != old['Mounts']:
+        if current is None:
+            assert_idle()
+            with socket.socket() as probe:
+                probe.bind(('127.0.0.1', BACKEND_WHATSAPP_PORT))
+            conn = DockerConnection('localhost', timeout=90)
+            conn.request('POST', '/v1.55/containers/create?name=userio-backend', json.dumps(body), {'Content-Type': 'application/json'})
+            response = conn.getresponse()
+            data = response.read()
+            conn.close()
+            if response.status >= 300:
+                raise RuntimeError(f'rollback create failed: Docker {response.status}; reconcile intent')
+            new_id = json.loads(data)['Id']
+            restored = _archive_container('userio-backend')[1]
+            if restored.get('Id') != new_id:
+                raise RuntimeError('rollback created identity mismatch')
+        else:
+            restored = current
+            new_id = restored['Id']
+        if restored['Image'] != old['Image'] or restored['Config'] != expected_config or restored['HostConfig'] != old['HostConfig'] or restored['Mounts'] != old['Mounts']:
             raise RuntimeError('rollback restored configuration mismatch; reconcile intent')
         if _archive_container(parked)[1].get('State', {}).get('Status') != 'exited':
             raise RuntimeError('rollback preserved candidate changed; reconcile intent')
-        command(['docker', 'start', new_id], capture_output=True)
+        status = restored.get('State', {}).get('Status')
+        if inspect_only and status != 'running':
+            return {'status': 'interrupted', 'candidate_id': expected_container, 'canonical_status': status}
+        if status == 'created':
+            assert_idle()
+            if _archive_container('userio-backend')[1] != restored:
+                raise RuntimeError('rollback restored identity changed')
+            with socket.socket() as probe:
+                probe.bind(('127.0.0.1', BACKEND_WHATSAPP_PORT))
+            command(['docker', 'start', new_id], capture_output=True)
+        elif status != 'running':
+            raise RuntimeError('rollback restored state unknown')
         for _ in range(30):
             health = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-m', 'universal_userio.container_runtime', '--health'], capture_output=True, timeout=25)
             if health.returncode == 0:
@@ -1697,6 +1770,10 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
         rows = value['accounts'] if isinstance(value, dict) else value
         if sorted(row['id'] for row in rows) != sorted(baseline['account_ids']):
             raise RuntimeError('rollback account identity mismatch; reconcile intent')
+        if inspect_only:
+            return {'status': 'verified_running', 'candidate_id': expected_container, 'container_id': new_id}
+        if (outcome / 'receipt.json').exists():
+            return result
         descriptor, temporary = tempfile.mkstemp(prefix='.compose.rollback-', dir=CONFIG)
         try:
             os.fchmod(descriptor, 0o600)
@@ -1951,8 +2028,11 @@ def main():
     parser.add_argument('--check-primary-handoff', action='store_true')
     parser.add_argument('--receipt-directory', type=Path)
     parser.add_argument('--outcome-directory', type=Path)
+    parser.add_argument('--inspect-only', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
+    if args.inspect_only and args.action != 'rollback-completed-backend':
+        parser.error('--inspect-only requires rollback-completed-backend')
     if args.check_primary_handoff:
         if args.action != 'install-voice' or args.role != 'calls-primary' or not args.expected_container or args.dry_run:
             parser.error('--check-primary-handoff requires install-voice --role calls-primary --expected-container')
@@ -1983,7 +2063,7 @@ def main():
         if not all((args.expected_container, args.receipt_directory, args.outcome_directory)):
             parser.error('rollback-completed-backend requires --expected-container, --receipt-directory and --outcome-directory')
         print(json.dumps(rollback_completed_backend(receipt_directory=args.receipt_directory,
-            outcome_directory=args.outcome_directory, expected_container=args.expected_container)))
+            outcome_directory=args.outcome_directory, expected_container=args.expected_container, inspect_only=args.inspect_only)))
         return
     if args.action == 'replace-backend':
         if not all((args.image, args.revision, args.expected_container, args.receipt_directory)):

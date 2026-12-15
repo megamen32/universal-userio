@@ -41,7 +41,8 @@ def test_real_rollback_entrypoint_requires_exact_completed_receipt(release, tmp_
             outcome_directory=tmp_path / 'outcome', expected_container='a' * 64)
 
 
-def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypatch):
+@pytest.mark.parametrize('interruption', ['none', 'rename', 'create', 'start', 'health', 'compose', 'receipt'])
+def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypatch, interruption):
     root = tmp_path / 'backups'
     root.mkdir(mode=0o700)
     source = root / 'release'
@@ -71,24 +72,46 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
     monkeypatch.setattr(release, 'CONFIG', config)
     monkeypatch.setattr(release, 'BACKEND_WHATSAPP_PORT', 0)
     monkeypatch.setattr(release.os, 'getuid', lambda: 0)
-    state = {'current': copy.deepcopy(new), 'idle': 0, 'ops': []}
+    state = {'current': copy.deepcopy(new), 'idle': 0, 'ops': [], 'parked': None, 'interrupted': False}
     monkeypatch.setattr(release, '_archive_image', lambda _: (b'', {'Id': 'oldimage'}))
-    monkeypatch.setattr(release, '_archive_container', lambda name: (b'', copy.deepcopy(state['current'] if name == 'userio-backend' else new if name.startswith('userio-backend-failed-') else other)))
+    def inspect(name):
+        value = state['current'] if name == 'userio-backend' else state['parked'] if name.startswith('userio-backend-failed-') else other
+        if value is None: raise RuntimeError('container missing')
+        return b'', copy.deepcopy(value)
+    monkeypatch.setattr(release, '_archive_container', inspect)
+    monkeypatch.setattr(release, '_rollback_current_container', lambda: copy.deepcopy(state['current']))
+    def interrupt(point):
+        if interruption == point and not state['interrupted']:
+            state['interrupted'] = True
+            raise RuntimeError('synthetic interruption')
     monkeypatch.setattr(release, 'assert_idle', lambda: state.update(idle=state['idle'] + 1))
     def command(args, **kwargs):
         state['ops'].append(args[:2])
+        if args[1] == 'rename':
+            state['parked'], state['current'] = state['current'], None
+            interrupt('rename')
         if args[1] == 'start':
             state['current']['State'] = {'Status': 'running', 'Running': True}
+            interrupt('start')
     monkeypatch.setattr(release, 'command', command)
-    monkeypatch.setattr(release.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=0))
+    def health(*a, **k):
+        interrupt('health')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(release.subprocess, 'run', health)
     class Accounts:
         def __enter__(self): return self
         def __exit__(self, *args): pass
         def read(self): return b'{"accounts":[{"id":"one"}]}'
     monkeypatch.setattr(urllib.request, 'urlopen', lambda *a, **k: Accounts())
-    monkeypatch.setattr(http.client.HTTPConnection, 'request', lambda self, *a, **k: None)
+    def docker_request(self, method, path, body, headers):
+        state['body'] = json.loads(body)
+    monkeypatch.setattr(http.client.HTTPConnection, 'request', docker_request)
     def response(self):
-        state['current'] = {**copy.deepcopy(old), 'Id': 'restored', 'State': {'Status': 'created', 'Running': False}}
+        config_body = copy.deepcopy(state['body'])
+        host = config_body.pop('HostConfig')
+        state['current'] = {**copy.deepcopy(old), 'Config': config_body, 'HostConfig': host,
+                            'Id': 'restored', 'State': {'Status': 'created', 'Running': False}}
+        interrupt('create')
         return SimpleNamespace(status=201, read=lambda: b'{"Id":"restored"}')
     monkeypatch.setattr(http.client.HTTPConnection, 'getresponse', response)
     monkeypatch.setattr(http.client.HTTPConnection, 'close', lambda self: None)
@@ -112,10 +135,29 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
         release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
     assert not outcome.exists() and not state['ops']
     monkeypatch.setattr(release, 'assert_idle', lambda: state.update(idle=state['idle'] + 1))
+    original_replace = release.os.replace
+    def replace(src, dst):
+        original_replace(src, dst)
+        interrupt('compose')
+    monkeypatch.setattr(release.os, 'replace', replace)
+    original_private_json = release.private_json
+    def private_json(path, value):
+        if path.name == 'receipt.json': interrupt('receipt')
+        return original_private_json(path, value)
+    monkeypatch.setattr(release, 'private_json', private_json)
+    if interruption != 'none':
+        with pytest.raises(RuntimeError, match='synthetic interruption'):
+            release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
+        if interruption in {'rename', 'create'}:
+            before = list(state['ops'])
+            observed = release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id, inspect_only=True)
+            assert observed['status'] == 'interrupted' and state['ops'] == before
     result = release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
-    assert result['status'] == 'restored' and state['idle'] == 1
+    assert result['status'] == 'restored' and state['idle'] >= 1
     assert state['ops'] == [['docker', 'rename'], ['docker', 'start']]
     assert (source / 'receipt.json').read_bytes() == original_receipt
     assert (config / 'compose.host.json').read_bytes() == old_compose
     assert release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id) == result
     assert len(state['ops']) == 2
+    observed = release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id, inspect_only=True)
+    assert observed['status'] == 'verified_running' and len(state['ops']) == 2

@@ -186,6 +186,11 @@ sudo python3 scripts/container_release.py rollback-completed-backend \
   --expected-container <exact-failed-container-id>
 ```
 
+For an interrupted outcome, the same command with `--inspect-only` reads the
+recorded intent and observed state without starting or creating containers. A
+subsequent authorized invocation may converge a fully identified stopped or
+healthy restored instance; identity drift and unhealthy observations refuse.
+
 Одноразовый `cutover` не предназначен для обновлений. Используйте
 `replace-backend` с опубликованной ревизией и точным ID текущего контейнера:
 
