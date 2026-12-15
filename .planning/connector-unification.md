@@ -10,8 +10,9 @@ No deployment or production account operation is authorized by this plan.
 - Rust is the target runtime language, functional where practical, with pure
   transformations separated from I/O. Migrate incrementally, not by bulk rewrite.
   The interface is language-neutral, not a Rust ABI or Python import requirement.
-  New source files in any language warn above 400 lines and fail above 600;
-  complexity checks are advisory only. Existing files are not bulk-rewritten.
+  New text files in any language warn above 400 lines and fail above 600;
+  lightweight Python complexity checks are advisory only. CI landed on main
+  2026-12-15; existing files are not bulk-rewritten.
 - Existing contract: `src/userio_adapter_sdk/__init__.py` declares DTOs, ports,
   capabilities and errors; `omnichannel.py` registers account bindings and
   gates operations. It is currently a Python in-process interface, not a
@@ -20,8 +21,8 @@ No deployment or production account operation is authorized by this plan.
   discovery, versioning, errors, streaming/media and account-scoped operations.
   **Owner decision, 2026-12-15:** start with versioned HTTP/JSON capability
   discovery and account-scoped `channels.read` execution; the same semantics
-  apply locally. The contract worker owns the canonical schema:
-  [`docs/connector-contract-v1.md`](../docs/connector-contract-v1.md).
+  apply locally. The contract worker owns the upcoming canonical schema at
+  `docs/connector-contract-v1.md`.
   Do not duplicate that schema here.
   Trusted local registration determines endpoints and account authority; ACL
   runs before dispatch, and discovery grants no privileges. Keep existing
@@ -94,14 +95,14 @@ host rather than inferring fleet installation from one machine's unit list.
 All estimates are work slices, not calendar deadlines; split further when an
 unknown exceeds an hour. Status/date and proof are updated on completion.
 
-1. **Decided 2026-12-15; implementation pending, 30 min:** contract worker
+1. **Active 2026-12-15, 30 min:** contract worker
    publishes the canonical version-one read schema at the path linked above.
    No provider SDK object crosses the boundary; later operations and receipt
    semantics require their own contract slices.
 2. **Pending, 45 min:** write failing external synthetic consumer test for
    discovery, one supported operation, one unsupported operation, account
    isolation, and unchanged unknown-delivery semantics. No real accounts.
-3. **Pending, 60 min:** make the same test pass with WhatsApp synthetic Node
+3. **Active 2026-12-15, 60 min:** make the same test pass with WhatsApp synthetic Node
    bridge and a Rust consumer or adapter; prove the real MCP business path uses
    the common contract, not provider ifs. Preserve existing behavior.
 4. **Pending, 60 min each:** inventory and migrate each row above in independent
