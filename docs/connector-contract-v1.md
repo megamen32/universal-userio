@@ -70,6 +70,8 @@ An explicit `dion-history` local registration exposes only the first page via th
 
 An explicit `vk-history` local registration exposes the existing personal-account VK refresh adapter; the account must be enabled, readable and bound to a personal connector credential. The existing opaque offset cursor remains bound to the account, peer and conversation, and pages remain capped at 99. This registration does not add mutation rights or change stored reads or unregistered behavior.
 
+Unregistered supported local MAX and personal VK accounts use their existing provider adapters through the same `history.refresh` selection and atomic passive page import. Explicit registrations always win; missing or denied capabilities never fall through to local clients. Unregistered Dion, relay and mirror behavior is unchanged.
+
 ## WhatsApp reply registration
 
 The explicit `whatsapp-reply` local registration exposes approved plain-text draft replies through the existing account-scoped WhatsApp bridge. The existing `whatsapp` registration remains read-only. Attachments and anchored replies are refused; uncertain sends are not replayed and require exact original-attempt readback.

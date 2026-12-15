@@ -374,6 +374,10 @@ class Messenger:
             if registry is not None and registry.has_account(self.user, account_ref):
                 from .connector_live_history import refresh_history
                 return refresh_history(self, registry, account_ref, conv, limit, cursor)
+            local = registry.select_local_history(self.store, self.user, account_ref) if registry else None
+            if local is not None:
+                from .connector_live_history import refresh_history
+                return refresh_history(self, registry, account_ref, conv, limit, cursor, connector=local)
             provider=self._provider(account_ref)
             if getattr(provider, 'authentication_required', False) is True:
                 raise ProviderAuthenticationRequiredError(conv['source'])

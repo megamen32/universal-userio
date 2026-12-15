@@ -70,6 +70,57 @@ def test_vk_foreign_late_row_refuses_entire_page(tmp_path,monkeypatch):
     assert store.message('vk:42|111:5',source='vk',user_id=owner) is None
 
 
+def test_explicit_connectors_never_fall_back_to_local_vk(tmp_path,monkeypatch):
+    from universal_userio.account_connections import vk_personal_message
+    from universal_userio.connector_contract import ConnectorRegistry
+    calls=[]
+    monkeypatch.setattr('universal_userio.account_connections._vk_personal_client',lambda *a,**k:calls.append('local'))
+    store=SQLiteUserIOStore(tmp_path/'deny.sqlite');owner=store.owner().user_id
+    store.register_account(account_id='vk:42',provider='vk',display_name='fixture',can_read=True,can_reply=False,credential_ref='connector:fixture')
+    service=UserIOService(store,None,None)
+    seed=vk_personal_message(account_id='vk:42',peer_id=111,row={'id':8,'peer_id':111,'from_id':7,'out':0,'date':1700000008,'text':'seed'},reconciled=True)
+    chat,_=service.receive(seed,route_id='vk',account_ref='vk:42')
+    class Connector:
+        def __init__(self,ops):self.ops=ops
+        def capabilities(self):return self.ops
+        def execute(self,req):return {'version':1,'request_id':req['request_id'],'ok':False,'error':{'code':'forbidden'}}
+    surface=UserIOMcpSurface(store,service)
+    for ops in (['history'],['history.refresh']):
+        service.connector_registry.registrations[(owner,'vk:42')]=(Connector(ops),)
+        result=surface.dispatch('userio.messenger.history',{'account_ref':'vk:42','conversation_id':chat,'refresh':True})
+        assert not result['ok']
+    assert not calls
+
+
+def test_unregistered_vk_second_insert_failure_rolls_back(tmp_path,monkeypatch):
+    from universal_userio.account_connections import vk_personal_message
+    class Client:
+        def identity(self):return 42
+        def history(self,peer,*,count,offset):
+            return [{'id':n,'peer_id':111,'from_id':7,'out':0,'date':1700000000+n,'text':'row'} for n in (5,4)]
+    monkeypatch.setattr('universal_userio.account_connections._vk_personal_client',lambda *a,**k:(Client(),42))
+    path=tmp_path/'rollback.sqlite';store=SQLiteUserIOStore(path);owner=store.owner().user_id
+    store.register_account(account_id='vk:42',provider='vk',display_name='fixture',can_read=True,can_reply=False,credential_ref='connector:fixture')
+    service=UserIOService(store,None,None)
+    seed=vk_personal_message(account_id='vk:42',peer_id=111,row={'id':8,'peer_id':111,'from_id':7,'out':0,'date':1700000008,'text':'seed'},reconciled=True)
+    chat,_=service.receive(seed,route_id='vk',account_ref='vk:42')
+    with store._connection:
+        store._connection.execute("CREATE TRIGGER fail_second BEFORE INSERT ON messages WHEN NEW.message_id='vk:42|111:5' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+    assert not service.connector_registry.has_account(owner,'vk:42')
+    attempts=[]
+    store._connection.set_trace_callback(lambda sql: attempts.append(sql) if 'INSERT OR IGNORE INTO messages' in sql else None)
+    result=UserIOMcpSurface(store,service).dispatch('userio.messenger.history',{'account_ref':'vk:42','conversation_id':chat,'refresh':True})
+    assert not result['ok'] and len(attempts)>=2
+    store.close(); reopened=SQLiteUserIOStore(path)
+    assert reopened.message('vk:42|111:4',source='vk',user_id=owner) is None
+    assert reopened.message('vk:42|111:5',source='vk',user_id=owner) is None
+    assert reopened.message('vk:42|111:8',source='vk',user_id=owner) is not None
+    public=UserIOMcpSurface(reopened,UserIOService(reopened,None,None)).dispatch('userio.messenger.history',
+        {'account_ref':'vk:42','conversation_id':chat,'limit':10})
+    assert public['ok'] and [m['source']['provider_message_id'] for m in public['messages']]==['8']
+    reopened.close()
+
+
 def test_external_http_mcp_vk_refresh_with_synthetic_client(tmp_path):
     import json, os, signal, socket, subprocess, sys, time
     from urllib.error import URLError
@@ -88,8 +139,7 @@ def test_external_http_mcp_vk_refresh_with_synthetic_client(tmp_path):
     env={'PATH':os.environ['PATH'],'PYTHONPATH':os.path.join(os.getcwd(),'src'),'HOME':str(tmp_path),
          'USERIO_DB_PATH':str(tmp_path/'state.sqlite'),'USERIO_API_TOKEN':'fixture',
          'USERIO_AI_ENDPOINT':'http://127.0.0.1:1','USERIO_AI_TOKEN':'fixture','USERIO_AI_MODEL':'fixture',
-         'USERIO_PORT':str(port),'USERIO_OWNER_SEED_FILE':str(tmp_path/'absent'),
-         'USERIO_CONNECTORS_V1':json.dumps([{'user_id':owner,'account_ref':account,'adapter':'vk-history'}])}
+         'USERIO_PORT':str(port),'USERIO_OWNER_SEED_FILE':str(tmp_path/'absent')}
     script="""from universal_userio import account_connections, runtime
 class Client:
  def identity(self):return 42

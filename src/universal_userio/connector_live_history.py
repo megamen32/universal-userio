@@ -5,10 +5,10 @@ from .adapters import inbox_message_from_envelope
 from .connector_contract import ConnectorError
 
 
-def refresh_history(api, registry, account_ref, conv, limit, cursor):
+def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connector=None):
     try:
         page = registry.execute(api.user, account_ref, 'history.refresh',
-            {'conversation_id': conv['id'], 'limit': limit, 'cursor': cursor})
+            {'conversation_id': conv['id'], 'limit': limit, 'cursor': cursor}, **({'connector':connector} if connector is not None else {}))
     except ConnectorError as error:
         if str(error) == 'unsupported_operation':
             raise ValueError('provider_history_unavailable') from None
