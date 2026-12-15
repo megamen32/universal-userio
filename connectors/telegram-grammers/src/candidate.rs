@@ -142,6 +142,106 @@ impl Drop for Candidate {
 mod tests {
     use super::*;
     use std::{cell::RefCell,rc::Rc};
+    use grammers_session::Session;
+
+    struct OwnedRecording {
+        candidate:Candidate,
+        calls:std::sync::Mutex<Vec<&'static str>>,
+        key:[u8;256],
+        actual:i64,
+        bot:bool,
+    }
+    impl Candidate {
+        fn recording(self,key:[u8;256],actual:i64,bot:bool)->OwnedRecording {
+            OwnedRecording { candidate:self,calls:std::sync::Mutex::new(Vec::new()),key,actual,bot }
+        }
+    }
+    impl AuthBackend for OwnedRecording {
+        async fn preflight(&self)->Result<(), &'static str> {
+            self.calls.lock().unwrap().push("preflight");
+            let session=self.candidate.session.as_ref().unwrap();
+            let dc=session.home_dc_id().map_err(|_| "candidate unavailable")?;
+            let mut option=session.dc_option(dc).map_err(|_| "candidate unavailable")?.ok_or("candidate unavailable")?;
+            if option.auth_key.is_some() { return Err("candidate is not fresh"); }
+            option.auth_key=Some(self.key);
+            session.set_dc_option(&option).await.map_err(|_| "preflight failed")
+        }
+        fn key_owned(&self)->bool {
+            self.calls.lock().unwrap().push("key");
+            let session=self.candidate.session.as_ref().unwrap();
+            session.home_dc_id().ok().and_then(|id| session.dc_option(id).ok().flatten()).and_then(|dc| dc.auth_key).is_some_and(|key| session.owns(&key))
+        }
+        async fn sign_in(&self)->Result<(), &'static str> {
+            self.calls.lock().unwrap().push("signin");
+            if self.actual==self.candidate.expected && self.bot { Ok(()) } else { Err("identity mismatch") }
+        }
+        async fn verify(&self)->Result<(), &'static str> {
+            self.calls.lock().unwrap().push("verify");
+            if self.actual==self.candidate.expected && self.bot { Ok(()) } else { Err("identity mismatch") }
+        }
+    }
+    async fn fixture()->(tempfile::TempDir,OwnedRecording) {
+        let root=tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
+        let candidate=Candidate::create(root.path(),"telegram:123").await.unwrap();
+        (root,candidate.recording([42;256],123,true))
+    }
+    impl OwnedRecording {
+        async fn lifecycle(&self,cancel:tokio::sync::oneshot::Receiver<()>,stop:tokio::sync::oneshot::Receiver<()>,quit:tokio::sync::oneshot::Sender<()>)->Result<(), &'static str> {
+            run_until_shutdown(authorize(self),async { let _=stop.await; },cancel,|| { let _=quit.send(()); }).await
+        }
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn candidate_owned_success_verifies_expected_bot() {
+        let (_root,backend)=fixture().await;
+        let (_cancel_tx,cancel)=tokio::sync::oneshot::channel();
+        let (stop_tx,stop)=tokio::sync::oneshot::channel();
+        let (quit,quit_rx)=tokio::sync::oneshot::channel();
+        let stopper=async { quit_rx.await.unwrap(); stop_tx.send(()).unwrap(); };
+        let (result,())=tokio::join!(backend.lifecycle(cancel,stop,quit),stopper);
+        assert_eq!(result,Ok(()));
+        assert_eq!(*backend.calls.lock().unwrap(),["preflight","key","signin","key","verify"]);
+        let session=backend.candidate.session.as_ref().unwrap();
+        assert!(session.owns(&backend.key));
+        assert_eq!(session.dc_option(session.home_dc_id().unwrap()).unwrap().unwrap().auth_key,Some(backend.key));
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn candidate_owned_key_contention_prevents_signin() {
+        let (root,backend)=fixture().await;
+        let guard=crate::native::OwnershipGuard::live(root.path(),"telegram:456",&backend.key).unwrap();
+        let (_cancel_tx,cancel)=tokio::sync::oneshot::channel();
+        let (stop_tx,stop)=tokio::sync::oneshot::channel();
+        let (quit,quit_rx)=tokio::sync::oneshot::channel();
+        let stopper=async { quit_rx.await.unwrap(); stop_tx.send(()).unwrap(); };
+        let (result,())=tokio::join!(backend.lifecycle(cancel,stop,quit),stopper);
+        assert_eq!(result,Err("preflight failed"));
+        assert_eq!(*backend.calls.lock().unwrap(),["preflight"]);
+        let session=backend.candidate.session.as_ref().unwrap();
+        assert!(session.dc_option(session.home_dc_id().unwrap()).unwrap().unwrap().auth_key.is_none());
+        drop(guard);
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn candidate_owned_cancellation_holds_leases_until_shutdown() {
+        let (root,backend)=fixture().await;
+        assert!(backend.preflight().await.is_ok());
+        let key=backend.key;
+        let (cancel_tx,cancel)=tokio::sync::oneshot::channel();
+        let (stop_tx,stop)=tokio::sync::oneshot::channel();
+        let (quit,quit_rx)=tokio::sync::oneshot::channel();
+        let task=tokio::spawn(async move {
+            let result=backend.lifecycle(cancel,stop,quit).await;
+            drop(backend);
+            result
+        });
+        drop(cancel_tx);
+        quit_rx.await.unwrap();
+        assert!(Candidate::create(root.path(),"telegram:123").await.is_err());
+        assert!(crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key).is_err());
+        stop_tx.send(()).unwrap();
+        assert_eq!(task.await.unwrap(),Err("cancelled"));
+        assert!(Candidate::create(root.path(),"telegram:123").await.is_ok());
+        assert!(crate::native::OwnershipGuard::live(root.path(),"telegram:456",&key).is_ok());
+    }
     #[tokio::test(flavor="current_thread")]
     async fn cancellation_keeps_candidate_guard_until_runner_stops() {
         use std::os::unix::fs::PermissionsExt;
