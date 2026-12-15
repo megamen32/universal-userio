@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::path::Path;
+use crate::candidate::Candidate;
 
 /// An opaque identity for a pending challenge, not a credential.
 #[derive(Clone)]
@@ -38,5 +40,47 @@ impl Enrollment {
         }
         self.pending = false;
         Ok(AnsweredChallenge { account: self.account.clone() })
+    }
+}
+
+/// Owns the original candidate until cancellation or the answered flow is dropped.
+pub struct GuardedEnrollment {
+    pending: Enrollment,
+    candidate: Option<Candidate>,
+}
+
+pub struct GuardedAnswer {
+    _candidate: Candidate,
+    answer: AnsweredChallenge,
+}
+
+impl GuardedAnswer {
+    pub fn account(&self) -> &str { self.answer.account() }
+}
+
+impl GuardedEnrollment {
+    pub async fn begin(directory: &Path, account: &str, now: u64, lifetime: u64) -> Result<Self, &'static str> {
+        let pending = Enrollment::begin(account, now, lifetime)?;
+        let candidate = Candidate::create(directory, account).await?;
+        Ok(Self { pending, candidate: Some(candidate) })
+    }
+
+    pub fn challenge(&self) -> Challenge { self.pending.challenge() }
+
+    pub fn cancel(&mut self) {
+        self.pending.cancel();
+        self.candidate.take();
+    }
+
+    pub fn answer(&mut self, account: &str, challenge: &Challenge, now: u64) -> Result<GuardedAnswer, &'static str> {
+        let answer = match self.pending.answer(account, challenge, now) {
+            Ok(answer) => answer,
+            Err(error) => {
+                if now >= self.pending.deadline { self.candidate.take(); }
+                return Err(error);
+            }
+        };
+        let candidate = self.candidate.take().ok_or("candidate unavailable")?;
+        Ok(GuardedAnswer { _candidate: candidate, answer })
     }
 }
