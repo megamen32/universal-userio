@@ -140,6 +140,60 @@ runtime.main()
         stop(proc)
 
 
+def test_external_mcp_wrong_chat_scope_never_sends(tmp_path):
+    import json,os,signal,socket,subprocess,sys,time
+    from urllib.error import URLError
+    from urllib.request import Request,urlopen
+    from universal_userio.personal_tokens import PersonalTokens
+    store=SQLiteUserIOStore(tmp_path/'state.sqlite'); owner=store.owner().user_id; account='dion:org:user'
+    store.register_account(account_id=account,provider='dion',display_name='fixture',can_read=True,can_reply=True,credential_ref='fixture')
+    service=UserIOService(store,None,None)
+    a,_=service.receive(InboxMessage('dion',account+'|room-a:m0','peer','seed',1,peer_id='room-a'),route_id='dion',account_ref=account)
+    b,_=service.receive(InboxMessage('dion',account+'|room-b:m0','peer','seed',1,peer_id='room-b'),route_id='dion',account_ref=account)
+    from universal_userio.mcp_surface import UserIOMcpSurface
+    draft=UserIOMcpSurface(store,service).dispatch('userio.messages.prepare',{'conversation_id':a,'text':'reply','request_id':'dion-scope-draft-0001'},principal=store.owner())
+    assert draft['ok'],draft
+    tokens=PersonalTokens(store)
+    def token(chat): return tokens.create(owner,'fixture',scope='scoped_messenger',grants=[{'account_ref':account,'access':'read_write','chats':[{'conversation_id':chat,'access':'read_write'}]}])['token']
+    wrong,correct=token(b),token(a)
+    store.close()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
+    marker=tmp_path/'events'
+    env={'PATH':os.environ['PATH'],'PYTHONPATH':os.path.join(os.getcwd(),'src'),'HOME':str(tmp_path),'USERIO_DB_PATH':str(tmp_path/'state.sqlite'),
+         'USERIO_API_TOKEN':'fixture','USERIO_AI_ENDPOINT':'http://127.0.0.1:1','USERIO_AI_TOKEN':'fixture','USERIO_AI_MODEL':'fixture',
+         'USERIO_PORT':str(port),'USERIO_OWNER_SEED_FILE':str(tmp_path/'absent'),'USERIO_CONNECTORS_V1':json.dumps([{'user_id':owner,'account_ref':account,'adapter':'dion-reply'}]),'EVENT_FILE':str(marker)}
+    script="""import os
+from universal_userio import dion_chat,runtime
+class Client:
+ def send_text(self,peer,text,*,request_id):
+  with open(os.environ['EVENT_FILE'],'a') as f:f.write(peer+'\\n')
+  return 'dion:room-a:intermediate:message'
+dion_chat._client=lambda *args:(Client(),{'provider_user_id':'user'})
+runtime.main()
+"""
+    proc=subprocess.Popen([os.environ.get('USERIO_TEST_PYTHON',sys.executable),'-c',script],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    args={'draft_id':draft['draft_id'],'confirm':True,'expected_text':'reply','expected_chat_id':a,'expected_attachments':[]}
+    def call(credential):
+        body={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'userio.messages.send','arguments':args}}
+        req=Request(f'http://127.0.0.1:{port}/mcp',data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+credential,'Content-Type':'application/json'})
+        with urlopen(req,timeout=2) as response:return json.load(response)['result']['structuredContent']
+    try:
+        for _ in range(150):
+            try: denied=call(wrong);break
+            except URLError:
+                if proc.poll() is not None: raise AssertionError(proc.stderr.read().decode())
+                time.sleep(.02)
+        else: raise AssertionError('runtime startup failed')
+        assert denied.get('ok') is False and denied.get('error') in {'chat_or_account_outside_token_scope','chat_outside_token_scope'},denied
+        assert not marker.exists()
+        allowed=call(correct); assert allowed.get('sent'),allowed
+        assert marker.read_text().splitlines()==['room-a']
+    finally:
+        if proc.poll() is None: proc.send_signal(signal.SIGINT)
+        proc.wait(timeout=10);proc.stderr.close()
+
+
 def test_dion_registered_adapter_reads_first_page_only(tmp_path,monkeypatch):
     calls=[]
     rows=[{'message_id':'m1','conversation_id':'room','creator_id':'peer',
