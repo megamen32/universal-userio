@@ -95,7 +95,7 @@ async fn main() {
     updates.send(UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update], users:vec![], chats:vec![], date:1, seq:1 }))).await.unwrap();
     let task_guard=guard.clone();
     let task = tokio::spawn(async move {
-        serve_with_gap(Fake,123,&task_guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await
+        serve_with_gap(Fake,123,&task_guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events),None).await
     });
     let readiness=verified.await.unwrap();
     if args.get(3).map(String::as_str)==Some("fail-initial") {

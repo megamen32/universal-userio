@@ -116,13 +116,13 @@ pub enum Command {
     Stop(oneshot::Sender<()>),
 }
 
-pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>) -> Result<(), &'static str> {
-    serve_with_gap(invoker,expected,guard,session,requests,ready,updates,sink).await
+pub async fn serve<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>, library:Option<grammers_client::Client>) -> Result<(), &'static str> {
+    serve_with_gap(invoker,expected,guard,session,requests,ready,updates,sink,library).await
 }
-pub async fn serve_with_gap<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>) -> Result<(), &'static str> {
-    serve_inner(invoker,expected,guard,session,requests,ready,updates,sink,None).await
+pub async fn serve_with_gap<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>, library:Option<grammers_client::Client>) -> Result<(), &'static str> {
+    serve_inner(invoker,expected,guard,session,requests,ready,updates,sink,None,library).await
 }
-pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>, mut consumer:Option<oneshot::Receiver<Result<(), &'static str>>>) -> Result<(), &'static str> {
+pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I, expected:i64, guard:&OwnershipGuard, session:Option<Arc<S>>, mut requests:mpsc::Receiver<Command>, ready:oneshot::Sender<Result<(),&'static str>>, updates:mpsc::Receiver<grammers_session::updates::UpdatesLike>, sink:Option<mpsc::Sender<UpdateEvent>>, mut consumer:Option<oneshot::Receiver<Result<(), &'static str>>>, library:Option<grammers_client::Client>) -> Result<(), &'static str> {
     let status = if guard.matches(expected) { crate::verify::remote(&invoker,expected).await } else { Err("ownership identity mismatch") };
     if let Err(error)=status { let _=ready.send(Err(error)); return Err(error); }
     let gap=if sink.is_some() {
@@ -167,7 +167,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=crate::store::warm_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&invoker,&reference.peer_id).await.map_err(|_| "read unavailable")?;
+                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id);
                     let raw=reference.message_id.strip_prefix(&prefix).unwrap_or(&reference.message_id);
                     let message_id=raw.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
@@ -181,7 +181,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_conversation(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=crate::store::warm_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&invoker,&reference.peer_id).await.map_err(|_| "read unavailable")?;
+                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
                     provider::history(&invoker,&scope,&scope.account_ref,50).await.map_err(|_| "read unavailable")
                 }.await;
@@ -195,7 +195,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let stored=config.read(&serde_json::json!({"message_id":id})).map_err(|_| "read unavailable")?;
                     let attachment=stored["message"]["attachments"].as_array().and_then(|a| a.iter().find(|a| a["idx"]==0 && a["kind"]=="document")).ok_or("scope forbidden")?;
                     if attachment["size"].as_u64().is_none_or(|size| size>1_048_576) { return Err("scope forbidden"); }
-                    let peer=crate::store::warm_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&invoker,&reference.peer_id).await.map_err(|_| "read unavailable")?;
+                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id);
                     let legacy=format!("{}:",reference.peer_id);
                     let raw=reference.message_id.strip_prefix(&prefix).or_else(|| reference.message_id.strip_prefix(&legacy)).unwrap_or(&reference.message_id);
@@ -218,7 +218,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "scope unavailable")?.ok_or("scope forbidden")?;
-                    let peer=crate::store::warm_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&invoker,&reference.peer_id).await.map_err(|_| "read unavailable")?;
+                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id); let legacy=format!("{}:",reference.peer_id);
                     let raw=id.strip_prefix(&prefix).or_else(||id.strip_prefix(&legacy)).ok_or("scope forbidden")?;
                     let message_id=raw.parse::<i32>().ok().filter(|v| *v>0).ok_or("scope forbidden")?;
@@ -330,6 +330,21 @@ pub async fn request_history(requests:&mpsc::Sender<Command>,scope:Scope,limit:i
     rx.await.map_err(|_| "runner closed")?
 }
 
+
+/// The channel peer for a stored read: with the concrete client the standard
+/// [`grammers_client::Client::resolve_peer`] resolves and caches it; the
+/// offline fixture invoker falls back to the equivalent explicit probing
+/// (`channels.getChannels` plus the session peer cache).
+async fn stored_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
+    if let Some(client)=library {
+        let id=reference.peer_id.parse::<i64>().ok().and_then(grammers_session::types::PeerId::from_bot_api_dialog_id).ok_or("scope forbidden")?;
+        client.resolve_peer(grammers_session::types::PeerRef { id,auth:Default::default() }).await.map_err(|_| "read unavailable")?;
+        crate::store::resolve_channel(session,reference).await.map_err(|_| "read unavailable")
+    } else {
+        crate::store::warm_channel(session,invoker,&reference.peer_id).await.map_err(|_| "read unavailable")
+    }
+}
+
 pub async fn launch<I:Invoker+Send+'static>(invoker:I, expected:i64, guard:OwnershipGuard)->Result<SyntheticRunner,&'static str> {
     launch_inner(invoker,expected,guard,None::<Arc<grammers_session::storages::MemorySession>>).await
 }
@@ -339,7 +354,7 @@ pub async fn launch_with_session<I:Invoker+Send+'static,S:grammers_session::Sess
 async fn launch_inner<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, guard:OwnershipGuard,session:Option<Arc<S>>)->Result<SyntheticRunner,&'static str> {
     let (tx,rx)=mpsc::channel(8); let (ready,result)=oneshot::channel();
     let (_updates_tx, updates_rx) = mpsc::channel(1);
-    tokio::spawn(async move { let _=serve(invoker,expected,&guard,session,rx,ready,updates_rx,None).await; });
+    tokio::spawn(async move { let _=serve(invoker,expected,&guard,session,rx,ready,updates_rx,None,None).await; });
     result.await.map_err(|_| "runner closed")??;
     Ok(SyntheticRunner { requests:tx })
 }

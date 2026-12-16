@@ -23,7 +23,7 @@ async fn ordinary_serve_propagates_gap_storage_failure_and_releases_owner() {
     let (_commands,requests)=mpsc::channel::<Command>(1);
     let (ready,verified)=oneshot::channel();
     let task=tokio::spawn(async move {
-        let result=serve(Fake{id:123,self_flag:true,fail:false},123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await;
+        let result=serve(Fake{id:123,self_flag:true,fail:false},123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events),None).await;
         drop(guard);
         result
     });
@@ -57,7 +57,7 @@ async fn full_lifecycle_gates_updates_and_releases_owner() {
     updates.send(UpdatesLike::Updates(e::Updates::Updates(t::Updates { updates:vec![update],users:vec![],chats:vec![],date:1,seq:1 }))).await.unwrap();
     let task=tokio::spawn(async move {
         let fake=GatedFake { gate:std::sync::Mutex::new(Some(gate)) };
-        serve(fake,123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await;
+        serve(fake,123,&guard,None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events),None).await;
         drop(guard);
     });
     tokio::task::yield_now().await;
@@ -90,7 +90,7 @@ async fn full_lifecycle_refuses_bad_verification_and_reports_gaps() {
         updates.send(event).await.unwrap();
         let task=tokio::spawn(async move {
             serve(Fake{id:if mode==1 {456} else {123},self_flag:true,fail:mode==0},123,&guard,
-                  None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events)).await;
+                  None::<std::sync::Arc<MemorySession>>,requests,ready,rx,Some(events),None).await;
             drop(guard);
         });
         if mode<2 { assert!(verified.await.unwrap().is_err()); assert!(received.recv().await.is_none()); }
