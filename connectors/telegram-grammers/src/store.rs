@@ -54,6 +54,9 @@ pub(crate) struct ScopedMessage { pub conversation_id:String, pub peer_id:String
 /// tdesktop `api.tl`) when the session has not seen the channel yet —
 /// converted sessions start with an empty peer cache. Read-only probing:
 /// no messages are sent and nothing is marked as read.
+/// `Client::resolve_peer` (grammers 0.11 chats.rs) does the same wire dance;
+/// this helper exists because the lifecycle invoker is the `Invoker` trait,
+/// not the concrete client.
 pub async fn warm_channel<S:grammers_session::Session,I:opentele2_grammers::client::Invoker>(
     session:&S,invoker:&I,peer_id:&str,
 )->Result<grammers_session::types::PeerRef,()> {
