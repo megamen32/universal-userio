@@ -41,6 +41,30 @@ fn partial_inbound_binding_is_rejected_before_listener_startup() {
 }
 
 #[test]
+fn account_scope_binding_needs_no_room_and_rejects_foreign_accounts() {
+    let dir=tempfile::tempdir().unwrap();
+    let connector=dir.path().join("connector");
+    let inbound=dir.path().join("inbound");
+    std::fs::write(&connector,"synthetic-connector").unwrap();
+    std::fs::write(&inbound,"synthetic-inbound").unwrap();
+    for (binding,expected) in [
+        (serde_json::json!({"account_ref":"telegram:123","port":"18093","token_file":inbound}),"inbound requires verified owner"),
+        (serde_json::json!({"account_ref":"telegram:999","port":"18093","token_file":inbound}),"invalid inbound binding"),
+        (serde_json::json!({"account_ref":"telegram:123","peer_id":"1","port":"18093","token_file":inbound}),"invalid inbound binding"),
+    ] {
+        let output=Command::new(env!("CARGO_BIN_EXE_userio-telegram-grammers"))
+            .env("USERIO_CONNECTOR_USER","fixture").env("USERIO_CONNECTOR_ACCOUNT","telegram:123")
+            .env("USERIO_CONNECTOR_DB",dir.path().join("missing.sqlite"))
+            .env("USERIO_CONNECTOR_TOKEN_FILE",&connector).env("USERIO_CONNECTOR_ADDR","127.0.0.1:0")
+            .env("USERIO_CONNECTOR_INBOUND_BINDING",binding.to_string()).output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr=String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "expected {expected:?}, got {stderr}");
+    }
+}
+
+#[test]
 fn reused_token_and_wrong_account_fail_before_readiness() {
     let dir=tempfile::tempdir().unwrap();
     let connector=dir.path().join("connector");

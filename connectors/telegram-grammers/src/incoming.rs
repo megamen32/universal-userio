@@ -1,4 +1,7 @@
-//! Passive update projection; the verified owner's live stream is not yet wired.
+//! Passive update projection. Account scope uses the standard grammers
+//! `UpdatesReceiver` (gap catch-up, arbitrary batches) and delivers every
+//! incoming text peer of the owner's account; the single-conversation binding
+//! stays for the offline fixtures.
 use grammers_session::types::PeerId;
 use grammers_tl_types::enums as e;
 use serde_json::{json, Value};
@@ -33,13 +36,23 @@ fn gap_path(root:&std::path::Path,account:&str)->std::path::PathBuf {
 
 pub struct Binding<'a> { account: String, peer: String, conversation: String, port: String, token_file: String, owner:&'a crate::native::OwnershipGuard }
 
+fn owned(owner:&crate::native::OwnershipGuard, account:&str) -> bool {
+    account.strip_prefix("telegram:").and_then(|v| v.parse::<i64>().ok()).is_some_and(|id| owner.matches(id))
+}
+
 impl<'a> Binding<'a> {
     pub fn new(owner:&'a crate::native::OwnershipGuard, account: &str, peer: &str, conversation:&str, port: &str, token_file: &str) -> Result<Self, &'static str> {
         if account.is_empty() || peer.parse::<i64>().is_err() || conversation.is_empty() || port.parse::<u16>().is_err() || token_file.is_empty() {
             return Err("invalid binding");
         }
-        if !account.strip_prefix("telegram:").and_then(|v| v.parse::<i64>().ok()).is_some_and(|id| owner.matches(id)) { return Err("owner mismatch"); }
+        if !owned(owner,account) { return Err("owner mismatch"); }
         Ok(Self { account: account.into(), peer: peer.into(), conversation:conversation.into(), port: port.into(), token_file: token_file.into(),owner })
+    }
+    /// Every incoming peer of the owner's account; the core names the conversation.
+    pub fn account(owner:&'a crate::native::OwnershipGuard, account:&str, port:&str, token_file:&str) -> Result<Self, &'static str> {
+        if account.is_empty() || port.parse::<u16>().is_err() || token_file.is_empty() { return Err("invalid binding"); }
+        if !owned(owner,account) { return Err("owner mismatch"); }
+        Ok(Self { account:account.into(), peer:String::new(), conversation:String::new(), port:port.into(), token_file:token_file.into(), owner })
     }
 }
 
@@ -50,7 +63,7 @@ where I: Iterator<Item = (String, e::Update)>, F: FnMut() -> bool {
     while !stopped() {
         let Some((account, update)) = updates.next() else { break };
         if account != binding.account { continue; }
-        if let Some(payload) = map_update(&binding.account, &binding.peer, &update) {
+        if let Some(payload) = map_update(&binding.account, Some(&binding.peer), &update) {
             if stopped() { break; }
             let delivery=post_loopback(binding, &payload)?;
             write_checkpoint(binding, &delivery).map_err(|_| "checkpoint unavailable")?;
@@ -71,7 +84,7 @@ pub(crate) async fn consume_ordered(owner:&crate::native::VerifiedIncomingOwner<
     boxes.set_state(grammers_tl_types::types::updates::State { pts:baseline.pts,qts:baseline.qts,date:baseline.date,seq:baseline.seq,unread_count:0 });
     let (events,users,chats)=boxes.process_updates(update).map_err(|_| "incomplete")?;
     if events.len()!=1 || !users.is_empty() || !chats.is_empty() || !matches!(&events[0].0,e::Update::NewMessage(_)) { return Err("unsupported update"); }
-    let payload=map_update(&binding.account,&binding.peer,&events[0].0).ok_or("scope forbidden")?;
+    let payload=map_update(&binding.account,Some(&binding.peer),&events[0].0).ok_or("scope forbidden")?;
     let delivery=post_loopback(&binding,&payload)?;
     write_checkpoint(&binding,&delivery).map_err(|_| "checkpoint unavailable")?;
     let next=boxes.session_state();
@@ -110,13 +123,13 @@ pub(crate) async fn recover_ordered<I:opentele2_grammers::client::Invoker>(owner
         previous=state.pts;
         let (events,users,chats)=boxes.apply_difference(difference);
         if events.len()!=count || !users.is_empty() || !chats.is_empty() { return Err("invalid difference"); }
-        payloads.extend(events.iter().map(|(event,_)|map_update(&binding.account,&binding.peer,event).ok_or("scope forbidden")).collect::<Result<Vec<_>,_>>()?);
+        payloads.extend(events.iter().map(|(event,_)|map_update(&binding.account,Some(&binding.peer),event).ok_or("scope forbidden")).collect::<Result<Vec<_>,_>>()?);
         if is_complete { complete=true; break; }
     }
     if !complete { return Err("incomplete difference"); }
     let (later,users,chats)=boxes.process_updates(grammers_session::updates::UpdatesLike::Updates(batch)).map_err(|_| "incomplete")?;
     if later.len()!=1 || !users.is_empty() || !chats.is_empty() || !matches!(&later[0].0,e::Update::NewMessage(_)) { return Err("unsupported update"); }
-    payloads.push(map_update(&binding.account,&binding.peer,&later[0].0).ok_or("scope forbidden")?);
+    payloads.push(map_update(&binding.account,Some(&binding.peer),&later[0].0).ok_or("scope forbidden")?);
     let mut ids=std::collections::HashSet::new();
     if payloads.iter().any(|payload| !ids.insert(payload["message"]["message_id"].as_str())) { return Err("duplicate difference"); }
     for payload in payloads {
@@ -135,11 +148,12 @@ pub fn delivery_checkpoint(owner:&crate::native::OwnershipGuard,account:&str,con
     if !account.strip_prefix("telegram:").and_then(|v|v.parse::<i64>().ok()).is_some_and(|id|owner.matches(id)) { return Err(std::io::Error::other("owner mismatch")); }
     match std::fs::read_to_string(checkpoint_path(owner.directory(),account,conversation)) { Ok(value)=>Ok(Some(value)),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(e)=>Err(e) }
 }
-struct ValidatedDelivery { message_id:String }
+#[derive(Debug,PartialEq,Eq)]
+struct ValidatedDelivery { message_id:String, conversation:String }
 fn write_checkpoint(binding:&Binding<'_>,delivery:&ValidatedDelivery)->std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let root=binding.owner.directory();
-    let target=checkpoint_path(root,&binding.account,&binding.conversation);
+    let target=checkpoint_path(root,&binding.account,&delivery.conversation);
     let temp=target.with_extension("tmp");
     let mut file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(0x20000).open(&temp)?;
     let result=(|| { file.write_all(delivery.message_id.as_bytes())?; file.sync_all()?; std::fs::rename(&temp,&target)?; std::fs::File::open(root)?.sync_all() })();
@@ -155,20 +169,21 @@ pub fn owner_update(update: &grammers_client::update::Update) -> Option<&e::Upda
     }
 }
 
-pub fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Option<Value> {
+/// `expected_peer` is the single-conversation binding; `None` accepts every peer of the account.
+pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update) -> Option<Value> {
     let raw = match update {
         e::Update::NewMessage(v) => &v.message,
         e::Update::NewChannelMessage(v) => &v.message,
         _ => return None,
     };
     let e::Message::Message(message) = raw else { return None };
-    if message.out || message.id <= 0 || message.media.is_some() || account.is_empty() { return None; }
+    if message.out || message.id <= 0 || message.media.is_some() || message.message.is_empty() || account.is_empty() { return None; }
     let peer = match &message.peer_id {
         e::Peer::User(v) => PeerId::user(v.user_id),
         e::Peer::Chat(v) => PeerId::chat(v.chat_id),
         e::Peer::Channel(v) => PeerId::channel(v.channel_id),
     }?.bot_api_dialog_id()?.to_string();
-    if peer != expected_peer { return None; }
+    if expected_peer.is_some_and(|expected| expected != peer) { return None; }
     let mut payload = json!({"route_id":"telegram","account_id":account,"message":{
         "schema":"universal.inbox.message.v1","source":"telegram",
         "message_id":format!("{account}|{peer}:{}",message.id),"sender":peer,
@@ -177,7 +192,33 @@ pub fn map_update(account: &str, expected_peer: &str, update: &e::Update) -> Opt
     Some(payload)
 }
 
-fn post_loopback(binding:&Binding<'_>, payload: &Value) -> Result<ValidatedDelivery, &'static str> {
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) enum Posted { Delivered(ValidatedDelivery), Unscoped }
+
+/// `scoped` is the bound conversation; account scope lets the core name it.
+fn interpret(status:u16, body:&[u8], payload:&Value, scoped:Option<&str>) -> Result<Posted, &'static str> {
+    if status==403 && scoped.is_none() { return Ok(Posted::Unscoped); }
+    if status!=202 { return Err("refused"); }
+    let receipt:Value=serde_json::from_slice(body).map_err(|_| "unconfirmed")?;
+    if receipt["account_id"]!=payload["account_id"] || receipt["message_id"]!=payload["message"]["message_id"]
+        || !receipt["accepted"].is_boolean() || receipt.get("draft")!=Some(&Value::Null) { return Err("unconfirmed"); }
+    if scoped.is_some_and(|expected| receipt["conversation_id"].as_str()!=Some(expected)) { return Err("unconfirmed"); }
+    let conversation=receipt["conversation_id"].as_str().filter(|value| !value.is_empty()).ok_or("unconfirmed")?;
+    Ok(Posted::Delivered(ValidatedDelivery { message_id:receipt["message_id"].as_str().ok_or("unconfirmed")?.to_owned(), conversation:conversation.to_owned() }))
+}
+
+fn split_response(response:&[u8]) -> Result<(u16,&[u8]), &'static str> {
+    if response.len()>=8192 { return Err("unconfirmed"); }
+    let split=response.windows(4).position(|v| v==b"\r\n\r\n").ok_or("unconfirmed")?;
+    let line=response[..split].split(|b| *b==b'\n').next().unwrap_or_default();
+    let text=std::str::from_utf8(line).map_err(|_| "unconfirmed")?.trim_end_matches('\r');
+    let mut parts=text.split(' ');
+    if !matches!(parts.next(),Some("HTTP/1.0"|"HTTP/1.1")) { return Err("unconfirmed"); }
+    let status=parts.next().and_then(|value| value.parse::<u16>().ok()).ok_or("unconfirmed")?;
+    Ok((status,&response[split+4..]))
+}
+
+pub(crate) fn post(binding:&Binding<'_>, payload: &Value, scoped:Option<&str>) -> Result<Posted, &'static str> {
     let port: u16 = binding.port.parse().map_err(|_| "invalid port")?;
     let token = std::fs::read_to_string(&binding.token_file).map_err(|_| "token unavailable")?;
     let token = token.trim();
@@ -190,13 +231,161 @@ fn post_loopback(binding:&Binding<'_>, payload: &Value) -> Result<ValidatedDeliv
     stream.write_all(&body).map_err(|_| "unknown")?;
     let mut response = Vec::new();
     stream.take(8192).read_to_end(&mut response).map_err(|_| "unknown")?;
-    if response.len()>=8192 { return Err("unconfirmed"); }
-    let split=response.windows(4).position(|v| v==b"\r\n\r\n").ok_or("unconfirmed")?;
-    let headers=&response[..split];
-    if !headers.starts_with(b"HTTP/1.0 202 ") && !headers.starts_with(b"HTTP/1.1 202 ") { return Err("refused"); }
-    let receipt:Value=serde_json::from_slice(&response[split+4..]).map_err(|_| "unconfirmed")?;
-    if receipt["account_id"]!=payload["account_id"] || receipt["message_id"]!=payload["message"]["message_id"]
-        || !receipt["accepted"].is_boolean() || receipt["conversation_id"].as_str()!=Some(binding.conversation.as_str())
-        || receipt.get("draft")!=Some(&Value::Null) { return Err("unconfirmed"); }
-    Ok(ValidatedDelivery { message_id:receipt["message_id"].as_str().ok_or("unconfirmed")?.to_owned() })
+    let (status, body) = split_response(&response)?;
+    interpret(status, body, payload, scoped)
+}
+
+fn post_loopback(binding:&Binding<'_>, payload: &Value) -> Result<ValidatedDelivery, &'static str> {
+    match post(binding, payload, Some(&binding.conversation))? {
+        Posted::Delivered(delivery) => Ok(delivery),
+        Posted::Unscoped => Err("refused"),
+    }
+}
+
+/// One gap-free batch from the standard grammers receiver.
+pub(crate) trait Batches {
+    async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>>;
+    async fn persist(&self) -> Result<(), &'static str>;
+}
+impl Batches for grammers_mtsender::UpdatesReceiver {
+    async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>> {
+        match self.next().await {
+            Ok((updates, _, _)) => Some(Ok(updates.into_iter().map(|(update, _)| update).collect())),
+            Err(grammers_mtsender::InvocationError::Dropped(_)) => None,
+            Err(_) => Some(Err("update stream failed")),
+        }
+    }
+    async fn persist(&self) -> Result<(), &'static str> {
+        self.sync_update_state().await.map_err(|_| "state unavailable")
+    }
+}
+
+/// Account scope: every incoming text message is delivered, then the batch state is
+/// persisted. A failed delivery returns before `persist`, so the restart re-fetches it.
+pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut S, mut deliver: impl FnMut(&Value)->Result<Posted,&'static str>, retry: impl Fn(u32)->Duration) -> Result<(), &'static str> {
+    while let Some(batch) = stream.next().await {
+        for update in batch? {
+            let Some(payload) = map_update(&binding.account, None, &update) else { continue };
+            let mut attempts = 0u32;
+            let posted = loop {
+                match deliver(&payload) {
+                    Ok(posted) => break posted,
+                    Err(error) => {
+                        attempts += 1;
+                        let wait = retry(attempts);
+                        if wait.is_zero() { return Err(error); }
+                        tokio::time::sleep(wait).await;
+                    }
+                }
+            };
+            if let Posted::Delivered(delivery) = posted {
+                write_checkpoint(binding, &delivery).map_err(|_| "checkpoint unavailable")?;
+            }
+        }
+        stream.persist().await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+    use grammers_tl_types::{types as t, Deserializable, Serializable};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    fn text_update(id: i32, peer: e::Peer, pts: i32) -> e::Update {
+        let mut bytes = Vec::new();
+        0x7600b9d3u32.serialize(&mut bytes);
+        0i32.serialize(&mut bytes);
+        0i32.serialize(&mut bytes);
+        id.serialize(&mut bytes);
+        peer.serialize(&mut bytes);
+        0i32.serialize(&mut bytes);
+        "Synthetic message".to_string().serialize(&mut bytes);
+        e::Update::NewMessage(t::UpdateNewMessage { message: e::Message::from_bytes(&bytes).unwrap(), pts, pts_count: 1 })
+    }
+    fn user(id: i64) -> e::Peer { e::Peer::User(t::PeerUser { user_id: id }) }
+    fn channel(id: i64) -> e::Peer { e::Peer::Channel(t::PeerChannel { channel_id: id }) }
+
+    struct Scripted { batches: VecDeque<Vec<e::Update>>, log: Rc<RefCell<Vec<String>>> }
+    impl Batches for Scripted {
+        async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>> { self.batches.pop_front().map(Ok) }
+        async fn persist(&self) -> Result<(), &'static str> { self.log.borrow_mut().push("persist".into()); Ok(()) }
+    }
+
+    #[test]
+    fn account_scope_maps_every_incoming_text_peer_of_the_batch() {
+        let account = "telegram:123";
+        let ids = [text_update(5, user(1), 11), text_update(6, channel(42), 11), text_update(7, user(9), 12)]
+            .iter().map(|update| map_update(account, None, update).map(|payload| payload["message"]["message_id"].as_str().unwrap().to_owned()).unwrap_or_default())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["telegram:123|1:5", "telegram:123|-1000000000042:6", "telegram:123|9:7"]);
+        assert_eq!(map_update(account, Some("9"), &text_update(7, user(9), 12)).unwrap()["message"]["body"], "Synthetic message");
+    }
+
+    #[test]
+    fn receipt_interpretation_is_bound_to_the_sent_message() {
+        let payload = json!({"account_id":"telegram:123","message":{"message_id":"telegram:123|1:5"}});
+        let receipt = |conversation: &str| json!({"account_id":"telegram:123","message_id":"telegram:123|1:5","accepted":true,"conversation_id":conversation,"draft":null}).to_string().into_bytes();
+        assert_eq!(interpret(202, &receipt("room"), &payload, Some("room")), Ok(Posted::Delivered(ValidatedDelivery { message_id:"telegram:123|1:5".into(), conversation:"room".into() })));
+        assert_eq!(interpret(202, &receipt("other"), &payload, Some("room")), Err("unconfirmed"));
+        assert_eq!(interpret(202, &receipt("any"), &payload, None), Ok(Posted::Delivered(ValidatedDelivery { message_id:"telegram:123|1:5".into(), conversation:"any".into() })));
+        assert_eq!(interpret(403, b"{\"error\":\"inbound_scope_denied\"}", &payload, None), Ok(Posted::Unscoped));
+        assert_eq!(interpret(403, b"{\"error\":\"inbound_scope_denied\"}", &payload, Some("room")), Err("refused"));
+        assert_eq!(interpret(500, b"", &payload, None), Err("refused"));
+        assert_eq!(interpret(202, b"{", &payload, None), Err("unconfirmed"));
+        assert_eq!(split_response(b"HTTP/1.1 202 OK\r\nContent-Type: application/json\r\n\r\n{}").unwrap(), (202, &b"{}"[..]));
+        assert_eq!(split_response(&vec![b'x'; 9000]), Err("unconfirmed"));
+    }
+
+    fn owner() -> (tempfile::TempDir, Box<crate::native::OwnershipGuard>) {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = Box::new(crate::native::OwnershipGuard::live(dir.path(), "telegram:123", &[42; 256]).unwrap());
+        (dir, guard)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn whole_batch_is_delivered_before_state_is_persisted() {
+        let (dir, binding) = owner();
+        let binding = Binding::account(&binding, "telegram:123", "18093", "unused").unwrap();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut stream = Scripted { batches: VecDeque::from(vec![
+            vec![text_update(5, user(1), 11), text_update(6, channel(42), 11)],
+            vec![text_update(7, user(9), 12)]]), log: log.clone() };
+        let deliver = |payload: &Value| {
+            let id = payload["message"]["message_id"].as_str().unwrap().to_owned();
+            log.borrow_mut().push(id.clone());
+            if id.ends_with("|9:7") { Ok(Posted::Unscoped) } else { Ok(Posted::Delivered(ValidatedDelivery { message_id: id.clone(), conversation: format!("room-{id}") })) }
+        };
+        assert_eq!(receive_account(&binding, &mut stream, deliver, |_| Duration::ZERO).await, Ok(()));
+        assert_eq!(*log.borrow(), ["telegram:123|1:5", "telegram:123|-1000000000042:6", "persist", "telegram:123|9:7", "persist"]);
+        assert_eq!(delivery_checkpoint(binding.owner, "telegram:123", "room-telegram:123|1:5").unwrap(), Some("telegram:123|1:5".into()));
+        assert!(checkpoint_path(dir.path(), "telegram:123", "room-telegram:123|9:7").exists() == false);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn failed_delivery_returns_before_persist_and_retries_transiently() {
+        let (_dir, guard) = owner();
+        let binding = Binding::account(&guard, "telegram:123", "18093", "unused").unwrap();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut stream = Scripted { batches: VecDeque::from(vec![vec![text_update(5, user(1), 11), text_update(6, user(2), 11)]]), log: log.clone() };
+        let deliver = |payload: &Value| {
+            let id = payload["message"]["message_id"].as_str().unwrap().to_owned();
+            log.borrow_mut().push(id);
+            Err("refused")
+        };
+        assert_eq!(receive_account(&binding, &mut stream, deliver, |_| Duration::ZERO).await, Err("refused"));
+        assert_eq!(*log.borrow(), ["telegram:123|1:5"]);
+        let mut stream = Scripted { batches: VecDeque::from(vec![vec![text_update(5, user(1), 11)]]), log: log.clone() };
+        let attempts = Rc::new(std::cell::Cell::new(0));
+        let deliver = |_: &Value| {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 1 { Err("unavailable") } else { Ok(Posted::Delivered(ValidatedDelivery { message_id: "telegram:123|1:5".into(), conversation: "room".into() })) }
+        };
+        assert_eq!(receive_account(&binding, &mut stream, deliver, |attempt| if attempt == 1 { Duration::from_millis(1) } else { Duration::ZERO }).await, Ok(()));
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(*log.borrow(), ["telegram:123|1:5", "persist"]);
+    }
 }

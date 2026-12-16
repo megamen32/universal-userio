@@ -173,16 +173,18 @@ pub(crate) fn inbound_binding(config:&Config) -> Result<Option<crate::native::In
     if let Some(raw)=std::env::var_os("USERIO_CONNECTOR_INBOUND_BINDING") {
         let value:serde_json::Value=serde_json::from_str(raw.to_str().ok_or("invalid inbound binding")?)?;
         let object=value.as_object().ok_or("invalid inbound binding")?;
-        let fields=["account_ref","peer_id","conversation_id","port","token_file"];
-        if object.len()!=fields.len() || fields.iter().any(|key| object.get(*key).and_then(|v|v.as_str()).is_none_or(|v|v.is_empty())) { return Err("invalid inbound binding".into()); }
-        let text=|key:&str| object[key].as_str().unwrap();
-        if text("account_ref")!=config.account || text("peer_id").parse::<i64>().is_err() || text("port").parse::<u16>().ok().filter(|v|*v>0).is_none() { return Err("invalid inbound binding".into()); }
+        let text=|key:&str| object[key].as_str().unwrap_or("");
+        // Two forms: one bound room, or the whole account (the core names the room).
+        let room=object.len()==5 && ["peer_id","conversation_id"].iter().all(|key| !text(key).is_empty());
+        if object.len()!=if room {5} else {3} || ["account_ref","port","token_file"].iter().any(|key| text(key).is_empty())
+            || text("account_ref")!=config.account || text("port").parse::<u16>().ok().filter(|v|*v>0).is_none() || (room && text("peer_id").parse::<i64>().is_err()) { return Err("invalid inbound binding".into()); }
         let ingress=std::fs::read_to_string(text("token_file")).map_err(|_| "inbound credential unavailable")?;
         let connector=std::fs::read_to_string(&config.token_file).map_err(|_| "connector credential unavailable")?;
         if ingress.trim().is_empty() || ingress.trim().chars().any(char::is_whitespace) || ingress.trim()==connector.trim() { return Err("invalid inbound credential".into()); }
+        if !room { return Ok(Some(crate::native::IncomingTarget::new(None,None,text("port"),text("token_file")))); }
         let scope=config.scoped_conversation(text("conversation_id"))?.ok_or("inbound scope unavailable")?;
         if scope.peer_id!=text("peer_id") { return Err("invalid inbound scope".into()); }
-        return Ok(Some(crate::native::IncomingTarget::new(text("peer_id"),text("conversation_id"),text("port"),text("token_file"))));
+        return Ok(Some(crate::native::IncomingTarget::new(Some(text("peer_id")),Some(text("conversation_id")),text("port"),text("token_file"))));
     }
     Ok(None)
 }

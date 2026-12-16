@@ -45,7 +45,7 @@ fn approved_reply_reaches_verified_client_once() {
     let (tx,rx)=tokio::sync::mpsc::channel(8); let (ready,verified)=tokio::sync::oneshot::channel();
     let (_updates_tx,updates)=tokio::sync::mpsc::channel(1);
     let count=Arc::new(AtomicUsize::new(0)); let fake=Fake(count.clone(),false);
-    let task=runtime.spawn(async move { guarded_start(fake,123,guard,Some(Arc::new(session)),rx,ready,updates,None,None).await });
+    let task=runtime.spawn(async move { guarded_start(fake,123,guard,Some(Arc::new(session)),rx,ready,updates,None,None,None,None).await });
     assert_eq!(runtime.block_on(verified).unwrap(),Ok(()));
     let owner=crate::server::VerifiedOwner::Client(RunningClient { quit,task:Some(task),result:None,requests:tx });
     let token=root.path().join("token"); std::fs::write(&token,"fixture-token").unwrap();
@@ -94,7 +94,7 @@ fn public_consumer_reaches_verified_client() {
     let (tx,rx)=tokio::sync::mpsc::channel(8); let (ready,verified)=tokio::sync::oneshot::channel();
     let (_updates_tx,updates)=tokio::sync::mpsc::channel(1);
     let count=Arc::new(AtomicUsize::new(0)); let fake=Fake(count.clone(),false);
-    let task=runtime.spawn(async move { guarded_start(fake,123,guard,Some(Arc::new(session)),rx,ready,updates,None,None).await });
+    let task=runtime.spawn(async move { guarded_start(fake,123,guard,Some(Arc::new(session)),rx,ready,updates,None,None,None,None).await });
     assert_eq!(runtime.block_on(verified).unwrap(),Ok(()));
     let owner=crate::server::VerifiedOwner::Client(RunningClient { quit,task:Some(task),result:None,requests:tx });
     let db=root.path().join("public.sqlite"); let token=root.path().join("token");
@@ -142,7 +142,7 @@ fn public_lost_receipt_survives_verified_restart() {
         let (tx,rx)=tokio::sync::mpsc::channel(8); let (ready,verified)=tokio::sync::oneshot::channel();
         let (updates_tx,updates)=tokio::sync::mpsc::channel(1);
         let fake=Fake(count.clone(),true);
-        let task=runtime.spawn(async move { guarded_start(fake,123,guard,Some(Arc::new(session)),rx,ready,updates,None,None).await });
+        let task=runtime.spawn(async move { guarded_start(fake,123,guard,Some(Arc::new(session)),rx,ready,updates,None,None,None,None).await });
         assert_eq!(runtime.block_on(verified).unwrap(),Ok(()));
         let owner=crate::server::VerifiedOwner::Client(RunningClient { quit,task:Some(task),result:None,requests:tx });
         let server=tiny_http::Server::http("127.0.0.1:0").unwrap();

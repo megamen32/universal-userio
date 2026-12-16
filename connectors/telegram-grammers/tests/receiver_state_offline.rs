@@ -16,7 +16,7 @@ fn incoming_forum_replies_preserve_both_topic_and_parent() {
         let event = e::Update::NewMessage(t::UpdateNewMessage {
             message: e::Message::Message(message), pts: 10, pts_count: 1,
         });
-        let body = userio_telegram_grammers::incoming::map_update("telegram:123", "1", &event).unwrap();
+        let body = userio_telegram_grammers::incoming::map_update("telegram:123", Some("1"), &event).unwrap();
         assert_eq!(body["message"]["provider_reply_to"], "77");
         assert_eq!(body["message"]["provider_thread_id"].as_str(), expected);
     }
@@ -38,7 +38,7 @@ fn contiguous_new_message_maps_and_missing_position_is_not_delivered() {
         users:vec![],chats:vec![],date:101,seq,
     }));
     let (events,_,_)=boxes.process_updates(update(11,2,2)).unwrap();
-    let mapped:Vec<_>=events.iter().filter_map(|(event,_)|userio_telegram_grammers::incoming::map_update("telegram:123","1",event)).collect();
+    let mapped:Vec<_>=events.iter().filter_map(|(event,_)|userio_telegram_grammers::incoming::map_update("telegram:123",Some("1"),event)).collect();
     assert_eq!(mapped.len(),1);
     assert_eq!(mapped[0]["message"]["peer_id"],"1");
     assert_eq!(mapped[0]["message"]["message_id"],"telegram:123|1:2");

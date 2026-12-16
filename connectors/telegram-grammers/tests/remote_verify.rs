@@ -65,7 +65,7 @@ async fn full_lifecycle_gates_updates_and_releases_owner() {
     release.send(()).unwrap(); verified.await.unwrap().unwrap();
     let Some(UpdateEvent::Batch(e::Updates::Updates(batch)))=received.recv().await else { panic!("missing synthetic batch") };
     let recorded:Vec<_>=batch.updates.iter().filter_map(|update|
-        userio_telegram_grammers::incoming::map_update("telegram:123","1",update)).collect();
+        userio_telegram_grammers::incoming::map_update("telegram:123",Some("1"),update)).collect();
     assert_eq!(recorded.len(),1);
     assert_eq!(recorded[0]["account_id"],"telegram:123");
     assert_eq!(recorded[0]["message"]["peer_id"],"1");
