@@ -167,7 +167,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let peer=crate::store::warm_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&invoker,&reference.peer_id).await.map_err(|_| "read unavailable")?;
                     let prefix=format!("{}|{}:",account,reference.peer_id);
                     let raw=reference.message_id.strip_prefix(&prefix).unwrap_or(&reference.message_id);
                     let message_id=raw.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
@@ -181,7 +181,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_conversation(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let peer=crate::store::warm_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&invoker,&reference.peer_id).await.map_err(|_| "read unavailable")?;
                     let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
                     provider::history(&invoker,&scope,&scope.account_ref,50).await.map_err(|_| "read unavailable")
                 }.await;
@@ -195,7 +195,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let stored=config.read(&serde_json::json!({"message_id":id})).map_err(|_| "read unavailable")?;
                     let attachment=stored["message"]["attachments"].as_array().and_then(|a| a.iter().find(|a| a["idx"]==0 && a["kind"]=="document")).ok_or("scope forbidden")?;
                     if attachment["size"].as_u64().is_none_or(|size| size>1_048_576) { return Err("scope forbidden"); }
-                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let peer=crate::store::warm_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&invoker,&reference.peer_id).await.map_err(|_| "read unavailable")?;
                     let prefix=format!("{}|{}:",account,reference.peer_id);
                     let legacy=format!("{}:",reference.peer_id);
                     let raw=reference.message_id.strip_prefix(&prefix).or_else(|| reference.message_id.strip_prefix(&legacy)).unwrap_or(&reference.message_id);
@@ -218,7 +218,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "scope unavailable")?.ok_or("scope forbidden")?;
-                    let peer=crate::store::resolve_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await.map_err(|_| "scope forbidden")?;
+                    let peer=crate::store::warm_channel(session.as_ref().ok_or("session unavailable")?.as_ref(),&invoker,&reference.peer_id).await.map_err(|_| "read unavailable")?;
                     let prefix=format!("{}|{}:",account,reference.peer_id); let legacy=format!("{}:",reference.peer_id);
                     let raw=id.strip_prefix(&prefix).or_else(||id.strip_prefix(&legacy)).ok_or("scope forbidden")?;
                     let message_id=raw.parse::<i32>().ok().filter(|v| *v>0).ok_or("scope forbidden")?;

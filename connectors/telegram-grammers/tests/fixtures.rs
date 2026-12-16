@@ -11,12 +11,18 @@ pub fn raw_message(media: Option<e::MessageMedia>) -> e::Message {
     raw_message_id(media,1)
 }
 pub fn raw_message_id(media: Option<e::MessageMedia>, id:i32) -> e::Message {
+    raw_message_bytes(media,id,e::Peer::User(t::PeerUser { user_id: 1 }))
+}
+pub fn channel_message_id(media: Option<e::MessageMedia>, id:i32, channel_id:i64) -> e::Message {
+    raw_message_bytes(media,id,e::Peer::Channel(t::PeerChannel { channel_id }))
+}
+fn raw_message_bytes(media: Option<e::MessageMedia>, id:i32, peer:e::Peer) -> e::Message {
     let mut bytes = Vec::new();
     0x7600b9d3u32.serialize(&mut bytes);
     (if media.is_some() { 1i32 << 9 } else { 0 }).serialize(&mut bytes);
     0i32.serialize(&mut bytes);
     id.serialize(&mut bytes);
-    e::Peer::User(t::PeerUser { user_id: 1 }).serialize(&mut bytes);
+    peer.serialize(&mut bytes);
     0i32.serialize(&mut bytes);
     "Synthetic message".to_string().serialize(&mut bytes);
     if let Some(media) = media { media.serialize(&mut bytes); }

@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, types::ValueRef};
+use grammers_session::types::PeerId;
 
 #[cfg(test)]
 mod scoped_lookup_tests {
@@ -47,6 +48,31 @@ pub struct Config {
 
 #[derive(Debug,PartialEq,Eq)]
 pub(crate) struct ScopedMessage { pub conversation_id:String, pub peer_id:String, pub message_id:String }
+
+/// Resolves a channel peer by its Bot API id, warming the session cache with
+/// `channels.getChannels` (official TL: `channels.getChannels#a7f6bbb`,
+/// tdesktop `api.tl`) when the session has not seen the channel yet —
+/// converted sessions start with an empty peer cache. Read-only probing:
+/// no messages are sent and nothing is marked as read.
+pub async fn warm_channel<S:grammers_session::Session,I:opentele2_grammers::client::Invoker>(
+    session:&S,invoker:&I,peer_id:&str,
+)->Result<grammers_session::types::PeerRef,()> {
+    use grammers_session::types::{PeerAuth,PeerInfo};
+    let id=peer_id.parse::<i64>().ok().and_then(PeerId::from_bot_api_dialog_id).ok_or(())?;
+    let reference=ScopedMessage { conversation_id:String::new(),peer_id:peer_id.to_string(),message_id:String::new() };
+    if let Ok(peer)=resolve_channel(session,&reference).await { return Ok(peer); }
+    let bare=id.bare_id().ok_or(())?;
+    let response=invoker.invoke(&grammers_tl_types::functions::channels::GetChannels {
+        id:vec![grammers_tl_types::enums::InputChannel::Channel(grammers_tl_types::types::InputChannel { channel_id:bare,access_hash:0 })],
+    }).await.map_err(|_| ())?;
+    let grammers_tl_types::enums::messages::Chats::Chats(chats)=response else { return Err(()) };
+    let channel=chats.chats.iter().find_map(|chat| match chat {
+        grammers_tl_types::enums::Chat::Channel(c) if c.id==bare => Some(c), _=>None,
+    }).ok_or(())?;
+    let hash=channel.access_hash.ok_or(())?;
+    session.cache_peer(PeerInfo::Channel { id:bare,auth:Some(PeerAuth::from_hash(hash)),kind:None }).await.map_err(|_| ())?;
+    resolve_channel(session,&reference).await
+}
 
 pub(crate) async fn resolve_channel<S:grammers_session::Session>(session:&S,reference:&ScopedMessage)->Result<grammers_session::types::PeerRef,()> {
     use grammers_session::types::{PeerId,PeerInfo};
