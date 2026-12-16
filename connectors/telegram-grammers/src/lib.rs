@@ -14,3 +14,4 @@ mod drafts;
 pub mod server;
 mod enrollment_http;
 mod account_page;
+mod qr_login;

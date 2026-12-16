@@ -1,6 +1,7 @@
 use std::{path::{Path,PathBuf},sync::Arc,os::unix::fs::{OpenOptionsExt,MetadataExt,PermissionsExt}};
 use grammers_client::Client;
 use grammers_mtsender::SenderPool;
+use std::sync::Mutex;
 use opentele2_core::api::ApiProfile;
 use grammers_session::storages::SqliteSession;
 use crate::key_session::KeySession;
@@ -289,8 +290,7 @@ impl BoundCandidate {
     }
 
     /// Internal guarded flow; never called by the offline executable.
-    pub(crate) async fn authenticate_bot(self,token:String)->Result<(), &'static str> {
-        self.validate()?;
+    pub(crate) async fn authenticate_bot(self,token:String)->Result<(), &'static str> {        self.validate()?;
         guarded_entry(move |cancel_rx| async move {
             let BoundCandidate { mut candidate,client,pool,profile, .. }=self;
             let SenderPool { runner,handle,updates }=pool;
@@ -303,6 +303,35 @@ impl BoundCandidate {
             drop(candidate);
             result
         }).await
+    }
+
+    /// Guarded QR login: runs the official export loop, then promotes by the
+    /// same guarded commit as the bot flow.
+    pub(crate) async fn authenticate_qr(self,published:Arc<Mutex<Option<String>>>,cancelled:Arc<std::sync::atomic::AtomicBool>)->Result<(), &'static str> {
+        self.validate()?;
+        guarded_entry(move |cancel_rx| async move {
+            let BoundCandidate { mut candidate,client,pool,profile, .. }=self;
+            let SenderPool { runner,handle,updates }=pool;
+            let expected=candidate.expected;
+            let exporter=ClientExporter { client:&client };
+            let action=crate::qr_login::login(&exporter,profile.api_id,&profile.api_hash,expected,Arc::clone(&published),Arc::clone(&cancelled));
+            let result=run_until_shutdown(action,runner.run(),cancel_rx,|| { handle.quit(); }).await;
+            drop(client); drop(handle); drop(updates);
+            let result=result.and_then(|()| { candidate.verified=true; candidate.close_writer()?; candidate.promote().map(|_| ()) });
+            drop(candidate);
+            result
+        }).await
+    }
+}
+
+/// Runs the export/import calls on the candidate's own client.
+struct ClientExporter<'a> { client:&'a Client }
+impl crate::qr_login::Exporter for ClientExporter<'_> {
+    async fn export(&self,api_id:i32,api_hash:&str)->Result<grammers_tl_types::enums::auth::LoginToken, &'static str> {
+        self.client.invoke(&grammers_tl_types::functions::auth::ExportLoginToken { api_id,api_hash:api_hash.to_string(),except_ids:vec![] }).await.map_err(|_| "export unavailable")
+    }
+    async fn import(&self,dc_id:i32,token:Vec<u8>)->Result<grammers_tl_types::enums::auth::LoginToken, &'static str> {
+        self.client.invoke_in_dc(dc_id,&grammers_tl_types::functions::auth::ImportLoginToken { token }).await.map_err(|_| "import unavailable")
     }
 }
 

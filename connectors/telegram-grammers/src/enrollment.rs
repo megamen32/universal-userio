@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
 use std::path::Path;
 use crate::candidate::{Candidate, BoundCandidate};
 
@@ -67,6 +69,7 @@ impl GuardedAnswer {
     }
 }
 
+
 pub(crate) struct AnsweredBoundCandidate(BoundCandidate);
 pub(crate) struct VerifiedCandidate(Candidate);
 impl VerifiedCandidate {
@@ -82,6 +85,11 @@ impl AnsweredBoundCandidate {
     /// Real guarded bot sign-in and promotion (network at runtime; tested with mocks).
     pub(crate) async fn authenticate_bot(self, token: String) -> Result<(), &'static str> {
         self.0.authenticate_bot(token).await
+    }
+    /// Starts the guarded QR login; the task promotes the session by itself.
+    pub(crate) fn authenticate_qr(self, published: Arc<Mutex<Option<String>>>, cancelled: Arc<AtomicBool>)
+        -> tokio::task::JoinHandle<Result<(), &'static str>> {
+        tokio::spawn(self.0.authenticate_qr(published, cancelled))
     }
 }
 
