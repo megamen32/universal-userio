@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::time::Duration;
 use tiny_http::{Header, Request, Response};
 
-fn check_browser(request: &Request, user: &str) -> Result<(), u16> {
+pub(crate) fn check_browser(request: &Request, user: &str) -> Result<(), u16> {
     let mut sessions = request.headers().iter().filter(|h| h.field.equiv("Cookie"))
         .flat_map(|h| h.value.as_str().split(';'))
         .filter_map(|part| part.trim().strip_prefix("userio_web_session="));
@@ -43,7 +43,7 @@ fn page(request: &Request, config: &Config, connected: bool) -> Result<String, u
     Ok(format!("<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'><title>Telegram — UserIO</title><main><h1>Telegram</h1><h2>{name}</h2><p>{state}</p><a href='/'>Вернуться в UserIO</a></main></html>"))
 }
 
-pub(crate) fn show(request: Request, config: &Config, connected: bool) {
+    pub(crate) fn show(request: Request, config: &Config, connected: bool) {
     let (status, body) = match page(&request, config, connected) {
         Ok(html) => (200, html),
         Err(status) => (status, "Страница недоступна".into()),

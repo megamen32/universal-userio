@@ -82,7 +82,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'relay_account_bridge.py', 'contact_start.py', 'mcp_dispatch.py',
     'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html')) + tuple(
     'connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'Cargo.lock',
-        'src/account_page.rs', 'src/candidate.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/handover.rs',
+        'src/account_page.rs', 'src/candidate.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
         'src/incoming.rs', 'src/key_session.rs', 'src/lib.rs', 'src/lifecycle.rs',
         'src/main.rs', 'src/native_http.rs', 'src/native.rs', 'src/operations.rs',
         'src/provider.rs', 'src/server.rs', 'src/store.rs', 'src/verify.rs')) + (

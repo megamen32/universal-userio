@@ -197,6 +197,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         _=>return Err("invalid verified owner binding".into()),
     };
     if !owner_enabled { if inbound.is_some() { return Err("inbound requires verified owner".into()); } return serve(Server::http(address)?,config,None); }
+    let (directory,profile)=owner_environment()?;
+    let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let path=directory.join(format!("confirmed-{}.sqlite",crate::native::hash(config.account.as_bytes())));
+    let prepared=runtime.block_on(crate::native::PreparedClient::resume(&profile,&directory,&config.account,&path))?;
+    let server=Server::http(address)?;
+    let client=runtime.block_on(prepared.start_verified_inbound(inbound))?;
+    serve_composed(server,config,&runtime,VerifiedOwner::Client(client))
+}
+
+pub(crate) fn owner_environment()->Result<(std::path::PathBuf,opentele2_core::api::ApiProfile),Box<dyn std::error::Error + Send + Sync>> {
     let directory=std::path::PathBuf::from(std::env::var("USERIO_CONNECTOR_SESSION_DIR")?);
     use std::os::unix::fs::PermissionsExt;
     let metadata=std::fs::symlink_metadata(&directory)?;
@@ -208,12 +218,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let api_hash=std::fs::read_to_string(hash_path)?.trim().to_string();
     if api_id<=0 || api_hash.is_empty() || api_hash.chars().any(char::is_whitespace) { return Err("application configuration invalid".into()); }
     let profile=opentele2_core::api::ApiProfile { api_id,api_hash,device_model:"UserIO".into(),system_version:"Linux".into(),app_version:"UserIO".into(),lang_code:"en".into(),system_lang_code:"en".into(),lang_pack:String::new() };
-    let path=directory.join(format!("confirmed-{}.sqlite",crate::native::hash(config.account.as_bytes())));
-    let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    let prepared=runtime.block_on(crate::native::PreparedClient::resume(&profile,&directory,&config.account,&path))?;
-    let server=Server::http(address)?;
-    let client=runtime.block_on(prepared.start_verified_inbound(inbound))?;
-    serve_composed(server,config,&runtime,VerifiedOwner::Client(client))
+    Ok((directory,profile))
 }
 pub fn serve_composed(server:Server,config:Config,runtime:&tokio::runtime::Runtime,owner:VerifiedOwner)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
     let result=serve(server,config,Some((&owner,runtime)));
@@ -249,6 +254,10 @@ unsafe extern "C" { #[link_name="geteuid"] fn libc_geteuid()->u32; }
 pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) {
         if request.method() == &tiny_http::Method::Get && matches!(request.url(), "/" | "/telegram-qr/") {
             return crate::account_page::show(request, config, matches!(owner, Some((VerifiedOwner::Client(_), _))));
+        }
+        if matches!(request.url(), "/state" | "/new" | "/remove" | "/confirm" | "/bot/reconnect"
+            | "/telegram-qr/status" | "/telegram-qr/new" | "/telegram-qr/cancel" | "/telegram-qr/remove" | "/telegram-qr/confirm") {
+            return crate::enrollment_http::route(request, config);
         }
         let token = std::fs::read_to_string(&config.token_file).ok();
         let authorized = token.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.chars().any(char::is_whitespace))

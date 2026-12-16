@@ -104,6 +104,25 @@ fn safe_state(path:&Path,expected:i64)->Result<((u64,u64),[u8;32],Vec<u8>), &'st
 }
 
 struct CandidateFile { path:PathBuf, inode:(u64,u64) }
+
+/// Synthetic identity source used only by `Candidate::commit_fixture`.
+struct FixtureIdentity(i64);
+impl opentele2_grammers::client::Invoker for FixtureIdentity {
+    async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self,request:&R)->Result<R::Return,grammers_mtsender::InvocationError> {
+        use grammers_tl_types::{enums as e,functions as f,types as t,Serializable,Deserializable,Identifiable};
+        let bytes=request.to_bytes();
+        let id=u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        let reply=if id==f::updates::GetState::CONSTRUCTOR_ID {
+            e::updates::State::State(t::updates::State { pts:1,qts:2,date:3,seq:4,unread_count:0 }).to_bytes()
+        } else if id==f::users::GetUsers::CONSTRUCTOR_ID {
+            let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user);
+            (1i32<<10).serialize(&mut user); 0i32.serialize(&mut user); self.0.serialize(&mut user);
+            vec![e::User::from_bytes(&user).unwrap()].to_bytes()
+        } else { return Err(grammers_mtsender::InvocationError::from(std::io::Error::other("unexpected fixture request"))) };
+        R::Return::from_bytes(&reply).map_err(Into::into)
+    }
+}
+
 impl Drop for CandidateFile {
     fn drop(&mut self) {
         if let Ok(metadata)=std::fs::symlink_metadata(&self.path) {
@@ -116,6 +135,25 @@ impl Candidate {
     pub(crate) fn commit_verified(mut self)->Result<PathBuf, &'static str> {
         self.close_writer()?;
         self.promote()
+    }
+    /// Completes an answered enrollment without network for the HTTP fixture mode
+    /// (USERIO_TEST_ENROLLMENT=1). Writes a synthetic identity through the normal
+    /// session APIs and promotes by the guarded commit. Production release
+    /// configuration forbids USERIO_TEST_* variables, so this cannot run there.
+    pub(crate) async fn commit_fixture(mut self)->Result<PathBuf, &'static str> {
+        use grammers_session::{Session,SessionData,types::PeerInfo};
+        let expected=self.expected;
+        {
+            let session=self.session.as_ref().ok_or("candidate unavailable")?;
+            let data=SessionData::default();
+            let mut dc=data.dc_options.get(&data.home_dc).ok_or("candidate unavailable")?.clone();
+            dc.auth_key=Some([42u8;256]);
+            session.set_home_dc_id(data.home_dc).await.map_err(|_| "candidate unavailable")?;
+            session.set_dc_option(&dc).await.map_err(|_| "candidate unavailable")?;
+            session.cache_peer(PeerInfo::User { id:expected,auth:None,bot:Some(false),is_self:Some(true) }).await.map_err(|_| "candidate unavailable")?;
+        }
+        self.verify_owned(&FixtureIdentity(expected)).await?;
+        self.commit_verified()
     }
     async fn verify_owned<I:opentele2_grammers::client::Invoker>(&mut self, invoker:&I)->Result<(), &'static str> {
         use grammers_session::{Session,types::{PeerId,PeerInfo}};

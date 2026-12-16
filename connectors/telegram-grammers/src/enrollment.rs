@@ -56,6 +56,8 @@ pub struct GuardedAnswer {
 
 impl GuardedAnswer {
     pub fn account(&self) -> &str { self.answer.account() }
+    /// Fixture completion for the enrollment HTTP test mode (see Candidate::commit_fixture).
+    pub(crate) async fn commit_fixture(self) -> Result<std::path::PathBuf, &'static str> { self._candidate.commit_fixture().await }
 
     #[cfg(test)]
     pub(crate) fn into_test_candidate(self) -> Candidate { self._candidate }
@@ -76,6 +78,10 @@ impl VerifiedCandidate {
 impl AnsweredBoundCandidate {
     pub(crate) async fn verify(self) -> Result<VerifiedCandidate, &'static str> {
         Ok(VerifiedCandidate(self.0.verify_identity().await?))
+    }
+    /// Real guarded bot sign-in and promotion (network at runtime; tested with mocks).
+    pub(crate) async fn authenticate_bot(self, token: String) -> Result<(), &'static str> {
+        self.0.authenticate_bot(token).await
     }
 }
 
