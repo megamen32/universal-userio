@@ -3509,7 +3509,7 @@ class SQLiteUserIOStore:
             if draft is None:
                 raise KeyError('draft not found')
             competing = self._connection.execute(
-                "SELECT 1 FROM drafts WHERE user_id=? AND conversation_id=? AND body=? "
+                "SELECT 1 FROM drafts WHERE user_id=? AND conversation_id=? AND body<>? "
                 "AND id<>? AND status IN ('sending','delivery_unknown','approved') LIMIT 1",
                 (self._user(user_id), draft['conversation_id'], draft['body'], draft_id),
             ).fetchone()
@@ -3550,8 +3550,10 @@ class SQLiteUserIOStore:
             payload_matches = (expected_text is None or row['body'] == expected_text) and (
                 expected_conversation_id is None or row['conversation_id'] == expected_conversation_id)
             if expected_text is not None:
+                # An identical sibling claim is satisfied by the same delivered
+                # message; only a different payload makes the match ambiguous.
                 payload_matches = payload_matches and not self._connection.execute(
-                    "SELECT 1 FROM drafts WHERE user_id=? AND conversation_id=? AND body=? "
+                    "SELECT 1 FROM drafts WHERE user_id=? AND conversation_id=? AND body<>? "
                     "AND id<>? AND status IN ('sending','delivery_unknown','approved') LIMIT 1",
                     (user, row['conversation_id'], row['body'], draft_id),
                 ).fetchone()
