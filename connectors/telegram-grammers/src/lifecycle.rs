@@ -209,7 +209,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
                     let stored=config.read(&serde_json::json!({"message_id":id})).map_err(|_| "read unavailable")?;
                     let attachment=stored["message"]["attachments"].as_array().and_then(|a| a.iter().find(|a| a["idx"]==0 && matches!(a["kind"].as_str(),Some("document"|"photo"|"video"|"voice")))).ok_or("scope forbidden")?;
-                    if attachment["size"].as_u64().is_none_or(|size| size>1_048_576) { return Err("scope forbidden"); }
+                    if attachment["size"].as_u64().is_none_or(|size| size>20 * 1_048_576) { return Err("scope forbidden"); }
                     let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id);
                     let legacy=format!("{}:",reference.peer_id);

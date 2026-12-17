@@ -132,6 +132,33 @@ async fn incoming_photo_is_downloadable_from_its_original_message() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn documents_larger_than_one_chunk_download_without_truncation() {
+    use std::sync::Mutex;
+    struct Large(Mutex<Vec<i64>>);
+    impl Invoker for Large {
+        async fn invoke<R: RemoteCall + Sync>(&self, request: &R) -> Result<R::Return, InvocationError> {
+            let bytes=request.to_bytes();
+            assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()),f::upload::GetFile::CONSTRUCTOR_ID);
+            let request=f::upload::GetFile::from_bytes(&bytes[4..]).unwrap();
+            self.0.lock().unwrap().push(request.offset);
+            let size=(1_048_576i64+123-request.offset).min(request.limit as i64) as usize;
+            let response=e::upload::File::File(t::upload::File {r#type:e::storage::FileType::FileUnknown,mtime:0,bytes:vec![42;size]});
+            R::Return::from_bytes(&response.to_bytes()).map_err(Into::into)
+        }
+    }
+    let scope=Scope { account_ref:"qa".into(),peer:e::Peer::User(t::PeerUser {user_id:1}),input_peer:e::InputPeer::User(t::InputPeerUser {user_id:1,access_hash:0}) };
+    let mut message=fixtures::raw_message(Some(fixtures::document()));
+    let e::Message::Message(m)=&mut message else { panic!() };
+    let Some(e::MessageMedia::Document(media))=&mut m.media else { panic!() };
+    let Some(e::Document::Document(doc))=&mut media.document else { panic!() };
+    doc.size=1_048_576+123;
+    let mock=Large(Mutex::new(Vec::new()));
+    let file=provider::download(&mock,&scope,"qa",&message,0).await.unwrap();
+    assert_eq!(file["bytes"],1_048_576+123);
+    assert_eq!(*mock.0.lock().unwrap(),vec![0,1_048_576]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn service_message_remains_readable_through_the_provider() {
     struct ServiceMock;
     impl Invoker for ServiceMock {
@@ -159,6 +186,6 @@ async fn oversized_document_is_refused_before_invocation() {
     let e::Message::Message(m) = &mut doc else { unreachable!() };
     let Some(e::MessageMedia::Document(media)) = &mut m.media else { unreachable!() };
     let Some(e::Document::Document(document)) = &mut media.document else { unreachable!() };
-    document.size = 1_048_577;
+    document.size = 20 * 1_048_576 + 1;
     assert!(matches!(provider::download(&Never,&scope,"qa",&doc,0).await,Err(provider::Error::Unsupported)));
 }

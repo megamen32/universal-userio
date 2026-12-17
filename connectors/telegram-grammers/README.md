@@ -71,7 +71,7 @@ the core names the conversation from the account-scoped inbound credential
 single-conversation fixture binding. Update state is saved only after the whole
 batch reached the core, so a restart re-fetches an undelivered batch. Photos and
 documents retain attachment metadata; the connector can download supported
-photos and documents up to 1 MiB. Other media are retained as generic attachments.
+photos and documents up to 20 MiB. Other media are retained as generic attachments.
 Peer names come from Telegram updates or the existing conversation when available.
 
 Validation with a disposable store and synthetic data:

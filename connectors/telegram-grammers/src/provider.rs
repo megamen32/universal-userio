@@ -137,12 +137,17 @@ pub async fn download<I: Invoker>(invoker: &I, scope: &Scope, account: &str, mes
         },
         _ => return Err(Error::Unsupported),
     };
-    if !(0..=1_048_576).contains(&size) || mime.is_empty() { return Err(Error::Unsupported); }
-    let file = operations::media(invoker, location, 0, 1_048_576).await.map_err(|_| Error::Unavailable)?;
-    let e::upload::File::File(file) = file else { return Err(Error::Unsupported) };
-    if file.bytes.len() as i64 != size { return Err(Error::Unavailable); }
-    let hash: String = Sha256::digest(&file.bytes).iter().map(|b| format!("{b:02x}")).collect();
-    Ok(json!({"kind":"file","status":"ready","filename":name,"mimeType":mime,"bytes":file.bytes.len(),"sha256":hash,"dataBase64":STANDARD.encode(file.bytes),"partial":false}))
+    if !(0..=20 * 1_048_576).contains(&size) || mime.is_empty() { return Err(Error::Unsupported); }
+    let mut bytes=Vec::with_capacity(size as usize);
+    while (bytes.len() as i64) < size {
+        let file = operations::media(invoker, location.clone(), bytes.len() as i64, 1_048_576).await.map_err(|_| Error::Unavailable)?;
+        let e::upload::File::File(file) = file else { return Err(Error::Unsupported) };
+        let remaining=(size as usize)-bytes.len();
+        if file.bytes.is_empty() || file.bytes.len()>remaining || (file.bytes.len()<1_048_576 && file.bytes.len()!=remaining) { return Err(Error::Unavailable); }
+        bytes.extend(file.bytes);
+    }
+    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    Ok(json!({"kind":"file","status":"ready","filename":name,"mimeType":mime,"bytes":bytes.len(),"sha256":hash,"dataBase64":STANDARD.encode(bytes),"partial":false}))
 }
 
 // Compiles the concrete production binding without starting a client.

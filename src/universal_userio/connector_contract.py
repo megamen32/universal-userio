@@ -253,8 +253,13 @@ class MessengerConnector:
             raise
 
     def media(self, projected, *, attachment_index=0):
+        connector = self.registry.select(self.authorized_user, self.account_ref, 'download')
+        max_bytes, max_index = http_download_policy(*getattr(connector, 'http_download_policy', (DEFAULT_HTTP_BYTES, 99)))
+        if type(attachment_index) is not int or not 0 <= attachment_index <= max_index:
+            raise ValueError('invalid_attachment_index')
         return self.registry.execute(self.authorized_user, self.account_ref, 'download',
-                                     {'message': projected, 'attachment_index': attachment_index})
+                                     {'message': projected, 'attachment_index': attachment_index},
+                                     connector=connector, http_download_limit=max_bytes)
 
 
 def configured_read(store, service, principal, arguments):

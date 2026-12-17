@@ -10,6 +10,25 @@ from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
 
 
+def test_messenger_media_uses_configured_http_download_policy():
+    from universal_userio.connector_contract import HttpConnector, ConnectorRegistry, MessengerConnector
+
+    class Download(HttpConnector):
+        def capabilities(self):
+            return ['download']
+
+        def execute_http_download(self, request, limit):
+            assert limit == 20 * 1024 * 1024
+            return {'version': 1, 'request_id': request['request_id'], 'ok': True, 'effect': 'accepted', 'result': {'kind': 'file'}}
+
+    connector = Download('http://127.0.0.1:1234', token='synthetic')
+    connector.http_download_policy = (20 * 1024 * 1024, 7)
+    binding = MessengerConnector(ConnectorRegistry({('user', 'account'): [connector]}), None, 'user', 'account')
+    assert binding.media({}, attachment_index=7) == {'kind': 'file'}
+    with pytest.raises(ValueError, match='invalid_attachment_index'):
+        binding.media({}, attachment_index=8)
+
+
 def test_external_connector_real_mcp_read(tmp_path):
     calls = []
     state = {'capabilities': ['channels.read'], 'error': None, 'wrong_id': False}
