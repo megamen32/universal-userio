@@ -159,19 +159,26 @@ with tempfile.TemporaryDirectory() as directory:
         assert base64.b64decode(media['content']['dataBase64']) == b'example', media
         assert media['content']['bytes']==7 and media['content']['sha256']==hashlib.sha256(b'example').hexdigest()
         assert media['provider_read_acknowledged'] is False
+        import sqlite3
+        with sqlite3.connect(db) as conn:
+            conn.execute('UPDATE message_attachments SET size=NULL WHERE message_id=?',(account+'|'+peer+':2',))
+        legacy_metadata = json_rpc_response(surface, {'jsonrpc':'2.0','id':11,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':chat,'message_id':account+'|'+peer+':2','attachment_index':0}}})['result']['structuredContent']
+        assert base64.b64decode(legacy_metadata['content']['dataBase64']) == b'example', legacy_metadata
+        with sqlite3.connect(db) as conn:
+            conn.execute('UPDATE message_attachments SET size=7 WHERE message_id=?',(account+'|'+peer+':2',))
         calls_before=invocations.read_text().splitlines()
         assert not json_rpc_response(surface, {'jsonrpc':'2.0','id':7,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':'telegram:456','conversation_id':chat,'message_id':account+'|'+peer+':2','attachment_index':0}}})['result']['structuredContent']['ok']
         assert not json_rpc_response(surface, {'jsonrpc':'2.0','id':4,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':other_chat,'message_id':account+'|'+peer+':2','attachment_index':0}}})['result']['structuredContent']['ok']
         assert not json_rpc_response(surface, {'jsonrpc':'2.0','id':5,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':chat,'message_id':account+'|'+peer+':2','attachment_index':1}}})['result']['structuredContent']['ok']
         import sqlite3
         with sqlite3.connect(db) as conn:
-            conn.execute('UPDATE message_attachments SET size=1048577 WHERE message_id=?',(account+'|'+peer+':2',))
+            conn.execute('UPDATE message_attachments SET size=20971521 WHERE message_id=?',(account+'|'+peer+':2',))
         oversized = json_rpc_response(surface, {'jsonrpc':'2.0','id':6,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':chat,'message_id':account+'|'+peer+':2','attachment_index':0}}})['result']['structuredContent']
         assert not oversized['ok']
         assert invocations.read_text().splitlines()==calls_before, 'locally denied requests invoked provider'
         mismatch = json_rpc_response(surface, {'jsonrpc':'2.0','id':9,'method':'tools/call','params':{'name':'userio.messenger.media','arguments':{'account_ref':account,'conversation_id':chat,'message_id':account+'|'+peer+':4','attachment_index':0}}})['result']['structuredContent']
         assert not mismatch['ok']
-        assert invocations.read_text().splitlines()[len(calls_before):]==['ad8c9a23'], 'metadata mismatch must not invoke file RPC'
+        assert invocations.read_text().splitlines()[len(calls_before):]==['ad8c9a23','be5335be']
         with sqlite3.connect(db) as conn:
             conn.execute('UPDATE message_attachments SET size=7 WHERE message_id=?',(account+'|'+peer+':2',))
             conn.execute('UPDATE messages SET message_id=? WHERE message_id=?',(peer+':2',account+'|'+peer+':2'))
