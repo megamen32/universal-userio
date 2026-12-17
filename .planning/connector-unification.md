@@ -265,6 +265,8 @@ and resolved chat labels, and creates conversations for unknown peers. Both
 Rust accounts use the configured connector download policy. A real previously
 stored photo was read through both messenger media and channel download without
 sending a message; incoming messages continued and all 13 workers started.
+After the release, a naturally received photo was also downloaded through
+messenger media with its complete recorded size and no provider read ACK.
 The guarded replacement passed without bypass. An earlier attempt rolled back
 when TCP TIME_WAIT outlasted the stop timeout; the release script now waits up
 to 90 seconds.
