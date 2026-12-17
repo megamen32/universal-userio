@@ -199,6 +199,20 @@ def test_complete_scan_absence_releases_the_claim_for_retry(tmp_path):
     assert state['delivery_state'] == 'not_submitted'
 
 
+def test_stale_claim_is_never_released_for_retry(tmp_path):
+    service, draft_id, outbox = scenario(tmp_path, body='не совпало')
+    service._store._connection.execute(
+        "UPDATE drafts SET sending_at=?, created_at=? WHERE id=?",
+        (time.time() - 3 * 86400, time.time() - 3 * 86400, draft_id))
+    service._store._connection.commit()
+    result = service.reconcile_draft_delivery(draft_id, provider_history=True)
+    assert result['resolution'] == 'unknown', result
+    assert result['retry_allowed'] is False
+    state = service._store.draft_delivery_state(draft_id)
+    assert state['status'] in ('sending', 'delivery_unknown')
+    assert len(outbox.sent) == 1
+
+
 def test_connector_history_page_shapes_registry_chat_read():
     import hashlib
 

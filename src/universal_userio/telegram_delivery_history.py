@@ -3,6 +3,12 @@ from __future__ import annotations
 
 import math
 import hashlib
+import time
+
+
+# A fresh attempt may be retried when the provider proves it never arrived.
+# Older claims are historical intents and are never resent automatically.
+RETRY_HORIZON_SECONDS = 6 * 3600
 
 
 def connector_history_page(chat: dict, account_ref: str, peer_id: str) -> dict:
@@ -129,6 +135,10 @@ def resolve_history(store, draft, *, conversation, account_ref, peer_id, reader,
     evidence['reason'] = 'no_exact_match'
     if text_candidates:
         return unknown('no_exact_match')
+    if time.time() - start > RETRY_HORIZON_SECONDS:
+        # A claim from days ago is a historical intent, not a fresh attempt:
+        # it must never be resent automatically.
+        return unknown('stale_claim_not_retried')
     released = store.release_reconciled_delivery(
         draft.id, user_id=user_id, expected_generation=expected_generation,
         reason='provider_history_absent', expected_lease_owner=expected_lease_owner)
