@@ -253,9 +253,10 @@ Deployment notes for the next release:
   `matrix-synapse` processes without a readable `/proc` on server-88). Both
   replacements used a documented bypass with direct call-safety checks (0
   channels, 0 calls). The guard belongs to the release-idle-guard owner.
-- The host `userio-backend-watchdog.timer` still probes the retired GramJS
-  bridge on 18095 every 90 s, fails, and its backend repair path is
-  `docker restart userio-backend`. It needs the Rust connector endpoint.
+- Updated 2026-12-17: the host `userio-backend-watchdog.timer` checks both
+  authenticated Rust connector capability endpoints every 90 s and targets
+  only the failed connector for Telegram-only repair. Its recovery notices use
+  the current Notice Place endpoint; the normal systemd run returned healthy.
 - Two connector owners starting together raced for the admission mutex and one
   exited with `ownership unavailable`; f6fb1f0b waits up to two seconds for it.
 
@@ -266,4 +267,4 @@ stored photo was read through both messenger media and channel download without
 sending a message; incoming messages continued and all 13 workers started.
 The guarded replacement passed without bypass. An earlier attempt rolled back
 when TCP TIME_WAIT outlasted the stop timeout; the release script now waits up
-to 90 seconds. The retired watchdog probe noted above remains separate work.
+to 90 seconds.
