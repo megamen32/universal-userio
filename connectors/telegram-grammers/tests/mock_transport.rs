@@ -119,6 +119,36 @@ async fn provider_handles_scoped_poll_and_bytes_without_receipts() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn incoming_photo_is_downloadable_from_its_original_message() {
+    let scope = Scope { account_ref:"qa".into(), peer:e::Peer::User(t::PeerUser { user_id:1 }), input_peer:e::InputPeer::User(t::InputPeerUser { user_id:1, access_hash:0 }) };
+    let photo = e::MessageMedia::Photo(t::MessageMediaPhoto {
+        spoiler:false, live_photo:false, ttl_seconds:None, video:None,
+        photo:Some(e::Photo::Photo(t::Photo {has_stickers:false,id:10,access_hash:20,file_reference:vec![],date:1,
+            sizes:vec![e::PhotoSize::Size(t::PhotoSize {r#type:"m".into(),w:100,h:100,size:7})],video_sizes:None,dc_id:2})),
+    });
+    let file = provider::download(&Mock, &scope, "qa", &fixtures::raw_message(Some(photo)), 0).await.unwrap();
+    assert_eq!(file["dataBase64"], "ZXhhbXBsZQ==");
+    assert_eq!(file["mimeType"], "image/jpeg");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn service_message_remains_readable_through_the_provider() {
+    struct ServiceMock;
+    impl Invoker for ServiceMock {
+        async fn invoke<R: RemoteCall + Sync>(&self, _: &R) -> Result<R::Return, InvocationError> {
+            let service=e::Message::Service(t::MessageService { out:false,mentioned:false,media_unread:false,reactions_are_possible:false,
+                silent:false,post:false,legacy:false,id:77,from_id:None,peer_id:e::Peer::User(t::PeerUser {user_id:1}),saved_peer_id:None,
+                reply_to:None,date:100,action:e::MessageAction::ChatEditTitle(t::MessageActionChatEditTitle {title:"New title".into()}),reactions:None,ttl_period:None });
+            let response=e::messages::Messages::Messages(t::messages::Messages {messages:vec![service],topics:vec![],chats:vec![],users:vec![]});
+            R::Return::from_bytes(&response.to_bytes()).map_err(Into::into)
+        }
+    }
+    let scope=Scope { account_ref:"qa".into(),peer:e::Peer::User(t::PeerUser {user_id:1}),input_peer:e::InputPeer::User(t::InputPeerUser {user_id:1,access_hash:0}) };
+    assert!(provider::read(&ServiceMock,&scope,"qa",77).await.unwrap()["body"].as_str().unwrap().contains("New title"));
+    assert_eq!(provider::history(&ServiceMock,&scope,"qa",10).await.unwrap()["messages"].as_array().unwrap().len(),1);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn oversized_document_is_refused_before_invocation() {
     struct Never;
     impl Invoker for Never {

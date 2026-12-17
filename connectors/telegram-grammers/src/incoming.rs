@@ -1,6 +1,6 @@
 //! Passive update projection. Account scope uses the standard grammers
-//! `UpdatesReceiver` (gap catch-up, arbitrary batches) and delivers every
-//! incoming text peer of the owner's account; the single-conversation binding
+//! `UpdatesReceiver` (gap catch-up, arbitrary batches) and delivers incoming
+//! messages for the owner's account; the single-conversation binding
 //! stays for the offline fixtures.
 use grammers_session::types::PeerId;
 use grammers_tl_types::enums as e;
@@ -169,6 +169,21 @@ pub fn owner_update(update: &grammers_client::update::Update) -> Option<&e::Upda
     }
 }
 
+pub(crate) fn service_body(action: &e::MessageAction) -> String {
+    match action {
+        e::MessageAction::ChatEditTitle(action) => format!("Название чата изменено: {}", action.title),
+        e::MessageAction::CustomAction(action) if !action.message.is_empty() => action.message.clone(),
+        e::MessageAction::PinMessage => "Сообщение закреплено".into(),
+        e::MessageAction::ChatAddUser(_) => "Участники добавлены".into(),
+        e::MessageAction::ChatDeleteUser(_) => "Участник удалён".into(),
+        action => {
+            let kind = format!("{action:?}");
+            let kind = kind.split(['(', '{']).next().unwrap_or("event");
+            format!("Сервисное сообщение Telegram: {kind}")
+        },
+    }
+}
+
 /// `expected_peer` is the single-conversation binding; `None` accepts every peer of the account.
 pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update) -> Option<Value> {
     let raw = match update {
@@ -176,9 +191,16 @@ pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update
         e::Update::NewChannelMessage(v) => &v.message,
         _ => return None,
     };
-    let e::Message::Message(message) = raw else { return None };
-    if message.out || message.id <= 0 || message.media.is_some() || message.message.is_empty() || account.is_empty() { return None; }
-    let peer = match &message.peer_id {
+    let (id, out, peer_id, body, date) = match raw {
+        e::Message::Message(message) => (message.id, message.out, &message.peer_id, message.message.clone(), message.date),
+        e::Message::Service(message) => {
+            let body = service_body(&message.action);
+            (message.id, message.out, &message.peer_id, body, message.date)
+        },
+        _ => return None,
+    };
+    if out || id <= 0 || account.is_empty() { return None; }
+    let peer = match peer_id {
         e::Peer::User(v) => PeerId::user(v.user_id),
         e::Peer::Chat(v) => PeerId::chat(v.chat_id),
         e::Peer::Channel(v) => PeerId::channel(v.channel_id),
@@ -186,9 +208,41 @@ pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update
     if expected_peer.is_some_and(|expected| expected != peer) { return None; }
     let mut payload = json!({"route_id":"telegram","account_id":account,"message":{
         "schema":"universal.inbox.message.v1","source":"telegram",
-        "message_id":format!("{account}|{peer}:{}",message.id),"sender":peer,
-        "peer_id":peer,"body":message.message,"direction":"incoming"}});
-    crate::provider::add_reply_coordinates(&mut payload["message"], message);
+        "message_id":format!("{account}|{peer}:{id}"),"sender":peer,
+        "peer_id":peer,"body":body,"direction":"incoming"}});
+    if date > 0 { payload["message"]["received_at"] = json!(date); }
+    if let e::Message::Message(message) = raw {
+        crate::provider::add_reply_coordinates(&mut payload["message"], message);
+        if let Some(media) = &message.media {
+            let attachment = match media {
+                e::MessageMedia::Photo(value) => {
+                    let mut attachment = json!({"kind":"photo","content_type":"image/jpeg","filename":"photo.jpg"});
+                    if let Some(e::Photo::Photo(photo)) = &value.photo {
+                        if let Some(size) = photo.sizes.iter().filter_map(|s| match s {
+                            e::PhotoSize::Size(s) => Some(i64::from(s.size)),
+                            e::PhotoSize::Progressive(s) => s.sizes.last().map(|size| i64::from(*size)),
+                            _ => None,
+                        }).max() { attachment["size"] = json!(size); }
+                    }
+                    attachment
+                },
+                e::MessageMedia::Document(value) => {
+                    let mut attachment = json!({"kind":if value.voice {"voice"} else if value.video {"video"} else {"document"}});
+                    if let Some(e::Document::Document(doc)) = &value.document {
+                        attachment["content_type"] = json!(doc.mime_type);
+                        attachment["size"] = json!(doc.size);
+                        let name = doc.attributes.iter().find_map(|a| match a { e::DocumentAttribute::Filename(v) if !v.file_name.is_empty() => Some(v.file_name.as_str()), _ => None }).unwrap_or("telegram-file");
+                        attachment["filename"] = json!(name);
+                    }
+                    attachment
+                },
+                e::MessageMedia::Empty => Value::Null,
+                _ => json!({"kind":"telegram_media"}),
+            };
+            if !attachment.is_null() { payload["message"]["attachments"] = json!([attachment]); }
+        }
+    }
+    if payload["message"]["body"] == "" && payload["message"]["attachments"].is_null() { return None; }
     Some(payload)
 }
 
@@ -197,7 +251,6 @@ pub(crate) enum Posted { Delivered(ValidatedDelivery), Unscoped }
 
 /// `scoped` is the bound conversation; account scope lets the core name it.
 fn interpret(status:u16, body:&[u8], payload:&Value, scoped:Option<&str>) -> Result<Posted, &'static str> {
-    if status==403 && scoped.is_none() { return Ok(Posted::Unscoped); }
     if status!=202 { return Err("refused"); }
     let receipt:Value=serde_json::from_slice(body).map_err(|_| "unconfirmed")?;
     if receipt["account_id"]!=payload["account_id"] || receipt["message_id"]!=payload["message"]["message_id"]
@@ -246,18 +299,66 @@ fn post_loopback(binding:&Binding<'_>, payload: &Value) -> Result<ValidatedDeliv
 pub(crate) trait Batches {
     async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>>;
     async fn persist(&self) -> Result<(), &'static str>;
+    fn label(&self, _peer: &str) -> Option<&str> { None }
 }
-impl Batches for grammers_mtsender::UpdatesReceiver {
+pub(crate) struct AccountUpdates {
+    pub receiver: grammers_mtsender::UpdatesReceiver,
+    pub labels: std::collections::HashMap<String, String>,
+    pub session: std::sync::Arc<grammers_session::storages::ErasedSession>,
+    pub client: grammers_client::Client,
+}
+impl Batches for AccountUpdates {
     async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>> {
-        match self.next().await {
-            Ok((updates, _, _)) => Some(Ok(updates.into_iter().map(|(update, _)| update).collect())),
+        match self.receiver.next().await {
+            Ok((updates, users, chats)) => {
+                use grammers_session::{Session, types::PeerInfo};
+                let peers = users.iter().map(PeerInfo::from).chain(chats.iter().filter_map(|chat| match chat {
+                    e::Chat::Chat(_) | e::Chat::Channel(_) | e::Chat::Forbidden(_) | e::Chat::ChannelForbidden(_) => Some(PeerInfo::from(chat)),
+                    _ => None,
+                })).filter(|peer| peer.auth().is_some()).collect();
+                if self.session.cache_peers(peers).await.is_err() { eprintln!("telegram peer cache unavailable"); }
+                for user in users {
+                    if let e::User::User(user) = user {
+                        let name = [user.first_name.as_deref().unwrap_or(""), user.last_name.as_deref().unwrap_or("")].join(" ").trim().to_owned();
+                        let name = if name.is_empty() { user.username.unwrap_or_default() } else { name };
+                        if !name.is_empty() { self.labels.insert(user.id.to_string(), name); }
+                    }
+                }
+                for chat in chats {
+                    let (id, name) = match chat {
+                        e::Chat::Chat(c) => (PeerId::chat(c.id), c.title),
+                        e::Chat::Channel(c) => (PeerId::channel(c.id), c.title),
+                        _ => continue,
+                    };
+                    if let Some(id) = id.and_then(|id| id.bot_api_dialog_id()) {
+                        if !name.is_empty() { self.labels.insert(id.to_string(), name); }
+                    }
+                }
+                for (update, _) in &updates {
+                    let message = match update { e::Update::NewMessage(v) => &v.message, e::Update::NewChannelMessage(v) => &v.message, _ => continue };
+                    let peer = match message { e::Message::Message(m) => &m.peer_id, e::Message::Service(m) => &m.peer_id, _ => continue };
+                    let id = match peer { e::Peer::User(v) => PeerId::user(v.user_id), e::Peer::Chat(v) => PeerId::chat(v.chat_id), e::Peer::Channel(v) => PeerId::channel(v.channel_id) };
+                    let Some(id) = id else { continue };
+                    let Some(key) = id.bot_api_dialog_id().map(|value| value.to_string()) else { continue };
+                    if self.labels.contains_key(&key) { continue; }
+                    if let Ok(Some(info)) = self.session.peer(id).await {
+                        if let Some(auth) = info.auth() {
+                            if let Ok(Ok(peer)) = tokio::time::timeout(Duration::from_secs(2), self.client.resolve_peer(grammers_session::types::PeerRef { id, auth })).await {
+                                if let Some(name) = peer.name().filter(|name| !name.is_empty()) { self.labels.insert(key, name.into()); }
+                            }
+                        }
+                    }
+                }
+                Some(Ok(updates.into_iter().map(|(update, _)| update).collect()))
+            },
             Err(grammers_mtsender::InvocationError::Dropped(_)) => None,
             Err(_) => Some(Err("update stream failed")),
         }
     }
     async fn persist(&self) -> Result<(), &'static str> {
-        self.sync_update_state().await.map_err(|_| "state unavailable")
+        self.receiver.sync_update_state().await.map_err(|_| "state unavailable")
     }
+    fn label(&self, peer: &str) -> Option<&str> { self.labels.get(peer).map(String::as_str) }
 }
 
 /// Production retry: one second per attempt for ten minutes (a core or Telegram hiccup must not
@@ -282,7 +383,10 @@ pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut
             }
         };
         for update in batch {
-            let Some(payload) = map_update(&binding.account, None, &update) else { continue };
+            let Some(mut payload) = map_update(&binding.account, None, &update) else { continue };
+            if let Some(label) = payload["message"]["peer_id"].as_str().and_then(|peer| stream.label(peer)) {
+                payload["message"]["sender"] = json!(label);
+            }
             let mut attempts = 0u32;
             let posted = loop {
                 match deliver(&payload) {
@@ -327,10 +431,34 @@ mod account_tests {
     fn user(id: i64) -> e::Peer { e::Peer::User(t::PeerUser { user_id: id }) }
     fn channel(id: i64) -> e::Peer { e::Peer::Channel(t::PeerChannel { channel_id: id }) }
 
+    #[test]
+    fn incoming_media_and_service_are_not_discarded() {
+        let mut update = text_update(10, user(1), 11);
+        let e::Update::NewMessage(ref mut item) = update else { panic!() };
+        let e::Message::Message(ref mut message) = item.message else { panic!() };
+        message.media = Some(e::MessageMedia::Photo(t::MessageMediaPhoto {
+            spoiler:false, live_photo:false, photo:None, ttl_seconds:None, video:None,
+        }));
+        message.message.clear();
+        let payload = map_update("telegram:123", None, &update).expect("photo update");
+        assert_eq!(payload["message"]["attachments"][0]["kind"], "photo");
+        let service = e::Message::Service(t::MessageService {
+            out:false, mentioned:false, media_unread:false, reactions_are_possible:false,
+            silent:false, post:false, legacy:false, id:11, from_id:Some(user(1)),
+            peer_id:user(1), saved_peer_id:None, reply_to:None, date:100,
+            action:e::MessageAction::ChatEditTitle(t::MessageActionChatEditTitle { title:"New title".into() }),
+            reactions:None, ttl_period:None,
+        });
+        let update = e::Update::NewMessage(t::UpdateNewMessage {message:service,pts:12,pts_count:1});
+        let payload = map_update("telegram:123", None, &update).expect("service update");
+        assert!(payload["message"]["body"].as_str().unwrap().contains("New title"));
+    }
+
     struct Scripted { batches: VecDeque<Result<Vec<e::Update>, &'static str>>, log: Rc<RefCell<Vec<String>>> }
     impl Batches for Scripted {
         async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>> { self.batches.pop_front() }
         async fn persist(&self) -> Result<(), &'static str> { self.log.borrow_mut().push("persist".into()); Ok(()) }
+        fn label(&self, peer: &str) -> Option<&str> { (peer == "9").then_some("Synthetic chat") }
     }
 
     #[test]
@@ -350,7 +478,7 @@ mod account_tests {
         assert_eq!(interpret(202, &receipt("room"), &payload, Some("room")), Ok(Posted::Delivered(ValidatedDelivery { message_id:"telegram:123|1:5".into(), conversation:"room".into() })));
         assert_eq!(interpret(202, &receipt("other"), &payload, Some("room")), Err("unconfirmed"));
         assert_eq!(interpret(202, &receipt("any"), &payload, None), Ok(Posted::Delivered(ValidatedDelivery { message_id:"telegram:123|1:5".into(), conversation:"any".into() })));
-        assert_eq!(interpret(403, b"{\"error\":\"inbound_scope_denied\"}", &payload, None), Ok(Posted::Unscoped));
+        assert_eq!(interpret(403, b"{\"error\":\"inbound_scope_denied\"}", &payload, None), Err("refused"));
         assert_eq!(interpret(403, b"{\"error\":\"inbound_scope_denied\"}", &payload, Some("room")), Err("refused"));
         assert_eq!(interpret(500, b"", &payload, None), Err("refused"));
         assert_eq!(interpret(202, b"{", &payload, None), Err("unconfirmed"));
@@ -381,6 +509,18 @@ mod account_tests {
         assert_eq!(*log.borrow(), ["telegram:123|1:5", "telegram:123|-1000000000042:6", "persist", "telegram:123|9:7", "persist"]);
         assert_eq!(delivery_checkpoint(binding.owner, "telegram:123", "room-telegram:123|1:5").unwrap(), Some("telegram:123|1:5".into()));
         assert!(checkpoint_path(dir.path(), "telegram:123", "room-telegram:123|9:7").exists() == false);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn uses_chat_name_from_updates_when_available() {
+        let (_dir, guard) = owner();
+        let binding = Binding::account(&guard, "telegram:123", "18093", "unused").unwrap();
+        let mut stream = Scripted { batches: VecDeque::from(vec![Ok(vec![text_update(7, user(9), 12)])]), log: Rc::new(RefCell::new(Vec::new())) };
+        receive_account(&binding, &mut stream, |payload| {
+            assert_eq!(payload["message"]["sender"], "Synthetic chat");
+            assert_eq!(payload["message"]["peer_id"], "9");
+            Ok(Posted::Unscoped)
+        }, |_| Duration::ZERO).await.unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]

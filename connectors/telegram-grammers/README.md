@@ -63,14 +63,16 @@ single update reader. Two forms are accepted:
 {"account_ref":"telegram:<id>","peer_id":"<peer>","conversation_id":"<room>","port":"18093","token_file":"/private/inbound-token"}
 ```
 
-The account form receives every incoming text message of the account through the
+The account form receives incoming messages and service events through the
 standard grammers `UpdatesReceiver` (baseline state on a fresh session, gap
 catch-up, arbitrary batches) and posts each one to the core `POST /v1/messages`;
 the core names the conversation from the account-scoped inbound credential
-(`USERIO_INBOUND_CONNECTORS`) and refuses unknown peers. The room form is the
+(`USERIO_INBOUND_CONNECTORS`) and creates a conversation for a new peer. The room form is the
 single-conversation fixture binding. Update state is saved only after the whole
-batch reached the core, so a restart re-fetches an undelivered batch. Media and
-service messages are not projected.
+batch reached the core, so a restart re-fetches an undelivered batch. Photos and
+documents retain attachment metadata; the connector can download supported
+photos and documents up to 1 MiB. Other media are retained as generic attachments.
+Peer names come from Telegram updates or the existing conversation when available.
 
 Validation with a disposable store and synthetic data:
 

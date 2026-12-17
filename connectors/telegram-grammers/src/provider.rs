@@ -66,6 +66,18 @@ fn project_message(message: &t::Message) -> Value {
     value
 }
 
+fn project_item(scope: &Scope, account: &str, item: &e::Message) -> Result<Value, Error> {
+    if !valid_scope(scope,account) { return Err(Error::Forbidden); }
+    match item {
+        e::Message::Message(message) if message.peer_id == scope.peer => Ok(project_message(message)),
+        e::Message::Service(message) if message.peer_id == scope.peer => Ok(json!({
+            "message_id":message.id.to_string(), "body":crate::incoming::service_body(&message.action),
+            "received_at":message.date, "source":"telegram"
+        })),
+        _ => Err(Error::Forbidden),
+    }
+}
+
 pub(crate) fn overlay(stored: &mut Value, native: &Value) {
     for key in ["body", "received_at", "poll", "provider_reply_to", "provider_thread_id"] {
         if let Some(value) = native.get(key) { stored[key] = value.clone(); }
@@ -80,16 +92,14 @@ pub async fn history<I: Invoker>(invoker: &I, scope: &Scope, account: &str, limi
     let items=unpack(result)?;
     if items.len()>limit as usize { return Err(Error::Unavailable); }
     for item in items {
-        let message = scoped(scope,account,&item)?;
-        messages.push(project_message(message));
+        messages.push(project_item(scope,account,&item)?);
     }
     Ok(json!({"messages":messages}))
 }
 
 pub async fn read<I: Invoker>(invoker: &I, scope: &Scope, account: &str, id: i32) -> Result<Value,Error> {
     let item = fetch(invoker,scope,account,id).await?;
-    let message = scoped(scope,account,&item)?;
-    Ok(project_message(message))
+    project_item(scope,account,&item)
 }
 
 pub async fn fetch<I: Invoker>(invoker: &I, scope: &Scope, account: &str, id: i32) -> Result<e::Message,Error> {
@@ -102,25 +112,37 @@ pub async fn fetch<I: Invoker>(invoker: &I, scope: &Scope, account: &str, id: i3
         _ => operations::message(invoker,id).await,
     }.map_err(|_| Error::Unavailable)?;
     let messages = unpack(response)?;
-    let item = messages.into_iter().find(|item| matches!(item, e::Message::Message(message) if message.id == id)).ok_or(Error::NotFound)?;
-    scoped(scope,account,&item)?;
+    let item = messages.into_iter().find(|item| match item { e::Message::Message(message) => message.id == id, e::Message::Service(message) => message.id == id, _ => false }).ok_or(Error::NotFound)?;
+    project_item(scope,account,&item)?;
     Ok(item)
 }
 
 pub async fn download<I: Invoker>(invoker: &I, scope: &Scope, account: &str, message: &e::Message, index: usize) -> Result<Value,Error> {
     let message = scoped(scope,account,message)?;
     if index != 0 { return Err(Error::NotFound); }
-    let Some(e::MessageMedia::Document(media)) = &message.media else { return Err(Error::Unsupported) };
-    let Some(e::Document::Document(document)) = &media.document else { return Err(Error::NotFound) };
-    if !(0..=1_048_576).contains(&document.size) { return Err(Error::Unsupported); }
-    let location = e::InputFileLocation::InputDocumentFileLocation(t::InputDocumentFileLocation { id:document.id, access_hash:document.access_hash, file_reference:document.file_reference.clone(), thumb_size:String::new() });
+    let (location, size, name, mime) = match &message.media {
+        Some(e::MessageMedia::Document(media)) => {
+            let Some(e::Document::Document(document)) = &media.document else { return Err(Error::NotFound) };
+            let name = document.attributes.iter().find_map(|a| if let e::DocumentAttribute::Filename(v) = a { Some(v.file_name.as_str()) } else { None }).filter(|s| !s.is_empty()).unwrap_or("telegram-file");
+            (e::InputFileLocation::InputDocumentFileLocation(t::InputDocumentFileLocation { id:document.id, access_hash:document.access_hash, file_reference:document.file_reference.clone(), thumb_size:String::new() }), document.size, name.to_owned(), document.mime_type.clone())
+        },
+        Some(e::MessageMedia::Photo(media)) => {
+            let Some(e::Photo::Photo(photo)) = &media.photo else { return Err(Error::NotFound) };
+            let (thumb, size) = photo.sizes.iter().filter_map(|s| match s {
+                e::PhotoSize::Size(s) => Some((s.r#type.as_str(), i64::from(s.size))),
+                e::PhotoSize::Progressive(s) => s.sizes.last().map(|size| (s.r#type.as_str(), i64::from(*size))),
+                _ => None,
+            }).max_by_key(|(_, size)| *size).ok_or(Error::NotFound)?;
+            (e::InputFileLocation::InputPhotoFileLocation(t::InputPhotoFileLocation { id:photo.id, access_hash:photo.access_hash, file_reference:photo.file_reference.clone(), thumb_size:thumb.into() }), size, "photo.jpg".to_owned(), "image/jpeg".to_owned())
+        },
+        _ => return Err(Error::Unsupported),
+    };
+    if !(0..=1_048_576).contains(&size) || mime.is_empty() { return Err(Error::Unsupported); }
     let file = operations::media(invoker, location, 0, 1_048_576).await.map_err(|_| Error::Unavailable)?;
     let e::upload::File::File(file) = file else { return Err(Error::Unsupported) };
-    if file.bytes.len() as i64 != document.size { return Err(Error::Unavailable); }
-    let name = document.attributes.iter().find_map(|a| if let e::DocumentAttribute::Filename(v) = a { Some(v.file_name.as_str()) } else { None }).filter(|s| !s.is_empty()).ok_or(Error::Unsupported)?;
-    if document.mime_type.is_empty() { return Err(Error::Unsupported); }
+    if file.bytes.len() as i64 != size { return Err(Error::Unavailable); }
     let hash: String = Sha256::digest(&file.bytes).iter().map(|b| format!("{b:02x}")).collect();
-    Ok(json!({"kind":"file","status":"ready","filename":name,"mimeType":document.mime_type,"bytes":file.bytes.len(),"sha256":hash,"dataBase64":STANDARD.encode(file.bytes),"partial":false}))
+    Ok(json!({"kind":"file","status":"ready","filename":name,"mimeType":mime,"bytes":file.bytes.len(),"sha256":hash,"dataBase64":STANDARD.encode(file.bytes),"partial":false}))
 }
 
 // Compiles the concrete production binding without starting a client.

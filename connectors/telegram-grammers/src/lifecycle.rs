@@ -50,6 +50,21 @@ mod incoming_handoff_tests {
     use grammers_session::updates::UpdatesLike;
     use grammers_tl_types::{enums as e, types as t};
     #[tokio::test]
+    async fn stored_direct_and_group_peers_use_their_cached_authority() {
+        use grammers_session::{Session, storages::MemorySession, types::{PeerInfo,PeerAuth}};
+        struct Never;
+        impl Invoker for Never {
+            async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self, _: &R)->Result<R::Return,grammers_mtsender::InvocationError> { panic!("cached peer requires no network") }
+        }
+        let session=MemorySession::default();
+        session.cache_peer(PeerInfo::User {id:42,auth:Some(PeerAuth::from_hash(123)),bot:Some(false),is_self:Some(false)}).await.unwrap();
+        session.cache_peer(PeerInfo::Chat {id:7}).await.unwrap();
+        for peer in ["42", "-7"] {
+            let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into()};
+            assert_eq!(message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
+        }
+    }
+    #[tokio::test]
     async fn gap_persistence_failure_is_not_success() {
         let root=tempfile::tempdir().unwrap();
         let (tx,rx)=mpsc::channel(1);
@@ -167,11 +182,11 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id);
                     let raw=reference.message_id.strip_prefix(&prefix).unwrap_or(&reference.message_id);
                     let message_id=raw.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
-                    let scope=Scope { account_ref:account, peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }), input_peer:peer.into() };
+                    let scope=Scope { account_ref:account, peer:peer.id.into(), input_peer:peer.into() };
                     provider::read(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "read unavailable")
                 }.await;
                 let _=reply.send(result);
@@ -181,8 +196,8 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_conversation(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
-                    let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
+                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let scope=Scope { account_ref:account,peer:peer.id.into(),input_peer:peer.into() };
                     provider::history(&invoker,&scope,&scope.account_ref,50).await.map_err(|_| "read unavailable")
                 }.await;
                 let _=reply.send(result);
@@ -193,20 +208,20 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
                     let stored=config.read(&serde_json::json!({"message_id":id})).map_err(|_| "read unavailable")?;
-                    let attachment=stored["message"]["attachments"].as_array().and_then(|a| a.iter().find(|a| a["idx"]==0 && a["kind"]=="document")).ok_or("scope forbidden")?;
+                    let attachment=stored["message"]["attachments"].as_array().and_then(|a| a.iter().find(|a| a["idx"]==0 && matches!(a["kind"].as_str(),Some("document"|"photo"|"video"|"voice")))).ok_or("scope forbidden")?;
                     if attachment["size"].as_u64().is_none_or(|size| size>1_048_576) { return Err("scope forbidden"); }
-                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id);
                     let legacy=format!("{}:",reference.peer_id);
                     let raw=reference.message_id.strip_prefix(&prefix).or_else(|| reference.message_id.strip_prefix(&legacy)).unwrap_or(&reference.message_id);
                     let message_id=raw.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
-                    let scope=Scope { account_ref:account,peer:grammers_tl_types::enums::Peer::Channel(grammers_tl_types::types::PeerChannel { channel_id:peer.id.bare_id_unchecked() }),input_peer:peer.into() };
+                    let scope=Scope { account_ref:account,peer:peer.id.into(),input_peer:peer.into() };
                     let message=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "read unavailable")?;
                     let grammers_tl_types::enums::Message::Message(ref item)=message else { return Err("scope forbidden") };
-                    let Some(grammers_tl_types::enums::MessageMedia::Document(ref media))=item.media else { return Err("scope forbidden") };
-                    let Some(grammers_tl_types::enums::Document::Document(ref document))=media.document else { return Err("scope forbidden") };
-                    let name=document.attributes.iter().find_map(|a| if let grammers_tl_types::enums::DocumentAttribute::Filename(v)=a { Some(v.file_name.as_str()) } else { None });
-                    if name!=attachment["filename"].as_str() || Some(document.mime_type.as_str())!=attachment["content_type"].as_str() || u64::try_from(document.size).ok()!=attachment["size"].as_u64() { return Err("scope forbidden"); }
+                    let media_matches=matches!((&item.media,attachment["kind"].as_str()),
+                        (Some(grammers_tl_types::enums::MessageMedia::Photo(_)),Some("photo")) |
+                        (Some(grammers_tl_types::enums::MessageMedia::Document(_)),Some("document"|"video"|"voice")));
+                    if !media_matches { return Err("scope forbidden"); }
                     let data=provider::download(&invoker,&scope,&scope.account_ref,&message,index).await.map_err(|_| "read unavailable")?;
                     if data["filename"]!=attachment["filename"] || data["mimeType"]!=attachment["content_type"] || data["bytes"]!=attachment["size"] { return Err("scope forbidden"); }
                     Ok(data)
@@ -330,6 +345,13 @@ pub async fn request_history(requests:&mpsc::Sender<Command>,scope:Scope,limit:i
     rx.await.map_err(|_| "runner closed")?
 }
 
+
+async fn message_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
+    let id=reference.peer_id.parse::<i64>().ok().and_then(grammers_session::types::PeerId::from_bot_api_dialog_id).ok_or("scope forbidden")?;
+    if id.kind()==grammers_session::types::PeerKind::Channel { return stored_peer(library,invoker,session,reference).await; }
+    let info=session.peer(id).await.map_err(|_| "read unavailable")?.ok_or("read unavailable")?;
+    Ok(grammers_session::types::PeerRef { id,auth:info.auth().ok_or("read unavailable")? })
+}
 
 /// The channel peer for a stored read: with the concrete client the standard
 /// [`grammers_client::Client::resolve_peer`] resolves and caches it; the

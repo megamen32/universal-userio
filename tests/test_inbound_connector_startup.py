@@ -17,6 +17,26 @@ from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
 
 
+def test_inbound_replay_accepts_existing_legacy_message_without_duplicate(tmp_path):
+    from universal_userio.inbound_connector import ingest
+    store = SQLiteUserIOStore(tmp_path / 'legacy.sqlite')
+    account = 'telegram:123'
+    store.register_account(account_id=account, provider='telegram', display_name='fixture',
+                           can_read=True, can_reply=False, credential_ref='fixture')
+    service = UserIOService(store, None, None)
+    chat, _ = service.receive(InboxMessage('telegram', '42:1', 'old name', 'old message', 1, peer_id='42'),
+                              route_id='telegram', account_ref=account)
+    store._connection.execute("UPDATE messages SET message_id='42:1' WHERE message_id=?", (account + '|42:1',))
+    store._connection.commit()
+    entry = {'user_id': store.owner().user_id, 'account_ref': account}
+    payload = {'route_id': 'telegram', 'account_id': account, 'message': {
+        'schema': 'universal.inbox.message.v1', 'source': 'telegram', 'message_id': account + '|42:1',
+        'sender': 'new name', 'peer_id': '42', 'body': 'old message', 'direction': 'incoming'}}
+    receipt = ingest(service, entry, payload, 2)
+    assert receipt['accepted'] is False and receipt['message_id'] == account + '|42:1'
+    assert len(store.conversation(chat, user_id=entry['user_id'])['messages']) == 1
+
+
 def test_inbound_credential_is_account_and_room_bound(tmp_path):
     db = tmp_path / 'fixture.sqlite'
     store = SQLiteUserIOStore(db)
@@ -69,16 +89,43 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
         status, result = call('/v1/messages', payload)
         assert status == 202 and result['accepted'] is False
         assert result['account_id'] == account and result['message_id'] == payload['message']['message_id']
+        renamed = {**payload, 'message': {**payload['message'], 'sender': 'renamed fixture'}}
+        status, result = call('/v1/messages', renamed)
+        assert status == 202 and result['accepted'] is False
         for changed in ({**payload, 'account_id': 'telegram:other'},
                         {**payload, 'route_id': 'other'},
-                        {**payload, 'message': {**payload['message'], 'direction': 'outgoing'}},
-                        {**payload, 'message': {**payload['message'], 'peer_id': '99', 'message_id': account + '|99:2'}}):
+                        {**payload, 'message': {**payload['message'], 'direction': 'outgoing'}}):
             assert call('/v1/messages', changed)[0] in (403, 404)
+        new_peer = {**payload, 'message': {**payload['message'], 'peer_id': '99', 'message_id': account + '|99:2'}}
+        status, result = call('/v1/messages', new_peer)
+        assert status == 202 and result['accepted'] is True
+        assert store.conversation(result['conversation_id'], user_id=owner)['peer_id'] == '99'
+        labelled = {**payload, 'message': {**payload['message'], 'sender': '42', 'body': 'another update', 'message_id': account + '|42:3'}}
+        status, _ = call('/v1/messages', labelled)
+        assert status == 202
+        assert store.conversation(chat, user_id=owner)['sender'] == 'fixture'
+        photo = {**payload, 'message': {**payload['message'], 'message_id': account + '|99:4',
+                 'peer_id': '99', 'body': '', 'attachments': [{'kind': 'photo', 'content_type': 'image/jpeg'}]}}
+        status, result = call('/v1/messages', photo)
+        assert status == 202
+        stored = store.message(photo['message']['message_id'], source='telegram', user_id=owner)
+        assert stored['conversation_id'] == result['conversation_id']
+        assert store.attachments_for_message(source='telegram', message_id=photo['message']['message_id'], user_id=owner)[0]['kind'] == 'photo'
         assert call('/v1/accounts')[0] in (401, 403)
         assert call('/v1/messages/prepare', {})[0] in (401, 403)
-        assert store.conversation(chat, user_id=owner)['messages'][-1]['body'] == 'synthetic update'
+        assert any(item['body'] == 'synthetic update' for item in store.conversation(chat, user_id=owner)['messages'])
         binary = os.environ.get('USERIO_INCOMING_FIXTURE_BINARY')
         if binary:
+            for mode in ('map-document', 'map-service'):
+                result = subprocess.run([binary, str(port), str(secret), mode], timeout=10, capture_output=True, text=True, check=True)
+                projected = json.loads(result.stdout)
+                status, receipt = call('/v1/messages', projected)
+                assert status == 202 and receipt['conversation_id'] == rust_chat
+                stored = store.message(projected['message']['message_id'], source='telegram', user_id=owner)
+                if mode == 'map-document':
+                    assert store.attachments_for_message(source='telegram', message_id=stored['message_id'], user_id=owner)[0]['filename'] == 'synthetic.txt'
+                else:
+                    assert 'New title' in stored['body']
             observed = []
             substitute = [None]
             receipt_entered = threading.Event()

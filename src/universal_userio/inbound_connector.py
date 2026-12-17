@@ -2,6 +2,7 @@
 import hmac
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from .adapters import inbox_message_from_envelope
@@ -67,16 +68,31 @@ def ingest(service, entry, payload, now):
     key = peer_conversation_key(message.source, account, message.peer_id, message.sender)
     cid = service._store.conversation_id_for_key(key, user_id=user)
     room = service._store.conversation(cid, user_id=user) if cid else None
-    if (not room or room['account_ref'] != account or room['source'] != message.source
-            or str(room['peer_id']) != message.peer_id or room['route_id'] != payload['route_id']
-            or not service._store.route_allowed(user_id=user, source=message.source, route_id=room['route_id'])):
+    if (payload['route_id'] != 'telegram'
+            or not service._store.route_allowed(user_id=user, source=message.source, route_id=payload['route_id'])
+            or (room and (room['account_ref'] != account or room['source'] != message.source
+                          or str(room['peer_id']) != message.peer_id or room['route_id'] != payload['route_id']))):
         raise PermissionError('inbound_scope_denied')
-    conversation_id, accepted = service.receive(message, route_id=room['route_id'], user_id=user,
+    if room and message.sender == message.peer_id:
+        label = room.get('display_name') or room['sender']
+        if label and label != message.peer_id:
+            message = replace(message, sender=label)
+    prior = service._store.message(message.message_id, source=message.source, user_id=user)
+    if not prior and cid:
+        legacy = service._store.message(message.message_id[len(account) + 1:], source=message.source, user_id=user)
+        if legacy and legacy['conversation_id'] == cid:
+            prior = legacy
+    if prior and cid and prior['conversation_id'] == cid:
+        # A replay can carry a newer display name; the stored message remains immutable.
+        message = replace(message, sender=prior['sender'])
+    conversation_id, accepted = service.receive(message, route_id=payload['route_id'], user_id=user,
                                                  account_ref=account, passive=True)
     stored = service._store.message(message.message_id, source=message.source, user_id=user)
-    if (not stored or stored['conversation_id'] != conversation_id or conversation_id != cid
+    if not stored and prior and prior['conversation_id'] == conversation_id:
+        stored = service._store.message(prior['message_id'], source=message.source, user_id=user)
+    if (not stored or stored['conversation_id'] != conversation_id or (cid and conversation_id != cid)
             or stored['direction'] != 'incoming' or stored['body'] != message.body
             or stored['sender'] != message.sender):
         raise PermissionError('inbound_scope_denied')
     return {'conversation_id': conversation_id, 'accepted': accepted, 'draft': None,
-            'account_id': room['account_ref'], 'message_id': stored['message_id']}
+            'account_id': account, 'message_id': message.message_id}

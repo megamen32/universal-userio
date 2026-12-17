@@ -26,6 +26,18 @@ impl Invoker for Fake {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if matches!(args.get(3).map(String::as_str), Some("map-document"|"map-service")) {
+        let message = if args[3] == "map-document" {
+            fixtures::raw_message_id(Some(fixtures::document()),78)
+        } else {
+            e::Message::Service(t::MessageService { out:false,mentioned:false,media_unread:false,reactions_are_possible:false,
+                silent:false,post:false,legacy:false,id:79,from_id:None,peer_id:e::Peer::User(t::PeerUser {user_id:1}),saved_peer_id:None,
+                reply_to:None,date:100,action:e::MessageAction::ChatEditTitle(t::MessageActionChatEditTitle {title:"New title".into()}),reactions:None,ttl_period:None })
+        };
+        let update=e::Update::NewMessage(t::UpdateNewMessage {message,pts:1,pts_count:1});
+        println!("{}",userio_telegram_grammers::incoming::map_update("telegram:123",None,&update).unwrap());
+        return;
+    }
     if let Some(root)=args.get(4) {
         match userio_telegram_grammers::incoming::gap_state(std::path::Path::new(root),"telegram:123").unwrap() {
             userio_telegram_grammers::incoming::GapState::Uninitialized=>println!("gap_state=uninitialized"),

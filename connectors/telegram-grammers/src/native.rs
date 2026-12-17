@@ -212,13 +212,14 @@ impl IncomingTarget {
 
 async fn guarded_account(id:i64,guard:Arc<OwnershipGuard>,pool:grammers_mtsender::SenderPoolFatHandle,library:grammers_client::Client,port:String,token_file:String,updates:tokio::sync::mpsc::Receiver<grammers_session::updates::UpdatesLike>)->Result<(), &'static str> {
     let binding=crate::incoming::Binding::account(&guard,&format!("telegram:{id}"),&port,&token_file).map_err(|_| "binding invalid")?;
-    let mut receiver=grammers_mtsender::UpdatesReceiver::create(pool.thin,pool.session.clone(),updates,grammers_mtsender::UpdatesConfiguration { catch_up:true }).await.map_err(|_| "update stream unavailable")?;
+    let receiver=grammers_mtsender::UpdatesReceiver::create(pool.thin,pool.session.clone(),updates,grammers_mtsender::UpdatesConfiguration { catch_up:true }).await.map_err(|_| "update stream unavailable")?;
     // A converted session has no update state and no cached access hashes; the standard
     // dialogs pass (read-only) warms them once so channel gaps can be fetched.
     if pool.session.updates_state().await.map(|state| state.pts==0).unwrap_or(true) {
         let mut dialogs=library.iter_dialogs();
         while let Ok(Some(_))=dialogs.next().await {}
     }
+    let mut receiver=crate::incoming::AccountUpdates { receiver, labels:Default::default(), session:pool.session, client:library };
     crate::incoming::receive_account(&binding,&mut receiver,|payload| crate::incoming::post(&binding,payload,None),crate::incoming::retry_policy).await
 }
 
