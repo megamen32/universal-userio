@@ -215,6 +215,15 @@ with tempfile.TemporaryDirectory() as directory:
         assert not connector.execute(request)['ok']  # fixture returns message 1, never message 3
         request['input'] = {'message_id':message_id, 'peer_id':peer}
         assert connector.execute(request)['error']['code'] == 'invalid_request'
+        process.terminate(); process.wait(timeout=5)
+        process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
+        connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token')
+        service.connector_registry=ConnectorRegistry({(owner,account):[connector]})
+        direct, _ = service.receive(InboxMessage('telegram', '99:1', 'Synthetic direct', 'offline', 1, peer_id='99'), route_id='telegram', account_ref=account)
+        assert store.conversation(direct, user_id=owner)['peer_id'] == '99'
+        prepared = surface.dispatch('userio.messages.prepare', {'conversation_id':direct,'text':'synthetic reply','request_id':'synthetic-direct-draft-0001'})
+        result = surface.dispatch('userio.messages.send', {'draft_id':prepared['draft_id'],'confirm':True,'expected_text':'synthetic reply','expected_chat_id':direct,'expected_attachments':[]})
+        assert result.get('sent'), result
         print('PASS: MCP to authenticated ordinary connector to verified synthetic poll')
     finally:
         process.terminate()

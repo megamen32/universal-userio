@@ -35,7 +35,7 @@ impl Invoker for Synthetic {
         } else if id==f::messages::SendMessage::CONSTRUCTOR_ID {
             let request=f::messages::SendMessage::from_bytes(&bytes[4..]).unwrap();
             assert_eq!(request.message,"synthetic reply");
-            assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 })));
+            assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 }) | e::InputPeer::User(t::InputPeerUser { user_id:99,access_hash:456 })));
             if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("before") { std::process::exit(73); }
             if let Ok(path)=std::env::var("USERIO_TEST_DRAFT_EFFECTS") { use std::io::Write; writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"effect").unwrap(); }
             if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("after") { std::process::exit(74); }
@@ -78,6 +78,7 @@ fn main() {
     let runtime=tokio::runtime::Builder::new_current_thread().build().unwrap();
     let session=Arc::new(MemorySession::default());
     runtime.block_on(session.cache_peer(PeerInfo::Channel { id:42,auth:Some(PeerAuth::from_hash(123)),kind:None })).unwrap();
+    runtime.block_on(session.cache_peer(PeerInfo::User { id:99,auth:Some(PeerAuth::from_hash(456)),bot:Some(false),is_self:Some(false) })).unwrap();
     let config=userio_telegram_grammers::store::Config::from_environment().unwrap();
     let locks=std::path::Path::new(&config.db).parent().unwrap();
     let guard=userio_telegram_grammers::native::OwnershipGuard::live(locks,&config.account,&[42u8;256]).unwrap();
