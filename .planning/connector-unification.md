@@ -232,8 +232,8 @@ grammers `UpdatesReceiver` with catch-up: baseline state on a converted session,
 one read-only dialogs pass to warm cached access hashes, gap recovery, arbitrary
 batches, and update state saved only after the whole batch reached the core.
 Stream errors and failed deliveries wait the shared budget (ten minutes of
-one-second retries) instead of spending supervisor restarts. Unknown peers are
-refused by the core (existing-conversation rule, unchanged) and skipped.
+one-second retries) instead of spending supervisor restarts. The core creates
+account-scoped conversations for previously unknown peers.
 The single-room binding remains for the offline fixtures.
 
 Live proof after the first replacement: 03:08:57 MSK the first real inbound
@@ -259,6 +259,11 @@ Deployment notes for the next release:
 - Two connector owners starting together raced for the admission mutex and one
   exited with `ownership unavailable`; f6fb1f0b waits up to two seconds for it.
 
-Not projected: media and service messages; incoming `sender` is the peer id
-(the retired GramJS bridge stored the chat label). `USERIO_TELEGRAM_QR_URL` in
-the core still names 18095 for the legacy mirror adapter.
+Update 2026-12-17: release d3d61b75 projects incoming media, service messages
+and resolved chat labels, and creates conversations for unknown peers. Both
+Rust accounts use the configured connector download policy. A real previously
+stored photo was read through both messenger media and channel download without
+sending a message; incoming messages continued and all 13 workers started.
+The guarded replacement passed without bypass. An earlier attempt rolled back
+when TCP TIME_WAIT outlasted the stop timeout; the release script now waits up
+to 90 seconds. The retired watchdog probe noted above remains separate work.
