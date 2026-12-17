@@ -763,3 +763,7 @@ def test_unsupported_dry_run_never_invokes_backend_replacement(monkeypatch):
         release.main()
     assert error.value.code == 2
     assert called == []
+def test_backend_stop_allows_tcp_time_wait_to_expire():
+    import inspect
+    release = _load_release_module()
+    assert inspect.signature(release._stop_backend_for_replacement).parameters['timeout'].default >= 75

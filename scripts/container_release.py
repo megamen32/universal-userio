@@ -1568,7 +1568,7 @@ def _backend_listeners(container_id):
     return sorted(listeners)
 
 
-def _stop_backend_for_replacement(api, listeners, *, timeout=30):
+def _stop_backend_for_replacement(api, listeners, *, timeout=90):
     """Stop, wait for precisely the old TCP endpoints, then remove the old container."""
     api('POST', 'containers/userio-backend/stop?t=40')
     deadline = time.monotonic() + timeout
