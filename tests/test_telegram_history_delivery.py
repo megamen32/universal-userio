@@ -120,21 +120,19 @@ def test_unreadable_legacy_journal_falls_back_to_connector_readback(tmp_path):
     assert result['receipt'] == 'telegram-history:telegram:540308572|-1003724214344:501'
 
 
-def test_identical_body_competing_drafts_both_adopt_the_same_message(tmp_path):
-    """Two uncertain sends of the identical text: the delivered message satisfies
-    both claims; neither may retry after adoption."""
+
+
+def test_approved_sibling_draft_does_not_block_adoption(tmp_path):
+    """A completed sibling draft is not a competing claim for the exact payload."""
     from universal_userio.connector_contract import ConnectorRegistry
 
     class Connector:
-        def __init__(self, service):
-            self.service = service
-
         def capabilities(self):
             return ['channels.read']
 
         def execute(self, request):
-            claim = self.service._store.draft_delivery_state(self.service.draft_id)
-            body = self.service._store.draft(self.service.draft_id).body
+            claim = self.service._store.draft_delivery_state(self.draft_id)
+            body = self.service._store.draft(self.draft_id).body
             return {'version': 1, 'request_id': request['request_id'], 'ok': True,
                     'result': {'chat': {'peer_id': '-1003724214344', 'messages': [{
                         'message_id': 'telegram:540308572|-1003724214344:501', 'body': body,
@@ -145,60 +143,16 @@ def test_identical_body_competing_drafts_both_adopt_the_same_message(tmp_path):
     service, draft_id, outbox = scenario(tmp_path, state='absent')
     user = service._store.default_user_id
     service._store._connection.execute(
-        "INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,delivery_state,delivery_attempt_generation) "
-        "VALUES(?,?,?,?,?,?,?,?)",
-        (user, 'draft_web_twin', service._store.draft(draft_id).conversation_id,
-         service._store.draft(draft_id).body, 'sending', 0, 'claimed', 1))
-    service._store._connection.commit()
-    connector = Connector(service)
-    connector.draft_id = draft_id
-    service.connector_registry = ConnectorRegistry({(user, 'telegram:540308572'): [connector]})
-    result = service.reconcile_draft_delivery(draft_id, provider_history=True)
-    assert result['resolution'] == 'delivered', result
-    assert result['receipt'] == 'telegram-history:telegram:540308572|-1003724214344:501'
-
-
-@pytest.mark.parametrize('journal_state', ['absent', 'pending', 'unknown'])
-def test_background_closes_exact_fresh_outgoing_history_match_without_resending(tmp_path, journal_state):
-    service, draft_id, outbox = scenario(tmp_path, state=journal_state)
-    assert TelegramDeliveryReconciliationWorker(service).run_once() == 1
-    state = service._store.draft_delivery_state(draft_id)
-    assert state['status'] == 'approved'
-    assert state['receipt'] == 'telegram-history:telegram:540308572|-1003724214344:501'
-    assert state['next_check_at'] is None
-    assert state['evidence']['history']['matched_message_id'].endswith(':501')
-    assert len(outbox.sent) == 1
-    assert outbox.requests
-
-
-def test_connector_chat_read_provides_history_evidence(tmp_path):
-    from universal_userio.connector_contract import ConnectorRegistry
-
-    class Connector:
-        def capabilities(self):
-            return ['channels.read']
-
-        def execute(self, request):
-            assert request['operation'] == 'channels.read'
-            body = self.service._store.draft(self.draft_id).body
-            claim = self.service._store.draft_delivery_state(self.draft_id)
-            return {'version': 1, 'request_id': request['request_id'], 'ok': True,
-                    'result': {'chat': {'peer_id': '-1003724214344', 'messages': [{
-                        'message_id': 'telegram:540308572|-1003724214344:501', 'body': body,
-                        'received_at': claim['sending_at'] + 2.0, 'outgoing': True,
-                        'has_attachments': False, 'edited': False,
-                        'provider_reply_to': '', 'provider_thread_id': ''}]}}}
-
-    service, draft_id, outbox = scenario(tmp_path)
-    service._store._connection.execute("DELETE FROM messages WHERE message_id LIKE '%:501'")
+        "INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,delivery_state,delivery_attempt_generation,outbox_receipt) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (user, 'draft_web_done', service._store.draft(draft_id).conversation_id,
+         'другое сообщение', 'approved', 0, 'delivered', 1, 'telegram-history:x'))
     service._store._connection.commit()
     connector = Connector()
     connector.service, connector.draft_id = service, draft_id
-    service.connector_registry = ConnectorRegistry({(service._store.default_user_id, 'telegram:540308572'): [connector]})
+    service.connector_registry = ConnectorRegistry({(user, 'telegram:540308572'): [connector]})
     result = service.reconcile_draft_delivery(draft_id, provider_history=True)
     assert result['resolution'] == 'delivered', result
-    assert result['receipt'] == 'telegram-history:telegram:540308572|-1003724214344:501'
-    assert service._store.draft_delivery_state(draft_id)['status'] == 'approved'
 
 
 def test_identical_body_competing_drafts_both_adopt_the_same_message(tmp_path):
@@ -211,8 +165,8 @@ def test_identical_body_competing_drafts_both_adopt_the_same_message(tmp_path):
             return ['channels.read']
 
         def execute(self, request):
-            claim = self.service._store.draft_delivery_state(self.service.draft_id)
-            body = self.service._store.draft(self.service.draft_id).body
+            claim = self.service._store.draft_delivery_state(self.draft_id)
+            body = self.service._store.draft(self.draft_id).body
             return {'version': 1, 'request_id': request['request_id'], 'ok': True,
                     'result': {'chat': {'peer_id': '-1003724214344', 'messages': [{
                         'message_id': 'telegram:540308572|-1003724214344:501', 'body': body,

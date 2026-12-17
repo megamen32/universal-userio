@@ -3510,7 +3510,7 @@ class SQLiteUserIOStore:
                 raise KeyError('draft not found')
             competing = self._connection.execute(
                 "SELECT 1 FROM drafts WHERE user_id=? AND conversation_id=? AND body<>? "
-                "AND id<>? AND status IN ('sending','delivery_unknown','approved') LIMIT 1",
+                "AND id<>? AND status IN ('sending','delivery_unknown') LIMIT 1",
                 (self._user(user_id), draft['conversation_id'], draft['body'], draft_id),
             ).fetchone()
             row = self._connection.execute(
@@ -3554,7 +3554,7 @@ class SQLiteUserIOStore:
                 # message; only a different payload makes the match ambiguous.
                 payload_matches = payload_matches and not self._connection.execute(
                     "SELECT 1 FROM drafts WHERE user_id=? AND conversation_id=? AND body<>? "
-                    "AND id<>? AND status IN ('sending','delivery_unknown','approved') LIMIT 1",
+                    "AND id<>? AND status IN ('sending','delivery_unknown') LIMIT 1",
                     (user, row['conversation_id'], row['body'], draft_id),
                 ).fetchone()
             if (payload_matches and lease_matches and int(row["delivery_attempt_generation"] or 0) == int(expected_generation)
