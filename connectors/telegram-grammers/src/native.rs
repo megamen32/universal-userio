@@ -27,6 +27,20 @@ pub(crate) fn lock_file(directory: &std::path::Path, name: &str, shared: bool) -
     Ok(file)
 }
 
+/// Owners of one directory start together; the admission mutex is held for
+/// microseconds, so wait instead of spending a supervisor restart.
+fn wait_lock(directory: &std::path::Path, name: &str) -> std::io::Result<std::fs::File> {
+    for _ in 0..200 {
+        match lock_file(directory, name, false) {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+    lock_file(directory, name, false)
+}
+
 fn release_admission(mutex: std::fs::File, opposing: std::fs::File) -> std::io::Result<()> {
     // A concurrent fork can retain the open descriptions until exec.
     opposing.unlock()?;
@@ -43,6 +57,16 @@ mod admission_tests {
         assert_eq!(wait_shutdown(success).await,Ok(()));
         let failed=tokio::spawn(async { Err("gap persistence failed") });
         assert_eq!(wait_shutdown(failed).await,Err("gap persistence failed"));
+    }
+    #[test]
+    fn admission_waits_for_a_concurrent_owner_of_the_same_directory() {
+        let directory=tempfile::tempdir().unwrap();
+        let mutex=lock_file(directory.path(),"admission-mutex.lock",false).unwrap();
+        let releaser=mutex.try_clone().unwrap();
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(150)); let _=releaser.unlock(); });
+        let started=std::time::Instant::now();
+        let owner=OwnershipGuard::live(directory.path(),"telegram:1",&[42;256]).unwrap();
+        assert!(started.elapsed()>=std::time::Duration::from_millis(100) && owner.matches(1));
     }
     #[test]
     fn release_unlocks_even_when_a_fork_inherits_descriptors() {
@@ -82,7 +106,7 @@ impl OwnershipGuard {
         if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) || key.len() != 256 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid account or key"));
         }
-        let mutex = lock_file(directory, "admission-mutex.lock", false)?;
+        let mutex = wait_lock(directory, "admission-mutex.lock")?;
         let opposing = lock_file(directory, "unknown-admission.lock", false)?;
         let admission = lock_file(directory, "rust-admission.lock", true)?;
         release_admission(mutex,opposing)?;
