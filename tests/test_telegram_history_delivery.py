@@ -64,9 +64,71 @@ def test_background_closes_exact_fresh_outgoing_history_match_without_resending(
     assert outbox.requests
 
 
+def test_connector_chat_read_provides_history_evidence(tmp_path):
+    from universal_userio.connector_contract import ConnectorRegistry
+
+    class Connector:
+        def capabilities(self):
+            return ['channels.read']
+
+        def execute(self, request):
+            assert request['operation'] == 'channels.read'
+            body = self.service._store.draft(self.draft_id).body
+            claim = self.service._store.draft_delivery_state(self.draft_id)
+            return {'version': 1, 'request_id': request['request_id'], 'ok': True,
+                    'result': {'chat': {'peer_id': '-1003724214344', 'messages': [{
+                        'message_id': 'telegram:540308572|-1003724214344:501', 'body': body,
+                        'received_at': claim['sending_at'] + 2.0, 'outgoing': True,
+                        'has_attachments': False, 'edited': False,
+                        'provider_reply_to': '', 'provider_thread_id': ''}]}}}
+
+    service, draft_id, outbox = scenario(tmp_path)
+    service._store._connection.execute("DELETE FROM messages WHERE message_id LIKE '%:501'")
+    service._store._connection.commit()
+    connector = Connector()
+    connector.service, connector.draft_id = service, draft_id
+    service.connector_registry = ConnectorRegistry({(service._store.default_user_id, 'telegram:540308572'): [connector]})
+    result = service.reconcile_draft_delivery(draft_id, provider_history=True)
+    assert result['resolution'] == 'delivered', result
+    assert result['receipt'] == 'telegram-history:telegram:540308572|-1003724214344:501'
+    assert service._store.draft_delivery_state(draft_id)['status'] == 'approved'
+
+
+def test_complete_scan_absence_releases_the_claim_for_retry(tmp_path):
+    service, draft_id, outbox = scenario(tmp_path, body='другой текст')
+    result = service.reconcile_draft_delivery(draft_id, provider_history=True)
+    assert result['resolution'] == 'not_submitted', result
+    assert result['retry_allowed'] is True
+    state = service._store.draft_delivery_state(draft_id)
+    assert state['status'] == 'proposed'
+    assert state['delivery_state'] == 'not_submitted'
+
+
+def test_connector_history_page_shapes_registry_chat_read():
+    import hashlib
+
+    from universal_userio.telegram_delivery_history import connector_history_page
+
+    chat = {'peer_id': '99', 'messages': [{
+        'message_id': 'telegram:540308572|99:7', 'body': 'привет', 'received_at': 123.0,
+        'outgoing': True, 'has_attachments': False, 'edited': False,
+        'provider_reply_to': '', 'provider_thread_id': ''}]}
+    page = connector_history_page(chat, 'telegram:540308572', '99')
+    assert page['account_id'] == 'telegram:540308572' and page['peer_id'] == '99'
+    assert page['message_ids'] == [7] and page['oldest_id'] == 7 and page['has_more'] is False
+    evidence = page['message_evidence'][0]
+    assert evidence['message_id'] == 7 and evidence['outgoing'] is True
+    assert evidence['body_sha256'] == hashlib.sha256('привет'.encode()).hexdigest()
+    assert evidence['date'] == 123.0 and evidence['edited'] is False
+    assert evidence['has_attachments'] is False and evidence['has_reply_context'] is False
+
+
 @pytest.mark.parametrize('change', ['incoming', 'wrong_text', 'old', 'future', 'wrong_account',
                                     'wrong_peer', 'stale_local_only', 'attachment', 'duplicate', 'reply_context'])
 def test_history_requires_exact_scoped_outgoing_payload(tmp_path, change):
+    """Exact-payload discipline: candidates failing predicates stay uncertain;
+    a complete scan with no exact-text candidate proves non-submission."""
+    complete_scan_absence = change in {'wrong_text', 'old', 'future', 'stale_local_only'}
     service, draft_id, outbox = scenario(
         tmp_path, direction='incoming' if change == 'incoming' else 'outgoing',
         body='другой ответ' if change == 'wrong_text' else None,
@@ -92,21 +154,29 @@ def test_history_requires_exact_scoped_outgoing_payload(tmp_path, change):
             "UPDATE messages SET provider_reply_to='different-message' WHERE message_id=?",
             ('telegram:540308572|-1003724214344:501',))
         service._store._connection.commit()
-    assert TelegramDeliveryReconciliationWorker(service).run_once() == 1
+    TelegramDeliveryReconciliationWorker(service).run_once()
     state = service._store.draft_delivery_state(draft_id)
+    if complete_scan_absence:
+        assert state['status'] == 'proposed'
+        assert state['delivery_state'] == 'not_submitted'
+        return
     assert state['status'] in ('sending', 'delivery_unknown')
     assert not state['receipt']
     assert state['next_check_at'] is not None
     assert len(outbox.sent) == 1
 
 
-def test_history_no_match_keeps_claim_and_prevents_approve(tmp_path):
+def test_history_no_match_releases_and_explicit_retry_resends_once(tmp_path):
     service, draft_id, outbox = scenario(tmp_path, body='не совпало')
     TelegramDeliveryReconciliationWorker(service).run_once()
-    with pytest.raises(Exception):
+    state = service._store.draft_delivery_state(draft_id)
+    assert state['status'] == 'proposed'
+    assert state['evidence']['history']['reason'] == 'no_exact_match'
+    # The explicit retry: the same draft is re-approved; the unknown journal
+    # outcome leaves the new claim durably uncertain, but the resend happened.
+    with pytest.raises(RuntimeError):
         service.approve(draft_id)
-    assert len(outbox.sent) == 1
-    assert service._store.draft_delivery_state(draft_id)['evidence']['history']['reason'] == 'no_exact_match'
+    assert len(outbox.sent) == 2
 
 
 def test_history_paginates_with_saved_cursor_instead_of_repeating_latest_page(tmp_path):
@@ -179,7 +249,9 @@ def test_stale_cached_text_is_never_accepted_instead_of_fresh_provider_payload(t
         return page
     outbox.reconcile_history = actual_provider_text_changed
     TelegramDeliveryReconciliationWorker(service).run_once()
-    assert service._store.draft(draft_id).status == 'sending'
+    state = service._store.draft_delivery_state(draft_id)
+    assert state['status'] == 'proposed'
+    assert state['delivery_state'] == 'not_submitted'
     assert len(outbox.sent) == 1
 
 def test_mtproto_recovered_source_bound_reply_preserves_exact_anchor(tmp_path):

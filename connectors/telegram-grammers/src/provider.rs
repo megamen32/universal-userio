@@ -60,7 +60,9 @@ pub(crate) fn add_reply_coordinates(value: &mut Value, message: &t::Message) {
 }
 
 fn project_message(message: &t::Message) -> Value {
-    let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram"});
+    let mut value = json!({"message_id":message.id.to_string(),"body":message.message,"received_at":message.date,"source":"telegram",
+        "outgoing":message.out,"edited":message.edit_date.is_some(),"has_attachments":message.media.is_some(),
+        "has_reply_context":message.reply_to.is_some()});
     if let Some(poll) = message.media.as_ref().and_then(poll) { value["poll"] = poll; }
     add_reply_coordinates(&mut value, message);
     value
@@ -79,7 +81,7 @@ fn project_item(scope: &Scope, account: &str, item: &e::Message) -> Result<Value
 }
 
 pub(crate) fn overlay(stored: &mut Value, native: &Value) {
-    for key in ["body", "received_at", "poll", "provider_reply_to", "provider_thread_id"] {
+    for key in ["body", "received_at", "poll", "outgoing", "edited", "has_attachments", "provider_reply_to", "provider_thread_id"] {
         if let Some(value) = native.get(key) { stored[key] = value.clone(); }
     }
 }

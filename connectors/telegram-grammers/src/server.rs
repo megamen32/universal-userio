@@ -158,8 +158,13 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         let mut projected=Vec::new();
         for item in items {
             let Some(id)=item["message_id"].as_str() else { return error("unavailable") };
-            let Some(mut message)=stored.iter().find(|m| m["message_id"]==format!("{prefix}{id}")).cloned() else { return error("not_found") };
+            let full=format!("{prefix}{id}");
+            let mut message=stored.iter().find(|m| m["message_id"]==full).cloned()
+                .unwrap_or_else(|| json!({"source":"telegram","message_id":full,"sender":peer,"author":peer,"body":"","received_at":0}));
             crate::provider::overlay(&mut message, item);
+            if message["direction"].is_null() {
+                message["direction"]=json!(if item["outgoing"].as_bool().unwrap_or(false) {"outgoing"} else {"incoming"});
+            }
             projected.push(message);
         }
         projected.reverse();

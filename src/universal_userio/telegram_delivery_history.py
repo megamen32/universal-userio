@@ -5,6 +5,39 @@ import math
 import hashlib
 
 
+def connector_history_page(chat: dict, account_ref: str, peer_id: str) -> dict:
+    """Shape one account-scoped connector chat read into native history evidence.
+
+    Bodies and timestamps come from the connector's fresh native overlay, so a
+    stale retained mirror never becomes the delivery authority.
+    """
+    messages = chat.get('messages') if isinstance(chat, dict) else None
+    if not isinstance(messages, list):
+        return {'account_id': account_ref, 'peer_id': peer_id, 'message_ids': [],
+                'oldest_id': 0, 'has_more': False, 'message_evidence': []}
+    ids: list[int] = []
+    records: list[dict] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        native = str(message.get('message_id') or '').rpartition(':')[2]
+        if not native.isdigit() or not 0 < int(native) <= 2147483647:
+            continue
+        ids.append(int(native))
+        body = message.get('body')
+        records.append({'message_id': int(native), 'date': float(message.get('received_at') or 0),
+                        'outgoing': message.get('outgoing') is True or message.get('direction') == 'outgoing',
+                        'body_sha256': hashlib.sha256(str(body or '').encode('utf-8')).hexdigest(),
+                        'edited': bool(message.get('edited') or message.get('edited_at')),
+                        'has_attachments': bool(message.get('has_attachments') or message.get('media')),
+                        'has_reply_context': bool(message.get('has_reply_context')
+                                                  or message.get('provider_reply_to')
+                                                  or message.get('provider_thread_id'))})
+    return {'account_id': account_ref, 'peer_id': peer_id, 'message_ids': ids,
+            'oldest_id': min(ids) if ids else 0, 'has_more': len(ids) >= 50,
+            'provider_read_acknowledged': False, 'message_evidence': records}
+
+
 def resolve_history(store, draft, *, conversation, account_ref, peer_id, reader,
                     user_id, expected_generation, expected_lease_owner):
     claim = store.draft_delivery_state(draft.id, user_id=user_id)
@@ -44,6 +77,7 @@ def resolve_history(store, draft, *, conversation, account_ref, peer_id, reader,
             or len(set(ids)) != len(ids)):
         return unknown('receipt_message_ids_missing')
     matches = []
+    text_candidates = 0
     dates = []
     records = page.get('message_evidence')
     if (not isinstance(records, list) or len(records) != len(ids)
@@ -60,6 +94,8 @@ def resolve_history(store, draft, *, conversation, account_ref, peer_id, reader,
         if not math.isfinite(timestamp):
             continue
         dates.append(timestamp)
+        if (message.get('body_sha256') == expected_hash and start <= timestamp <= end):
+            text_candidates += 1
         if (message.get('outgoing') is True and message.get('body_sha256') == expected_hash
                 and start <= timestamp <= end and message.get('edited') is False
                 and message.get('has_attachments') is False and message.get('has_reply_context') is False):
@@ -86,4 +122,18 @@ def resolve_history(store, draft, *, conversation, account_ref, peer_id, reader,
             and (not before_id or oldest < before_id) and dates and min(dates) > start):
         evidence['cursor_before_id'] = oldest
         return unknown('scan_incomplete')
+    # The owner-directed policy: a complete fresh native scan without any
+    # exact-text candidate proves non-submission, so the same draft is released
+    # for an explicit retry instead of resting uncertain forever. An in-window
+    # candidate that fails the strict payload predicates stays uncertain.
+    evidence['reason'] = 'no_exact_match'
+    if text_candidates:
+        return unknown('no_exact_match')
+    released = store.release_reconciled_delivery(
+        draft.id, user_id=user_id, expected_generation=expected_generation,
+        reason='provider_history_absent', expected_lease_owner=expected_lease_owner)
+    if released['applied']:
+        return {'resolution': 'not_submitted', 'draft_id': draft.id, 'status': released['status'],
+                'reason': 'provider_history_absent_released_for_retry', 'retry_allowed': True,
+                'evidence': {'history': evidence}}
     return unknown('no_exact_match')

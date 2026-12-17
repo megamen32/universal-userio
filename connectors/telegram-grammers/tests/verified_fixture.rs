@@ -28,10 +28,17 @@ impl Invoker for Synthetic {
         } else if id==f::messages::GetHistory::CONSTRUCTOR_ID {
             let request=f::messages::GetHistory::from_bytes(&bytes[4..]).unwrap();
             assert_eq!(request.limit,50);
-            assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 })));
-            let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
-            message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
-            e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+            if matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,.. })) {
+                let e::Message::Message(mut message)=fixtures::raw_message(None) else { unreachable!() };
+                message.id=7; message.out=true; message.message="synthetic reply".into();
+                message.peer_id=e::Peer::User(t::PeerUser { user_id:99 });
+                e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+            } else {
+                assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 })), "unexpected history peer: {:?}", request.peer);
+                let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
+                message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
+                e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+            }
         } else if id==f::messages::SendMessage::CONSTRUCTOR_ID {
             let request=f::messages::SendMessage::from_bytes(&bytes[4..]).unwrap();
             assert_eq!(request.message,"synthetic reply");

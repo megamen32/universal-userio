@@ -224,6 +224,12 @@ with tempfile.TemporaryDirectory() as directory:
         prepared = surface.dispatch('userio.messages.prepare', {'conversation_id':direct,'text':'synthetic reply','request_id':'synthetic-direct-draft-0001'})
         result = surface.dispatch('userio.messages.send', {'draft_id':prepared['draft_id'],'confirm':True,'expected_text':'synthetic reply','expected_chat_id':direct,'expected_attachments':[]})
         assert result.get('sent'), result
+        readback = json_rpc_response(surface, {'jsonrpc':'2.0','id':12,'method':'tools/call','params':{'name':'userio.channels.read','arguments':{'channel':'telegram','chat_id':direct,'include_images':False}}})['result']['structuredContent']['chat']
+        assert len(readback['messages']) == 1, readback
+        native_only = readback['messages'][0]
+        assert native_only['message_id'] == account + '|99:7', native_only
+        assert native_only['body'] == 'synthetic reply', native_only
+        assert native_only['outgoing'] is True and native_only['direction'] == 'outgoing', native_only
         print('PASS: MCP to authenticated ordinary connector to verified synthetic poll')
     finally:
         process.terminate()

@@ -1980,12 +1980,27 @@ class UserIOService:
                     "retry_allowed": bool(released["applied"]),
                     "evidence": self._delivery_evidence(record, draft.id)}
         if provider_history and state in {'absent', 'pending', 'unknown'}:
-            history_reader = getattr(self.telegram_outbox, 'reconcile_history', None)
-            if not callable(history_reader):
-                raise DeliveryUnavailableError('Сверка истории Telegram недоступна.')
+            from .telegram_delivery_history import connector_history_page
+            chat_id = str(conversation.get('id') or '')
+            reader = None
+            registry = getattr(self, 'connector_registry', None)
+            if registry is not None:
+                try:
+                    connector = registry.select(resolved_user_id, account_ref, 'channels.read')
+                except Exception:
+                    connector = None
+                if connector is not None:
+                    def reader(*, account_ref, peer_id, limit, before_id, _c=connector, _chat=chat_id):
+                        return connector_history_page(
+                            registry.read(resolved_user_id, account_ref, {'chat_id': _chat}).get('chat') or {},
+                            account_ref, peer_id)
+            if reader is None:
+                reader = getattr(self.telegram_outbox, 'reconcile_history', None)
+                if not callable(reader):
+                    raise DeliveryUnavailableError('Сверка истории Telegram недоступна.')
             result = self._resolve_by_provider_history(
                 draft, conversation=conversation, account_ref=account_ref, peer_id=peer_id,
-                outbox=history_reader, resolved_user_id=resolved_user_id,
+                outbox=reader, resolved_user_id=resolved_user_id,
                 connector_available_since=connector_available_since,
                 expected_generation=expected_generation,
                 expected_lease_owner=expected_lease_owner)
@@ -2023,7 +2038,7 @@ class UserIOService:
                                      connector_available_since: float = 0.0,
                                      expected_generation: int,
                                      expected_lease_owner: str | None) -> dict[str, object]:
-        """Accept exact fresh positive evidence; absence never releases a claim."""
+        """Accept exact fresh positive evidence; release only on a complete fresh scan without it."""
         from .telegram_delivery_history import resolve_history
         return resolve_history(
             self._store, draft, conversation=conversation, account_ref=account_ref,
