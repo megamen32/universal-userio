@@ -218,3 +218,47 @@ verifying both account references, room and absence of phone fallback. Never
 call or notify a human, use a personal Matrix account, or use PSTN/GSM/SIP for
 testing. A real user-facing deployment proof is a later separately authorized
 step, not part of this documentation assignment.
+
+## Status 2026-12-17: Telegram inbound is account-scoped (3b427bed, 648de14d, f6fb1f0b)
+
+Production inbound was never wired: the core had no `USERIO_INBOUND_CONNECTORS`
+and the connectors no binding. The only consumer was bound to one peer and one
+conversation and accepted a batch holding exactly one `NewMessage` with no users
+or chats, so it could not carry real traffic. That single-room limit was an
+implementation restriction, not Telegram or async behaviour.
+
+Now an account binding (`account_ref`, `port`, `token_file`) feeds the standard
+grammers `UpdatesReceiver` with catch-up: baseline state on a converted session,
+one read-only dialogs pass to warm cached access hashes, gap recovery, arbitrary
+batches, and update state saved only after the whole batch reached the core.
+Stream errors and failed deliveries wait the shared budget (ten minutes of
+one-second retries) instead of spending supervisor restarts. Unknown peers are
+refused by the core (existing-conversation rule, unchanged) and skipped.
+The single-room binding remains for the offline fixtures.
+
+Live proof after the first replacement: 03:08:57 MSK the first real inbound
+(SmartWindows alert) was stored in its canonical conversation, state persisted
+(`update_state` pts 4024509), dialogs warmed 1211 and 118 cached peers.
+
+Deployment notes for the next release:
+
+- The first replacement (03:02 MSK) lost the core for about one minute: the new
+  container's WhatsApp worker was silent for ~50 s, then failed `EADDRINUSE` on
+  18096 four times (owner not identified) and the supervisor's five-start limit
+  stopped the backend. `docker start userio-backend` recovered it at 03:05:07.
+  The second replacement (03:56) was clean. Always watch the first two minutes
+  after `replace-backend` and keep the container restarted if it exits.
+- `assert_idle()` refuses with `process_identity` because of unrelated
+  containers on the Asterisk hosts (a restarting `mailserver` on server-44 and
+  `matrix-synapse` processes without a readable `/proc` on server-88). Both
+  replacements used a documented bypass with direct call-safety checks (0
+  channels, 0 calls). The guard belongs to the release-idle-guard owner.
+- The host `userio-backend-watchdog.timer` still probes the retired GramJS
+  bridge on 18095 every 90 s, fails, and its backend repair path is
+  `docker restart userio-backend`. It needs the Rust connector endpoint.
+- Two connector owners starting together raced for the admission mutex and one
+  exited with `ownership unavailable`; f6fb1f0b waits up to two seconds for it.
+
+Not projected: media and service messages; incoming `sender` is the peer id
+(the retired GramJS bridge stored the chat label). `USERIO_TELEGRAM_QR_URL` in
+the core still names 18095 for the legacy mirror adapter.
