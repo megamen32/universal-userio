@@ -270,7 +270,12 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let reference=config.scoped_conversation(&chat).map_err(|_| "unknown")?.ok_or("forbidden")?;
                     let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("unknown")?.as_ref(),&reference).await.map_err(|_| "forbidden")?;
                     let updates=invoker.invoke(&grammers_tl_types::functions::messages::SendMessage { no_webpage:true,silent:false,background:false,clear_draft:false,noforwards:false,update_stickersets_order:false,invert_media:false,allow_paid_floodskip:false,peer:peer.into(),reply_to:None,message:text,random_id:random,reply_markup:None,entities:None,schedule_date:None,schedule_repeat_period:None,send_as:None,quick_reply_shortcut:None,effect:None,allow_paid_stars:None,suggested_post:None,rich_message:None }).await.map_err(|_| "unknown")?;
-                    let list=match updates { grammers_tl_types::enums::Updates::Updates(v)=>v.updates,grammers_tl_types::enums::Updates::Combined(v)=>v.updates,_=>return Err("unknown") };
+                    let list=match updates {
+                        grammers_tl_types::enums::Updates::UpdateShortSentMessage(v) if v.out && v.id>0 => return Ok(v.id.to_string()),
+                        grammers_tl_types::enums::Updates::Updates(v)=>v.updates,
+                        grammers_tl_types::enums::Updates::Combined(v)=>v.updates,
+                        _=>return Err("unknown")
+                    };
                     let ids:Vec<_>=list.into_iter().filter_map(|v| if let grammers_tl_types::enums::Update::MessageId(v)=v { (v.random_id==random && v.id>0).then_some(v.id) } else { None }).collect();
                     if ids.len()!=1 { return Err("unknown") } Ok(ids[0].to_string())
                 }.await;
