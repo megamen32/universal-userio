@@ -1947,7 +1947,22 @@ class UserIOService:
                 result['evidence'] = {'attempt_id': draft.id, **result.get('evidence', {})}
                 return result
             raise DeliveryUnavailableError("Сверка доставки Telegram недоступна.")
-        record = outbox(draft.id)
+        try:
+            record = outbox(draft.id)
+        except Exception:
+            # The legacy journal is unreadable; an account-scoped connector's
+            # fresh native history still decides positively or proves absence.
+            fallback = self._connector_history_reader(resolved_user_id, account_ref, conversation)
+            if fallback is None:
+                raise
+            result = self._resolve_by_provider_history(
+                draft, conversation=conversation, account_ref=account_ref, peer_id=peer_id,
+                outbox=fallback, resolved_user_id=resolved_user_id,
+                connector_available_since=connector_available_since,
+                expected_generation=expected_generation,
+                expected_lease_owner=expected_lease_owner)
+            result['evidence'] = {'attempt_id': draft.id, **result.get('evidence', {})}
+            return result
         state = str(record.get("state") or "unknown")
         if state == "sent":
             slot = str(record.get("slot") or "?")

@@ -89,6 +89,37 @@ def test_connector_chat_read_resolves_without_legacy_journal(tmp_path):
     assert service._store.draft_delivery_state(draft_id)['status'] == 'approved'
 
 
+def test_unreadable_legacy_journal_falls_back_to_connector_readback(tmp_path):
+    from universal_userio.connector_contract import ConnectorRegistry
+
+    class Connector:
+        def capabilities(self):
+            return ['channels.read']
+
+        def execute(self, request):
+            body = self.service._store.draft(self.draft_id).body
+            claim = self.service._store.draft_delivery_state(self.draft_id)
+            return {'version': 1, 'request_id': request['request_id'], 'ok': True,
+                    'result': {'chat': {'peer_id': '-1003724214344', 'messages': [{
+                        'message_id': 'telegram:540308572|-1003724214344:501', 'body': body,
+                        'received_at': claim['sending_at'] + 2.0, 'outgoing': True,
+                        'has_attachments': False, 'edited': False,
+                        'provider_reply_to': '', 'provider_thread_id': ''}]}}}
+
+    class DeadJournalOutbox(_JournalOutbox):
+        def send_attempt(self, attempt_id):
+            raise RuntimeError('telegram-qr connector is unreachable')
+
+    service, draft_id, outbox = scenario(tmp_path, state='absent')
+    outbox.send_attempt = DeadJournalOutbox.send_attempt.__get__(outbox)
+    connector = Connector()
+    connector.service, connector.draft_id = service, draft_id
+    service.connector_registry = ConnectorRegistry({(service._store.default_user_id, 'telegram:540308572'): [connector]})
+    result = service.reconcile_draft_delivery(draft_id, provider_history=True)
+    assert result['resolution'] == 'delivered', result
+    assert result['receipt'] == 'telegram-history:telegram:540308572|-1003724214344:501'
+
+
 @pytest.mark.parametrize('journal_state', ['absent', 'pending', 'unknown'])
 def test_background_closes_exact_fresh_outgoing_history_match_without_resending(tmp_path, journal_state):
     service, draft_id, outbox = scenario(tmp_path, state=journal_state)
