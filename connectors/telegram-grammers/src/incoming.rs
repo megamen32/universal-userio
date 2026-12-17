@@ -260,11 +260,28 @@ impl Batches for grammers_mtsender::UpdatesReceiver {
     }
 }
 
+/// Production retry: one second per attempt for ten minutes (a core or Telegram hiccup must not
+/// flap the owner into the supervisor's restart limit), then a restart re-fetches from the saved state.
+pub(crate) fn retry_policy(attempt: u32) -> Duration {
+    if attempt < 600 { Duration::from_secs(1) } else { Duration::ZERO }
+}
+
 /// Account scope: every incoming text message is delivered, then the batch state is
 /// persisted. A failed delivery returns before `persist`, so the restart re-fetches it.
 pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut S, mut deliver: impl FnMut(&Value)->Result<Posted,&'static str>, retry: impl Fn(u32)->Duration) -> Result<(), &'static str> {
+    let mut failures = 0u32;
     while let Some(batch) = stream.next().await {
-        for update in batch? {
+        let batch = match batch {
+            Ok(batch) => batch,
+            Err(error) => {
+                failures += 1;
+                let wait = retry(failures);
+                if wait.is_zero() { return Err(error); }
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+        };
+        for update in batch {
             let Some(payload) = map_update(&binding.account, None, &update) else { continue };
             let mut attempts = 0u32;
             let posted = loop {
@@ -283,6 +300,7 @@ pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut
             }
         }
         stream.persist().await?;
+        failures = 0;
     }
     Ok(())
 }
@@ -309,9 +327,9 @@ mod account_tests {
     fn user(id: i64) -> e::Peer { e::Peer::User(t::PeerUser { user_id: id }) }
     fn channel(id: i64) -> e::Peer { e::Peer::Channel(t::PeerChannel { channel_id: id }) }
 
-    struct Scripted { batches: VecDeque<Vec<e::Update>>, log: Rc<RefCell<Vec<String>>> }
+    struct Scripted { batches: VecDeque<Result<Vec<e::Update>, &'static str>>, log: Rc<RefCell<Vec<String>>> }
     impl Batches for Scripted {
-        async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>> { self.batches.pop_front().map(Ok) }
+        async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>> { self.batches.pop_front() }
         async fn persist(&self) -> Result<(), &'static str> { self.log.borrow_mut().push("persist".into()); Ok(()) }
     }
 
@@ -352,8 +370,8 @@ mod account_tests {
         let binding = Binding::account(&binding, "telegram:123", "18093", "unused").unwrap();
         let log = Rc::new(RefCell::new(Vec::new()));
         let mut stream = Scripted { batches: VecDeque::from(vec![
-            vec![text_update(5, user(1), 11), text_update(6, channel(42), 11)],
-            vec![text_update(7, user(9), 12)]]), log: log.clone() };
+            Ok(vec![text_update(5, user(1), 11), text_update(6, channel(42), 11)]),
+            Ok(vec![text_update(7, user(9), 12)])]), log: log.clone() };
         let deliver = |payload: &Value| {
             let id = payload["message"]["message_id"].as_str().unwrap().to_owned();
             log.borrow_mut().push(id.clone());
@@ -370,7 +388,7 @@ mod account_tests {
         let (_dir, guard) = owner();
         let binding = Binding::account(&guard, "telegram:123", "18093", "unused").unwrap();
         let log = Rc::new(RefCell::new(Vec::new()));
-        let mut stream = Scripted { batches: VecDeque::from(vec![vec![text_update(5, user(1), 11), text_update(6, user(2), 11)]]), log: log.clone() };
+        let mut stream = Scripted { batches: VecDeque::from(vec![Ok(vec![text_update(5, user(1), 11), text_update(6, user(2), 11)])]), log: log.clone() };
         let deliver = |payload: &Value| {
             let id = payload["message"]["message_id"].as_str().unwrap().to_owned();
             log.borrow_mut().push(id);
@@ -378,7 +396,7 @@ mod account_tests {
         };
         assert_eq!(receive_account(&binding, &mut stream, deliver, |_| Duration::ZERO).await, Err("refused"));
         assert_eq!(*log.borrow(), ["telegram:123|1:5"]);
-        let mut stream = Scripted { batches: VecDeque::from(vec![vec![text_update(5, user(1), 11)]]), log: log.clone() };
+        let mut stream = Scripted { batches: VecDeque::from(vec![Ok(vec![text_update(5, user(1), 11)])]), log: log.clone() };
         let attempts = Rc::new(std::cell::Cell::new(0));
         let deliver = |_: &Value| {
             attempts.set(attempts.get() + 1);
@@ -387,5 +405,25 @@ mod account_tests {
         assert_eq!(receive_account(&binding, &mut stream, deliver, |attempt| if attempt == 1 { Duration::from_millis(1) } else { Duration::ZERO }).await, Ok(()));
         assert_eq!(attempts.get(), 2);
         assert_eq!(*log.borrow(), ["telegram:123|1:5", "persist"]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stream_errors_wait_the_same_budget_and_give_up_without_persisting() {
+        let (_dir, guard) = owner();
+        let binding = Binding::account(&guard, "telegram:123", "18093", "unused").unwrap();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut stream = Scripted { log: log.clone(), batches: VecDeque::from(vec![
+            Err("update stream failed"), Ok(vec![text_update(5, user(1), 11)]), Err("update stream failed"), Err("update stream failed"), Err("update stream failed")]) };
+        let deliver = |_: &Value| Ok(Posted::Unscoped);
+        let retry = |attempt| if attempt <= 2 { Duration::from_millis(1) } else { Duration::ZERO };
+        assert_eq!(receive_account(&binding, &mut stream, deliver, retry).await, Err("update stream failed"));
+        assert_eq!(*log.borrow(), ["persist"]);
+    }
+
+    #[test]
+    fn production_retry_outlasts_a_transient_outage_without_flapping() {
+        assert_eq!(retry_policy(1), Duration::from_secs(1));
+        assert_eq!(retry_policy(599), Duration::from_secs(1));
+        assert!(retry_policy(600).is_zero());
     }
 }

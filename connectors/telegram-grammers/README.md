@@ -53,6 +53,25 @@ termination waits for the owned runner to shut down. User-authorized enrollment
 and production activation are not yet wired or validated; do not opt in until
 those are explicitly provided and authorized.
 
+### Inbound (passive reception)
+
+`USERIO_CONNECTOR_INBOUND_BINDING` turns the verified owner into the account's
+single update reader. Two forms are accepted:
+
+```json
+{"account_ref":"telegram:<id>","port":"18093","token_file":"/private/inbound-token"}
+{"account_ref":"telegram:<id>","peer_id":"<peer>","conversation_id":"<room>","port":"18093","token_file":"/private/inbound-token"}
+```
+
+The account form receives every incoming text message of the account through the
+standard grammers `UpdatesReceiver` (baseline state on a fresh session, gap
+catch-up, arbitrary batches) and posts each one to the core `POST /v1/messages`;
+the core names the conversation from the account-scoped inbound credential
+(`USERIO_INBOUND_CONNECTORS`) and refuses unknown peers. The room form is the
+single-conversation fixture binding. Update state is saved only after the whole
+batch reached the core, so a restart re-fetches an undelivered batch. Media and
+service messages are not projected.
+
 Validation with a disposable store and synthetic data:
 
 ```sh

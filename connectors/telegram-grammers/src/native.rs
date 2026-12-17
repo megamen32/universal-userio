@@ -195,8 +195,7 @@ async fn guarded_account(id:i64,guard:Arc<OwnershipGuard>,pool:grammers_mtsender
         let mut dialogs=library.iter_dialogs();
         while let Ok(Some(_))=dialogs.next().await {}
     }
-    crate::incoming::receive_account(&binding,&mut receiver,|payload| crate::incoming::post(&binding,payload,None),
-        |attempt| if attempt<300 { std::time::Duration::from_secs(1) } else { std::time::Duration::ZERO }).await
+    crate::incoming::receive_account(&binding,&mut receiver,|payload| crate::incoming::post(&binding,payload,None),crate::incoming::retry_policy).await
 }
 
 /// The account consumer owns the raw update stream; state is persisted only after delivery.
