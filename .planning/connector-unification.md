@@ -270,3 +270,17 @@ messenger media with its complete recorded size and no provider read ACK.
 The guarded replacement passed without bypass. An earlier attempt rolled back
 when TCP TIME_WAIT outlasted the stop timeout; the release script now waits up
 to 90 seconds.
+
+Update 2026-12-17 (later): direct chats send correctly (peer resolution for
+non-channel peers) and Telegram short send receipts are recognized, so a live
+round trip between the two owner accounts delivered one message with a real
+provider receipt and read it back on the receiving account.
+
+Uncertain sends are now resolved by readback instead of resting forever:
+the account-scoped connector's fresh native history is the authority, an exact
+outgoing match assigns the transaction (`telegram-history:<message id>`), and a
+complete scan without any exact-text candidate proves non-submission, so the
+fresh claim is released for an explicit retry. Claims older than six hours are
+never resent, and only open claims with a different payload count as
+competing. Two live uncertain claims of one QA text were closed this way, each
+with the same native receipt and exactly one delivered copy.
