@@ -9,6 +9,7 @@ import pytest
 
 from test_telegram_delivery_reconciliation import (
     _JournalOutbox, _insert_provider_message, _make_due, _telegram_service, _uncertain_draft,
+    RecordingOutbox,
 )
 from universal_userio.delivery_reconciliation import TelegramDeliveryReconciliationWorker
 from universal_userio.adapters import TelegramQrHttpOutbox
@@ -49,6 +50,43 @@ def scenario(tmp_path, *, state='absent', direction='outgoing', body=None, age=1
                              direction=direction, body=draft.body if body is None else body)
     _make_due(service, draft_id)
     return service, draft_id, outbox
+
+
+def test_connector_chat_read_resolves_without_legacy_journal(tmp_path):
+    """No QR outbox journal: the connector's fresh native readback alone decides."""
+    from universal_userio.connector_contract import ConnectorRegistry
+
+    class Connector:
+        def capabilities(self):
+            return ['channels.read']
+
+        def execute(self, request):
+            assert request['operation'] == 'channels.read'
+            body = self.service._store.draft(self.draft_id).body
+            claim = self.service._store.draft_delivery_state(self.draft_id)
+            return {'version': 1, 'request_id': request['request_id'], 'ok': True,
+                    'result': {'chat': {'peer_id': '-1003724214344', 'messages': [{
+                        'message_id': 'telegram:540308572|-1003724214344:501', 'body': body,
+                        'received_at': claim['sending_at'] + 2.0, 'outgoing': True,
+                        'has_attachments': False, 'edited': False,
+                        'provider_reply_to': '', 'provider_thread_id': ''}]}}}
+
+    from test_telegram_delivery_reconciliation import _telegram_service, _JournalOutbox
+    service, draft_id = _telegram_service(tmp_path, _JournalOutbox({"state": "pending"}))
+    try:
+        service.approve(draft_id)
+    except RuntimeError:
+        pass
+    assert service._store.draft(draft_id).status == "sending"
+    # The account-scoped connector replaces the legacy journal entirely.
+    service.telegram_outbox = object()
+    connector = Connector()
+    connector.service, connector.draft_id = service, draft_id
+    service.connector_registry = ConnectorRegistry({(service._store.default_user_id, 'telegram:540308572'): [connector]})
+    result = service.reconcile_draft_delivery(draft_id, provider_history=True)
+    assert result['resolution'] == 'delivered', result
+    assert result['receipt'] == 'telegram-history:telegram:540308572|-1003724214344:501'
+    assert service._store.draft_delivery_state(draft_id)['status'] == 'approved'
 
 
 @pytest.mark.parametrize('journal_state', ['absent', 'pending', 'unknown'])

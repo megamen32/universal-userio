@@ -1846,6 +1846,24 @@ class UserIOService:
         result["delivery_check"] = audit
         return result
 
+    def _connector_history_reader(self, resolved_user_id: str, account_ref: str, conversation: dict):
+        """Fresh native history page via the account-scoped connector, else None."""
+        registry = getattr(self, 'connector_registry', None)
+        if registry is None:
+            return None
+        try:
+            connector = registry.select(resolved_user_id, account_ref, 'channels.read')
+        except Exception:
+            return None
+        chat_id = str(conversation.get('id') or '')
+        from .telegram_delivery_history import connector_history_page
+
+        def reader(*, account_ref, peer_id, limit, before_id):
+            return connector_history_page(
+                registry.read(resolved_user_id, account_ref, {'chat_id': chat_id}).get('chat') or {},
+                account_ref, peer_id)
+        return reader
+
     def _reconcile_draft_delivery_once(self, draft_id: str, *, user_id: str | None = None,
                                        expected_snapshot: dict[str, object] | None = None,
                                        provider_history: bool = False,
@@ -1912,10 +1930,23 @@ class UserIOService:
                     "retry_allowed":False,
                     "evidence":{"attempt_id":draft.id, "channel":source}}
         outbox = getattr(self.telegram_outbox, "send_attempt", None)
-        if not callable(outbox):
-            raise DeliveryUnavailableError("Сверка доставки Telegram недоступна.")
         account_ref = str(conversation.get("account_ref") or "")
         peer_id = str(conversation.get("peer_id") or "")
+        if not callable(outbox):
+            # Accounts served by an account-scoped connector have no legacy
+            # connector journal: fresh native history decides positively or
+            # proves non-submission on its own.
+            reader = self._connector_history_reader(resolved_user_id, account_ref, conversation)
+            if reader is not None:
+                result = self._resolve_by_provider_history(
+                    draft, conversation=conversation, account_ref=account_ref, peer_id=peer_id,
+                    outbox=reader, resolved_user_id=resolved_user_id,
+                    connector_available_since=connector_available_since,
+                    expected_generation=expected_generation,
+                    expected_lease_owner=expected_lease_owner)
+                result['evidence'] = {'attempt_id': draft.id, **result.get('evidence', {})}
+                return result
+            raise DeliveryUnavailableError("Сверка доставки Telegram недоступна.")
         record = outbox(draft.id)
         state = str(record.get("state") or "unknown")
         if state == "sent":
@@ -1980,20 +2011,7 @@ class UserIOService:
                     "retry_allowed": bool(released["applied"]),
                     "evidence": self._delivery_evidence(record, draft.id)}
         if provider_history and state in {'absent', 'pending', 'unknown'}:
-            from .telegram_delivery_history import connector_history_page
-            chat_id = str(conversation.get('id') or '')
-            reader = None
-            registry = getattr(self, 'connector_registry', None)
-            if registry is not None:
-                try:
-                    connector = registry.select(resolved_user_id, account_ref, 'channels.read')
-                except Exception:
-                    connector = None
-                if connector is not None:
-                    def reader(*, account_ref, peer_id, limit, before_id, _c=connector, _chat=chat_id):
-                        return connector_history_page(
-                            registry.read(resolved_user_id, account_ref, {'chat_id': _chat}).get('chat') or {},
-                            account_ref, peer_id)
+            reader = self._connector_history_reader(resolved_user_id, account_ref, conversation)
             if reader is None:
                 reader = getattr(self.telegram_outbox, 'reconcile_history', None)
                 if not callable(reader):
