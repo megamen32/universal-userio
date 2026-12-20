@@ -14,7 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATIC_DIR="${USERIO_STATIC_DIR:-${ROOT}/../../src/universal_userio/static}"
 CHAT_KIT_ROOT="${BROWSER_CHAT_KIT_ROOT:-${ROOT}/../../../browser-chat-kit}"
-CHAT_KIT_COMMIT="${BROWSER_CHAT_KIT_COMMIT:-b4badbd}"
+CHAT_KIT_COMMIT="${BROWSER_CHAT_KIT_COMMIT:-51208f4}"
 
 if [[ ! -d "${STATIC_DIR}" ]]; then
     echo "Static dir not found: ${STATIC_DIR}" >&2
