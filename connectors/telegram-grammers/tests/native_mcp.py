@@ -41,6 +41,8 @@ with tempfile.TemporaryDirectory() as directory:
         expected_chat['messages'][0]['poll'] = message['poll']
         expected_chat['messages'][1]['body'] = 'Synthetic message'
         expected_chat['messages'][1]['received_at'] = 0
+        for item in [*expected_chat['messages'], expected_message]:
+            item.update(outgoing=False, edited=False, has_attachments=True)
         assert result == expected_chat, (result, expected_chat)
         assert message['body'] == 'Synthetic message'
         assert message['poll']['question'] == 'Synthetic question?'
