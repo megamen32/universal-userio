@@ -23,7 +23,10 @@ async fn history<I: Invoker>(i: &I, peer: e::InputPeer) -> Result<Vec<Value>> {
         .map_err(|_| "unknown")?;
     Ok(crate::provider::unpack(raw).map_err(|_|"unknown")?.into_iter().filter_map(|m|{
         let e::Message::Message(m)=m else {return None};
-        let media=match m.media {Some(e::MessageMedia::Photo(_))=>"photo",Some(e::MessageMedia::Document(d)) if d.video=>"video",Some(e::MessageMedia::Document(_))=>"document",Some(_)=>"other",None=>""};
+        let media=match m.media {
+            Some(e::MessageMedia::Photo(_))=>"photo",
+            Some(e::MessageMedia::Document(d)) if d.video || matches!(d.document.as_ref(),Some(e::Document::Document(doc)) if doc.attributes.iter().any(|a|matches!(a,e::DocumentAttribute::Video(_))))=>"video",
+            Some(e::MessageMedia::Document(_))=>"document",Some(_)=>"other",None=>""};
         let mut row=json!({"message_id":m.id,"text":m.message,"schedule_date":m.date,"group_id":m.grouped_id.map(|n|n.to_string()),"media":media,"edit_date":m.edit_date});
         row["version"]=json!(hash(row.to_string().as_bytes())); Some(row)
     }).collect())
@@ -161,8 +164,8 @@ async fn upload(client: &grammers_client::Client, f: File) -> Result<e::InputMed
     Ok(t::InputMediaUploadedDocument {
         file,
         attributes,
+        nosound_video: f.mime == "video/mp4",
         mime_type: f.mime,
-        nosound_video: false,
         force_file: false,
         spoiler: false,
         thumb: None,
@@ -292,7 +295,13 @@ pub(crate) async fn execute<I: Invoker>(
             .await
         }
     }
-    .map_err(|_| "unknown")?;
+    .map_err(|error| match error {
+        grammers_mtsender::InvocationError::Rpc(rpc) if matches!(rpc.name.as_str(),"MEDIA_INVALID"|"MEDIA_GROUPED_INVALID"|"PHOTO_INVALID_DIMENSIONS"|"PHOTO_EXT_INVALID"|"SCHEDULE_DATE_TOO_LATE"|"SCHEDULE_TOO_MUCH"|"CHAT_WRITE_FORBIDDEN"|"CHAT_ADMIN_REQUIRED"|"CHAT_SEND_MEDIA_FORBIDDEN"|"MESSAGE_TOO_LONG"|"MEDIA_CAPTION_TOO_LONG") => {
+            eprintln!("Telegram rejected post: {}",rpc.name);
+            "invalid_request"
+        }
+        _=>"unknown"
+    })?;
     let mut ids = vec![0; count];
     let mut scheduled_ids = Vec::new();
     let list = match updates {
