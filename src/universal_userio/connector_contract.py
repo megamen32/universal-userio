@@ -54,7 +54,8 @@ class HttpConnector:
                 data=None if body is None else json.dumps(body).encode(),
                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
             limit = 4 * (((download_limit or DEFAULT_HTTP_BYTES) + 2) // 3) + 65536 if body and body.get('operation') == 'download' else 2_000_000
-            with urllib.request.build_opener(_NoRedirect()).open(request, timeout=self.timeout) as response:
+            timeout = max(self.timeout,120) if body and body.get('operation') in ('schedule','media_send') else self.timeout
+            with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
                 raw = response.read(limit + 1)
             if len(raw) > limit:
                 raise ConnectorError('unavailable')
@@ -190,11 +191,11 @@ class ConnectorRegistry:
             raise ConnectorError(code if code in allowed | {'unavailable', 'unknown'} else 'unknown',
                                  'none' if effect == 'none' and code in allowed else 'unknown')
         result = response.get('result')
-        draft = operation == 'reply' and target.get('kind') == 'draft'
+        draft = operation in ('reply','schedule','media_send') and target.get('kind') == 'draft'
         if not isinstance(result, dict) or (operation not in {'channels.read', 'history', 'history.refresh', 'http.media.metadata'} and not draft and response.get('effect') != 'accepted'):
             raise ConnectorError('unknown')
         if draft and (
-            result.get('status') != 'sent' or result.get('peer_ref') != target.get('peer_ref')
+            result.get('status') != ('scheduled' if operation=='schedule' else 'sent') or result.get('peer_ref') != target.get('peer_ref')
             or not isinstance(result.get('message_ref'), str) or not result['message_ref']
         ):
             raise ConnectorError('unknown')

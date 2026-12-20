@@ -1,0 +1,340 @@
+use crate::{native::hash, store::Config};
+use grammers_tl_types::{enums as e, functions::messages as api, types as t};
+use opentele2_grammers::client::Invoker;
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+type Result<T> = std::result::Result<T, &'static str>;
+
+fn date(v: &Value) -> Result<i32> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "invalid_request")?
+        .as_secs();
+    v.as_u64()
+        .filter(|n| *n >= now + 60 && *n < now + 366 * 86400)
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or("invalid_request")
+}
+
+async fn history<I: Invoker>(i: &I, peer: e::InputPeer) -> Result<Vec<Value>> {
+    let raw = i
+        .invoke(&api::GetScheduledHistory { peer, hash: 0 })
+        .await
+        .map_err(|_| "unknown")?;
+    Ok(crate::provider::unpack(raw).map_err(|_|"unknown")?.into_iter().filter_map(|m|{
+        let e::Message::Message(m)=m else {return None};
+        let media=match m.media {Some(e::MessageMedia::Photo(_))=>"photo",Some(e::MessageMedia::Document(d)) if d.video=>"video",Some(e::MessageMedia::Document(_))=>"document",Some(_)=>"other",None=>""};
+        let mut row=json!({"message_id":m.id,"text":m.message,"schedule_date":m.date,"group_id":m.grouped_id.map(|n|n.to_string()),"media":media,"edit_date":m.edit_date});
+        row["version"]=json!(hash(row.to_string().as_bytes())); Some(row)
+    }).collect())
+}
+
+async fn manage<I: Invoker>(i: &I, peer: e::InputPeer, v: &Value) -> Result<Value> {
+    let rows = history(i, peer.clone()).await?;
+    if v["op"] == "scheduled_list" {
+        return Ok(json!({"messages":rows}));
+    }
+    let old = rows
+        .iter()
+        .find(|r| r["message_id"] == v["message_id"])
+        .ok_or("not_found")?;
+    if v["confirm"] != true || old["version"] != v["expected_version"] {
+        return Err("invalid_request");
+    }
+    let id = old["message_id"].as_i64().unwrap() as i32;
+    if v["op"] == "scheduled_cancel" {
+        i.invoke(&api::DeleteScheduledMessages {
+            peer: peer.clone(),
+            id: vec![id],
+        })
+        .await
+        .map_err(|_| "unknown")?;
+        if history(i, peer)
+            .await?
+            .iter()
+            .any(|r| r["message_id"] == id)
+        {
+            return Err("unknown");
+        }
+        return Ok(json!({"cancelled":true,"message_id":id}));
+    }
+    let when = date(v.get("schedule_date").unwrap_or(&old["schedule_date"]))?;
+    if !old["group_id"].is_null() && old["schedule_date"] != when {
+        return Err("invalid_request");
+    }
+    let text = v
+        .get("text")
+        .unwrap_or(&old["text"])
+        .as_str()
+        .ok_or("invalid_request")?;
+    if old["text"] == text && old["schedule_date"] == when {
+        return Ok(json!({"message":old}));
+    }
+    i.invoke(&api::EditMessage {
+        peer: peer.clone(),
+        id,
+        message: (old["text"] != text).then(|| text.to_owned()),
+        schedule_date: Some(when),
+        no_webpage: false,
+        invert_media: false,
+        media: None,
+        reply_markup: None,
+        entities: None,
+        schedule_repeat_period: None,
+        quick_reply_shortcut_id: None,
+        rich_message: None,
+    })
+    .await
+    .map_err(|_| "unknown")?;
+    let row = history(i, peer)
+        .await?
+        .into_iter()
+        .find(|r| r["message_id"] == id && r["text"] == text && r["schedule_date"] == when)
+        .ok_or("unknown")?;
+    Ok(json!({"message":row}))
+}
+
+struct File {
+    name: String,
+    mime: String,
+    data: Vec<u8>,
+}
+fn files(c: &Config, v: &Value) -> Result<Vec<File>> {
+    let db = Connection::open_with_flags(&c.db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| "unavailable")?;
+    let (draft, generation) = v["request_id"]
+        .as_str()
+        .and_then(|s| s.rsplit_once(':'))
+        .ok_or("invalid_request")?;
+    let (when,ids):(Option<i32>,String)=db.query_row("SELECT d.schedule_date,d.media_ids FROM drafts d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id WHERE d.user_id=? AND d.id=? AND d.delivery_attempt_generation=? AND d.conversation_id=? AND d.body=? AND c.account_ref=? AND d.status='sending' AND d.delivery_state='claimed'",params![c.user,draft,generation,v["conversation_id"].as_str(),v["text"].as_str(),c.account],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|"forbidden")?;
+    let ids: Vec<String> = serde_json::from_str(&ids).map_err(|_| "forbidden")?;
+    if json!(when) != v["schedule_date"]
+        || when.is_some() != (v["op"] == "schedule")
+        || ids.len() > 10
+        || (ids.is_empty() && when.is_none())
+        || json!(ids) != v["attachments"]
+    {
+        return Err("forbidden");
+    }
+    ids.iter().map(|uid|{
+        let (meta,data):(String,Vec<u8>)=db.query_row("SELECT metadata,data FROM messenger_uploads WHERE user_id=? AND id=? AND action_id=? AND expires_at>unixepoch()",params![c.user,uid,draft],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|"invalid_request")?;
+        let m:Value=serde_json::from_str(&meta).map_err(|_|"invalid_request")?;
+        if m["sha256"]!=hash(&data){return Err("invalid_request")}
+        Ok(File{name:m["filename"].as_str().ok_or("invalid_request")?.into(),mime:m["mime_type"].as_str().ok_or("invalid_request")?.into(),data})
+    }).collect()
+}
+
+async fn upload(client: &grammers_client::Client, f: File) -> Result<e::InputMedia> {
+    let file = client
+        .upload_stream(&mut f.data.as_slice(), f.data.len(), f.name.clone())
+        .await
+        .map_err(|_| "invalid_request")?
+        .raw;
+    if matches!(f.mime.as_str(), "image/jpeg" | "image/png" | "image/webp") {
+        return Ok(t::InputMediaUploadedPhoto {
+            file,
+            spoiler: false,
+            live_photo: false,
+            stickers: None,
+            ttl_seconds: None,
+            video: None,
+        }
+        .into());
+    }
+    let mut attributes = vec![t::DocumentAttributeFilename { file_name: f.name }.into()];
+    if f.mime == "video/mp4" {
+        attributes.push(
+            t::DocumentAttributeVideo {
+                round_message: false,
+                supports_streaming: true,
+                nosound: false,
+                duration: 0.,
+                w: 0,
+                h: 0,
+                preload_prefix_size: None,
+                video_start_ts: None,
+                video_codec: None,
+            }
+            .into(),
+        )
+    }
+    Ok(t::InputMediaUploadedDocument {
+        file,
+        attributes,
+        mime_type: f.mime,
+        nosound_video: false,
+        force_file: false,
+        spoiler: false,
+        thumb: None,
+        stickers: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }
+    .into())
+}
+
+pub(crate) async fn execute<I: Invoker>(
+    i: &I,
+    client: Option<&grammers_client::Client>,
+    peer: e::InputPeer,
+    c: &Config,
+    v: Value,
+) -> Result<Value> {
+    if v["op"].as_str().unwrap_or("").starts_with("scheduled_") {
+        return manage(i, peer, &v).await;
+    }
+    let files = files(c, &v)?;
+    let count = files.len().max(1);
+    let message = v["text"].as_str().ok_or("invalid_request")?.to_string();
+    let key = hash(format!("post:{}:{}:{}", c.user, c.account, v["request_id"]).as_bytes());
+    let random_id = i64::from_str_radix(&key[..15], 16).unwrap();
+    let mut multi_media = vec![];
+    for (idx, file) in files.into_iter().enumerate() {
+        let mut media = upload(client.ok_or("unavailable")?, file).await?;
+        if count > 1 {
+            let uploaded = i
+                .invoke(&api::UploadMedia {
+                    peer: peer.clone(),
+                    media,
+                    business_connection_id: None,
+                })
+                .await
+                .map_err(|_| "invalid_request")?;
+            media = grammers_client::media::Media::from_raw(uploaded)
+                .and_then(|m| m.to_raw_input_media())
+                .ok_or("invalid_request")?;
+        }
+        multi_media.push(t::InputSingleMedia {
+            media,
+            random_id: random_id + idx as i64,
+            message: if idx == 0 {
+                message.clone()
+            } else {
+                String::new()
+            },
+            entities: None,
+        });
+    }
+    let schedule_date = v.get("schedule_date").map(date).transpose()?;
+    let updates = match multi_media.len() {
+        0 => {
+            i.invoke(&api::SendMessage {
+                no_webpage: true,
+                silent: false,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: peer.clone(),
+                reply_to: None,
+                message: message.clone(),
+                random_id,
+                reply_markup: None,
+                entities: None,
+                schedule_date,
+                schedule_repeat_period: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+                rich_message: None,
+            })
+            .await
+        }
+        1 => {
+            i.invoke(&api::SendMedia {
+                silent: false,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: peer.clone(),
+                reply_to: None,
+                media: multi_media.pop().unwrap().media,
+                message: message.clone(),
+                random_id,
+                reply_markup: None,
+                entities: None,
+                schedule_date,
+                schedule_repeat_period: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+            })
+            .await
+        }
+        _ => {
+            i.invoke(&api::SendMultiMedia {
+                silent: false,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: peer.clone(),
+                reply_to: None,
+                multi_media: multi_media.into_iter().map(Into::into).collect(),
+                schedule_date,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+            })
+            .await
+        }
+    }
+    .map_err(|_| "unknown")?;
+    let mut ids = vec![0; count];
+    let mut scheduled_ids = Vec::new();
+    let list = match updates {
+        e::Updates::Updates(x) => x.updates,
+        e::Updates::Combined(x) => x.updates,
+        e::Updates::UpdateShortSentMessage(x) if count == 1 => {
+            ids[0] = x.id;
+            vec![]
+        }
+        _ => return Err("unknown"),
+    };
+    for u in list {
+        if let e::Update::NewScheduledMessage(ref update)=u {
+            if let e::Message::Message(ref m)=update.message {
+                if Some(m.date)==schedule_date {scheduled_ids.push(m.id)}
+            }
+        }
+        if let e::Update::MessageId(m) = u {
+            if let Some(slot) = ids.get_mut(m.random_id.wrapping_sub(random_id) as usize) {
+                *slot = m.id
+            }
+        }
+    }
+    if schedule_date.is_some() && scheduled_ids.len()==count && ids.iter().all(|id|*id==0) {
+        ids=scheduled_ids;
+    }
+    if ids.iter().any(|id| *id <= 0) {
+        return Err("unknown");
+    }
+    if let Some(when) = schedule_date {
+        let rows = history(i, peer).await?;
+        for (n, id) in ids.iter().enumerate() {
+            if !rows.iter().any(|r| {
+                r["message_id"] == *id
+                    && r["schedule_date"] == when
+                    && (n != 0 || r["text"] == message)
+            }) {
+                return Err("unknown");
+            }
+        }
+    }
+    Ok(
+        json!({"message_ref":ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),"peer_ref":v["peer_ref"],"status":if schedule_date.is_some(){"scheduled"}else{"sent"}}),
+    )
+}

@@ -854,6 +854,8 @@ class SQLiteUserIOStore:
                     pass
         for column, definition in (
             ("delivery_attempt_generation", "INTEGER NOT NULL DEFAULT 0"),
+            ("schedule_date", "INTEGER"),
+            ("media_ids", "TEXT NOT NULL DEFAULT '[]'"),
             ("delivery_attempts", "INTEGER NOT NULL DEFAULT 0"),
             ("delivery_next_check_at", "REAL"),
             ("delivery_last_checked_at", "REAL"),
@@ -3163,14 +3165,20 @@ class SQLiteUserIOStore:
             ).fetchone()
         return None if row is None else dict(row)
 
-    def add_draft(self, draft: ReplyDraft, *, user_id: str | None = None) -> None:
+    def add_draft(self, draft: ReplyDraft, *, user_id: str | None = None, media_ids=()) -> None:
         from dataclasses import replace
         draft = replace(draft, conversation_id=self.resolve_conversation_id(draft.conversation_id, user_id=user_id))
+        if media_ids:
+            from .messenger_uploads import MessengerUploads
+            uploads = MessengerUploads(self, self._user(user_id))
         with self._lock, self._connection:
             self._connection.execute(
-                "INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at) VALUES (?,?,?,?,?,?)",
-                (self._user(user_id), draft.id, draft.conversation_id, draft.body, draft.status, time.time()),
+                "INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,media_ids) VALUES (?,?,?,?,?,?,?)",
+                (self._user(user_id), draft.id, draft.conversation_id, draft.body, draft.status, time.time(), json.dumps(media_ids)),
             )
+            if media_ids:
+                for uid in media_ids:
+                    uploads.bind(uid, draft.id)
 
     def reply_context_snapshot(self, conversation_id: str, *, source: str,
                                message_id: str, user_id: str | None = None) -> dict:
@@ -3413,14 +3421,12 @@ class SQLiteUserIOStore:
         if not conversation:
             raise ValueError('draft_conversation_missing')
         result = []
+        ids = json.loads(self._connection.execute('SELECT media_ids FROM drafts WHERE user_id=? AND id=?', (user,draft_id)).fetchone()[0])
+        rows = [{'upload_id': uid} for uid in ids]
         for table in ('vk_web_files', 'max_web_files'):
-            if not self._table_exists(table):
-                continue
-            row = self._connection.execute(
-                f'SELECT upload_id FROM {table} WHERE user_id=? AND draft_id=?',
-                (user, draft_id)).fetchone()
-            if not row:
-                continue
+            if self._table_exists(table):
+                rows.extend(self._connection.execute(f'SELECT upload_id FROM {table} WHERE user_id=? AND draft_id=?', (user,draft_id)))
+        for row in rows:
             staged = self._connection.execute(
                 'SELECT * FROM messenger_uploads WHERE user_id=? AND id=?',
                 (user, row['upload_id'])).fetchone()
@@ -3429,7 +3435,7 @@ class SQLiteUserIOStore:
             consumed = staged['data'] is None
             if consumed and draft.status != 'approved':
                 raise ValueError('upload_expired_or_consumed')
-            if not consumed:
+            if not consumed and draft.status != 'approved':
                 if staged['expires_at'] <= time.time():
                     raise ValueError('upload_expired_or_consumed')
                 MessengerUploads._verify(staged)
@@ -3449,6 +3455,7 @@ class SQLiteUserIOStore:
         return result
 
     def claim_draft_send(self, draft_id: str, *, user_id: str,
+                         schedule_date=None,
                          expected_snapshot: dict[str, object] | None = None) -> ReplyDraft:
         # Commit the sending claim before provider IO. Other connections and
         # processes see an immutable draft, not merely an in-process mutex.
@@ -3462,6 +3469,8 @@ class SQLiteUserIOStore:
             }:
                 raise ValueError("draft_snapshot_conflict")
             if draft.status == "approved":
+                if self._connection.execute('SELECT schedule_date FROM drafts WHERE user_id=? AND id=?', (user_id,draft_id)).fetchone()[0] != schedule_date:
+                    raise ValueError('schedule_conflict')
                 return draft
             if draft.status != "proposed":
                 raise ValueError("draft is not approvable")
@@ -3480,12 +3489,12 @@ class SQLiteUserIOStore:
                 if coordinated is not None:
                     raise PermissionError("question_requires_original_fenced_messenger_action")
             self._connection.execute(
-                "UPDATE drafts SET status='sending',sending_at=?,delivery_state='claimed',"
+                "UPDATE drafts SET status='sending',sending_at=?,delivery_state='claimed',schedule_date=?,"
                 "delivery_attempt_generation=delivery_attempt_generation+1,delivery_attempts=0,"
                 "delivery_next_check_at=?,delivery_last_checked_at=NULL,"
                 "delivery_reason='',delivery_evidence_json='{}' "
                 "WHERE user_id=? AND id=?",
-                (time.time(), time.time() + 5.0, user_id, draft_id),
+                (time.time(), schedule_date, time.time() + 5.0, user_id, draft_id),
             )
             return draft
 
@@ -3561,7 +3570,7 @@ class SQLiteUserIOStore:
                     and row["status"] in ("sending", "delivery_unknown")):
                 self._connection.execute(
                     """UPDATE drafts SET status='approved',approved_at=?,outbox_receipt=?,
-                       sending_at=NULL,delivery_state='delivered',delivery_next_check_at=NULL
+                       sending_at=NULL,delivery_state=CASE WHEN schedule_date IS NULL THEN 'delivered' ELSE 'scheduled' END,delivery_next_check_at=NULL
                        WHERE user_id=? AND id=? AND delivery_attempt_generation=?
                          AND status IN ('sending','delivery_unknown')""",
                     (time.time(), receipt, user, draft_id, int(expected_generation)),
@@ -3674,7 +3683,7 @@ class SQLiteUserIOStore:
         """Read the durable delivery bookkeeping of one draft."""
         with self._lock:
             row = self._connection.execute(
-                "SELECT status,sending_at,delivery_state,outbox_receipt,created_at,delivery_attempt_generation,delivery_attempts,"
+                "SELECT status,sending_at,schedule_date,delivery_state,outbox_receipt,created_at,delivery_attempt_generation,delivery_attempts,"
                 "delivery_next_check_at,delivery_last_checked_at,delivery_reason,delivery_evidence_json "
                 "FROM drafts "
                 "WHERE user_id=? AND id=?",
@@ -3685,6 +3694,7 @@ class SQLiteUserIOStore:
         return {
             "status": str(row["status"]),
             "sending_at": float(row["sending_at"]) if row["sending_at"] is not None else None,
+            "schedule_date": row['schedule_date'],
             "delivery_state": str(row["delivery_state"] or ""),
             "receipt": str(row["outbox_receipt"] or ""),
             "created_at": float(row["created_at"]) if row["created_at"] is not None else None,
@@ -3729,7 +3739,7 @@ class SQLiteUserIOStore:
                    LEFT JOIN draft_delivery_reconciliation_leases l
                      ON l.user_id=d.user_id AND l.draft_id=d.id
                    WHERE d.status IN ('sending','delivery_unknown') AND (c.source IN ('telegram','vk','yandex','matrix','gmail','max','whatsapp','sms','chatgpt') OR c.source LIKE 'matrix:%' OR c.source LIKE 'gmail:%')
-                     AND (d.delivery_next_check_at IS NULL OR d.delivery_next_check_at<=?)
+                     AND d.schedule_date IS NULL AND (d.delivery_next_check_at IS NULL OR d.delivery_next_check_at<=?)
                      AND (l.lease_until IS NULL OR l.lease_until<=?)
                    ORDER BY COALESCE(d.delivery_next_check_at,0),d.sending_at LIMIT ?""",
                 (instant, instant, max(1, min(int(limit), 50))),
@@ -4102,7 +4112,7 @@ class SQLiteUserIOStore:
             draft["context_status"] = "unknown"
             # A draft keeps its record after it was sent. ``sent`` says which
             # it is, so a kept record is never read as "still to send".
-            draft["sent"] = draft["status"] == "approved"
+            draft["sent"] = draft["status"] == "approved" and draft['delivery_state'] != 'scheduled'
             draft["delivery_state"] = str(draft.get("delivery_state") or "")
             if saved:
                 draft["reply_to"] = {key: saved[key] for key in ("source", "message_id", "body", "received_at")}

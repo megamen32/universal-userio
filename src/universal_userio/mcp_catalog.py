@@ -565,7 +565,7 @@ MESSAGE_PREPARE_SPECS = (
     ToolSpec('userio.messages.prepare',
         'Prepare one message draft for either a known conversation_id or account_ref plus a new contact identifier. '
         'Resolve new recipients to a canonical peer before storing the draft. Nothing is sent: send the exact '
-        'returned draft with userio.messages.send. Retries with the same request_id reuse the same draft. '
+        'returned draft with userio.messages.send now or userio.messages.schedule later. Retries with the same request_id reuse the same draft. '
         'Optional reply_to is a source-bound object {message_id, expected_text, thread_id?} that names the exact '
         'incoming message this draft answers; it is validated against the stored message, stored immutably, '
         'returned in the prepared draft and delivered as a real threaded reply. There is no default reply target: '
@@ -573,7 +573,9 @@ MESSAGE_PREPARE_SPECS = (
         dict(schema({'conversation_id':{'type':'string','minLength':1},
             'account_ref':{'type':'string','maxLength':128},
             'identifier':{'type':'string','minLength':1,'maxLength':256},
-            'text':{'type':'string','minLength':1,'maxLength':65536},
+            'text':{'type':'string','maxLength':65536},
+            'media':{'type':'array','minItems':1,'maxItems':10,'description':'Telegram: ordered photos, MP4 videos or documents. Use text as caption (empty allowed).',
+                'items':schema({key:{'type':'string'} for key in ('filename','mime_type','data_base64','sha256')},['filename','mime_type','data_base64','sha256'])},
             'reply_to':{'type':'object','additionalProperties':False,
                 'description':'Source-bound reply anchor. It names the exact incoming message this draft answers.',
                 'properties':{
@@ -594,13 +596,25 @@ MESSAGE_SEND_SPECS = (
         'Send one exact approved draft. The reviewed snapshot is mandatory: expected_text, expected_chat_id and '
         'expected_attachments must match the prepared draft exactly. Nothing is sent without confirm=true. '
         'The send is durable and idempotent: a repeated call returns the stored receipt instead of sending twice. '
-        'This is the only public send action for a prepared message.',
+        'Immediate delivery only. For future Telegram posts use userio.messages.schedule instead.',
         schema({'draft_id':{'type':'string'},'confirm':{'type':'boolean'},
             'expected_text':{'type':'string'},
             'expected_chat_id':{'type':'string','description':'Exact stored draft conversation_id.'},
             'expected_attachments':{'type':'array','items':{'type':'string'},
                 'description':'Must be empty for text-only drafts.'}},
                ['draft_id','confirm','expected_text','expected_chat_id','expected_attachments'])),
+)
+_send = MESSAGE_SEND_SPECS[0].input_schema
+_date = {'type':'integer','description':'Unix seconds UTC, at least 60 seconds ahead and less than 366 days away.'}
+_chat = {'conversation_id':{'type':'string'}}
+_change = {**_chat,'message_id':{'type':'integer'},'expected_version':{'type':'string'},'confirm':{'type':'boolean'}}
+MESSAGE_SEND_SPECS += (
+    ToolSpec('userio.messages.schedule','Schedule one reviewed Telegram draft natively. Prepare first; editable in Telegram. One draft per date.',
+             schema({**_send['properties'],'schedule_date':_date},[*_send['required'],'schedule_date'])),
+    ToolSpec('userio.messages.scheduled_list','Read the live Telegram scheduled queue, including item IDs, album groups and versions.',schema(_chat,list(_chat))),
+    ToolSpec('userio.messages.scheduled_edit','Edit the text or caption of a scheduled Telegram item, or move a standalone post. Copy expected_version from scheduled_list.',
+             schema({**_change,'text':{'type':'string'},'schedule_date':_date},list(_change))),
+    ToolSpec('userio.messages.scheduled_cancel','Cancel one scheduled Telegram item by ID and version from scheduled_list. For an album cancel each item.',schema(_change,list(_change))),
 )
 TOOL_SPECS = (*TOOL_SPECS, *MESSAGE_PREPARE_SPECS, *MESSAGE_SEND_SPECS)
 
@@ -682,6 +696,7 @@ TOOL_CAPABILITIES = {
     "userio.draft.update": "send",
     "userio.draft.delete": "send",
     "userio.messages.send": "send",
+    **{spec.name:'send' for spec in MESSAGE_SEND_SPECS[1:]},
     "userio.draft.reconcile_delivery": "send",
     "userio.conversation.delete_local": "read",
     "userio.accounts.list": "read",

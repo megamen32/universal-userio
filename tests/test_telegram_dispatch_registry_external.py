@@ -57,5 +57,42 @@ def test_approved_text_selects_registry_before_fake_outbox(tmp_path):
                       'expected_text': 'reply', 'expected_chat_id': chat, 'expected_attachments': []})
         assert result['sent'], result
         assert events == [('registry', account, 'reply'), ('send', 'fixture-peer', 'reply')]
+        import time
+        when = int(time.time()) + 86400
+        post = call('userio.messages.prepare', {'conversation_id': chat, 'text': 'статья',
+                    'request_id': 'telegram-scheduled-fixture-0001'})
+        args = dict(draft_id=post['draft_id'], confirm=True, expected_text='статья',
+                    expected_chat_id=chat, expected_attachments=[], schedule_date=when)
+        class Native:
+            def capabilities(self): return ['schedule','media_send']
+            def execute(self, req):
+                if req['operation']=='media_send':
+                    assert len(req['input']['attachments'])==2
+                    return dict(version=1,request_id=req['request_id'],ok=True,
+                                result=dict(status='sent',peer_ref='fixture-peer',message_ref='78,79'))
+                assert req['operation'] == 'schedule'
+                events.append(('scheduled', req['input']['schedule_date']))
+                return dict(version=1, request_id=req['request_id'], ok=True,
+                            result=dict(status='scheduled', peer_ref='fixture-peer', message_ref='77'))
+        service.connector_registry.registrations[(store.default_user_id, account)] = [Native()]
+        assert not call('userio.messages.schedule', {**args, 'schedule_date': 1})['ok']
+        for replay in (False, True):
+            res = call('userio.messages.schedule', args)
+            assert res['ok'] and res['scheduled'] and not res['sent'] and res['replay'] == replay, res
+        assert not call('userio.messages.schedule', {**args, 'schedule_date': when+1})['ok']
+        assert events[2:] == [('registry', account, 'schedule'), ('scheduled', when)]
+        import hashlib, base64
+        files = [dict(filename='photo.jpg', mime_type='image/jpeg', sha256=hashlib.sha256(b).hexdigest(),
+                      data_base64=base64.b64encode(b).decode()) for b in (b'first', b'second')]
+        album = call('userio.messages.prepare', dict(conversation_id=chat, text='album',
+                     request_id='telegram-media-fixture-0001', media=files))
+        assert album['ok'] and len(album['expected_attachments']) == 2, album
+        assert not call('userio.messages.schedule', {**args, 'draft_id':album['draft_id'], 'expected_text':'album'})['ok']
+        immediate = dict(draft_id=album['draft_id'],expected_text='album',expected_attachments=album['expected_attachments'],
+                         expected_chat_id=chat,confirm=True)
+        assert not call('userio.messages.send',{**immediate,'schedule_date':when})['ok']
+        assert call('userio.messages.send',immediate)['sent']
+        assert not call('userio.messages.scheduled_edit', dict(conversation_id=chat, message_id=77,
+                        expected_version='stale', text='new', confirm=False))['ok']
     finally:
         server.shutdown(); thread.join(); server.server_close(); store.close()

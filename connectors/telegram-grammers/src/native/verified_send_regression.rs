@@ -61,6 +61,7 @@ fn approved_reply_reaches_verified_client_once() {
         let body=response.split_once("\r\n\r\n").unwrap().1;
         serde_json::from_str::<serde_json::Value>(body).unwrap()
     });
+    assert!(capability()["capabilities"].as_array().unwrap().iter().any(|v|v=="schedule"));
     assert!(capability()["capabilities"].as_array().unwrap().iter().any(|v|v=="reply"));
     conn.execute("UPDATE provider_accounts SET can_reply=0",[]).unwrap();
     assert!(!capability()["capabilities"].as_array().unwrap().iter().any(|v|v=="reply"));

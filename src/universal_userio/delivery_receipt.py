@@ -76,6 +76,9 @@ def read_receipt(receipt: str) -> dict[str, Any]:
             "message_id": "", "idempotency_key": "", "provider": "",
             "sent_copy": {}, "structured": False,
         }
+    if text.startswith('scheduled:'):
+        return {'delivery_status':'scheduled','delivery_confirmed':False,'message_id':text.split(':')[-1],
+                'idempotency_key':'','provider':'telegram','sent_copy':{},'structured':True}
     if text.startswith(_GMAIL_PREFIX):
         parts = text.split(":")
         account = parts[1] if len(parts) > 1 else ""

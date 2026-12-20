@@ -93,7 +93,7 @@ class UserIOToolDispatcher:
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
                 if name == 'userio.messages.prepare':
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
-                if name == 'userio.messages.send':
+                if name == 'userio.messages.send' or name.startswith('userio.messages.schedule'):
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
                 if name.startswith('userio.channels.'):
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
@@ -505,6 +505,9 @@ class UserIOToolDispatcher:
                         self._required(arguments, "draft_id"), user_id=user_id
                     ),
                 }
+            if name.startswith('userio.messages.schedule'):
+                from .scheduled import dispatch as schedule
+                return schedule(self._store,self._service,principal,name,arguments)
             if name == "userio.messages.send":
                 if not self._store.send_enabled(user_id=user_id):
                     return {"ok": False, "error": "outbound_delivery_disabled"}
@@ -589,6 +592,8 @@ class UserIOToolDispatcher:
     def _approve(
         self, arguments: dict[str, Any], principal: UserPrincipal
     ) -> dict[str, Any]:
+        if 'schedule_date' in arguments or 'media' in arguments:
+            return {'ok':False,'error':'use_messages_prepare_and_schedule'}
         if arguments.get("confirm") is not True:
             return {"ok": False, "error": "exact_confirmation_required"}
         # Ownership first: a principal that does not own the draft must not
@@ -721,7 +726,7 @@ class UserIOToolDispatcher:
             "status": draft.status,
             # ``approved`` means the transport took this message; it never
             # means "waiting to be sent".
-            "sent": draft.status == "approved",
+            "sent": draft.status == "approved" and not str(draft.receipt).startswith('scheduled:'),
         }
         receipt = getattr(draft, "receipt", "")
         if receipt:

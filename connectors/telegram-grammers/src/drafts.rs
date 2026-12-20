@@ -33,7 +33,7 @@ pub fn read(conn: &Connection, user: &str, chat: &str) -> rusqlite::Result<Vec<V
         draft["delivery_history"] = json!(events);
         draft["outbox_receipt"] = json!(draft["outbox_receipt"].as_str().unwrap_or(""));
         draft["delivery_state"] = json!(draft["delivery_state"].as_str().unwrap_or(""));
-        draft["sent"] = json!(draft["status"] == "approved");
+        draft["sent"] = json!(draft["status"] == "approved" && draft["delivery_state"] != "scheduled");
         draft["reply_to"] = Value::Null;
         draft["context_status"] = json!("unknown");
         let snapshot: Option<String> = conn.query_row("SELECT context_json FROM draft_context_snapshots WHERE user_id=?1 AND conversation_id=?2 AND draft_id=?3", params![user,chat,id], |r| r.get(0)).optional()?;

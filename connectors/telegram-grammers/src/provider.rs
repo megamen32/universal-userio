@@ -45,7 +45,7 @@ fn poll(media: &e::MessageMedia) -> Option<Value> {
     Some(json!({"question":text(&poll.question),"options":options,"total_voters":results.total_voters}))
 }
 
-fn unpack(response: e::messages::Messages) -> Result<Vec<e::Message>,Error> {
+pub(crate) fn unpack(response: e::messages::Messages) -> Result<Vec<e::Message>,Error> {
     match response { e::messages::Messages::Messages(v) => Ok(v.messages), e::messages::Messages::Slice(v) => Ok(v.messages), e::messages::Messages::ChannelMessages(v) => Ok(v.messages), _ => Err(Error::Unavailable) }
 }
 

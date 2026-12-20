@@ -70,7 +70,8 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
             raise ValueError('connector_reply_anchor_missing')
         reply_to = {'message_ref': message, 'expected_text': text,
                     'thread_ref': str(anchor.get('thread_id') or '') or None}
-    generation = store.draft_delivery_state(draft.id, user_id=user_id)['generation']
+    state = store.draft_delivery_state(draft.id, user_id=user_id)
+    generation, when = state['generation'], state['schedule_date']
     request_id = f'{draft.id}:{generation}'
     snapshot = store.draft_attachment_snapshot(draft.id, user_id=user_id)
     identities = [item[0] for item in snapshot]
@@ -78,16 +79,24 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
                        or (expected_snapshot is not None and expected_snapshot.get('expected_attachments') != identities)):
         raise ValueError('draft_snapshot_conflict')
 
+    operation = 'schedule' if when is not None else 'media_send' if source=='telegram' and snapshot else 'reply'
+    if operation != 'reply':
+        if reply_to or len(draft.body) > (1024 if snapshot else 4096):
+            raise ValueError('invalid_post_length_or_reply')
+        registry.select(user_id,account_ref,operation)
+
     def send():
         current = store.draft_attachment_snapshot(draft.id, user_id=user_id)
         if [item[0] for item in current] != identities:
             raise DeliveryNotSubmittedError('draft attachment changed before submission')
         attachments = [{**{key: metadata[key] for key in ('filename', 'mime_type', 'size', 'sha256')},
                         'data_base64': base64.b64encode(data).decode('ascii')}
-                       for _, metadata, data in current]
+                       for _, metadata, data in current] if operation=='reply' else [m['upload_id'] for _,m,_ in current]
         target = {'kind': 'draft', 'conversation_id': draft.conversation_id,
                   'peer_ref': peer, 'text': draft.body, 'reply_to': reply_to,
                   'attachments': attachments}
+        if when is not None:
+            target['schedule_date'] = when
         if conversation.get('source') == 'whatsapp':
             try:
                 store.pin_whatsapp_connector_attempt(draft.id, user_id=user_id, account_ref=account_ref,
@@ -95,15 +104,15 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
             except Exception:
                 raise DeliveryNotSubmittedError('connector claim could not be pinned') from None
         try:
-            result = registry.execute(user_id, account_ref, 'reply', target, request_id=request_id)
+            result = registry.execute(user_id, account_ref, operation, target, request_id=request_id)
         except ConnectorError as error:
             if getattr(error, 'effect', 'unknown') == 'none':
                 raise DeliveryNotSubmittedError('connector refused before submission') from None
             raise
-        if (not isinstance(result, dict) or result.get('status') != 'sent'
+        if (not isinstance(result, dict) or result.get('status') != ('scheduled' if when else 'sent')
                 or result.get('peer_ref') != peer or not isinstance(result.get('message_ref'), str)
                 or not result['message_ref'].strip()):
             raise ValueError('connector_receipt_unknown')
-        return result['message_ref']
+        return f"scheduled:{when}:{result['message_ref']}" if when else result['message_ref']
 
     return send

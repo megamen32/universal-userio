@@ -162,6 +162,19 @@ class Messenger:
                 result[name]['removal_supported'] = supported and self._reaction_removal_supported(account_ref, provider)
             if name=='typing' and supported:
                 result[name]['stop_mode']=getattr(provider,'typing_stop_mode','provider_command')
+        if registry is not None and registry.has_account(self.user,account_ref):
+            from .connector_contract import ConnectorError
+            try:
+                advertised = set().union(*(caps for _,caps in registry.advertised(self.user,account_ref)))
+            except ConnectorError:
+                advertised = set()
+            for operation in ('schedule','scheduled_list','scheduled_edit','scheduled_cancel','media_send'):
+                if operation in advertised:
+                    allowed = (account['enabled'] and not self.principal.read_only and 'reply' in account['capabilities']
+                               and self.store.send_enabled(user_id=self.user) and self.store.capability_enabled('send',user_id=self.user)
+                               and (operation not in ('scheduled_list','scheduled_edit','scheduled_cancel')
+                                    or self.store.capability_enabled('read',user_id=self.user) and 'read' in account['capabilities']))
+                    result[operation] = {'supported':True,'allowed':allowed,'reason':'' if allowed else 'capability_disabled'}
         admin_outbox=getattr(self.service,'telegram_outbox',None)
         admin_supported=(account['provider']=='telegram' and account['enabled']
             and str(account.get('credential_ref') or '').startswith('telegram-qr:')

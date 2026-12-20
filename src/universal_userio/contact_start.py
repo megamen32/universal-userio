@@ -293,6 +293,7 @@ class ContactStarter:
         return conversation
 
     def prepare(self, *, user_id: str, text: str, request_id: str,
+                media=None,
                 conversation_id: str = '', account_ref: str = '', identifier: str = '',
                 notify: bool = False, reply_to: Any = None) -> dict[str, Any]:
         """Canonical recipient first, then one durable draft. Never send here.
@@ -304,7 +305,7 @@ class ContactStarter:
         the owner's approval notice; no public compose route asks for it.
         """
         body = str(text or '').strip()
-        if not body:
+        if not body and not media:
             raise ContactStartError('contact_message_required')
         if not isinstance(request_id,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{16,80}',request_id):
             raise ContactStartError('request_id_required')
@@ -329,7 +330,7 @@ class ContactStarter:
         # refused, never quietly dropped.
         anchor = reply_to if reply_to else None
         draft = self._service.prepare_manual_message(str(conversation['id']), body=body,
-            request_id=request_id, user_id=user_id, notify=notify, reply_to=anchor)
+            request_id=request_id, user_id=user_id, notify=notify, reply_to=anchor,media=media)
         from .delivery_receipt import delivery_fields
         return {'ok':True, 'conversation_id':str(conversation['id']),
             'channel':str(conversation.get('source') or ''), 'peer':peer,

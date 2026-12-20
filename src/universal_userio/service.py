@@ -1348,6 +1348,7 @@ class UserIOService:
         return stored_id
 
     def prepare_manual_message(self, conversation_id: str, *, body: str,
+                               media=None,
                             request_id: str, user_id: str | None = None, upload_id: str = '',
                                notify: bool = True,
                                reply_to: Mapping[str, object] | None = None) -> ReplyDraft:
@@ -1356,7 +1357,7 @@ class UserIOService:
         if not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", request_id):
             raise ValueError("request_id is required")
         text = body.strip()
-        if not text and not upload_id:
+        if not text and not upload_id and not media:
             raise ValueError("Сообщение не может быть пустым")
         user = self._store._user(user_id)
         conv=self._store.conversation(conversation_id,user_id=user)
@@ -1372,14 +1373,30 @@ class UserIOService:
         if upload_id and (not conv or conv['source'] not in {'vk','max'}):
             raise ValueError('Вложения поддерживаются в личных VK и MAX')
         draft_id = "draft_web_" + hashlib.sha256(f"{user}:{request_id}".encode()).hexdigest()
+        media_ids = []
+        if media is not None:
+            if conv['source']!='telegram' or reply_to or not isinstance(media,list) or not 1<=len(media)<=10:
+                raise ValueError('telegram_media_required')
+            from .messenger_uploads import MessengerUploads
+            uploads = MessengerUploads(self._store,user)
+            binding = {k:conv[k] for k in ('id','account_ref','peer_id')}
+            for index,item in enumerate(media):
+                if not isinstance(item,dict) or set(item)!={'filename','mime_type','data_base64','sha256'}:
+                    raise ValueError('invalid_media')
+                media_ids.append(uploads.stage(binding,request_id=f'{draft_id}:{index}',max_bytes=16*1024**2,**item)['upload_id'])
         created = False
         with self._manual_send_lock:
             try:
                 draft = self._store.draft(draft_id, user_id=user)
             except KeyError:
                 draft = ReplyDraft(draft_id, conversation_id, text, "proposed")
-                self._persist_reply_draft(draft, user_id=user, reply_anchor=anchor)
+                if media_ids:
+                    self._store.add_draft(draft,user_id=user,media_ids=media_ids)
+                else:
+                    self._persist_reply_draft(draft, user_id=user, reply_anchor=anchor)
                 created = True
+            if conv['source']=='telegram' and [m['upload_id'] for _,m,_ in self._store.draft_attachment_snapshot(draft_id,user_id=user)] != media_ids:
+                raise ValueError('draft_media_conflict')
             if draft.body != text or draft.conversation_id != conversation_id:
                 raise ValueError("Этот запрос уже относится к другому сообщению")
             if anchor:
@@ -1647,6 +1664,7 @@ class UserIOService:
         return sync(self, user_id=user_id)
 
     def approve(self, draft_id: str, *, user_id: str | None = None,
+                schedule_date=None,
                 expected_snapshot: dict[str, object] | None = None) -> ReplyDraft:
         resolved_user_id = self._store._user(user_id)
         if not self._store.send_enabled(user_id=resolved_user_id):
@@ -1658,7 +1676,7 @@ class UserIOService:
                 code="delivery_outcome_unknown")
         try:
             draft = self._store.claim_draft_send(
-                draft_id, user_id=resolved_user_id, expected_snapshot=expected_snapshot,
+                draft_id, user_id=resolved_user_id, expected_snapshot=expected_snapshot, schedule_date=schedule_date,
             )
         except ValueError:
             if self._store.draft(draft_id, user_id=resolved_user_id).status in {"sending", "delivery_unknown"}:
@@ -1786,6 +1804,10 @@ class UserIOService:
         """Reconcile the original Telegram attempt and persist why it changed (or did not)."""
         resolved_user_id = self._store._user(user_id)
         before = self._store.draft_delivery_state(draft_id, user_id=resolved_user_id)
+        if before['schedule_date'] is not None:
+            return {'resolution':'scheduled' if before['status']=='approved' else 'unknown',
+                    'retry_allowed':False,'draft_id':draft_id,'status':before['status'],
+                    'schedule_date':before['schedule_date'],'receipt':before['receipt']}
         generation = int(before["generation"] if expected_generation is None else expected_generation)
         if generation != int(before["generation"]):
             result = {"resolution": "unknown", "draft_id": draft_id,
@@ -2091,9 +2113,14 @@ class UserIOService:
         if source == 'diagnostic':
             raise DeliveryUnavailableError('Diagnostic chats never select an external outbox/provider.')
         from .connector_draft import prepare as prepare_connector_draft
+        scheduled = self._store.draft_delivery_state(draft.id,user_id=user_id)['schedule_date'] is not None
+        if scheduled and source!='telegram':
+            raise ValueError('schedule_unsupported')
         connector_send = prepare_connector_draft(self, draft, conversation, user_id, expected_snapshot)
         if connector_send is not None:
             return connector_send
+        if scheduled or (source=='telegram' and self._store.draft_attachment_snapshot(draft.id,user_id=user_id)):
+            raise ValueError('connector_unavailable')
         if source == 'matrix' or source.startswith('matrix:'):
             raise DeliveryUnavailableError('Matrix connected account is unavailable')
         if source=='yandex':

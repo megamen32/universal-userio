@@ -297,6 +297,7 @@ TOOL_CAPABILITIES = {
     "userio.draft.update": "send",
     "userio.draft.delete": "send",
     "userio.messages.send": "send",
+    **{spec.name:'send' for spec in MESSAGE_SEND_SPECS[1:]},
     "userio.draft.reconcile_delivery": "send",
     "userio.conversation.delete_local": "read",
     "userio.web_session.issue": "read",
@@ -344,7 +345,7 @@ class UserIOMcpSurface:
                     'search','fetch',
                     'userio.accounts.list','userio.channels.list','userio.channels.search',
                     'userio.channels.export','userio.channels.read','userio.channels.download',
-                    'userio.contacts.resolve','userio.messages.prepare'}
+                    'userio.contacts.resolve','userio.messages.prepare',*(s.name for s in MESSAGE_SEND_SPECS)}
                  or principal.messenger_grants is None and spec.name.startswith('userio.calls.telegram.')
                  and any(a.startswith('telegram:') for a in principal.messenger_accounts)
                  or principal.messenger_grants is None and spec.name.startswith('userio.calls.dion.')
@@ -653,7 +654,7 @@ class UserIOMcpSurface:
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
                 if name == 'userio.messages.prepare':
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
-                if name == 'userio.messages.send':
+                if name == 'userio.messages.send' or name.startswith('userio.messages.schedule'):
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
                 if name.startswith('userio.contacts.'):
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
@@ -1024,6 +1025,9 @@ class UserIOMcpSurface:
                 return {"ok": True, "deleted": self._store.delete_draft(
                     self._required(arguments, "draft_id"), user_id=user_id
                 )}
+            if name.startswith('userio.messages.schedule'):
+                from .scheduled import dispatch as schedule
+                return schedule(self._store,self._service,principal,name,arguments)
             if name == "userio.messages.send":
                 if not self._store.send_enabled(user_id=principal.user_id):
                     return {"ok": False, "error": "outbound_delivery_disabled"}
@@ -1092,6 +1096,8 @@ class UserIOMcpSurface:
         return {"ok": True, **result}
 
     def _approve(self, arguments: dict[str, Any], principal: UserPrincipal) -> dict[str, Any]:
+        if 'schedule_date' in arguments or 'media' in arguments:
+            return {'ok':False,'error':'use_messages_prepare_and_schedule'}
         if arguments.get("confirm") is not True:
             return {"ok": False, "error": "exact_confirmation_required"}
         # Ownership first: a principal that does not own the draft must not
@@ -1207,7 +1213,7 @@ class UserIOMcpSurface:
             "body": draft.body, "status": draft.status,
             # ``approved`` means the transport took this message; it never
             # means "waiting to be sent".
-            "sent": draft.status == "approved",
+            "sent": draft.status == "approved" and not str(draft.receipt).startswith('scheduled:'),
         }
         receipt = getattr(draft, "receipt", "")
         if receipt:

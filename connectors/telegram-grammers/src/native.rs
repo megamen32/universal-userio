@@ -476,7 +476,7 @@ pub struct RunningClient {
     quit: SenderPoolHandle,
     task: Option<tokio::task::JoinHandle<Result<(), &'static str>>>,
     result: Option<tokio::sync::oneshot::Receiver<Result<(), &'static str>>>,
-    requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
+    pub(crate) requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
 }
 impl RunningClient {
     pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {

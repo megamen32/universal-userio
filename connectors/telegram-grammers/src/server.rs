@@ -47,20 +47,39 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
     let error = |code| json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}});
     if request.get("version") != Some(&json!(1)) || id.is_empty() { return error("invalid_request"); }
     if request.get("account_ref").and_then(Value::as_str) != Some(&config.account) { return error("forbidden"); }
-    if request["operation"]=="reply" {
+    let op=request["operation"].as_str().unwrap_or("");
+    let post=|| {
+        let Some((VerifiedOwner::Client(client),runtime))=owner else {return error("unsupported_operation")};
+        if !reply_ready(config) {return error("forbidden")}
+        let scope=Config{db:config.db.clone(),user:config.user.clone(),account:config.account.clone(),token_file:String::new()};
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        let mut input=request["input"].clone();
+        if !input.is_object() {return error("invalid_request")}
+        input["op"]=request["operation"].clone(); input["request_id"]=json!(id);
+        if client.requests.try_send(crate::lifecycle::Command::Post(scope,input,tx)).is_err(){return error("unavailable")}
+        return match runtime.block_on(rx).unwrap_or(Err("unknown")) {
+            Ok(result)=>json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":result}),
+            Err("invalid_request")=>json!({"version":1,"request_id":id,"ok":false,"error":{"code":"invalid_request","effect":"none"}}),
+            Err(code)=>error(code)
+        }
+    };
+    if matches!(op,"scheduled_list"|"scheduled_edit"|"scheduled_cancel") {return post()}
+    if matches!(op,"reply"|"schedule"|"media_send") {
         let Some((owner,runtime))=owner else { return error("unsupported_operation") };
         if matches!(owner,VerifiedOwner::Synthetic(_)) && std::env::var("USERIO_TEST_DRAFT").ok().as_deref()!=Some("1") { return error("unsupported_operation") }
         if matches!(owner,VerifiedOwner::Client(_)) && !reply_ready(config) { return error("forbidden") }
         let input=&request["input"];
         let Some((draft,generation))=id.rsplit_once(':') else { return error("invalid_request") };
         let Some(chat)=input["conversation_id"].as_str() else { return error("invalid_request") };
-        let Some(text)=input["text"].as_str().filter(|s| !s.is_empty() && s.len()<=4096) else { return error("invalid_request") };
-        if input["kind"]!="draft" || !input["reply_to"].is_null() || input["attachments"]!=json!([]) { return error("invalid_request") }
+        let Some(files)=input["attachments"].as_array() else {return error("invalid_request")};
+        let Some(text)=input["text"].as_str().filter(|s| (!s.is_empty() || !files.is_empty()) && s.chars().count()<=4096) else { return error("invalid_request") };
+        if input["kind"]!="draft" || !input["reply_to"].is_null() || (op=="reply" && !files.is_empty()) { return error("invalid_request") }
         let Ok(Some(reference))=config.scoped_conversation(chat) else { return error("forbidden") };
         if input["peer_ref"]!=reference.peer_id { return error("forbidden") }
         let Ok(conn)=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return error("unavailable") };
         let valid:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM drafts d JOIN conversations c ON c.user_id=d.user_id AND c.id=d.conversation_id JOIN provider_accounts a ON a.user_id=c.user_id AND a.id=c.account_ref WHERE d.user_id=?1 AND d.id=?2 AND d.conversation_id=?3 AND d.body=?4 AND ((d.status='sending' AND d.delivery_state='claimed') OR d.status='approved') AND d.delivery_attempt_generation=?5 AND a.id=?6 AND a.enabled=1 AND a.can_reply=1)",rusqlite::params![config.user,draft,chat,text,generation.parse::<i64>().unwrap_or(-1),config.account],|r|r.get(0)).unwrap_or(false);
         if !valid { return error("forbidden") }
+        if op=="reply" && conn.query_row("SELECT schedule_date IS NOT NULL OR media_ids!='[]' FROM drafts WHERE user_id=? AND id=?",rusqlite::params![config.user,draft],|r|r.get::<_,bool>(0)).unwrap_or(false) {return error("forbidden")}
         let Some(dir)=std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR") else { return error("unavailable") };
         use std::os::unix::fs::{MetadataExt,PermissionsExt};
         let Ok(m)=std::fs::symlink_metadata(&dir) else { return error("unavailable") };
@@ -69,24 +88,30 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         if let Ok(m)=std::fs::symlink_metadata(&path) { if !m.file_type().is_file() || m.nlink()!=1 || m.permissions().mode()&0o077!=0 { return error("unavailable") } }
         let Ok(mut db)=rusqlite::Connection::open(&path) else { return error("unavailable") };
         if std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).is_err() || db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims (user TEXT NOT NULL, account TEXT NOT NULL, request TEXT NOT NULL, intent TEXT NOT NULL, receipt TEXT, PRIMARY KEY(user,account,request));").is_err() { return error("unavailable") }
-        let digest=crate::native::hash(&serde_json::to_vec(&json!(["draft",config.user,config.account,chat,reference.peer_id,text])).unwrap());
+        let intent=if op=="reply" {json!(["draft",config.user,config.account,chat,reference.peer_id,text])} else {json!([op,config.user,config.account,input])};
+        let digest=crate::native::hash(&serde_json::to_vec(&intent).unwrap());
+        let success=|receipt:String|json!({"version":1,"request_id":id,"ok":true,"result":{"status":if op=="schedule"{"scheduled"}else{"sent"},"peer_ref":reference.peer_id,"message_ref":receipt}});
         let key=format!("draft:{id}");
         let Ok(tx)=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else { return error("unavailable") };
         let active:bool=conn.query_row("SELECT status='sending' AND delivery_state='claimed' FROM drafts WHERE user_id=?1 AND id=?2",rusqlite::params![config.user,draft],|r|r.get(0)).unwrap_or(false);
         if !active {
             use rusqlite::OptionalExtension;
             let prior:Option<(String,Option<String>)>=tx.query_row("SELECT intent,receipt FROM claims WHERE user=?1 AND account=?2 AND request=?3",rusqlite::params![config.user,config.account,key],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap_or(None);
-            return match prior { Some((old,Some(receipt))) if old==digest=>json!({"version":1,"request_id":id,"ok":true,"result":{"status":"sent","peer_ref":reference.peer_id,"message_ref":receipt}}), _=>error("forbidden") };
+            return match prior { Some((old,Some(receipt))) if old==digest=>success(receipt), _=>error("forbidden") };
         }
-        match claim(tx,&config.user,&config.account,&key,&digest) { Ok(Some(Some(receipt)))=>return json!({"version":1,"request_id":id,"ok":true,"result":{"status":"sent","peer_ref":reference.peer_id,"message_ref":receipt}}), Ok(Some(None))=>return error("unknown"), Ok(None)=>(), Err(_)=>return error("unavailable") }
+        match claim(tx,&config.user,&config.account,&key,&digest) { Ok(Some(Some(receipt)))=>return success(receipt), Ok(Some(None))=>return error("unknown"), Ok(None)=>(), Err(_)=>return error("unavailable") }
         let hash=crate::native::hash(key.as_bytes()); let random=i64::from_str_radix(&hash[..15],16).unwrap_or(1);
-        let receipt=match owner {
+        let receipt=if op!="reply" {
+            let response=post();
+            let Some(receipt)=response["result"]["message_ref"].as_str() else {return response};
+            Ok(receipt.to_owned())
+        } else {match owner {
             VerifiedOwner::Client(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)),
             VerifiedOwner::Synthetic(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)),
-        };
+        }};
         let Ok(receipt)=receipt else { return error("unknown") };
         if db.execute("UPDATE claims SET receipt=?1 WHERE user=?2 AND account=?3 AND request=?4 AND intent=?5",rusqlite::params![receipt,config.user,config.account,key,digest]).ok()!=Some(1) { return error("unknown") }
-        return json!({"version":1,"request_id":id,"ok":true,"result":{"status":"sent","peer_ref":reference.peer_id,"message_ref":receipt}});
+        return success(receipt);
     }
     if request["operation"]=="react" {
         let Some((owner,runtime))=owner else { return error("unsupported_operation") };
@@ -271,7 +296,15 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
             .is_some_and(|token| request.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}")));
         let (status, body) = if !authorized { (401, json!({"error":"unauthorized"})) }
         else if request.method().as_str() == "GET" && request.url() == "/v1/capabilities" {
-            (200, if matches!(owner,Some((VerifiedOwner::Synthetic(_),_))) && std::env::var("USERIO_TEST_DRAFT").ok().as_deref()==Some("1") { json!({"version":1,"capabilities":["channels.read","download","react","reply"]}) } else if matches!(owner,Some((VerifiedOwner::Synthetic(_),_))) && std::env::var("USERIO_CONNECTOR_ENABLE_REACT").ok().as_deref()==Some("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some() { json!({"version":1,"capabilities":["channels.read","download","react"]}) } else if matches!(owner,Some((VerifiedOwner::Client(_),_))) && reply_ready(config) { json!({"version":1,"capabilities":["channels.read","download","reply"]}) } else if owner.is_some() { json!({"version":1,"capabilities":["channels.read","download"]}) } else { json!({"version":1,"capabilities":["channels.read"]}) })
+            let mut caps=vec!["channels.read"];
+            if owner.is_some() {caps.push("download")}
+            match owner {
+                Some((VerifiedOwner::Client(_),_)) if reply_ready(config)=>caps.extend(["reply","schedule","media_send","scheduled_list","scheduled_edit","scheduled_cancel"]),
+                Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_TEST_DRAFT").as_deref()==Ok("1")=>caps.extend(["react","reply"]),
+                Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_CONNECTOR_ENABLE_REACT").as_deref()==Ok("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some()=>caps.push("react"),
+                _=>()
+            }
+            (200,json!({"version":1,"capabilities":caps}))
         } else if request.method().as_str() == "POST" && request.url() == "/v1/execute" {
             let mut bytes = Vec::new();
             let read = request.as_reader().take(65537).read_to_end(&mut bytes);

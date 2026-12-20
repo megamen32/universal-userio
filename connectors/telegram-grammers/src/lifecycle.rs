@@ -128,6 +128,7 @@ pub enum Command {
     DownloadStored(PathBuf,String,String,String,usize,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
     DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
+    Post(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -260,6 +261,21 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let after=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "unknown")?;
                     if selected(after)?!=desired { return Err("unknown") }
                     Ok(())
+                }.await;
+                let _=reply.send(result);
+            }
+            Command::Post(config,input,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || config.account!=format!("telegram:{expected}") { return Err("forbidden") }
+                    let chat=input["conversation_id"].as_str().ok_or("invalid_request")?;
+                    let reference=config.scoped_conversation(chat).map_err(|_| "unknown")?.ok_or("forbidden")?;
+                    if input["peer_ref"]!=reference.peer_id { return Err("forbidden") }
+                    let peer=if reference.peer_id==expected.to_string() {
+                        grammers_tl_types::enums::InputPeer::PeerSelf
+                    } else {
+                        message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("unknown")?.as_ref(),&reference).await?.into()
+                    };
+                    crate::scheduled::execute(&invoker,library.as_ref(),peer,&config,input).await
                 }.await;
                 let _=reply.send(result);
             }

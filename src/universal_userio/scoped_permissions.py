@@ -122,7 +122,12 @@ def enforce(store, principal, name, args):
             if grant is None or grant['access'] != 'read_write' or grant['chats'] is not None:
                 raise PermissionError('account_scope_required_for_new_contact')
         return
-    if name == 'userio.messages.send':
+    if name.startswith('userio.messages.scheduled_'):
+        _,access = _scoped_conversation(store,principal,None,chat_id=args.get('conversation_id'))
+        if access!='read_write':
+            raise PermissionError('chat_read_only_token')
+        return
+    if name in ('userio.messages.send','userio.messages.schedule'):
         if principal.read_only or not store.capability_enabled('send',user_id=principal.user_id):
             raise PermissionError('send_capability_disabled')
         draft_id = str(args.get('draft_id') or '').strip()
@@ -400,6 +405,9 @@ def dispatch_scoped(store, service, principal, name, arguments):
     op = name.removeprefix('userio.messenger.')
     if name == 'userio.messages.prepare':
         return service.contact_starter.prepare(user_id=principal.user_id, **arguments)
+    if name.startswith('userio.messages.schedule'):
+        from .scheduled import dispatch as schedule
+        return schedule(store,service,principal,name,arguments)
     if name == 'userio.messages.send':
         if not store.send_enabled(user_id=principal.user_id):
             return {'ok': False, 'error': 'outbound_delivery_disabled'}
