@@ -183,6 +183,13 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
             telegram_outbox, owner_user_id=store.owner().user_id,
             chat=notify_chat, chat_id=notify_chat_id, account_ref=notify_account_ref,
         )
+    demo_outbox = None
+    if demo_user := environment.get('USERIO_AIRLOCK_DEMO_USER_ID', '').strip():
+        from .demo_outbound import DemoOutbound
+        demo_outbox = DemoOutbound(
+            user_id=demo_user,
+            bot_token_file=environment.get('USERIO_AIRLOCK_DEMO_BOT_TOKEN_FILE', '').strip(),
+        )
     service = UserIOService(
         store, generator, DirectProviderOutbox(), sms_gateway=gateway,
         sms_user_id=sms_user_id, sms_route_id=environment.get("USERIO_SMS_ROUTE_ID", "sms").strip() or "sms",
@@ -195,6 +202,7 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
         chatgpt_outbox=ChatGPTWebOutbox(),
         telegram_outbox=telegram_outbox, whatsapp_outbox=whatsapp_outbox,
         draft_notifier=draft_notifier,
+        demo_outbox=demo_outbox,
         draft_notification_delay_seconds=float(
             environment.get("USERIO_DRAFT_NOTIFY_DELAY_SECONDS", "5") or "5"
         ),

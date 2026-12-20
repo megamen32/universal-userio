@@ -76,6 +76,7 @@ class UserIOService:
         telegram_outbox: object | None = None,
         whatsapp_outbox: object | None = None,
         draft_notifier: object | None = None,
+        demo_outbox: object | None = None,
         draft_notification_delay_seconds: float = 5.0,
         ai_image_loader: Callable[..., object | None] | None = None,
         task_catalog_origin: object | None = None,
@@ -159,6 +160,7 @@ class UserIOService:
         self.telegram_outbox = telegram_outbox
         self.whatsapp_outbox = whatsapp_outbox
         self.draft_notifier = draft_notifier
+        self.demo_outbox = demo_outbox
         self.draft_notification_delay_seconds = max(0.0, float(draft_notification_delay_seconds))
         self._ai_image_loader = ai_image_loader or self._download_ai_image
         self._inbound_listeners: list[object] = []
@@ -2114,6 +2116,10 @@ class UserIOService:
             raise DeliveryUnavailableError('Diagnostic chats never select an external outbox/provider.')
         from .connector_draft import prepare as prepare_connector_draft
         scheduled = self._store.draft_delivery_state(draft.id,user_id=user_id)['schedule_date'] is not None
+        if self.demo_outbox is not None and user_id == self.demo_outbox.user_id:
+            if scheduled or self._store.draft_attachment_snapshot(draft.id, user_id=user_id):
+                raise DeliveryUnavailableError('Учебная отправка поддерживает только текст без расписания')
+            return self.demo_outbox.prepare(conversation, draft, user_id=user_id, store=self._store)
         if scheduled and source!='telegram':
             raise ValueError('schedule_unsupported')
         connector_send = prepare_connector_draft(self, draft, conversation, user_id, expected_snapshot)
