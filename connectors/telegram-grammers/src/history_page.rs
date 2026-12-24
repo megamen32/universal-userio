@@ -330,3 +330,45 @@ pub(crate) async fn fetch<I: Invoker>(
     let items = provider::unpack(native).map_err(|_| "unavailable")?;
     page(request, scope, items)
 }
+
+#[cfg(test)]
+#[path = "../tests/fixtures.rs"]
+mod history_test_fixtures;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unattributed_group_message_is_partial_and_advances_native_cursor() {
+        let request = PageRequest {
+            account: "telegram:123".into(),
+            conversation: "synthetic-room".into(),
+            peer: "-1000000000042".into(),
+            limit: 1,
+            before: 0,
+        };
+        let peer = e::Peer::Channel(t::PeerChannel { channel_id: 42 });
+        let scope = provider::Scope {
+            account_ref: request.account.clone(),
+            peer: peer.clone(),
+            input_peer: e::InputPeer::Channel(t::InputPeerChannel {
+                channel_id: 42,
+                access_hash: 123,
+            }),
+        };
+        let e::Message::Message(mut message) = history_test_fixtures::raw_message_id(None, 17)
+        else {
+            unreachable!()
+        };
+        message.peer_id = peer;
+        message.out = false;
+        message.post = false;
+        message.from_id = None;
+        message.date = 1700000017;
+        let result = page(&request, &scope, vec![e::Message::Message(message)]).unwrap();
+        assert_eq!(result["partial"], true);
+        assert_eq!(result["messages"], json!([]));
+        assert_eq!(result["next_cursor"], request.cursor(17));
+    }
+}
