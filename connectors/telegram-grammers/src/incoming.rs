@@ -189,6 +189,7 @@ pub(crate) fn message_attachment(media: &e::MessageMedia) -> Value {
                 e::MessageMedia::Photo(value) => {
                     let mut attachment = json!({"kind":"photo","content_type":"image/jpeg","filename":"photo.jpg"});
                     if let Some(e::Photo::Photo(photo)) = &value.photo {
+                        if photo.id!=0 { attachment["provider_media_id"]=json!(format!("photo:{}",photo.id)); }
                         if let Some(size) = photo.sizes.iter().filter_map(|s| match s {
                             e::PhotoSize::Size(s) => Some(i64::from(s.size)),
                             e::PhotoSize::Progressive(s) => s.sizes.last().map(|size| i64::from(*size)),
@@ -200,6 +201,7 @@ pub(crate) fn message_attachment(media: &e::MessageMedia) -> Value {
                 e::MessageMedia::Document(value) => {
                     let mut attachment = json!({"kind":if value.voice {"voice"} else if value.video {"video"} else {"document"}});
                     if let Some(e::Document::Document(doc)) = &value.document {
+                        if doc.id!=0 { attachment["provider_media_id"]=json!(format!("document:{}",doc.id)); }
                         attachment["content_type"] = json!(doc.mime_type);
                         attachment["size"] = json!(doc.size);
                         let name = doc.attributes.iter().find_map(|a| match a { e::DocumentAttribute::Filename(v) if !v.file_name.is_empty() => Some(v.file_name.as_str()), _ => None }).unwrap_or("telegram-file");

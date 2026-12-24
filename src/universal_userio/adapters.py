@@ -100,7 +100,7 @@ def inbox_message_from_envelope(payload: Mapping[str, Any], *, received_at: floa
             att = {"idx": idx}
             for key in (
                 "kind", "content_type", "filename", "src", "attachment_id", "provider_ref",
-                "transcript", "transcription_status", "transcription_model",
+                "transcript", "transcription_status", "transcription_model", "provider_media_id",
             ):
                 if key in item and item[key] is not None:
                     att[key] = item[key]

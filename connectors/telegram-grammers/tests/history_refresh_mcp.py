@@ -69,12 +69,20 @@ with tempfile.TemporaryDirectory() as directory:
         terminal = surface.dispatch("userio.messenger.history", {**args,"cursor":second["next_cursor"]})
         assert terminal.get("ok") and terminal["messages"] == [] and terminal["next_cursor"] == "", terminal
         before = calls.read_text()
+        assert "synthetic-unrelated-dialog-never-exposed" not in repr((legacy,first,second,terminal))
+        assert not store.message(account+"|177:900",source="telegram",user_id=owner)
+        assert "synthetic-unrelated-dialog-never-exposed" not in before
+        cross=connector.execute({"version":1,"request_id":"cross-account-read","operation":"channels.read",
+                                 "account_ref":unrelated,"input":{"chat_id":foreign_chat}})
+        assert not cross.get("ok") and cross["error"]["code"]=="forbidden"
         assert not surface.dispatch("userio.messenger.history", {**args,"conversation_id":foreign_chat}).get("ok")
         assert not surface.dispatch("userio.messenger.history", {**args,"cursor":"forged"}).get("ok")
         assert calls.read_text() == before, "invalid scope/cursor reached native provider"
         cached = surface.dispatch("userio.messenger.history", {**args,"refresh":False,"limit":10})
         assert cached.get("ok") and cached["fresh"] is False
         assert {"7","8"}.issubset({x["source"]["provider_message_id"] for x in cached["messages"]})
+        cached_out=next(x for x in cached["messages"] if x["source"]["provider_message_id"]=="7")
+        assert cached_out["author"]["id"]=="-1000000000042", cached_out
         print("PASS: verified provider pages, passive import, author scope, no provider read ACK")
     except BaseException:
         process.terminate()
