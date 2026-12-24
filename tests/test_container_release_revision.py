@@ -767,3 +767,23 @@ def test_backend_stop_allows_tcp_time_wait_to_expire():
     import inspect
     release = _load_release_module()
     assert inspect.signature(release._stop_backend_for_replacement).parameters['timeout'].default >= 75
+
+def test_history_page_hash_is_bound_to_candidate_and_historical_revision(monkeypatch):
+    release = _load_release_module()
+    source = "connectors/telegram-grammers/src/history_page.rs"
+    assert source in release.BACKEND_SOURCE_HASH_PATHS
+    assert release.backend_source_target(source) == "/opt/userio-telegram-grammers/src/history_page.rs"
+
+    calls = []
+    def ls_tree(args):
+        calls.append(args)
+        assert "ls-tree" in args
+        return source if "new-pin" in args else ""
+
+    monkeypatch.setattr(release, "output", ls_tree)
+    assert source in release.backend_recovery_hash_paths("new-pin", {})
+    assert source not in release.backend_recovery_hash_paths("old-pin", {})
+    # The new file is included for a new immutable revision even if the
+    # recorded receipt omits it; the controller's exact hash comparison fails.
+    assert "connectors/telegram-grammers/src/server.rs" in release.backend_recovery_hash_paths("old-pin", {})
+    assert len(calls) == 3
