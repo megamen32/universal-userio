@@ -53,7 +53,25 @@ def authenticate(entries, header):
     return matches
 
 
+def _superseded_native_delivery(prior, message, original_at):
+    # The bound connector must provide the exact original native timestamp.
+    # An arrival time fallback cannot prove that a mismatching body is stale.
+    edit = prior.get('edited_at')
+    if (type(original_at) not in (int, float) or original_at <= 0
+            or prior['received_at'] != original_at or prior['direction'] != 'incoming'
+            or edit is None):
+        return False
+    return edit > max(original_at, message.edited_at or 0)
+
+
 def ingest(service, entry, payload, now):
+    # Serialize the replay-version check and passive receipt with live-history
+    # ingestion; otherwise a refresh may edit the row between check and receive.
+    with service._store._lock:
+        return _ingest_locked(service, entry, payload, now)
+
+
+def _ingest_locked(service, entry, payload, now):
     if not isinstance(payload, dict) or set(payload) != {'route_id', 'account_id', 'message'}:
         raise PermissionError('inbound_scope_denied')
     message = inbox_message_from_envelope(payload['message'], received_at=now)
@@ -85,6 +103,12 @@ def ingest(service, entry, payload, now):
     if prior and cid and prior['conversation_id'] == cid:
         # A replay can carry a newer display name; the stored message remains immutable.
         message = replace(message, sender=prior['sender'])
+        if _superseded_native_delivery(prior, message, payload['message'].get('received_at')):
+            # A newer version of this exact owned incoming message is durable.
+            # Acknowledge the queued older delivery without rewriting the edit,
+            # attachments, read marks, workspace events or conversation state.
+            return {'conversation_id': cid, 'accepted': False, 'draft': None,
+                    'account_id': account, 'message_id': message.message_id}
     conversation_id, accepted = service.receive(message, route_id=payload['route_id'], user_id=user,
                                                  account_ref=account, passive=True)
     stored = service._store.message(message.message_id, source=message.source, user_id=user)

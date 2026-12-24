@@ -70,6 +70,13 @@ with tempfile.TemporaryDirectory() as directory:
         assert cached.get("ok") and cached["fresh"] is False
         assert {"7","8"}.issubset({x["source"]["provider_message_id"] for x in cached["messages"]})
         print("PASS: verified provider pages, passive import, author scope, no provider read ACK")
-    finally:
+    except BaseException:
         process.terminate()
         process.wait(timeout=5)
+        print("Synthetic native constructor trace:", calls.read_text() if calls.exists() else "(none)")
+        print("Synthetic fixture stderr:", process.stderr.read())
+        raise
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=5)

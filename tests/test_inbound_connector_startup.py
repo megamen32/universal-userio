@@ -37,6 +37,40 @@ def test_inbound_replay_accepts_existing_legacy_message_without_duplicate(tmp_pa
     assert len(store.conversation(chat, user_id=entry['user_id'])['messages']) == 1
 
 
+def test_older_native_delivery_after_history_edit_preserves_newer_message(tmp_path):
+    import pytest
+    from universal_userio.inbound_connector import ingest
+    store = SQLiteUserIOStore(tmp_path / 'history-race.sqlite')
+    user=store.owner().user_id
+    account='telegram:123'
+    store.register_account(account_id=account, provider='telegram', display_name='fixture',
+                           can_read=True, can_reply=False, credential_ref='fixture')
+    service=UserIOService(store,None,None)
+    chat,_=service.receive(InboxMessage('telegram','42:1','42','seed',1,peer_id='42'),
+                           route_id='telegram', account_ref=account)
+    mid=account+'|42:2'
+    store.ingest_history_page([InboxMessage('telegram',mid,'42','newer edit',2,peer_id='42',
+                                          reconciliation=True,edited_at=4)],
+                              conversation=store.conversation(chat,user_id=user),
+                              user_id=user,account_ref=account)
+    entry={'user_id':user,'account_ref':account}
+    native={'schema':'universal.inbox.message.v1','source':'telegram','message_id':mid,
+            'sender':'42','peer_id':'42','body':'original message','direction':'incoming',
+            'received_at':2}
+    payload={'route_id':'telegram','account_id':account,'message':native}
+    receipt=ingest(service,entry,payload,5)
+    assert receipt['accepted'] is False
+    saved=store.message(mid,source='telegram',user_id=user)
+    assert saved['body']=='newer edit' and saved['edited_at']==4
+    # Another queued delivery can now progress, but a cross-account replay cannot.
+    assert ingest(service,entry,{**payload,'message':{**native,'message_id':account+'|42:3',
+                                                      'body':'next','received_at':3}},6)['accepted']
+    with pytest.raises(PermissionError):
+        ingest(service,entry,{**payload,'account_id':'telegram:456'},7)
+    assert store.message(mid,source='telegram',user_id=user)['body']=='newer edit'
+    store.close()
+
+
 def test_inbound_credential_is_account_and_room_bound(tmp_path):
     db = tmp_path / 'fixture.sqlite'
     store = SQLiteUserIOStore(db)
