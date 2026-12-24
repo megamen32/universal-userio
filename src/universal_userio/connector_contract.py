@@ -192,7 +192,7 @@ class ConnectorRegistry:
                                  'none' if effect == 'none' and code in allowed else 'unknown')
         result = response.get('result')
         draft = operation in ('reply','schedule','media_send') and target.get('kind') == 'draft'
-        if not isinstance(result, dict) or (operation not in {'channels.read', 'history', 'history.refresh', 'http.media.metadata'} and not draft and response.get('effect') != 'accepted'):
+        if not isinstance(result, dict) or (operation not in {'channels.read', 'history', 'history.refresh', 'http.media.metadata', 'contact.resolve'} and not draft and response.get('effect') != 'accepted'):
             raise ConnectorError('unknown')
         if draft and (
             result.get('status') != ('scheduled' if operation=='schedule' else 'sent') or result.get('peer_ref') != target.get('peer_ref')

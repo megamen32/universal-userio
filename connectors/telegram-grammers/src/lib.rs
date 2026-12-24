@@ -19,3 +19,5 @@ mod qr_login;
 pub mod convert;
 
 pub mod history_page;
+
+mod contact_resolve;

@@ -18,6 +18,10 @@ impl Invoker for Synthetic {
             && ![f::updates::GetState::CONSTRUCTOR_ID, f::users::GetUsers::CONSTRUCTOR_ID, f::messages::GetDialogs::CONSTRUCTOR_ID, f::messages::GetHistory::CONSTRUCTOR_ID].contains(&id) {
             panic!("unexpected history fixture operation (including ACK or send)");
         }
+        if std::env::var_os("USERIO_TEST_CONTACT_RESOLVE").is_some()
+            && ![f::updates::GetState::CONSTRUCTOR_ID, f::users::GetUsers::CONSTRUCTOR_ID, f::contacts::ResolveUsername::CONSTRUCTOR_ID].contains(&id) {
+            panic!("unexpected contact fixture operation (including send or contact import)");
+        }
         if let Ok(path)=std::env::var("USERIO_TEST_INVOCATIONS") {
             use std::io::Write;
             let mut log=std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
@@ -29,6 +33,33 @@ impl Invoker for Synthetic {
             let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user); (1i32<<10).serialize(&mut user);
             0i32.serialize(&mut user); 123i64.serialize(&mut user);
             vec![e::User::from_bytes(&user).unwrap()].to_bytes()
+        } else if id==f::contacts::ResolveUsername::CONSTRUCTOR_ID {
+            assert!(std::env::var_os("USERIO_TEST_CONTACT_RESOLVE").is_some());
+            let request=f::contacts::ResolveUsername::from_bytes(&bytes[4..]).unwrap();
+            assert!(request.referer.is_none());
+            let error=match request.username.as_str() {
+                "nonexistent_peer"=>Some((400,"USERNAME_NOT_OCCUPIED")),
+                "invalid_peer"=>Some((400,"USERNAME_INVALID")),
+                "provider_failure"=>Some((500,"INTERNAL")),
+                "synthetic_peer"=>None,
+                _=>panic!("unexpected username"),
+            };
+            if let Some((code,name))=error {
+                return Err(InvocationError::Rpc(grammers_mtsender::RpcError {
+                    code,name:name.into(),value:None,caused_by:None,
+                }));
+            }
+            let mut user=Vec::new();
+            0xb1b8cc83u32.serialize(&mut user);
+            15i32.serialize(&mut user); 0i32.serialize(&mut user);
+            99i64.serialize(&mut user); 456i64.serialize(&mut user);
+            "Synthetic".to_string().serialize(&mut user);
+            "Contact".to_string().serialize(&mut user);
+            "synthetic_peer".to_string().serialize(&mut user);
+            e::contacts::ResolvedPeer::Peer(t::contacts::ResolvedPeer {
+                peer:e::Peer::User(t::PeerUser { user_id:99 }),
+                chats:vec![],users:vec![e::User::from_bytes(&user).unwrap()],
+            }).to_bytes()
         } else if id==f::messages::GetDialogs::CONSTRUCTOR_ID {
             assert!(std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some());
             let request=f::messages::GetDialogs::from_bytes(&bytes[4..]).unwrap();

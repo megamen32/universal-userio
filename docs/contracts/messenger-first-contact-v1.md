@@ -127,3 +127,7 @@ first-contact block of the same account; send one letter to an owner test
 address and find it in the account's Sent mailbox; approve the same draft
 twice and see one letter. Live delivery is a separate final canary after
 reviewed source publication; it is never substituted by a unit result.
+
+### Registered Telegram Rust connectors
+
+For a registered account the registry selects its own `contact.resolve` capability; the legacy QR outbox is not a fallback. The Rust operation accepts an exact username only. It invokes Telegram contacts.resolveUsername, checks the returned direct user identity, and caches the access hash only in the same owned connector session. It does not import a phone number, send a message, or return a phone number. Telephone-number lookup remains unsupported on the registered Rust route. The legacy unregistered route is unchanged.
