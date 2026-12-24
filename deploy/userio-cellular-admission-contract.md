@@ -42,8 +42,9 @@ registration and no runtime or MCP wiring.
 
 ## Required next voice-side operations (proposed internal protocol)
 
-Names below describe the required typed contract; they are not installed API
-or MCP endpoints:
+Names below describe the typed internal protocol implemented by
+\`PhoneVoiceContract\` with an injected \`OwnedPhoneProvider\`. The fixture has
+no default provider and these are not installed API or MCP endpoints:
 
 | Operation | Required semantics |
 | --- | --- |
@@ -61,19 +62,23 @@ requires proof no contact and no provider UUID. These facts are not
 interchangeable. A provider implementation still must prove they come from its
 actual owned runtime rather than a self-asserted frame.
 
-Before registration in the public UserIO call catalog, prove the new typed
-voice-side start/get/stop on a synthetic provider or isolated non-phone
-transport, including crash between dispatch and receipt, exact credential and
-target binding, concurrent admission, unknown outcomes, stop idempotency,
-and denied foreign get/stop. Until then cellular voice is explicitly
-unsupported; do not call the raw legacy prepare action in place of a typed
+The internal facade verifies an injected provider through the same typed
+start/get/stop contract over a synthetic Unix socketpair fixture. Start
+reserves the local admission before any provider interaction, then requires
+an exact provider read proving not_admitted; unavailable, ambiguous or
+already-admitted reads never dispatch. A returned provider UUID is immutable
+across restarts. Stop is allowed only for the proved active owned UUID,
+after an atomic immutable stop-intent reservation; repeated stop reconciles
+by read only. The runtime provider still must prove durable state and the
+actual S21/Asterisk ownership before registration in the public UserIO call
+catalog. Until then cellular voice is explicitly unsupported; do not call the raw legacy prepare action in place of a typed
 provider. The separate primary voice owner handoff must restore event
 ingress independently, without opening outgoing telephone admission.
 
 ## Fixture verification
 
 ```sh
-PYTHONPATH=src python -m pytest -q tests/test_phone_admission.py
+PYTHONPATH=src python -m pytest -q tests/test_phone_admission.py tests/test_phone_voice_contract.py
 ```
 
 Tests use only reserved synthetic target strings, local private temporary

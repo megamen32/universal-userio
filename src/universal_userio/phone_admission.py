@@ -125,8 +125,8 @@ class PhoneAdmissionLedger:
             os.close(descriptor)
 
     @staticmethod
-    def _read(directory, call_id):
-        descriptor = os.open(call_id + ".json",
+    def _read_json(directory, filename):
+        descriptor = os.open(filename,
                              os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                              dir_fd=directory)
         with os.fdopen(descriptor, "rb") as stream:
@@ -135,7 +135,11 @@ class PhoneAdmissionLedger:
             raw = stream.read(_MAX_RECORD_BYTES + 1)
         if len(raw) > _MAX_RECORD_BYTES:
             raise ValueError("phone admission receipt is too large")
-        record = json.loads(raw)
+        return json.loads(raw)
+
+    @classmethod
+    def _read(cls, directory, call_id):
+        record = cls._read_json(directory, call_id + ".json")
         fields = {"version", "call_id", "owner_user_id", "account_ref", "fingerprint", "created_at"}
         if (not isinstance(record, dict) or set(record) != fields
                 or type(record["version"]) is not int or record["version"] != 1 or record["call_id"] != call_id
@@ -158,7 +162,7 @@ class PhoneAdmissionLedger:
         }
 
     @staticmethod
-    def _publish(directory, record):
+    def _publish(directory, record, suffix=".json"):
         temporary = ".reservation-" + uuid.uuid4().hex
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                              mode=0o600, dir_fd=directory)
@@ -170,7 +174,7 @@ class PhoneAdmissionLedger:
             try:
                 # Hard-link the complete record only if no prior request won.
                 # Unlike replace(), link() never overwrites a prior receipt.
-                os.link(temporary, record["call_id"] + ".json", src_dir_fd=directory,
+                os.link(temporary, record["call_id"] + suffix, src_dir_fd=directory,
                         dst_dir_fd=directory, follow_symlinks=False)
             except FileExistsError:
                 return False
@@ -195,6 +199,61 @@ class PhoneAdmissionLedger:
                     or previous["fingerprint"] != fingerprint):
                 raise ValueError("request ID already belongs to a different phone admission")
             return PhoneReservation(False, self._receipt(previous))
+
+    @classmethod
+    def _require_intent(cls, directory, binding, intent):
+        call_id, fingerprint = validate_phone_intent(binding, intent)
+        try:
+            record = cls._read(directory, call_id)
+        except FileNotFoundError:
+            raise KeyError("phone admission not found") from None
+        if (record["owner_user_id"], record["account_ref"], record["fingerprint"]) != (
+                intent.user_id, intent.account_ref, fingerprint):
+            raise ValueError("request ID already belongs to a different phone admission")
+        return call_id
+
+    def existing_admission(self, binding, intent):
+        with self._directory() as directory:
+            return self._require_intent(directory, binding, intent)
+
+    @classmethod
+    def _read_auxiliary(cls, directory, call_id, suffix):
+        try:
+            record = cls._read_json(directory, call_id + suffix)
+        except FileNotFoundError:
+            return None
+        if (not isinstance(record, dict) or set(record) != {"version", "call_id", "provider_call_id"}
+                or type(record["version"]) is not int or record["version"] != 1
+                or record["call_id"] != call_id):
+            raise ValueError("invalid phone provider binding receipt")
+        return _provider_uuid(record["provider_call_id"])
+
+    def provider_call_id(self, binding, intent):
+        with self._directory() as directory:
+            call_id = self._require_intent(directory, binding, intent)
+            return self._read_auxiliary(directory, call_id, ".provider.json")
+
+    def remember_provider(self, binding, intent, provider_call_id):
+        provider_call_id = _provider_uuid(provider_call_id)
+        with self._directory() as directory:
+            call_id = self._require_intent(directory, binding, intent)
+            value = {"version": 1, "call_id": call_id, "provider_call_id": provider_call_id}
+            if not self._publish(directory, value, ".provider.json"):
+                if self._read_auxiliary(directory, call_id, ".provider.json") != provider_call_id:
+                    raise ValueError("cellular provider call ID changed")
+
+    def reserve_stop(self, binding, intent, provider_call_id):
+        provider_call_id = _provider_uuid(provider_call_id)
+        with self._directory() as directory:
+            call_id = self._require_intent(directory, binding, intent)
+            if self._read_auxiliary(directory, call_id, ".provider.json") != provider_call_id:
+                raise ValueError("phone stop has no proved provider binding")
+            value = {"version": 1, "call_id": call_id, "provider_call_id": provider_call_id}
+            if self._publish(directory, value, ".stop.json"):
+                return True
+            if self._read_auxiliary(directory, call_id, ".stop.json") != provider_call_id:
+                raise ValueError("phone stop belongs to another provider call")
+            return False
 
     def get(self, call_id, user_id):
         try:
@@ -226,6 +285,15 @@ class PhoneProviderReceipt:
     ended: bool
 
 
+def _provider_uuid(provider_id):
+    try:
+        if str(uuid.UUID(provider_id)) != provider_id:
+            raise ValueError
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("invalid cellular provider call ID") from None
+    return provider_id
+
+
 def validate_phone_provider_receipt(binding, intent, value, *, expected_provider_call_id=None):
     """Validate typed voice-side evidence before projecting an owned receipt."""
     admission_id, _ = validate_phone_intent(binding, intent)
@@ -240,11 +308,7 @@ def validate_phone_provider_receipt(binding, intent, value, *, expected_provider
         raise PermissionError("cellular provider receipt identity mismatch")
     provider_id = value["provider_call_id"]
     if provider_id is not None:
-        try:
-            if str(uuid.UUID(provider_id)) != provider_id:
-                raise ValueError
-        except (ValueError, TypeError, AttributeError):
-            raise ValueError("invalid cellular provider call ID") from None
+        _provider_uuid(provider_id)
     if expected_provider_call_id is not None and provider_id != expected_provider_call_id:
         raise ValueError("cellular provider call ID changed")
     status = value["status"]
