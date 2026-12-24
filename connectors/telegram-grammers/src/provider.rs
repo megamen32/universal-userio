@@ -10,7 +10,7 @@ pub struct Scope { pub account_ref: String, pub peer: e::Peer, pub input_peer: e
 #[derive(Debug)]
 pub enum Error { Forbidden, NotFound, Unsupported, Unavailable }
 
-fn valid_scope(scope: &Scope, account: &str) -> bool {
+pub(crate) fn valid_scope(scope: &Scope, account: &str) -> bool {
     account == scope.account_ref && match (&scope.peer,&scope.input_peer) {
         (e::Peer::User(a), e::InputPeer::User(b)) => a.user_id == b.user_id,
         (e::Peer::Chat(a), e::InputPeer::Chat(b)) => a.chat_id == b.chat_id,

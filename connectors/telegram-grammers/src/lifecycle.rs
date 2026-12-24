@@ -62,7 +62,47 @@ mod incoming_handoff_tests {
         for peer in ["42", "-7"] {
             let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into()};
             assert_eq!(message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
+            assert_eq!(read_message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
         }
+        // Mutation admission remains cache-only; Never would panic on any network.
+        let missing=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
+        assert!(message_peer(None,&Never,&session,&missing).await.is_err());
+    }
+    #[tokio::test(start_paused = true)]
+    async fn cold_read_recovery_leaves_margin_before_core_http_deadline() {
+        use grammers_session::{Session,storages::MemorySession,types::PeerId};
+        use std::sync::atomic::{AtomicBool,Ordering};
+        struct Slow { started:AtomicBool, finished:AtomicBool }
+        impl Invoker for Slow {
+            async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self,_:&R)->Result<R::Return,grammers_mtsender::InvocationError> {
+                self.started.store(true,Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                self.finished.store(true,Ordering::SeqCst);
+                Err(grammers_mtsender::InvocationError::Rpc(grammers_mtsender::RpcError {
+                    code:500,name:"SYNTHETIC".into(),value:None,caused_by:None,
+                }))
+            }
+        }
+        let session=MemorySession::default();
+        let slow=Slow {started:AtomicBool::new(false),finished:AtomicBool::new(false)};
+        let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
+        let start=tokio::time::Instant::now();
+        assert!(read_message_peer(None,&slow,&session,&reference).await.is_err());
+        assert!(slow.started.load(Ordering::SeqCst));
+        assert!(!slow.finished.load(Ordering::SeqCst),"lookup outlived the core deadline margin");
+        assert!(start.elapsed()<=std::time::Duration::from_secs(4));
+        assert!(session.peer(PeerId::user(99).unwrap()).await.unwrap().is_none());
+    }
+    #[tokio::test(start_paused = true)]
+    async fn stored_read_total_budget_includes_lookup_and_provider_result() {
+        let start=tokio::time::Instant::now();
+        let result=bounded_stored_read("unavailable",async {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            Ok(())
+        }).await;
+        assert_eq!(result,Err("unavailable"));
+        assert!(start.elapsed()<=std::time::Duration::from_secs(4));
     }
     #[tokio::test]
     async fn gap_persistence_failure_is_not_success() {
@@ -125,6 +165,7 @@ pub enum Command {
     Read(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     HistoryStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    HistoryPageStored(PathBuf,String,crate::history_page::PageRequest,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     DownloadStored(PathBuf,String,String,String,usize,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
     DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
@@ -179,28 +220,44 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                 let _=reply.send(result);
             }
             Command::ReadStored(db,user,account,id,reply) => {
-                let result = async {
+                let result=bounded_stored_read("read unavailable",async {
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id);
                     let raw=reference.message_id.strip_prefix(&prefix).unwrap_or(&reference.message_id);
                     let message_id=raw.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
                     let scope=Scope { account_ref:account, peer:peer.id.into(), input_peer:peer.into() };
                     provider::read(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "read unavailable")
-                }.await;
+                }).await;
                 let _=reply.send(result);
             }
             Command::HistoryStored(db,user,account,id,reply) => {
-                let result=async {
+                let result=bounded_stored_read("read unavailable",async {
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_conversation(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let scope=Scope { account_ref:account,peer:peer.id.into(),input_peer:peer.into() };
                     provider::history(&invoker,&scope,&scope.account_ref,50).await.map_err(|_| "read unavailable")
-                }.await;
+                }).await;
+                let _=reply.send(result);
+            }
+            Command::HistoryPageStored(db,user,request,reply) => {
+                let result=bounded_stored_read("unavailable",async {
+                    if !guard.matches(expected) || request.account != format!("telegram:{expected}") {
+                        return Err("forbidden");
+                    }
+                    let config=crate::store::Config { user,account:request.account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_conversation(&request.conversation)
+                        .map_err(|_| "unavailable")?.ok_or("forbidden")?;
+                    if reference.peer_id != request.peer { return Err("forbidden"); }
+                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("unavailable")?.as_ref(),&reference)
+                        .await.map_err(|_| "unavailable")?;
+                    let scope=Scope { account_ref:request.account.clone(), peer:peer.id.into(), input_peer:peer.into() };
+                    crate::history_page::fetch(&invoker,&scope,&request).await
+                }).await;
                 let _=reply.send(result);
             }
             Command::DownloadStored(db,user,account,id,index,reply) => {
@@ -318,6 +375,9 @@ impl SyntheticRunner {
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> { request_react(&self.requests,db,user,account,id,emoji).await }
     pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> { request_download_stored(&self.requests,db,user,account,id,index).await }
     pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_history_stored(&self.requests,db,user,account,id).await }
+    pub(crate) async fn history_page(&self, db:&std::path::Path, user:&str, request:crate::history_page::PageRequest)->Result<serde_json::Value,&'static str> {
+        request_history_page(&self.requests, db, user, request).await
+    }
     pub async fn read_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_stored(&self.requests,db,user,account,id).await }
     pub async fn read(&self,scope:Scope,id:i32)->Result<serde_json::Value,&'static str> { request_read(&self.requests,scope,id).await }
     pub async fn history(&self,scope:Scope,limit:i32)->Result<serde_json::Value,&'static str> {
@@ -350,6 +410,11 @@ pub async fn request_history_stored(requests:&mpsc::Sender<Command>,db:&std::pat
     requests.send(Command::HistoryStored(db.into(),user.into(),account.into(),id.into(),tx)).await.map_err(|_| "runner closed")?;
     rx.await.map_err(|_| "runner closed")?
 }
+pub(crate) async fn request_history_page(requests:&mpsc::Sender<Command>, db:&std::path::Path, user:&str, request:crate::history_page::PageRequest)->Result<serde_json::Value,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::HistoryPageStored(db.into(),user.into(),request,tx)).await.map_err(|_| "unavailable")?;
+    rx.await.map_err(|_| "unavailable")?
+}
 pub async fn request_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
     let (tx,rx)=oneshot::channel();
     requests.send(Command::ReadStored(db.into(),user.into(),account.into(),id.into(),tx)).await.map_err(|_| "runner closed")?;
@@ -373,6 +438,31 @@ async fn message_peer<I:Invoker,S:grammers_session::Session>(library:Option<&gra
     if id.kind()==grammers_session::types::PeerKind::Channel { return stored_peer(library,invoker,session,reference).await; }
     let info=session.peer(id).await.map_err(|_| "read unavailable")?.ok_or("read unavailable")?;
     Ok(grammers_session::types::PeerRef { id,auth:info.auth().ok_or("read unavailable")? })
+}
+
+const STORED_READ_BUDGET:std::time::Duration=std::time::Duration::from_secs(4);
+
+/// Keep lookup plus native history inside the caller's existing five-second
+/// HTTP deadline, leaving a margin for transport and projection.
+async fn bounded_stored_read<T,F>(timeout_error:&'static str,operation:F)->Result<T,&'static str>
+where F:std::future::Future<Output=Result<T,&'static str>> {
+    tokio::time::timeout(STORED_READ_BUDGET,operation).await.map_err(|_| timeout_error)?
+}
+
+/// Only read operations may recover a verified stored direct peer. Mutation
+/// paths keep their original cache-based admission and never use this lookup.
+async fn read_message_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
+    let id=reference.peer_id.parse::<i64>().ok()
+        .and_then(grammers_session::types::PeerId::from_bot_api_dialog_id).ok_or("scope forbidden")?;
+    if id.kind()!=grammers_session::types::PeerKind::User {
+        return message_peer(library,invoker,session,reference).await;
+    }
+    match session.peer(id).await.map_err(|_| "read unavailable")?.and_then(|info| info.auth()) {
+        Some(auth)=>Ok(grammers_session::types::PeerRef { id,auth }),
+        None=>tokio::time::timeout(STORED_READ_BUDGET,
+            crate::history_page::resolve_stored_user(invoker,id))
+            .await.map_err(|_| "read unavailable")?.map_err(|_| "read unavailable"),
+    }
 }
 
 /// The channel peer for a stored read: with the concrete client the standard

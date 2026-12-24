@@ -4,10 +4,14 @@ on:
     paths:
       - 'connectors/telegram-grammers/**'
       - '.github/workflows/telegram-rust-connector.yml'
+      - 'scripts/container_release.py'
+      - 'tests/test_container_release_revision.py'
   pull_request:
     paths:
       - 'connectors/telegram-grammers/**'
       - '.github/workflows/telegram-rust-connector.yml'
+      - 'scripts/container_release.py'
+      - 'tests/test_container_release_revision.py'
 permissions:
   contents: read
 jobs:
@@ -20,7 +24,9 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install UserIO
-        run: python -m pip install '.[max]'
+        run: python -m pip install '.[max]' pytest
+      - name: Verify release-bound source hashes
+        run: python -m pytest -q tests/test_container_release_revision.py
       - name: Use current Rust stable
         run: |
           rustup update stable
@@ -50,5 +56,6 @@ jobs:
           python tests/stored_parity.py
           python tests/native_mcp.py
           python tests/verified_mcp.py
+          python tests/history_refresh_mcp.py
           python tests/poll_public_mcp.py
           python tests/combined_download.py

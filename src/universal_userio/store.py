@@ -55,6 +55,59 @@ SUMMARY_CACHE_KIND_DEFAULTS = {
 }
 
 
+def _telegram_media_identity(value):
+    """A provider-native document/photo identifier, never an access hash."""
+    if not isinstance(value, str) or not re.fullmatch(r"(?:document|photo):-?[1-9][0-9]{0,18}", value):
+        return None
+    numeric = int(value.split(":", 1)[1])
+    return value if -(2**63) <= numeric < 2**63 else None
+
+
+def _preserve_passive_telegram_attachment(attachment, previous, native_id):
+    """Return a passive native attachment and whether its predecessor was replaced.
+
+    Message IDs authorize the scoped read, but cannot identify media. An
+    unknown legacy identity keeps its enriched row intact on compatible
+    metadata: never transfer old links to, or bind them to, an unverified ID.
+    """
+    if previous is None:
+        return attachment, False
+    if attachment.get("kind") != previous.get("kind"):
+        return attachment, True
+    enrichment = ("src", "attachment_id", "transcript", "transcription_model")
+    refs = (attachment.get("provider_ref"), previous.get("provider_ref"))
+    old_id = _telegram_media_identity(previous.get("provider_media_id"))
+    new_id = _telegram_media_identity(attachment.get("provider_media_id"))
+    old_size, new_size = previous.get("size"), attachment.get("size")
+    old_type, new_type = previous.get("content_type"), attachment.get("content_type")
+    generic = (None, "", "application/octet-stream")
+    if (any(ref not in (None, "", native_id) for ref in refs)
+            or (old_id and new_id and old_id != new_id)
+            or (old_size is not None and new_size is not None and old_size != new_size)
+            or (old_type not in generic and new_type not in generic and old_type != new_type)):
+        return attachment, True
+    if (any(attachment.get(key) not in (None, "") for key in enrichment)
+            or attachment.get("transcription_status") not in (None, "", "not_requested")):
+        return attachment, False
+    if not old_id or not new_id:
+        if any(previous.get(key) not in (None, "") for key in enrichment):
+            return dict(previous), False
+        return attachment, False
+    merged = dict(attachment)
+    for key in (*enrichment, "provider_ref", "transcription_status"):
+        if previous.get(key) not in (None, ""):
+            merged[key] = previous[key]
+    if new_type in generic and old_type not in generic:
+        merged["content_type"] = old_type
+    if new_size is None and old_size is not None:
+        merged["size"] = old_size
+    if merged.get("filename") in (None, "", "telegram-file", "photo.jpg",
+                                   f"attachment-{attachment.get('idx') or 0}"):
+        if previous.get("filename"):
+            merged["filename"] = previous["filename"]
+    return merged, False
+
+
 def _sqlite_env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
     try:
         value = int(os.environ.get(name, str(default)))
@@ -685,7 +738,7 @@ class SQLiteUserIOStore:
                 idx INTEGER NOT NULL,kind TEXT NOT NULL,content_type TEXT NOT NULL,
                 filename TEXT NOT NULL,size INTEGER,src TEXT,
                 attachment_id TEXT,provider_ref TEXT,transcript TEXT,
-                transcription_status TEXT,transcription_model TEXT,
+                transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,
                 PRIMARY KEY(user_id,source,message_id,idx)
             );
             CREATE TABLE IF NOT EXISTS user_ai_settings (
@@ -823,7 +876,8 @@ class SQLiteUserIOStore:
             pass
         # Attachment transcript metadata was added after the original media
         # table. Keep upgrades in-place; old databases must not need a rebuild.
-        for column in ("transcript TEXT", "transcription_status TEXT", "transcription_model TEXT"):
+        for column in ("transcript TEXT", "transcription_status TEXT", "transcription_model TEXT",
+                       "provider_media_id TEXT"):
             try:
                 self._connection.execute(f"ALTER TABLE message_attachments ADD COLUMN {column}")
             except sqlite3.OperationalError:  # column already exists
@@ -2441,8 +2495,29 @@ class SQLiteUserIOStore:
                         (user_id, message.message_id),
                     )
                 }
+            passive_telegram_media = passive and message.source == "telegram" and message.reconciliation
+            stale_telegram_media = (passive_telegram_media and previous is not None
+                                    and float(previous["edited_at"] or 0) > float(message.edited_at or 0))
+            replaced_transcripts = []
+            routing_indices = []
             for att in (message.attachments or ()):
-                if (message.reconciliation and att.get("kind") in {"voice", "audio"}
+                if stale_telegram_media:
+                    continue
+                if passive_telegram_media and att.get("kind") == "telegram_routing":
+                    routing_indices.append(int(att.get("idx") or 0))
+                elif passive_telegram_media:
+                    prior_attachment = self._connection.execute(
+                        "SELECT * FROM message_attachments WHERE user_id=? AND source=? AND message_id=? AND idx=?",
+                        (user_id, message.source, message.message_id, int(att.get("idx") or 0)),
+                    ).fetchone()
+                    att, replaced = _preserve_passive_telegram_attachment(
+                        att, dict(prior_attachment) if prior_attachment is not None else None,
+                        message.message_id.rsplit(":", 1)[-1],
+                    )
+                    if replaced and prior_attachment is not None and prior_attachment["transcript"]:
+                        replaced_transcripts.append(str(prior_attachment["transcript"]))
+                if (not passive_telegram_media and message.reconciliation
+                        and att.get("kind") in {"voice", "audio"}
                         and att.get("transcription_status") == "not_requested"):
                     # A metadata-only history fetch must not erase an existing
                     # transcript or replace the enriched body with its caption.
@@ -2464,6 +2539,13 @@ class SQLiteUserIOStore:
                 self.upsert_attachment(
                     source=message.source, message_id=message.message_id, attachment=att,
                     user_id=user_id, skip_unchanged=True, _in_transaction=_in_transaction,
+                )
+            if routing_indices:
+                placeholders=",".join("?" for _ in routing_indices)
+                self._connection.execute(
+                    f"DELETE FROM message_attachments WHERE user_id=? AND source='telegram' "
+                    f"AND message_id=? AND kind='telegram_routing' AND idx NOT IN ({placeholders})",
+                    (user_id, message.message_id, *routing_indices),
                 )
             if message.source == "max" and max_attachment_rows:
                 incoming_indices = {int(att.get("idx") or 0) for att in (message.attachments or ())}
@@ -2519,14 +2601,16 @@ class SQLiteUserIOStore:
                     )
                     incoming_edit_at = float(message.edited_at or 0.0)
                     previous_edit_at = float(existing["edited_at"] or 0.0) if existing else 0.0
-                    if (existing is not None and plain_text_reconciliation and new_body
-                            and new_body != old_body and incoming_edit_at > 0
-                            and incoming_edit_at >= previous_edit_at):
+                    replaced_body = any(transcript in old_body for transcript in replaced_transcripts)
+                    if (existing is not None and new_body != old_body
+                            and incoming_edit_at >= previous_edit_at
+                            and ((plain_text_reconciliation and new_body and incoming_edit_at > 0)
+                                 or replaced_body)):
                         self._invalidate_message_summary(user_id, message.source, message.message_id)
                         self._connection.execute(
                             """UPDATE messages SET body=?,edited_at=?
                                WHERE user_id=? AND source='telegram' AND message_id=? AND conversation_id=?""",
-                            (new_body, incoming_edit_at, user_id, message.message_id, conversation_id),
+                            (new_body, incoming_edit_at or None, user_id, message.message_id, conversation_id),
                         )
                         self._connection.execute(
                             "UPDATE conversations SET updated_at=? WHERE user_id=? AND id=?",
@@ -3096,6 +3180,7 @@ class SQLiteUserIOStore:
         src = attachment.get("src")
         attachment_id = attachment.get("attachment_id")
         provider_ref = attachment.get("provider_ref")
+        provider_media_id = _telegram_media_identity(attachment.get("provider_media_id")) if source == "telegram" else None
         transcript = attachment.get("transcript")
         transcription_status = attachment.get("transcription_status")
         transcription_model = attachment.get("transcription_model")
@@ -3109,9 +3194,10 @@ class SQLiteUserIOStore:
                       str(provider_ref) if provider_ref else None,
                       str(transcript) if transcript is not None else None,
                       str(transcription_status) if transcription_status is not None else None,
-                      str(transcription_model) if transcription_model is not None else None)
+                      str(transcription_model) if transcription_model is not None else None, provider_media_id)
             keys = ("kind", "content_type", "filename", "size", "src", "attachment_id",
-                    "provider_ref", "transcript", "transcription_status", "transcription_model")
+                    "provider_ref", "transcript", "transcription_status", "transcription_model",
+                    "provider_media_id")
             if skip_unchanged and existing is not None and tuple(existing[key] for key in keys) == values:
                 return
             if existing is None or tuple(existing[key] for key in keys) != values:
@@ -3120,8 +3206,8 @@ class SQLiteUserIOStore:
                 """
                 INSERT OR REPLACE INTO message_attachments
                 (user_id,source,message_id,idx,kind,content_type,filename,size,src,attachment_id,provider_ref,
-                 transcript,transcription_status,transcription_model)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 transcript,transcription_status,transcription_model,provider_media_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     user_id, source, message_id, idx, kind, content_type, filename,
@@ -3131,6 +3217,7 @@ class SQLiteUserIOStore:
                     str(transcript) if transcript is not None else None,
                     str(transcription_status) if transcription_status is not None else None,
                     str(transcription_model) if transcription_model is not None else None,
+                    provider_media_id,
                 ),
             )
 
@@ -3141,14 +3228,18 @@ class SQLiteUserIOStore:
             rows = self._connection.execute(
                 """
                 SELECT idx,kind,content_type,filename,size,src,attachment_id,provider_ref,
-                       transcript,transcription_status,transcription_model
+                       transcript,transcription_status,transcription_model,provider_media_id
                 FROM message_attachments
                 WHERE user_id=? AND source=? AND message_id=?
                 ORDER BY idx
                 """,
                 (self._user(user_id), source, message_id),
             ).fetchall()
-        return [dict(row) for row in rows]
+        result = [dict(row) for row in rows]
+        for item in result:
+            if item.get("provider_media_id") is None:
+                item.pop("provider_media_id", None)
+        return result
 
     def attachment_by_id(
         self, attachment_id: str, *, user_id: str | None = None,

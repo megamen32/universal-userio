@@ -14,6 +14,10 @@ impl Invoker for Synthetic {
             && ![f::updates::GetState::CONSTRUCTOR_ID, f::users::GetUsers::CONSTRUCTOR_ID, f::channels::GetMessages::CONSTRUCTOR_ID].contains(&id) {
             panic!("unexpected poll fixture operation");
         }
+        if std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some()
+            && ![f::updates::GetState::CONSTRUCTOR_ID, f::users::GetUsers::CONSTRUCTOR_ID, f::messages::GetDialogs::CONSTRUCTOR_ID, f::messages::GetHistory::CONSTRUCTOR_ID].contains(&id) {
+            panic!("unexpected history fixture operation (including ACK or send)");
+        }
         if let Ok(path)=std::env::var("USERIO_TEST_INVOCATIONS") {
             use std::io::Write;
             let mut log=std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
@@ -25,15 +29,56 @@ impl Invoker for Synthetic {
             let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user); (1i32<<10).serialize(&mut user);
             0i32.serialize(&mut user); 123i64.serialize(&mut user);
             vec![e::User::from_bytes(&user).unwrap()].to_bytes()
+        } else if id==f::messages::GetDialogs::CONSTRUCTOR_ID {
+            assert!(std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some());
+            let request=f::messages::GetDialogs::from_bytes(&bytes[4..]).unwrap();
+            assert!(request.limit > 0 && request.limit <= 100 && request.hash==0);
+            let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user); (1i32<<0).serialize(&mut user);
+            0i32.serialize(&mut user); 99i64.serialize(&mut user); 456i64.serialize(&mut user);
+            let mut unrelated=Vec::new(); 0xb1b8cc83u32.serialize(&mut unrelated); (1i32<<0).serialize(&mut unrelated);
+            0i32.serialize(&mut unrelated); 177i64.serialize(&mut unrelated); 999i64.serialize(&mut unrelated);
+            let e::Message::Message(mut private_summary)=fixtures::raw_message_id(None,900) else { unreachable!() };
+            private_summary.peer_id=e::Peer::User(t::PeerUser {user_id:177});
+            private_summary.message="synthetic-unrelated-dialog-never-exposed".into();
+            e::messages::Dialogs::Dialogs(t::messages::Dialogs {
+                dialogs:vec![],messages:vec![e::Message::Message(private_summary)],chats:vec![],
+                users:vec![e::User::from_bytes(&unrelated).unwrap(),e::User::from_bytes(&user).unwrap()]
+            }).to_bytes()
         } else if id==f::messages::GetHistory::CONSTRUCTOR_ID {
             let request=f::messages::GetHistory::from_bytes(&bytes[4..]).unwrap();
-            assert_eq!(request.limit,50);
-            if matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,.. })) {
+            if std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some() && request.limit==50 {
+                assert!(matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,access_hash:456 })));
+                let e::Message::Message(mut message)=fixtures::raw_message_id(None,8) else { unreachable!() };
+                message.date=1700000008;
+                message.message="latest native message".into();
+                message.peer_id=e::Peer::User(t::PeerUser {user_id:99});
+                e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+            } else if std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some() {
+                assert_eq!(request.limit,1);
+                assert!(matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,access_hash:456 })));
+                let messages=match request.offset_id {
+                    0|8=> {
+                        let id=if request.offset_id==0 {8} else {7};
+                        let e::Message::Message(mut message)=fixtures::raw_message_id(None,id) else { unreachable!() };
+                        message.out=id==7;
+                        message.from_id=if id==7 && std::env::var_os("USERIO_TEST_HISTORY_SEND_AS").is_some() {Some(e::Peer::Channel(t::PeerChannel {channel_id:42}))} else {None};
+                        message.date=1700000000+id;
+                        message.message=if id==8 {"latest native message".into()} else {"previous native message".into()};
+                        message.peer_id=e::Peer::User(t::PeerUser { user_id:99 });
+                        vec![e::Message::Message(message)]
+                    },
+                    7=>vec![],
+                    _=>panic!("invalid native history cursor"),
+                };
+                e::messages::Messages::Messages(t::messages::Messages { messages,topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+            } else if matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,.. })) {
+                assert_eq!(request.limit,50);
                 let e::Message::Message(mut message)=fixtures::raw_message(None) else { unreachable!() };
                 message.id=7; message.out=true; message.message="synthetic reply".into();
                 message.peer_id=e::Peer::User(t::PeerUser { user_id:99 });
                 e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
             } else {
+                assert_eq!(request.limit,50);
                 assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 })), "unexpected history peer: {:?}", request.peer);
                 let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
                 message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
@@ -86,10 +131,12 @@ impl Invoker for Synthetic {
     }
 }
 fn main() {
-    let runtime=tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let runtime=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let session=Arc::new(MemorySession::default());
     runtime.block_on(session.cache_peer(PeerInfo::Channel { id:42,auth:Some(PeerAuth::from_hash(123)),kind:None })).unwrap();
+    if std::env::var_os("USERIO_TEST_HISTORY_COLD").is_none() {
     runtime.block_on(session.cache_peer(PeerInfo::User { id:99,auth:Some(PeerAuth::from_hash(456)),bot:Some(false),is_self:Some(false) })).unwrap();
+    }
     let config=userio_telegram_grammers::store::Config::from_environment().unwrap();
     let locks=std::path::Path::new(&config.db).parent().unwrap();
     let guard=userio_telegram_grammers::native::OwnershipGuard::live(locks,&config.account,&[42u8;256]).unwrap();

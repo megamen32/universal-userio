@@ -17,3 +17,5 @@ mod enrollment_http;
 mod account_page;
 mod qr_login;
 pub mod convert;
+
+pub mod history_page;
