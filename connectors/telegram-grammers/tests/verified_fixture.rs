@@ -36,8 +36,19 @@ impl Invoker for Synthetic {
         } else if id==f::contacts::ResolveUsername::CONSTRUCTOR_ID {
             assert!(std::env::var_os("USERIO_TEST_CONTACT_RESOLVE").is_some());
             let request=f::contacts::ResolveUsername::from_bytes(&bytes[4..]).unwrap();
-            assert_eq!(request.username,"synthetic_peer");
             assert!(request.referer.is_none());
+            let error=match request.username.as_str() {
+                "nonexistent_peer"=>Some((400,"USERNAME_NOT_OCCUPIED")),
+                "invalid_peer"=>Some((400,"USERNAME_INVALID")),
+                "provider_failure"=>Some((500,"INTERNAL")),
+                "synthetic_peer"=>None,
+                _=>panic!("unexpected username"),
+            };
+            if let Some((code,name))=error {
+                return Err(InvocationError::Rpc(grammers_mtsender::RpcError {
+                    code,name:name.into(),value:None,caused_by:None,
+                }));
+            }
             let mut user=Vec::new();
             0xb1b8cc83u32.serialize(&mut user);
             15i32.serialize(&mut user); 0i32.serialize(&mut user);

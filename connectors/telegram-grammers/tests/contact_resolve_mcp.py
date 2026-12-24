@@ -55,6 +55,13 @@ with tempfile.TemporaryDirectory() as directory:
         assert result["peer"]["peer_id"] == "99"
         assert result["peer"]["display_name"] == "Synthetic Contact"
         assert not legacy.touched
+        for identifier, expected in (("nonexistent_peer","not_found"),
+                                     ("invalid_peer","invalid_request"),
+                                     ("provider_failure","unavailable")):
+            failed=connector.execute({"version":1,"request_id":"negative-"+identifier,
+                                      "operation":"contact.resolve","account_ref":account,
+                                      "input":{"username":identifier}})
+            assert not failed.get("ok") and failed["error"]["code"]==expected, failed
         before = calls.read_text()
         # Phone lookup/import is not a username lookup. Never fall back to legacy.
         assert not surface.dispatch("userio.contacts.resolve", {"account_ref":account,
