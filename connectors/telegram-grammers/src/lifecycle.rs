@@ -68,6 +68,31 @@ mod incoming_handoff_tests {
         let missing=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
         assert!(message_peer(None,&Never,&session,&missing).await.is_err());
     }
+    #[tokio::test(start_paused = true)]
+    async fn cold_read_recovery_leaves_margin_before_core_http_deadline() {
+        use grammers_session::{Session,storages::MemorySession,types::PeerId};
+        use std::sync::atomic::{AtomicBool,Ordering};
+        struct Slow { started:AtomicBool, finished:AtomicBool }
+        impl Invoker for Slow {
+            async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self,_:&R)->Result<R::Return,grammers_mtsender::InvocationError> {
+                self.started.store(true,Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                self.finished.store(true,Ordering::SeqCst);
+                Err(grammers_mtsender::InvocationError::Rpc(grammers_mtsender::RpcError {
+                    code:500,name:"SYNTHETIC".into(),value:None,caused_by:None,
+                }))
+            }
+        }
+        let session=MemorySession::default();
+        let slow=Slow {started:AtomicBool::new(false),finished:AtomicBool::new(false)};
+        let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
+        let start=tokio::time::Instant::now();
+        assert!(read_message_peer(None,&slow,&session,&reference).await.is_err());
+        assert!(slow.started.load(Ordering::SeqCst));
+        assert!(!slow.finished.load(Ordering::SeqCst),"lookup outlived the core deadline margin");
+        assert!(start.elapsed()<=std::time::Duration::from_secs(4));
+        assert!(session.peer(PeerId::user(99).unwrap()).await.unwrap().is_none());
+    }
     #[tokio::test]
     async fn gap_persistence_failure_is_not_success() {
         let root=tempfile::tempdir().unwrap();

@@ -35,7 +35,15 @@ impl Invoker for Synthetic {
             assert!(request.limit > 0 && request.limit <= 100 && request.hash==0);
             let mut user=Vec::new(); 0xb1b8cc83u32.serialize(&mut user); (1i32<<0).serialize(&mut user);
             0i32.serialize(&mut user); 99i64.serialize(&mut user); 456i64.serialize(&mut user);
-            e::messages::Dialogs::Dialogs(t::messages::Dialogs { dialogs:vec![],messages:vec![],chats:vec![],users:vec![e::User::from_bytes(&user).unwrap()] }).to_bytes()
+            let mut unrelated=Vec::new(); 0xb1b8cc83u32.serialize(&mut unrelated); (1i32<<0).serialize(&mut unrelated);
+            0i32.serialize(&mut unrelated); 177i64.serialize(&mut unrelated); 999i64.serialize(&mut unrelated);
+            let e::Message::Message(mut private_summary)=fixtures::raw_message_id(None,900) else { unreachable!() };
+            private_summary.peer_id=e::Peer::User(t::PeerUser {user_id:177});
+            private_summary.message="synthetic-unrelated-dialog-never-exposed".into();
+            e::messages::Dialogs::Dialogs(t::messages::Dialogs {
+                dialogs:vec![],messages:vec![e::Message::Message(private_summary)],chats:vec![],
+                users:vec![e::User::from_bytes(&unrelated).unwrap(),e::User::from_bytes(&user).unwrap()]
+            }).to_bytes()
         } else if id==f::messages::GetHistory::CONSTRUCTOR_ID {
             let request=f::messages::GetHistory::from_bytes(&bytes[4..]).unwrap();
             if std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some() && request.limit==50 {

@@ -69,6 +69,12 @@ with tempfile.TemporaryDirectory() as directory:
         terminal = surface.dispatch("userio.messenger.history", {**args,"cursor":second["next_cursor"]})
         assert terminal.get("ok") and terminal["messages"] == [] and terminal["next_cursor"] == "", terminal
         before = calls.read_text()
+        assert "synthetic-unrelated-dialog-never-exposed" not in repr((legacy,first,second,terminal))
+        assert not store.message(account+"|177:900",source="telegram",user_id=owner)
+        assert "synthetic-unrelated-dialog-never-exposed" not in before
+        cross=connector.execute({"version":1,"request_id":"cross-account-read","operation":"channels.read",
+                                 "account_ref":unrelated,"input":{"chat_id":foreign_chat}})
+        assert not cross.get("ok") and cross["error"]["code"]=="forbidden"
         assert not surface.dispatch("userio.messenger.history", {**args,"conversation_id":foreign_chat}).get("ok")
         assert not surface.dispatch("userio.messenger.history", {**args,"cursor":"forged"}).get("ok")
         assert calls.read_text() == before, "invalid scope/cursor reached native provider"
