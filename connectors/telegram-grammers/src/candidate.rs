@@ -345,6 +345,18 @@ impl Drop for Candidate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_state_releases_key_even_when_fork_inherits_descriptor() {
+        let directory=tempfile::tempdir().unwrap();
+        let lease=crate::native::lock_file(directory.path(),"key.lock",false).unwrap();
+        let inherited=lease.try_clone().unwrap();
+        let state=OldState { inode:(0,0),digest:[0;32],_key:lease };
+        assert!(crate::native::lock_file(directory.path(),"key.lock",false).is_err());
+        drop(state);
+        assert!(crate::native::lock_file(directory.path(),"key.lock",false).is_ok());
+        drop(inherited);
+    }
     use std::{cell::RefCell,rc::Rc};
     use grammers_session::Session;
     struct IdentityReply(i64);
