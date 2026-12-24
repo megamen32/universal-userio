@@ -79,6 +79,10 @@ pub struct Candidate {
 }
 
 struct OldState { inode:(u64,u64), digest:[u8;32], _key:std::fs::File }
+// A concurrent fork can retain an open file description until exec. The
+// previous-key lease belongs to this old snapshot, not to an inherited fd.
+impl Drop for OldState { fn drop(&mut self) { let _=self._key.unlock(); } }
+
 
 fn no_sidecars(path:&Path)->Result<(), &'static str> {
     for suffix in ["-wal","-shm","-journal"] {
