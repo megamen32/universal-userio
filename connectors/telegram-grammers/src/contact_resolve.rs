@@ -82,3 +82,33 @@ pub(crate) async fn resolve<I: Invoker, S: Session>(
     .join(" ");
     Ok(json!({"peer_id":user.id.to_string(),"name":display,"username":name}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grammers_session::storages::MemorySession;
+    use std::{sync::atomic::{AtomicBool, Ordering}, time::Duration};
+
+    #[tokio::test(start_paused = true)]
+    async fn username_lookup_leaves_margin_before_core_http_deadline() {
+        struct Slow { started: AtomicBool, finished: AtomicBool }
+        impl Invoker for Slow {
+            async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self, _: &R)
+                -> Result<R::Return,grammers_mtsender::InvocationError> {
+                self.started.store(true, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                self.finished.store(true, Ordering::SeqCst);
+                Err(grammers_mtsender::InvocationError::Rpc(grammers_mtsender::RpcError {
+                    code: 500, name: "SYNTHETIC".into(), value: None, caused_by: None,
+                }))
+            }
+        }
+        let session=MemorySession::default();
+        let slow=Slow { started:AtomicBool::new(false), finished:AtomicBool::new(false) };
+        let start=tokio::time::Instant::now();
+        assert_eq!(resolve(&slow,&session,"synthetic_peer").await,Err("unavailable"));
+        assert!(slow.started.load(Ordering::SeqCst));
+        assert!(!slow.finished.load(Ordering::SeqCst),"lookup outlived the core deadline margin");
+        assert!(start.elapsed()<=Duration::from_secs(4));
+    }
+}
