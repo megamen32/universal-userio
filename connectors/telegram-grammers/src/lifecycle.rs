@@ -62,7 +62,11 @@ mod incoming_handoff_tests {
         for peer in ["42", "-7"] {
             let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into()};
             assert_eq!(message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
+            assert_eq!(read_message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
         }
+        // Mutation admission remains cache-only; Never would panic on any network.
+        let missing=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
+        assert!(message_peer(None,&Never,&session,&missing).await.is_err());
     }
     #[tokio::test]
     async fn gap_persistence_failure_is_not_success() {
@@ -185,7 +189,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id);
                     let raw=reference.message_id.strip_prefix(&prefix).unwrap_or(&reference.message_id);
                     let message_id=raw.parse::<i32>().ok().filter(|id| *id>0).ok_or("scope forbidden")?;
@@ -208,7 +212,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_conversation(&id).map_err(|_| "read unavailable")?.ok_or("scope forbidden")?;
-                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let scope=Scope { account_ref:account,peer:peer.id.into(),input_peer:peer.into() };
                     provider::history(&invoker,&scope,&scope.account_ref,50).await.map_err(|_| "read unavailable")
                 }.await;
@@ -223,7 +227,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let reference=config.scoped_conversation(&request.conversation)
                         .map_err(|_| "unavailable")?.ok_or("forbidden")?;
                     if reference.peer_id != request.peer { return Err("forbidden"); }
-                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("unavailable")?.as_ref(),&reference)
+                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("unavailable")?.as_ref(),&reference)
                         .await.map_err(|_| "unavailable")?;
                     let scope=Scope { account_ref:request.account.clone(), peer:peer.id.into(), input_peer:peer.into() };
                     crate::history_page::fetch(&invoker,&scope,&request).await
@@ -416,6 +420,22 @@ async fn message_peer<I:Invoker,S:grammers_session::Session>(library:Option<&gra
     if id.kind()==grammers_session::types::PeerKind::Channel { return stored_peer(library,invoker,session,reference).await; }
     let info=session.peer(id).await.map_err(|_| "read unavailable")?.ok_or("read unavailable")?;
     Ok(grammers_session::types::PeerRef { id,auth:info.auth().ok_or("read unavailable")? })
+}
+
+/// Only read operations may recover a verified stored direct peer. Mutation
+/// paths keep their original cache-based admission and never use this lookup.
+async fn read_message_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
+    let id=reference.peer_id.parse::<i64>().ok()
+        .and_then(grammers_session::types::PeerId::from_bot_api_dialog_id).ok_or("scope forbidden")?;
+    if id.kind()!=grammers_session::types::PeerKind::User {
+        return message_peer(library,invoker,session,reference).await;
+    }
+    match session.peer(id).await.map_err(|_| "read unavailable")?.and_then(|info| info.auth()) {
+        Some(auth)=>Ok(grammers_session::types::PeerRef { id,auth }),
+        None=>tokio::time::timeout(std::time::Duration::from_secs(12),
+            crate::history_page::resolve_stored_user(invoker,id))
+            .await.map_err(|_| "read unavailable")?.map_err(|_| "read unavailable"),
+    }
 }
 
 /// The channel peer for a stored read: with the concrete client the standard

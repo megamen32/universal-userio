@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as directory:
     env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner,
                USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token),
                USERIO_CONNECTOR_ADDR="127.0.0.1:0", USERIO_TEST_INVOCATIONS=str(calls),
-               USERIO_TEST_HISTORY_PAGE="1")
+               USERIO_TEST_HISTORY_PAGE="1", USERIO_TEST_HISTORY_COLD="1", USERIO_TEST_HISTORY_SEND_AS="1")
     process = subprocess.Popen([os.environ["TELEGRAM_VERIFIED_FIXTURE_BINARY"]],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
@@ -43,6 +43,12 @@ with tempfile.TemporaryDirectory() as directory:
         connector = HttpConnector("http://" + address, token=token.read_text())
         service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
         surface = UserIOMcpSurface(store, service)
+        # Actual public consumer path: channels.read (not the new history operation).
+        legacy = surface.dispatch("userio.channels.read", {"channel":"telegram","chat_id":chat,
+                                                           "history_limit":1,"include_images":False})
+        assert legacy.get("ok"), legacy
+        assert legacy["chat"]["messages"][-1]["body"] == "latest native message"
+        print("PASS: actual public channels.read with restored cold peer")
         args = {"account_ref":account, "conversation_id":chat, "limit":1, "refresh":True}
         first = surface.dispatch("userio.messenger.history", args)
         assert first.get("ok"), first
@@ -58,7 +64,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert second.get("ok"), second
         assert [x["source"]["provider_message_id"] for x in second["messages"]] == ["7"]
         assert second["messages"][0]["source"]["direction"] == "outgoing"
-        assert second["messages"][0]["author"]["id"] == "123"
+        assert second["messages"][0]["author"]["id"] == "-1000000000042"
         assert second["next_cursor"]
         terminal = surface.dispatch("userio.messenger.history", {**args,"cursor":second["next_cursor"]})
         assert terminal.get("ok") and terminal["messages"] == [] and terminal["next_cursor"] == "", terminal
@@ -70,6 +76,13 @@ with tempfile.TemporaryDirectory() as directory:
         assert cached.get("ok") and cached["fresh"] is False
         assert {"7","8"}.issubset({x["source"]["provider_message_id"] for x in cached["messages"]})
         print("PASS: verified provider pages, passive import, author scope, no provider read ACK")
-    finally:
+    except BaseException:
         process.terminate()
         process.wait(timeout=5)
+        print("Synthetic native constructor trace:", calls.read_text() if calls.exists() else "(none)")
+        print("Synthetic fixture stderr:", process.stderr.read())
+        raise
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=5)
