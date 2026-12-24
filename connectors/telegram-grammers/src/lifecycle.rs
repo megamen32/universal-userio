@@ -213,8 +213,19 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let reference=config.scoped_conversation(&request.conversation)
                         .map_err(|_| "unavailable")?.ok_or("forbidden")?;
                     if reference.peer_id != request.peer { return Err("forbidden"); }
-                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("unavailable")?.as_ref(),&reference)
-                        .await.map_err(|_| "unavailable")?;
+                    let session=session.as_ref().ok_or("unavailable")?.as_ref();
+                    let id=reference.peer_id.parse::<i64>().ok()
+                        .and_then(grammers_session::types::PeerId::from_bot_api_dialog_id).ok_or("forbidden")?;
+                    let peer=if id.kind()==grammers_session::types::PeerKind::User {
+                        match session.peer(id).await.map_err(|_| "unavailable")?.and_then(|info| info.auth()) {
+                            Some(auth)=>grammers_session::types::PeerRef { id,auth },
+                            None=>tokio::time::timeout(std::time::Duration::from_secs(12),
+                                crate::history_page::resolve_stored_user(&invoker,id))
+                                .await.map_err(|_| "unavailable")??,
+                        }
+                    } else {
+                        message_peer(library.as_ref(),&invoker,session,&reference).await.map_err(|_| "unavailable")?
+                    };
                     let scope=Scope { account_ref:request.account.clone(), peer:peer.id.into(), input_peer:peer.into() };
                     crate::history_page::fetch(&invoker,&scope,&request).await
                 }.await;

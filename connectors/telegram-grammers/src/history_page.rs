@@ -1,8 +1,8 @@
 //! Read-only bounded Telegram history. Cursor validation and message projection
 //! are deliberately independent of the provider transport.
 use crate::{operations, provider};
-use grammers_session::types::PeerId;
-use grammers_tl_types::{enums as e, Serializable};
+use grammers_session::types::{PeerAuth, PeerId, PeerRef};
+use grammers_tl_types::{enums as e, functions, types as t, Serializable};
 use opentele2_grammers::client::Invoker;
 use serde_json::{json, Value};
 
@@ -113,18 +113,15 @@ fn project(
     {
         return Err("unavailable");
     }
-    let sender = if out {
-        request
+    let sender = match sender {
+        Some(s) => peer_id(s).ok_or("unavailable")?,
+        None if out => request
             .account
             .strip_prefix("telegram:")
             .filter(|s| !s.is_empty())
             .ok_or("unavailable")?
-            .to_owned()
-    } else {
-        match sender {
-            Some(s) => peer_id(s).ok_or("unavailable")?,
-            None => request.peer.clone(),
-        }
+            .to_owned(),
+        None => request.peer.clone(),
     };
     let mid = format!("{}|{}:{}", request.account, request.peer, id);
     let direction = if service {
@@ -195,6 +192,121 @@ fn page(
         json!({"messages":messages.into_iter().map(|(_,m)| m).collect::<Vec<_>>(),
               "next_cursor":next,"partial":false,"more_stored":more,"page_limit":request.limit}),
     )
+}
+
+// A converted session may not know a stored direct dialog's access hash.
+// GetDialogs is passive and scoped to the verified account. Never use the
+// library iterator here: it updates unrelated channel gap coordinates.
+fn user_hash(users: &[e::User], id: i64) -> Option<i64> {
+    users.iter().find_map(|value| match value {
+        e::User::User(user) if user.id == id && !user.min => user.access_hash,
+        _ => None,
+    })
+}
+
+fn offset_peer(peer: &e::Peer, users: &[e::User], chats: &[e::Chat]) -> Option<e::InputPeer> {
+    match peer {
+        e::Peer::User(user) => Some(e::InputPeer::User(t::InputPeerUser {
+            user_id: user.user_id,
+            access_hash: user_hash(users, user.user_id)?,
+        })),
+        e::Peer::Chat(chat) => Some(e::InputPeer::Chat(t::InputPeerChat {
+            chat_id: chat.chat_id,
+        })),
+        e::Peer::Channel(channel) => {
+            let hash = chats.iter().find_map(|value| match value {
+                e::Chat::Channel(chat) if chat.id == channel.channel_id && !chat.min => {
+                    chat.access_hash
+                }
+                e::Chat::ChannelForbidden(chat) if chat.id == channel.channel_id => {
+                    Some(chat.access_hash)
+                }
+                _ => None,
+            })?;
+            Some(e::InputPeer::Channel(t::InputPeerChannel {
+                channel_id: channel.channel_id,
+                access_hash: hash,
+            }))
+        }
+    }
+}
+
+fn dialog_offset(
+    dialogs: &[e::Dialog],
+    messages: &[e::Message],
+    users: &[e::User],
+    chats: &[e::Chat],
+) -> Option<(i32, i32, e::InputPeer)> {
+    dialogs.iter().rev().find_map(|value| {
+        let e::Dialog::Dialog(dialog) = value else {
+            return None;
+        };
+        let date = messages.iter().find_map(|message| {
+            let (id, peer, date) = match message {
+                e::Message::Message(item) => (item.id, &item.peer_id, item.date),
+                e::Message::Service(item) => (item.id, &item.peer_id, item.date),
+                _ => return None,
+            };
+            (id == dialog.top_message && peer.to_bytes() == dialog.peer.to_bytes() && date > 0)
+                .then_some(date)
+        })?;
+        Some((
+            date,
+            dialog.top_message,
+            offset_peer(&dialog.peer, users, chats)?,
+        ))
+    })
+}
+
+// At most 500 dialog summaries, and no writes/acks. The caller has already
+// established the exact owned stored conversation and verified account.
+pub(crate) async fn resolve_stored_user<I: Invoker>(
+    invoker: &I,
+    id: PeerId,
+) -> Result<PeerRef, &'static str> {
+    let user_id = id.bare_id().ok_or("unavailable")?;
+    if PeerId::user(user_id) != Some(id) {
+        return Err("unavailable");
+    }
+    let mut request = functions::messages::GetDialogs {
+        exclude_pinned: false,
+        folder_id: None,
+        offset_date: 0,
+        offset_id: 0,
+        offset_peer: e::InputPeer::Empty,
+        limit: 100,
+        hash: 0,
+    };
+    for _ in 0..5 {
+        let response = invoker.invoke(&request).await.map_err(|_| "unavailable")?;
+        let (dialogs, messages, users, chats, last) = match response {
+            e::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.users, d.chats, true),
+            e::messages::Dialogs::Slice(d) => (d.dialogs, d.messages, d.users, d.chats, false),
+            e::messages::Dialogs::NotModified(_) => return Err("unavailable"),
+        };
+        if let Some(hash) = user_hash(&users, user_id) {
+            return Ok(PeerRef {
+                id,
+                auth: PeerAuth::from_hash(hash),
+            });
+        }
+        if last || dialogs.is_empty() {
+            break;
+        }
+        let (date, top, peer) =
+            dialog_offset(&dialogs, &messages, &users, &chats).ok_or("unavailable")?;
+        if date == request.offset_date
+            && top == request.offset_id
+            && peer.to_bytes() == request.offset_peer.to_bytes()
+        {
+            break;
+        }
+        request.exclude_pinned = true;
+        request.offset_date = date;
+        request.offset_id = top;
+        request.offset_peer = peer;
+    }
+    Err("unavailable")
 }
 
 pub(crate) async fn fetch<I: Invoker>(
