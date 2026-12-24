@@ -36,7 +36,19 @@ pub(crate) async fn resolve<I: Invoker, S: Session>(
             referer: None,
         })
         .await
-        .map_err(|_| "unavailable")?;
+        .map_err(|error| match error {
+            grammers_mtsender::InvocationError::Rpc(rpc)
+                if rpc.code == 400 && rpc.name == "USERNAME_NOT_OCCUPIED" =>
+            {
+                "not_found"
+            }
+            grammers_mtsender::InvocationError::Rpc(rpc)
+                if rpc.code == 400 && rpc.name == "USERNAME_INVALID" =>
+            {
+                "invalid_request"
+            }
+            _ => "unavailable",
+        })?;
     // The first-contact interface opens a direct chat, not a group/channel.
     let e::Peer::User(peer) = response.peer else {
         return Err("not_found");
