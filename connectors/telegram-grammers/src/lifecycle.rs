@@ -125,6 +125,7 @@ pub enum Command {
     Read(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     HistoryStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    HistoryPageStored(PathBuf,String,crate::history_page::PageRequest,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     DownloadStored(PathBuf,String,String,String,usize,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
     DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
@@ -200,6 +201,22 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let scope=Scope { account_ref:account,peer:peer.id.into(),input_peer:peer.into() };
                     provider::history(&invoker,&scope,&scope.account_ref,50).await.map_err(|_| "read unavailable")
+                }.await;
+                let _=reply.send(result);
+            }
+            Command::HistoryPageStored(db,user,request,reply) => {
+                let result = async {
+                    if !guard.matches(expected) || request.account != format!("telegram:{expected}") {
+                        return Err("forbidden");
+                    }
+                    let config=crate::store::Config { user,account:request.account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
+                    let reference=config.scoped_conversation(&request.conversation)
+                        .map_err(|_| "unavailable")?.ok_or("forbidden")?;
+                    if reference.peer_id != request.peer { return Err("forbidden"); }
+                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("unavailable")?.as_ref(),&reference)
+                        .await.map_err(|_| "unavailable")?;
+                    let scope=Scope { account_ref:request.account.clone(), peer:peer.id.into(), input_peer:peer.into() };
+                    crate::history_page::fetch(&invoker,&scope,&request).await
                 }.await;
                 let _=reply.send(result);
             }
@@ -318,6 +335,9 @@ impl SyntheticRunner {
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> { request_react(&self.requests,db,user,account,id,emoji).await }
     pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> { request_download_stored(&self.requests,db,user,account,id,index).await }
     pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_history_stored(&self.requests,db,user,account,id).await }
+    pub(crate) async fn history_page(&self, db:&std::path::Path, user:&str, request:crate::history_page::PageRequest)->Result<serde_json::Value,&'static str> {
+        request_history_page(&self.requests, db, user, request).await
+    }
     pub async fn read_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_stored(&self.requests,db,user,account,id).await }
     pub async fn read(&self,scope:Scope,id:i32)->Result<serde_json::Value,&'static str> { request_read(&self.requests,scope,id).await }
     pub async fn history(&self,scope:Scope,limit:i32)->Result<serde_json::Value,&'static str> {
@@ -349,6 +369,11 @@ pub async fn request_history_stored(requests:&mpsc::Sender<Command>,db:&std::pat
     let (tx,rx)=oneshot::channel();
     requests.send(Command::HistoryStored(db.into(),user.into(),account.into(),id.into(),tx)).await.map_err(|_| "runner closed")?;
     rx.await.map_err(|_| "runner closed")?
+}
+pub(crate) async fn request_history_page(requests:&mpsc::Sender<Command>, db:&std::path::Path, user:&str, request:crate::history_page::PageRequest)->Result<serde_json::Value,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::HistoryPageStored(db.into(),user.into(),request,tx)).await.map_err(|_| "unavailable")?;
+    rx.await.map_err(|_| "unavailable")?
 }
 pub async fn request_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
     let (tx,rx)=oneshot::channel();

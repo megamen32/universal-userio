@@ -14,6 +14,10 @@ impl Invoker for Synthetic {
             && ![f::updates::GetState::CONSTRUCTOR_ID, f::users::GetUsers::CONSTRUCTOR_ID, f::channels::GetMessages::CONSTRUCTOR_ID].contains(&id) {
             panic!("unexpected poll fixture operation");
         }
+        if std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some()
+            && ![f::updates::GetState::CONSTRUCTOR_ID, f::users::GetUsers::CONSTRUCTOR_ID, f::messages::GetHistory::CONSTRUCTOR_ID].contains(&id) {
+            panic!("unexpected history fixture operation (including ACK or send)");
+        }
         if let Ok(path)=std::env::var("USERIO_TEST_INVOCATIONS") {
             use std::io::Write;
             let mut log=std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
@@ -27,13 +31,32 @@ impl Invoker for Synthetic {
             vec![e::User::from_bytes(&user).unwrap()].to_bytes()
         } else if id==f::messages::GetHistory::CONSTRUCTOR_ID {
             let request=f::messages::GetHistory::from_bytes(&bytes[4..]).unwrap();
-            assert_eq!(request.limit,50);
-            if matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,.. })) {
+            if std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some() {
+                assert_eq!(request.limit,1);
+                assert!(matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,access_hash:456 })));
+                let messages=match request.offset_id {
+                    0|8=> {
+                        let id=if request.offset_id==0 {8} else {7};
+                        let e::Message::Message(mut message)=fixtures::raw_message_id(None,id) else { unreachable!() };
+                        message.out=id==7;
+                        message.from_id=None;
+                        message.date=1700000000+id;
+                        message.message=if id==8 {"latest native message".into()} else {"previous native message".into()};
+                        message.peer_id=e::Peer::User(t::PeerUser { user_id:99 });
+                        vec![e::Message::Message(message)]
+                    },
+                    7=>vec![],
+                    _=>panic!("invalid native history cursor"),
+                };
+                e::messages::Messages::Messages(t::messages::Messages { messages,topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+            } else if matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,.. })) {
+                assert_eq!(request.limit,50);
                 let e::Message::Message(mut message)=fixtures::raw_message(None) else { unreachable!() };
                 message.id=7; message.out=true; message.message="synthetic reply".into();
                 message.peer_id=e::Peer::User(t::PeerUser { user_id:99 });
                 e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
             } else {
+                assert_eq!(request.limit,50);
                 assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 })), "unexpected history peer: {:?}", request.peer);
                 let e::Message::Message(mut message)=fixtures::raw_message(Some(fixtures::poll())) else { unreachable!() };
                 message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });

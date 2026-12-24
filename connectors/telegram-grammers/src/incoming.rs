@@ -184,6 +184,34 @@ pub(crate) fn service_body(action: &e::MessageAction) -> String {
     }
 }
 
+pub(crate) fn message_attachment(media: &e::MessageMedia) -> Value {
+    match media {
+                e::MessageMedia::Photo(value) => {
+                    let mut attachment = json!({"kind":"photo","content_type":"image/jpeg","filename":"photo.jpg"});
+                    if let Some(e::Photo::Photo(photo)) = &value.photo {
+                        if let Some(size) = photo.sizes.iter().filter_map(|s| match s {
+                            e::PhotoSize::Size(s) => Some(i64::from(s.size)),
+                            e::PhotoSize::Progressive(s) => s.sizes.last().map(|size| i64::from(*size)),
+                            _ => None,
+                        }).max() { attachment["size"] = json!(size); }
+                    }
+                    attachment
+                },
+                e::MessageMedia::Document(value) => {
+                    let mut attachment = json!({"kind":if value.voice {"voice"} else if value.video {"video"} else {"document"}});
+                    if let Some(e::Document::Document(doc)) = &value.document {
+                        attachment["content_type"] = json!(doc.mime_type);
+                        attachment["size"] = json!(doc.size);
+                        let name = doc.attributes.iter().find_map(|a| match a { e::DocumentAttribute::Filename(v) if !v.file_name.is_empty() => Some(v.file_name.as_str()), _ => None }).unwrap_or("telegram-file");
+                        attachment["filename"] = json!(name);
+                    }
+                    attachment
+                },
+                e::MessageMedia::Empty => Value::Null,
+                _ => json!({"kind":"telegram_media"}),
+            }
+}
+
 /// `expected_peer` is the single-conversation binding; `None` accepts every peer of the account.
 pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update) -> Option<Value> {
     let raw = match update {
@@ -214,31 +242,7 @@ pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update
     if let e::Message::Message(message) = raw {
         crate::provider::add_reply_coordinates(&mut payload["message"], message);
         if let Some(media) = &message.media {
-            let attachment = match media {
-                e::MessageMedia::Photo(value) => {
-                    let mut attachment = json!({"kind":"photo","content_type":"image/jpeg","filename":"photo.jpg"});
-                    if let Some(e::Photo::Photo(photo)) = &value.photo {
-                        if let Some(size) = photo.sizes.iter().filter_map(|s| match s {
-                            e::PhotoSize::Size(s) => Some(i64::from(s.size)),
-                            e::PhotoSize::Progressive(s) => s.sizes.last().map(|size| i64::from(*size)),
-                            _ => None,
-                        }).max() { attachment["size"] = json!(size); }
-                    }
-                    attachment
-                },
-                e::MessageMedia::Document(value) => {
-                    let mut attachment = json!({"kind":if value.voice {"voice"} else if value.video {"video"} else {"document"}});
-                    if let Some(e::Document::Document(doc)) = &value.document {
-                        attachment["content_type"] = json!(doc.mime_type);
-                        attachment["size"] = json!(doc.size);
-                        let name = doc.attributes.iter().find_map(|a| match a { e::DocumentAttribute::Filename(v) if !v.file_name.is_empty() => Some(v.file_name.as_str()), _ => None }).unwrap_or("telegram-file");
-                        attachment["filename"] = json!(name);
-                    }
-                    attachment
-                },
-                e::MessageMedia::Empty => Value::Null,
-                _ => json!({"kind":"telegram_media"}),
-            };
+            let attachment = message_attachment(media);
             if !attachment.is_null() { payload["message"]["attachments"] = json!([attachment]); }
         }
     }

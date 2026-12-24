@@ -34,6 +34,13 @@ impl VerifiedOwner {
             Self::Synthetic(owner)=>owner.history_stored(db,&config.user,&config.account,id).await,
         }
     }
+    async fn history_page(&self,config:&Config,request:crate::history_page::PageRequest)->Result<Value,&'static str> {
+        let db=std::path::Path::new(&config.db);
+        match self {
+            Self::Client(owner)=>owner.history_page(db,&config.user,request).await,
+            Self::Synthetic(owner)=>owner.history_page(db,&config.user,request).await,
+        }
+    }
     async fn read(&self, config:&Config, id:&str)->Result<Value,&'static str> {
         let db=std::path::Path::new(&config.db);
         match self {
@@ -48,6 +55,22 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
     if request.get("version") != Some(&json!(1)) || id.is_empty() { return error("invalid_request"); }
     if request.get("account_ref").and_then(Value::as_str) != Some(&config.account) { return error("forbidden"); }
     let op=request["operation"].as_str().unwrap_or("");
+    if op == "history.refresh" {
+        let Some((owner,runtime))=owner else { return error("unsupported_operation"); };
+        let Some(chat)=request["input"]["conversation_id"].as_str() else { return error("invalid_request"); };
+        let reference=match config.scoped_conversation(chat) {
+            Ok(Some(reference))=>reference,
+            Ok(None)=>return error("forbidden"),
+            Err(_)=>return error("unavailable"),
+        };
+        let parsed=match crate::history_page::PageRequest::parse(&config.account,&reference.peer_id,&request["input"]) {
+            Ok(page)=>page, Err(code)=>return error(code),
+        };
+        return match runtime.block_on(owner.history_page(config,parsed)) {
+            Ok(result)=>json!({"version":1,"request_id":id,"ok":true,"result":result}),
+            Err(code)=>error(code),
+        };
+    }
     let post=|| {
         let Some((VerifiedOwner::Client(client),runtime))=owner else {return error("unsupported_operation")};
         if !reply_ready(config) {return error("forbidden")}
@@ -297,7 +320,7 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
         let (status, body) = if !authorized { (401, json!({"error":"unauthorized"})) }
         else if request.method().as_str() == "GET" && request.url() == "/v1/capabilities" {
             let mut caps=vec!["channels.read"];
-            if owner.is_some() {caps.push("download")}
+            if owner.is_some() {caps.extend(["download","history.refresh"])}
             match owner {
                 Some((VerifiedOwner::Client(_),_)) if reply_ready(config)=>caps.extend(["reply","schedule","media_send","scheduled_list","scheduled_edit","scheduled_cancel"]),
                 Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_TEST_DRAFT").as_deref()==Ok("1")=>caps.extend(["react","reply"]),

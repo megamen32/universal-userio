@@ -50,5 +50,6 @@ jobs:
           python tests/stored_parity.py
           python tests/native_mcp.py
           python tests/verified_mcp.py
+          python tests/history_refresh_mcp.py
           python tests/poll_public_mcp.py
           python tests/combined_download.py

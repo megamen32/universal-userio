@@ -3,7 +3,11 @@ use grammers_tl_types::{enums, functions, types};
 use opentele2_grammers::client::Invoker;
 
 pub async fn history<I: Invoker>(invoker: &I, peer: enums::InputPeer, limit: i32) -> Result<enums::messages::Messages, InvocationError> {
-    invoker.invoke(&functions::messages::GetHistory { peer, offset_id: 0, offset_date: 0,
+    history_before(invoker, peer, limit, 0).await
+}
+
+pub(crate) async fn history_before<I: Invoker>(invoker: &I, peer: enums::InputPeer, limit: i32, before: i32) -> Result<enums::messages::Messages, InvocationError> {
+    invoker.invoke(&functions::messages::GetHistory { peer, offset_id: before, offset_date: 0,
         add_offset: 0, limit, max_id: 0, min_id: 0, hash: 0 }).await
 }
 

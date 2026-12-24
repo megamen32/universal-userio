@@ -1,0 +1,75 @@
+"""Public MCP history.refresh against a verified synthetic Telegram owner.
+
+The fixture uses only loopback, disposable SQLite and canned GetHistory replies.
+No real provider, credentials, sends, or read acknowledgments are involved.
+"""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from universal_userio.contracts import InboxMessage
+from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+from universal_userio.mcp_surface import UserIOMcpSurface
+from universal_userio.service import UserIOService
+from universal_userio.store import SQLiteUserIOStore
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    db, token, calls = root / "store.sqlite", root / "token", root / "invocations"
+    token.write_text("synthetic-history-token")
+    store = SQLiteUserIOStore(db)
+    service = UserIOService(store, None, None)
+    owner = store.owner().user_id
+    account = "telegram:123"
+    store.register_account(account_id=account, provider="telegram", display_name="Test owner",
+                           can_read=True, can_reply=False, credential_ref="unused")
+    chat, _ = service.receive(InboxMessage("telegram", "99:1", "99", "stale", 1, peer_id="99"),
+                              route_id="telegram", account_ref=account)
+    unrelated = "telegram:456"
+    store.register_account(account_id=unrelated, provider="telegram", display_name="Another",
+                           can_read=True, can_reply=False, credential_ref="unused")
+    foreign_chat, _ = service.receive(InboxMessage("telegram", "88:1", "88", "foreign", 1, peer_id="88"),
+                                      route_id="telegram", account_ref=unrelated)
+    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner,
+               USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token),
+               USERIO_CONNECTOR_ADDR="127.0.0.1:0", USERIO_TEST_INVOCATIONS=str(calls),
+               USERIO_TEST_HISTORY_PAGE="1")
+    process = subprocess.Popen([os.environ["TELEGRAM_VERIFIED_FIXTURE_BINARY"]],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        address = process.stdout.readline().strip()
+        assert address, process.stderr.read()
+        connector = HttpConnector("http://" + address, token=token.read_text())
+        service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
+        surface = UserIOMcpSurface(store, service)
+        args = {"account_ref":account, "conversation_id":chat, "limit":1, "refresh":True}
+        first = surface.dispatch("userio.messenger.history", args)
+        assert first.get("ok"), first
+        assert first["fresh"] is True and first["mode"] == "provider"
+        assert first["provider_read_acknowledged"] is False
+        assert [x["source"]["provider_message_id"] for x in first["messages"]] == ["8"]
+        assert first["messages"][0]["text"] == "latest native message"
+        assert first["messages"][0]["source"]["account_ref"] == account
+        assert first["messages"][0]["source"]["conversation_id"] == chat
+        assert first["messages"][0]["author"]["id"] == "99"
+        assert first["next_cursor"]
+        second = surface.dispatch("userio.messenger.history", {**args,"cursor":first["next_cursor"]})
+        assert second.get("ok"), second
+        assert [x["source"]["provider_message_id"] for x in second["messages"]] == ["7"]
+        assert second["messages"][0]["source"]["direction"] == "outgoing"
+        assert second["messages"][0]["author"]["id"] == "123"
+        assert second["next_cursor"]
+        terminal = surface.dispatch("userio.messenger.history", {**args,"cursor":second["next_cursor"]})
+        assert terminal.get("ok") and terminal["messages"] == [] and terminal["next_cursor"] == "", terminal
+        before = calls.read_text()
+        assert not surface.dispatch("userio.messenger.history", {**args,"conversation_id":foreign_chat}).get("ok")
+        assert not surface.dispatch("userio.messenger.history", {**args,"cursor":"forged"}).get("ok")
+        assert calls.read_text() == before, "invalid scope/cursor reached native provider"
+        cached = surface.dispatch("userio.messenger.history", {**args,"refresh":False,"limit":10})
+        assert cached.get("ok") and cached["fresh"] is False
+        assert {"7","8"}.issubset({x["source"]["provider_message_id"] for x in cached["messages"]})
+        print("PASS: verified provider pages, passive import, author scope, no provider read ACK")
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
