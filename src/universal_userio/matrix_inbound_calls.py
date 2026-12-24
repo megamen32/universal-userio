@@ -311,17 +311,9 @@ def admit_call(call: InboundMatrixCall, *, own_user_id: str, allowed_accounts: S
 
 def control_socket_path(config_path: str | Path = "/etc/userio-containers/matrix-call-control.json") -> str:
     """Resolve the existing private control route of the voice host."""
+    from .matrix_calls import read_private_control_route
     path = Path(config_path)
-    metadata = path.stat()
-    if metadata.st_uid not in {0, os.geteuid()} or metadata.st_mode & 0o077:
-        raise PermissionError("matrix control configuration must be service owned")
-    value = json.loads(path.read_text())
-    if value.get("execution_host") != "roomhacker-server-88":
-        raise ValueError("matrix control route does not name the voice host")
-    socket_path = str(value.get("socket_path") or "")
-    if not socket_path.startswith("/run/agentcall/"):
-        raise ValueError("matrix control route is not a private runtime socket")
-    return socket_path
+    return read_private_control_route(path, path.lstat())["socket_path"]
 
 
 def build_answer_request(call: InboundMatrixCall, *, account: Mapping[str, str],
