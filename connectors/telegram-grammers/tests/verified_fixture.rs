@@ -116,7 +116,7 @@ impl Invoker for Synthetic {
     }
 }
 fn main() {
-    let runtime=tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let runtime=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let session=Arc::new(MemorySession::default());
     runtime.block_on(session.cache_peer(PeerInfo::Channel { id:42,auth:Some(PeerAuth::from_hash(123)),kind:None })).unwrap();
     if std::env::var_os("USERIO_TEST_HISTORY_COLD").is_none() {

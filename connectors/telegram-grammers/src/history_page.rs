@@ -83,7 +83,7 @@ fn project(
     request: &PageRequest,
     scope: &provider::Scope,
     raw: &e::Message,
-) -> Result<(i32, Value), &'static str> {
+) -> Result<(i32, Option<Value>), &'static str> {
     let (id, out, peer, sender, body, date, service) = match raw {
         e::Message::Message(m) => (
             m.id,
@@ -121,7 +121,17 @@ fn project(
             .filter(|s| !s.is_empty())
             .ok_or("unavailable")?
             .to_owned(),
-        None => request.peer.clone(),
+        // A direct inbound dialog identifies its only counterparty, and a
+        // native broadcast post explicitly identifies the channel as author.
+        None if matches!(peer, e::Peer::User(_))
+            || (matches!(peer, e::Peer::Channel(_))
+                && matches!(raw, e::Message::Message(message) if message.post)) =>
+        {
+            request.peer.clone()
+        }
+        // Group membership establishes message scope, not the sender. Skip
+        // unattributed items while retaining their observed native cursor.
+        None => return Ok((id, None)),
     };
     let mid = format!("{}|{}:{}", request.account, request.peer, id);
     let direction = if service {
@@ -152,7 +162,7 @@ fn project(
     }
     Ok((
         id,
-        json!({
+        Some(json!({
             "source":{"account_ref":request.account,"conversation_id":request.conversation,
                       "peer_id":request.peer,"channel":"telegram","message_id":mid,
                       "provider_message_id":id.to_string(),"direction":direction,
@@ -161,7 +171,7 @@ fn project(
                       "invocation":{"mention":false,"reply":false}},
             "author":{"id":sender,"name":"","role":if out {"owner"} else {"participant"}},
             "text":body,"at":date,"edited_at":edited_at,"media":media
-        }),
+        })),
     ))
 }
 
@@ -188,9 +198,10 @@ fn page(
         .map(|(id, _)| request.cursor(*id))
         .unwrap_or_default();
     let more = !next.is_empty();
+    let partial = messages.iter().any(|(_, message)| message.is_none());
     Ok(
-        json!({"messages":messages.into_iter().map(|(_,m)| m).collect::<Vec<_>>(),
-              "next_cursor":next,"partial":false,"more_stored":more,"page_limit":request.limit}),
+        json!({"messages":messages.into_iter().filter_map(|(_,m)| m).collect::<Vec<_>>(),
+              "next_cursor":next,"partial":partial,"more_stored":more,"page_limit":request.limit}),
     )
 }
 
