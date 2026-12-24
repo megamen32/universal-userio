@@ -79,6 +79,10 @@ pub struct Candidate {
 }
 
 struct OldState { inode:(u64,u64), digest:[u8;32], _key:std::fs::File }
+// A concurrent fork can retain an open file description until exec. The
+// previous-key lease belongs to this old snapshot, not to an inherited fd.
+impl Drop for OldState { fn drop(&mut self) { let _=self._key.unlock(); } }
+
 
 fn no_sidecars(path:&Path)->Result<(), &'static str> {
     for suffix in ["-wal","-shm","-journal"] {
@@ -345,6 +349,18 @@ impl Drop for Candidate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_state_releases_key_even_when_fork_inherits_descriptor() {
+        let directory=tempfile::tempdir().unwrap();
+        let lease=crate::native::lock_file(directory.path(),"key.lock",false).unwrap();
+        let inherited=lease.try_clone().unwrap();
+        let state=OldState { inode:(0,0),digest:[0;32],_key:lease };
+        assert!(crate::native::lock_file(directory.path(),"key.lock",false).is_err());
+        drop(state);
+        assert!(crate::native::lock_file(directory.path(),"key.lock",false).is_ok());
+        drop(inherited);
+    }
     use std::{cell::RefCell,rc::Rc};
     use grammers_session::Session;
     struct IdentityReply(i64);
