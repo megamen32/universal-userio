@@ -30,6 +30,35 @@ _NOTICEPLACE_SCOPE_AUTHORITY = object()
 CONTROL_CONFIG = Path('/etc/userio-containers/matrix-call-control.json')
 
 
+def validate_control_route(value):
+    """The explicit owner and socket are a matched pair, never independent hints."""
+    allowed = (
+        {"execution_host": "roomhacker-server-88", "socket_path": "/run/agentcall/primary88/control.sock"},
+        {"execution_host": "roomhacker-server-100", "socket_path": "/run/agentcall/control.sock"},
+    )
+    if not isinstance(value, dict) or value not in allowed:
+        raise ValueError("explicit private primary voice control route required")
+    return value
+
+
+def _private_control_metadata(metadata):
+    return (stat.S_ISREG(metadata.st_mode) and metadata.st_uid in {0, os.geteuid()}
+            and not metadata.st_mode & 0o077 and metadata.st_size <= 4096)
+
+
+def read_private_control_route(path, metadata):
+    if not _private_control_metadata(metadata):
+        raise PermissionError("private control configuration required")
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not _private_control_metadata(os.fstat(stream.fileno())):
+            raise PermissionError("private control configuration required")
+        raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise PermissionError("control configuration exceeds limit")
+    return validate_control_route(json.loads(raw))
+
+
 def control_route(*, required=False):
     """Resolve private primary IPC; invalid configured routes never use local voice."""
     try:
@@ -40,23 +69,7 @@ def control_route(*, required=False):
     except OSError:
         raise PermissionError('primary Matrix voice control is not authorized') from None
     try:
-        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid not in {0,os.geteuid()}
-                or metadata.st_mode&0o077 or metadata.st_size>4096):
-            raise ValueError('private control configuration required')
-        descriptor=os.open(CONTROL_CONFIG,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-        with os.fdopen(descriptor) as stream:
-            opened=os.fstat(stream.fileno())
-            if (not stat.S_ISREG(opened.st_mode) or opened.st_uid not in {0,os.geteuid()}
-                    or opened.st_mode&0o077 or opened.st_size>4096):
-                raise ValueError('private control configuration required')
-            raw=stream.read(4097)
-            if len(raw)>4096:raise ValueError('control configuration exceeds limit')
-        value=json.loads(raw)
-        if (not isinstance(value,dict) or set(value)!={'socket_path','execution_host'}
-                or value['execution_host']!='roomhacker-server-88'
-                or value['socket_path']!='/run/agentcall/primary88/control.sock'):
-            raise ValueError('primary88 private control route required')
-        return value
+        return read_private_control_route(CONTROL_CONFIG, metadata)
     except (OSError,ValueError,TypeError):
         raise PermissionError('primary Matrix voice control is not authorized') from None
 
