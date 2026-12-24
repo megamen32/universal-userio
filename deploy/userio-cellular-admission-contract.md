@@ -84,3 +84,34 @@ PYTHONPATH=src python -m pytest -q tests/test_phone_admission.py tests/test_phon
 Tests use only reserved synthetic target strings, local private temporary
 files, concurrent transactions and synthetic evidence frames. No real
 provider, credentials, voice process, or calls are used.
+
+## Independent voice-side provider prerequisite
+
+The stacked `voice.owned_asterisk_phone.OwnedAsteriskPhone` implements the
+private provider protocol with a second, separate service-owned ledger.
+The caller admission UUID is the AudioSocket UUID; the complete reservation
+is fsynced before an injected originate can run. An exclusive-owner gate and
+an exact lifecycle observation must support absence before a fresh dispatch;
+unavailable observation, orphaned terminal/stop markers, or conflicting evidence
+fail closed. A CLI exit code is not lifecycle evidence. The injected effect
+must prove exact UUID lifecycle: a positive ringing/active observation, or a
+proved terminal event. A terminal receipt is immutable even across restart and
+cannot regress to active. A hangup has a separate irreversible local intent
+marker; no match/nonzero exit/timeout remains unknown until an exact terminal
+event is observed, and duplicate requests never reissue it.
+
+The adapter has **no real effect implementation**. A runtime Asterisk/AMI
+adapter must prove an authoritative durable ledger (not an arbitrary restored
+empty directory), exact call correlation, the exclusive primary lease held
+through every effect, and terminal evidence from the actual owned channel.
+The legacy `asterisk -rx` return code, absence of a channel in a poll, or an
+AudioSocket session's end alone does not prove a completed cellular call.
+No raw legacy prepare or public call catalog wiring is included. The
+independent event-ingress primary handoff need not wait for this feature.
+
+Synthetic verification, including a real Unix socketpair and a child Python
+process standing in for the originate/stop CLI (no real phone or Asterisk):
+
+```sh
+PYTHONPATH=src python -m pytest -q tests/test_phone_admission.py tests/test_phone_voice_contract.py tests/test_owned_asterisk_phone.py
+```
