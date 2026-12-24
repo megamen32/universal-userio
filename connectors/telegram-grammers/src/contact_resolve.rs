@@ -25,7 +25,21 @@ pub(crate) fn username(input: &Value) -> Result<String, &'static str> {
     Ok(name.to_owned())
 }
 
+const LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
+
 pub(crate) async fn resolve<I: Invoker, S: Session>(
+    invoker: &I,
+    session: &S,
+    name: &str,
+) -> Result<Value, &'static str> {
+    // The core has a five-second HTTP deadline. Do not retain the serial
+    // connector owner after the original caller has stopped waiting.
+    tokio::time::timeout(LOOKUP_BUDGET, resolve_inner(invoker, session, name))
+        .await
+        .map_err(|_| "unavailable")?
+}
+
+async fn resolve_inner<I: Invoker, S: Session>(
     invoker: &I,
     session: &S,
     name: &str,
