@@ -787,3 +787,21 @@ def test_history_page_hash_is_bound_to_candidate_and_historical_revision(monkeyp
     # recorded receipt omits it; the controller's exact hash comparison fails.
     assert "connectors/telegram-grammers/src/server.rs" in release.backend_recovery_hash_paths("old-pin", {})
     assert len(calls) == 3
+
+def test_contact_sources_hash_only_for_revisions_with_registered_resolver(monkeypatch):
+    release = _load_release_module()
+    history = "connectors/telegram-grammers/src/history_page.rs"
+    contact = "connectors/telegram-grammers/src/contact_resolve.rs"
+    registry = "src/universal_userio/connector_contract.py"
+    assert {history, contact, registry} <= set(release.BACKEND_SOURCE_HASH_PATHS)
+
+    def ls_tree(args):
+        if "contact-pin" in args:
+            return history + "\n" + contact
+        return history if "history-pin" in args else ""
+
+    monkeypatch.setattr(release, "output", ls_tree)
+    assert {history, contact, registry} <= set(release.backend_recovery_hash_paths("contact-pin", {}))
+    prior = release.backend_recovery_hash_paths("history-pin", {})
+    assert history in prior and contact not in prior and registry not in prior
+    assert not {history, contact, registry}.intersection(release.backend_recovery_hash_paths("old-pin", {}))

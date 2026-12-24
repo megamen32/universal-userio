@@ -30,7 +30,7 @@ pub(crate) async fn resolve<I: Invoker, S: Session>(
     session: &S,
     name: &str,
 ) -> Result<Value, &'static str> {
-    let e::contacts::ResolvedPeer::ResolvedPeer(response) = invoker
+    let e::contacts::ResolvedPeer::Peer(response) = invoker
         .invoke(&functions::contacts::ResolveUsername {
             username: name.to_owned(),
             referer: None,

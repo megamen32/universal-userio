@@ -45,7 +45,7 @@ impl Invoker for Synthetic {
             "Synthetic".to_string().serialize(&mut user);
             "Contact".to_string().serialize(&mut user);
             "synthetic_peer".to_string().serialize(&mut user);
-            e::contacts::ResolvedPeer::ResolvedPeer(t::contacts::ResolvedPeer {
+            e::contacts::ResolvedPeer::Peer(t::contacts::ResolvedPeer {
                 peer:e::Peer::User(t::PeerUser { user_id:99 }),
                 chats:vec![],users:vec![e::User::from_bytes(&user).unwrap()],
             }).to_bytes()

@@ -79,10 +79,10 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'dion_auth.py', 'dion_chat.py', 'dion_calls.py', 'messenger_dion.py', 'source_projection.py',
     'delivery_reconciliation.py', 'provider_readback.py', 'gmail_sent_reconciliation.py', 'channels/max_client.py', 'channels/whatsapp.py', 'channels/sms_gateway.py', 'store.py', 'adapters.py', 'inbound_connector.py', 'runtime.py',
     'voice/agentcall_phone_tts.py', 'messenger_telegram_mirror.py',
-    'relay_account_bridge.py', 'contact_start.py', 'mcp_dispatch.py',
+    'relay_account_bridge.py', 'contact_start.py', 'connector_contract.py', 'mcp_dispatch.py',
     'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html')) + tuple(
     'connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'Cargo.lock',
-        'src/account_page.rs', 'src/candidate.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
+        'src/account_page.rs', 'src/candidate.rs', 'src/contact_resolve.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
         'src/history_page.rs', 'src/incoming.rs', 'src/key_session.rs', 'src/lib.rs', 'src/lifecycle.rs',
         'src/main.rs', 'src/native_http.rs', 'src/native.rs', 'src/operations.rs',
         'src/provider.rs', 'src/server.rs', 'src/store.rs', 'src/verify.rs')) + (
@@ -97,20 +97,30 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
 # these additions only when the original immutable Git tree actually has them.
 BACKEND_REVISION_ADDED_SOURCES = (
     'connectors/telegram-grammers/src/history_page.rs',
+    'connectors/telegram-grammers/src/contact_resolve.rs',
 )
+# The registry already existed when older receipts were made. Its hash is
+# mandatory for the new resolver revision but absent from old hash contracts.
+BACKEND_EXISTING_HASH_GATES = {
+    'src/universal_userio/connector_contract.py': 'connectors/telegram-grammers/src/contact_resolve.rs',
+}
 
 
 def backend_recovery_hash_paths(revision, recorded_hashes):
     sources = BACKEND_SOURCE_HASH_PATHS
     if '/opt/userio-telegram-qr/server.mjs' in recorded_hashes:
-        return tuple(p for p in sources if not p.startswith('connectors/telegram-grammers/')) + tuple(
+        return tuple(p for p in sources if not p.startswith('connectors/telegram-grammers/')
+                     and p not in BACKEND_EXISTING_HASH_GATES) + tuple(
             'deploy/telegram-qr-connector/' + f for f in ('server.mjs', 'account-card.mjs', 'session-lock.mjs'))
     additions = set(BACKEND_REVISION_ADDED_SOURCES)
     present = set(output(repo_git_argv(ROOT, 'ls-tree', '-r', '--name-only', revision, '--',
                                       *BACKEND_REVISION_ADDED_SOURCES)).splitlines())
     if not present <= additions:
         raise RuntimeError('invalid revision source-tree selection')
-    return tuple(path for path in sources if path not in additions or path in present)
+    return tuple(path for path in sources
+                 if (path not in additions or path in present)
+                 and (path not in BACKEND_EXISTING_HASH_GATES
+                      or BACKEND_EXISTING_HASH_GATES[path] in present))
 
 
 def backend_source_target(path: str) -> str:
