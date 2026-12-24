@@ -1,8 +1,43 @@
 """Validate a trusted connector's complete history page before passive import."""
+import json
 import math
 
 from .adapters import inbox_message_from_envelope
 from .connector_contract import ConnectorError
+from .source_projection import routing_for
+
+
+def _passive_history_media(api, conv, item, existing):
+    media = list(item['media'])
+    source, author = item['source'], item['author']
+    if conv['source'] != 'telegram' or source['direction'] != 'outgoing':
+        return media
+    previous = routing_for(api.store.attachments_for_message(
+        source=conv['source'], message_id=source['message_id'], user_id=api.user)) if existing else {}
+    native = routing_for(media)
+    owner = conv['account_ref'].split(':', 1)[-1]
+    if not previous and not native and author['id'] == owner:
+        return media
+    routing = {**previous, **native}
+    if routing.get('author_id') != author['id']:
+        routing = {key:value for key,value in routing.items() if not key.startswith('author_')}
+    routing['author_id'] = author['id']
+    if author.get('name'):
+        routing['author_name'] = author['name']
+    attachment = {'kind':'telegram_routing','provider_ref':json.dumps(routing, ensure_ascii=False)}
+    # Keep one canonical routing row, never expose it as a new media file.
+    result = []
+    inserted = False
+    for value in media:
+        if isinstance(value, dict) and value.get('kind') == 'telegram_routing':
+            if not inserted:
+                result.append(attachment)
+                inserted = True
+        else:
+            result.append(value)
+    if not inserted:
+        result.append(attachment)
+    return result
 
 
 def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connector=None):
@@ -81,7 +116,8 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'peer_id':conv['peer_id'], 'conversation_kind':conv['conversation_kind'],
             'provider_reply_to':source.get('reply_to_provider_message_id') or '',
             'provider_thread_id':source.get('thread_id') or '',
-            'attachments':item['media'], 'reconciliation':True}, received_at=item['at']))
+            'attachments':_passive_history_media(api,conv,item,existing),
+            'reconciliation':True}, received_at=item['at']))
     if not mirror:
         api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
     if relay or mirror:

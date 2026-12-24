@@ -75,6 +75,8 @@ with tempfile.TemporaryDirectory() as directory:
         cached = surface.dispatch("userio.messenger.history", {**args,"refresh":False,"limit":10})
         assert cached.get("ok") and cached["fresh"] is False
         assert {"7","8"}.issubset({x["source"]["provider_message_id"] for x in cached["messages"]})
+        cached_out=next(x for x in cached["messages"] if x["source"]["provider_message_id"]=="7")
+        assert cached_out["author"]["id"]=="-1000000000042", cached_out
         print("PASS: verified provider pages, passive import, author scope, no provider read ACK")
     except BaseException:
         process.terminate()

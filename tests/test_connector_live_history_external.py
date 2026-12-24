@@ -1,3 +1,4 @@
+import pytest
 """Public history refresh through an account-bound loopback connector."""
 import json
 import threading
@@ -239,7 +240,8 @@ def test_external_mcp_rejects_late_mismatched_provider_identity(tmp_path):
         connector.shutdown(); thread.join(); connector.server_close(); store.close()
 
 
-def test_telegram_history_preserves_voice_enrichment_and_forum_thread(tmp_path):
+@pytest.mark.parametrize("case", ["author", "same-size", "size-change", "kind-change", "legacy"])
+def test_telegram_history_preserves_voice_enrichment_and_forum_thread(tmp_path, case):
     """Metadata-only native refresh must not erase already enriched cache state."""
     store = SQLiteUserIOStore(tmp_path/'state.sqlite')
     owner = store.owner().user_id
@@ -252,13 +254,14 @@ def test_telegram_history_preserves_voice_enrichment_and_forum_thread(tmp_path):
                 'src':'fixture-voice','attachment_id':'fixture-attachment','provider_ref':'8',
                 'transcript':'synthetic transcript','transcription_status':'completed',
                 'transcription_model':'fixture'}
+    if case!='legacy': enriched['provider_media_id']='document:42'
     chat, _ = service.receive(InboxMessage('telegram',mid,'99','synthetic transcript',1700000008,
                                            peer_id=peer,conversation_kind='group',attachments=(enriched,)),
                               route_id='telegram', account_ref=account)
     before = store.attachments_for_message(source='telegram',message_id=mid,user_id=owner)
     assert before[0]['transcript']=='synthetic transcript'
     assert before[0]['attachment_id']=='fixture-attachment'
-    state={'kind':'voice','size':7,'provider_ref':None}
+    state={'kind':'voice','size':7,'provider_ref':'8','provider_media_id':'document:42'}
     class Connector(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
         def respond(self, obj):
@@ -269,11 +272,12 @@ def test_telegram_history_preserves_voice_enrichment_and_forum_thread(tmp_path):
             def item(n,thread,media):
                 return {'source':{'account_ref':account,'conversation_id':chat,'peer_id':peer,
                     'channel':'telegram','message_id':account+'|'+peer+':'+n,'provider_message_id':n,
-                    'direction':'incoming','thread_id':thread,'reply_to_provider_message_id':'7'},
-                    'author':{'id':'99'},'text':'caption' if n=='8' else 'forum reply',
+                    'direction':'incoming' if n=='8' else 'outgoing','thread_id':thread,'reply_to_provider_message_id':'7'},
+                    'author':{'id':'99' if n=='8' else peer},'text':'caption' if n=='8' else 'forum reply',
                     'at':1700000000+int(n),'edited_at':0,'media':media}
             attachment={'kind':state['kind'],'size':state['size'],'content_type':'audio/ogg',
-                        'filename':'telegram-file'}
+                        'filename':'telegram-file','provider_media_id':state['provider_media_id'],
+                        'transcription_status':'not_requested'}
             if state['provider_ref'] is not None: attachment['provider_ref']=state['provider_ref']
             self.respond({'version':1,'request_id':request['request_id'],'ok':True,'result':{
                 'messages':[item('8','', [attachment]),item('9','77',[])],
@@ -287,18 +291,68 @@ def test_telegram_history_preserves_voice_enrichment_and_forum_thread(tmp_path):
         args={'account_ref':account,'conversation_id':chat,'limit':2,'refresh':True}
         result=surface.dispatch('userio.messenger.history',args)
         assert result['ok'] and result['fresh'], result
-        preserved=store.attachments_for_message(source='telegram',message_id=mid,user_id=owner)
+        preserved=[a for a in store.attachments_for_message(source='telegram',message_id=mid,user_id=owner)
+                   if a['kind']!='telegram_routing']
         assert preserved==before
         assert store.message(mid,source='telegram',user_id=owner)['body']=='synthetic transcript'
         cached=surface.dispatch('userio.messenger.history',{**args,'refresh':False})
         forum=next(m for m in cached['messages'] if m['source']['provider_message_id']=='9')
         assert forum['source']['thread_id']=='77'
         assert forum['source']['reply_to_provider_message_id']=='7'
-        # An actually different attachment must not acquire the old transcript.
-        state.update(kind='document',size=11,provider_ref='different-ref')
-        assert surface.dispatch('userio.messenger.history',args)['ok']
-        changed=store.attachments_for_message(source='telegram',message_id=mid,user_id=owner)[0]
-        assert changed['kind']=='document' and changed['size']==11
-        assert changed['transcript'] is None and changed['attachment_id'] is None
+        if case=='author':
+            assert forum['author']['id']==peer
+        elif case=='legacy':
+            # Keep the entire old cached snapshot; never bind unknown artwork
+            # or transcript to a newly discovered native media identifier.
+            assert preserved[0].get('provider_media_id') is None
+        else:
+            if case=='same-size':
+                state.update(provider_media_id='document:99')
+            elif case=='size-change':
+                state.update(size=11)
+            else:
+                state.update(kind='document',size=11,provider_ref='different-ref')
+            assert surface.dispatch('userio.messenger.history',args)['ok']
+            changed=store.attachments_for_message(source='telegram',message_id=mid,user_id=owner)[0]
+            assert changed['kind']==state['kind'] and changed['size']==state['size']
+            assert changed['transcript'] is None and changed['attachment_id'] is None
+            assert 'synthetic transcript' not in store.message(mid,source='telegram',user_id=owner)['body']
     finally:
         server.shutdown();thread.join();server.server_close();store.close()
+
+
+def test_telegram_media_identity_additive_legacy_schema(tmp_path):
+    import sqlite3
+    path=tmp_path/'legacy.sqlite'
+    store=SQLiteUserIOStore(path)
+    owner=store.owner().user_id
+    attachment={'kind':'voice','content_type':'audio/ogg','filename':'voice.ogg',
+                'size':7,'provider_ref':'8','transcript':'legacy transcript',
+                'transcription_status':'completed'}
+    store.upsert_attachment(source='telegram',message_id='telegram:123|42:8',attachment=attachment,user_id=owner)
+    store.close()
+    with sqlite3.connect(path) as old:
+        # Simulate the original on-disk schema that has all previous columns but
+        # no native media identity, before opening it with the updated backend.
+        old.execute('ALTER TABLE message_attachments DROP COLUMN provider_media_id')
+    store=SQLiteUserIOStore(path)
+    legacy=store.attachments_for_message(source='telegram',message_id='telegram:123|42:8',user_id=owner)[0]
+    assert legacy['transcript']=='legacy transcript' and legacy.get('provider_media_id') is None
+    store.upsert_attachment(source='telegram',message_id='telegram:123|42:8',
+                            attachment={**attachment,'provider_media_id':'document:42'},user_id=owner)
+    assert store.attachments_for_message(source='telegram',message_id='telegram:123|42:8',user_id=owner)[0]['provider_media_id']=='document:42'
+    store.close()
+    with sqlite3.connect(path) as old:
+        # Old backend uses explicit column names; rollback can still read/write.
+        old.execute("""INSERT OR REPLACE INTO message_attachments
+            (user_id,source,message_id,idx,kind,content_type,filename,size,src,attachment_id,provider_ref,
+             transcript,transcription_status,transcription_model)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (owner,'telegram','telegram:123|42:8',0,'voice','audio/ogg','voice.ogg',
+             7,None,None,'8','rollback read/write','completed',None))
+        assert old.execute("SELECT transcript FROM message_attachments WHERE user_id=?",(owner,)).fetchone()[0]=='rollback read/write'
+    store=SQLiteUserIOStore(path)
+    rolled_back=store.attachments_for_message(source='telegram',message_id='telegram:123|42:8',user_id=owner)[0]
+    assert rolled_back['transcript']=='rollback read/write'
+    assert rolled_back.get('provider_media_id') is None
+    store.close()

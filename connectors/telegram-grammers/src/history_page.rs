@@ -351,6 +351,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_document_projection_identifies_media_separately_from_message() {
+        let media = history_test_fixtures::document();
+        let e::MessageMedia::Document(ref document) = media else {
+            unreachable!()
+        };
+        let Some(e::Document::Document(native)) = &document.document else {
+            unreachable!()
+        };
+        let expected = format!("document:{}", native.id);
+        let attachment = crate::incoming::message_attachment(&media);
+        assert_eq!(attachment["provider_media_id"], expected);
+        assert!(attachment.get("provider_ref").is_none());
+    }
+
+    #[test]
     fn unattributed_group_message_is_partial_and_advances_native_cursor() {
         let request = PageRequest {
             account: "telegram:123".into(),
