@@ -137,7 +137,7 @@ TOOL_SPECS = (
         "user id. The answer names the account, the channel and the provider-native peer, so the next call can write "
         "to it. Nothing is sent to the contact here. A Telegram identifier needs the connector's own live session: "
         "when that session is down the answer carries code connector_unreachable or account_not_connected, and "
-        "userio.messenger.capabilities reports first_contact.supported=false for the same account.",
+        "userio.messenger.capabilities reports first_contact.supported=false for the same account. Registered Rust Telegram accounts resolve usernames only; telephone-number lookup is unsupported and never falls back to the retired connector.",
         schema(
             {
                 "account_ref": {"type": "string", "maxLength": 128},

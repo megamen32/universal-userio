@@ -34,6 +34,12 @@ impl VerifiedOwner {
             Self::Synthetic(owner)=>owner.history_stored(db,&config.user,&config.account,id).await,
         }
     }
+    async fn resolve_username(&self,account:&str,name:&str)->Result<Value,&'static str> {
+        match self {
+            Self::Client(owner)=>owner.resolve_username(account,name).await,
+            Self::Synthetic(owner)=>owner.resolve_username(account,name).await,
+        }
+    }
     async fn history_page(&self,config:&Config,request:crate::history_page::PageRequest)->Result<Value,&'static str> {
         let db=std::path::Path::new(&config.db);
         match self {
@@ -55,6 +61,17 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
     if request.get("version") != Some(&json!(1)) || id.is_empty() { return error("invalid_request"); }
     if request.get("account_ref").and_then(Value::as_str) != Some(&config.account) { return error("forbidden"); }
     let op=request["operation"].as_str().unwrap_or("");
+    if op == "contact.resolve" {
+        let Some((owner,runtime))=owner else { return error("unsupported_operation"); };
+        if !contact_resolution_ready(config) { return error("forbidden"); }
+        let name=match crate::contact_resolve::username(&request["input"]) {
+            Ok(name)=>name, Err(code)=>return error(code),
+        };
+        return match runtime.block_on(owner.resolve_username(&config.account,&name)) {
+            Ok(result)=>json!({"version":1,"request_id":id,"ok":true,"result":result}),
+            Err(code)=>error(code),
+        };
+    }
     if op == "history.refresh" {
         let Some((owner,runtime))=owner else { return error("unsupported_operation"); };
         let Some(chat)=request["input"]["conversation_id"].as_str() else { return error("invalid_request"); };
@@ -305,6 +322,10 @@ fn reply_ready(config:&Config)->bool {
     let Ok(db)=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
     db.query_row("SELECT EXISTS(SELECT 1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram' AND enabled=1 AND can_reply=1)",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false)
 }
+fn contact_resolution_ready(config:&Config)->bool {
+    let Ok(db)=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
+    db.query_row("SELECT EXISTS(SELECT 1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram' AND enabled=1 AND can_read=1)",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false)
+}
 unsafe extern "C" { #[link_name="geteuid"] fn libc_geteuid()->u32; }
 pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) {
         if request.method() == &tiny_http::Method::Get && matches!(request.url(), "/" | "/telegram-qr/") {
@@ -320,7 +341,7 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
         let (status, body) = if !authorized { (401, json!({"error":"unauthorized"})) }
         else if request.method().as_str() == "GET" && request.url() == "/v1/capabilities" {
             let mut caps=vec!["channels.read"];
-            if owner.is_some() {caps.extend(["download","history.refresh"])}
+            if owner.is_some() {caps.extend(["download","history.refresh"]); if contact_resolution_ready(config) {caps.push("contact.resolve")} }
             match owner {
                 Some((VerifiedOwner::Client(_),_)) if reply_ready(config)=>caps.extend(["reply","schedule","media_send","scheduled_list","scheduled_edit","scheduled_cancel"]),
                 Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_TEST_DRAFT").as_deref()==Ok("1")=>caps.extend(["react","reply"]),

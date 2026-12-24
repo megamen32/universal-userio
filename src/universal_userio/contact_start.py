@@ -107,6 +107,16 @@ class ContactStarter:
                     "reason": "contact_resolution_unsupported"}
         if provider != "telegram":
             return {"supported": True, "availability": "available", "reason": ""}
+        registry = getattr(self._service, "connector_registry", None)
+        if registry is not None and registry.has_account(user_id, account_ref):
+            from .connector_contract import ConnectorError
+            try:
+                registry.select(user_id, account_ref, "contact.resolve")
+            except ConnectorError as error:
+                reason = {"unsupported_operation": "contact_resolution_unsupported",
+                          "unavailable": "connector_unreachable"}.get(str(error), "connector_status_unavailable")
+                return {"supported": False, "availability": "unavailable", "reason": reason}
+            return {"supported": True, "availability": "available", "reason": ""}
         outbox = getattr(self._service, "telegram_outbox", None)
         status = getattr(outbox, "contact_resolution_status", None)
         if not callable(status):
@@ -194,23 +204,40 @@ class ContactStarter:
         from .adapters import TelegramConnectorRefused
         from .contracts import ContactResolutionUnavailable
 
-        outbox = getattr(self._service, "telegram_outbox", None)
-        resolve = getattr(outbox, "resolve_contact", None)
-        if not callable(resolve):
-            raise ContactStartError("contact_resolution_unsupported:telegram")
-        value = identifier.strip().lstrip("@")
-        try:
-            found = resolve(value, account_ref=str(account["id"]))
-        except ContactStartError:
-            raise
-        except ContactResolutionUnavailable as error:
-            raise ContactStartError(error.code) from None
-        except TelegramConnectorRefused as error:
-            # The connector answered before touching Telegram: it holds no
-            # live session for this account.
-            raise ContactStartError(error.connector_code or "account_not_connected") from None
-        except ValueError as error:
-            raise ContactStartError(str(error) or "contact_telegram_not_resolved") from None
+        account_ref = str(account["id"])
+        registry = getattr(self._service, "connector_registry", None)
+        if registry is not None and registry.has_account(user_id, account_ref):
+            from .connector_contract import ConnectorError
+            # Username only on the Rust path; no phone import or stale QR fallback.
+            value = identifier.strip().removeprefix("@")
+            if not re.fullmatch(r"[A-Za-z0-9_]{1,32}", value) or not re.search(r"[A-Za-z]", value):
+                raise ContactStartError("contact_telegram_identifier_unsupported")
+            try:
+                found = registry.execute(user_id, account_ref, "contact.resolve", {"username": value})
+            except ConnectorError as error:
+                code = {"unsupported_operation":"contact_resolution_unsupported:telegram",
+                        "unavailable":"connector_unreachable","not_found":"contact_telegram_not_resolved",
+                        "forbidden":"contact_resolution_forbidden","invalid_request":"contact_identifier_invalid"}.get(
+                            str(error), "connector_status_unavailable")
+                raise ContactStartError(code) from None
+        else:
+            outbox = getattr(self._service, "telegram_outbox", None)
+            resolve = getattr(outbox, "resolve_contact", None)
+            if not callable(resolve):
+                raise ContactStartError("contact_resolution_unsupported:telegram")
+            value = identifier.strip().lstrip("@")
+            try:
+                found = resolve(value, account_ref=str(account["id"]))
+            except ContactStartError:
+                raise
+            except ContactResolutionUnavailable as error:
+                raise ContactStartError(error.code) from None
+            except TelegramConnectorRefused as error:
+                # The connector answered before touching Telegram: it holds no
+                # live session for this account.
+                raise ContactStartError(error.connector_code or "account_not_connected") from None
+            except ValueError as error:
+                raise ContactStartError(str(error) or "contact_telegram_not_resolved") from None
         peer_id = str((found or {}).get("peer_id") or "")
         if not peer_id.lstrip("-").isdigit():
             raise ContactStartError("contact_telegram_not_resolved")

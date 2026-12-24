@@ -491,6 +491,9 @@ impl RunningClient {
     pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> {
         crate::lifecycle::request_history_stored(&self.requests,db,user,account,id).await
     }
+    pub(crate) async fn resolve_username(&self,account:&str,name:&str)->Result<serde_json::Value,&'static str> {
+        crate::lifecycle::request_resolve_username(&self.requests,account,name).await
+    }
     pub(crate) async fn history_page(&self, db:&std::path::Path, user:&str, request:crate::history_page::PageRequest)->Result<serde_json::Value,&'static str> {
         crate::lifecycle::request_history_page(&self.requests, db, user, request).await
     }
