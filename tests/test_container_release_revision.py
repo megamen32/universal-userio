@@ -781,8 +781,10 @@ def test_history_page_hash_is_bound_to_candidate_and_historical_revision(monkeyp
         return source if "new-pin" in args else ""
 
     monkeypatch.setattr(release, "output", ls_tree)
-    assert source in release.backend_recovery_hash_paths("new-pin", {})
-    assert source not in release.backend_recovery_hash_paths("old-pin", {})
+    core = "src/universal_userio/connector_live_history.py"
+    assert core in release.BACKEND_SOURCE_HASH_PATHS
+    assert {source, core} <= set(release.backend_recovery_hash_paths("new-pin", {}))
+    assert not {source, core}.intersection(release.backend_recovery_hash_paths("old-pin", {}))
     # The new file is included for a new immutable revision even if the
     # recorded receipt omits it; the controller's exact hash comparison fails.
     assert "connectors/telegram-grammers/src/server.rs" in release.backend_recovery_hash_paths("old-pin", {})

@@ -80,6 +80,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'direction':source.get('direction'), 'edited_at':item.get('edited_at', 0),
             'peer_id':conv['peer_id'], 'conversation_kind':conv['conversation_kind'],
             'provider_reply_to':source.get('reply_to_provider_message_id') or '',
+            'provider_thread_id':source.get('thread_id') or '',
             'attachments':item['media'], 'reconciliation':True}, received_at=item['at']))
     if not mirror:
         api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
