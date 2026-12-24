@@ -55,6 +55,46 @@ SUMMARY_CACHE_KIND_DEFAULTS = {
 }
 
 
+def _preserve_passive_telegram_attachment(attachment, previous, native_id):
+    """Retain enrichment when an account-scoped history page carries metadata only.
+
+    The caller selects the same user/source/message/index under the ingest
+    transaction. A different provider reference, media kind, size or specific
+    MIME type is evidence of a replacement and must not inherit enrichment.
+    Explicitly enriched provider results remain authoritative.
+    """
+    if previous is None or attachment.get("kind") != previous.get("kind"):
+        return attachment
+    enrichment = ("src", "attachment_id", "transcript", "transcription_model")
+    if any(attachment.get(key) not in (None, "") for key in enrichment):
+        return attachment
+    if attachment.get("transcription_status") not in (None, "", "not_requested"):
+        return attachment
+    refs = (attachment.get("provider_ref"), previous.get("provider_ref"))
+    if any(ref not in (None, "", native_id) for ref in refs):
+        return attachment
+    old_size, new_size = previous.get("size"), attachment.get("size")
+    if old_size is not None and new_size is not None and old_size != new_size:
+        return attachment
+    old_type, new_type = previous.get("content_type"), attachment.get("content_type")
+    generic = (None, "", "application/octet-stream")
+    if old_type not in generic and new_type not in generic and old_type != new_type:
+        return attachment
+    merged = dict(attachment)
+    for key in (*enrichment, "provider_ref", "transcription_status"):
+        if previous.get(key) not in (None, ""):
+            merged[key] = previous[key]
+    if new_type in generic and old_type not in generic:
+        merged["content_type"] = old_type
+    if new_size is None and old_size is not None:
+        merged["size"] = old_size
+    if merged.get("filename") in (None, "", "telegram-file", "photo.jpg",
+                                   f"attachment-{attachment.get('idx') or 0}"):
+        if previous.get("filename"):
+            merged["filename"] = previous["filename"]
+    return merged
+
+
 def _sqlite_env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
     try:
         value = int(os.environ.get(name, str(default)))
@@ -2442,6 +2482,15 @@ class SQLiteUserIOStore:
                     )
                 }
             for att in (message.attachments or ()):
+                if passive and message.source == "telegram" and message.reconciliation:
+                    prior_attachment = self._connection.execute(
+                        "SELECT * FROM message_attachments WHERE user_id=? AND source=? AND message_id=? AND idx=?",
+                        (user_id, message.source, message.message_id, int(att.get("idx") or 0)),
+                    ).fetchone()
+                    att = _preserve_passive_telegram_attachment(
+                        att, dict(prior_attachment) if prior_attachment is not None else None,
+                        message.message_id.rsplit(":", 1)[-1],
+                    )
                 if (message.reconciliation and att.get("kind") in {"voice", "audio"}
                         and att.get("transcription_status") == "not_requested"):
                     # A metadata-only history fetch must not erase an existing

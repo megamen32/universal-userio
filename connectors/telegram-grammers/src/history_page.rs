@@ -140,12 +140,16 @@ fn project(
     if let e::Message::Message(m) = raw {
         provider::add_reply_coordinates(&mut meta, m);
         edited_at = m.edit_date;
-        if let Some(attachment) = m
+        if let Some(mut attachment) = m
             .media
             .as_ref()
             .map(crate::incoming::message_attachment)
             .filter(|item| !item.is_null())
         {
+            attachment["provider_ref"] = json!(id.to_string());
+            if matches!(attachment["kind"].as_str(), Some("voice" | "audio")) {
+                attachment["transcription_status"] = json!("not_requested");
+            }
             media.push(attachment);
         }
     }

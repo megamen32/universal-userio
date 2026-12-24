@@ -237,3 +237,68 @@ def test_external_mcp_rejects_late_mismatched_provider_identity(tmp_path):
     finally:
         proc.send_signal(signal.SIGINT); proc.wait(timeout=10); proc.stderr.close()
         connector.shutdown(); thread.join(); connector.server_close(); store.close()
+
+
+def test_telegram_history_preserves_voice_enrichment_and_forum_thread(tmp_path):
+    """Metadata-only native refresh must not erase already enriched cache state."""
+    store = SQLiteUserIOStore(tmp_path/'state.sqlite')
+    owner = store.owner().user_id
+    account, peer = 'telegram:123', '-1000000000042'
+    store.register_account(account_id=account, provider='telegram', display_name='fixture',
+                           can_read=True, can_reply=False, credential_ref='fixture')
+    service = UserIOService(store, None, None)
+    mid = account+'|'+peer+':8'
+    enriched = {'kind':'voice','content_type':'audio/ogg','filename':'telegram-8.ogg','size':7,
+                'src':'fixture-voice','attachment_id':'fixture-attachment','provider_ref':'8',
+                'transcript':'synthetic transcript','transcription_status':'completed',
+                'transcription_model':'fixture'}
+    chat, _ = service.receive(InboxMessage('telegram',mid,'99','synthetic transcript',1700000008,
+                                           peer_id=peer,conversation_kind='group',attachments=(enriched,)),
+                              route_id='telegram', account_ref=account)
+    before = store.attachments_for_message(source='telegram',message_id=mid,user_id=owner)
+    assert before[0]['transcript']=='synthetic transcript'
+    assert before[0]['attachment_id']=='fixture-attachment'
+    state={'kind':'voice','size':7,'provider_ref':None}
+    class Connector(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def respond(self, obj):
+            data=json.dumps(obj).encode(); self.send_response(200); self.end_headers(); self.wfile.write(data)
+        def do_GET(self): self.respond({'version':1,'capabilities':['history.refresh']})
+        def do_POST(self):
+            request=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            def item(n,thread,media):
+                return {'source':{'account_ref':account,'conversation_id':chat,'peer_id':peer,
+                    'channel':'telegram','message_id':account+'|'+peer+':'+n,'provider_message_id':n,
+                    'direction':'incoming','thread_id':thread,'reply_to_provider_message_id':'7'},
+                    'author':{'id':'99'},'text':'caption' if n=='8' else 'forum reply',
+                    'at':1700000000+int(n),'edited_at':0,'media':media}
+            attachment={'kind':state['kind'],'size':state['size'],'content_type':'audio/ogg',
+                        'filename':'telegram-file'}
+            if state['provider_ref'] is not None: attachment['provider_ref']=state['provider_ref']
+            self.respond({'version':1,'request_id':request['request_id'],'ok':True,'result':{
+                'messages':[item('8','', [attachment]),item('9','77',[])],
+                'next_cursor':'','partial':False,'more_stored':False,'page_limit':2}})
+    server=ThreadingHTTPServer(('127.0.0.1',0),Connector)
+    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        service.connector_registry=ConnectorRegistry({(owner,account):[
+            HttpConnector(f'http://127.0.0.1:{server.server_port}',token='fixture')]})
+        surface=UserIOMcpSurface(store,service)
+        args={'account_ref':account,'conversation_id':chat,'limit':2,'refresh':True}
+        result=surface.dispatch('userio.messenger.history',args)
+        assert result['ok'] and result['fresh'], result
+        preserved=store.attachments_for_message(source='telegram',message_id=mid,user_id=owner)
+        assert preserved==before
+        assert store.message(mid,source='telegram',user_id=owner)['body']=='synthetic transcript'
+        cached=surface.dispatch('userio.messenger.history',{**args,'refresh':False})
+        forum=next(m for m in cached['messages'] if m['source']['provider_message_id']=='9')
+        assert forum['source']['thread_id']=='77'
+        assert forum['source']['reply_to_provider_message_id']=='7'
+        # An actually different attachment must not acquire the old transcript.
+        state.update(kind='document',size=11,provider_ref='different-ref')
+        assert surface.dispatch('userio.messenger.history',args)['ok']
+        changed=store.attachments_for_message(source='telegram',message_id=mid,user_id=owner)[0]
+        assert changed['kind']=='document' and changed['size']==11
+        assert changed['transcript'] is None and changed['attachment_id'] is None
+    finally:
+        server.shutdown();thread.join();server.server_close();store.close()

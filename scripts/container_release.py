@@ -79,7 +79,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'dion_auth.py', 'dion_chat.py', 'dion_calls.py', 'messenger_dion.py', 'source_projection.py',
     'delivery_reconciliation.py', 'provider_readback.py', 'gmail_sent_reconciliation.py', 'channels/max_client.py', 'channels/whatsapp.py', 'channels/sms_gateway.py', 'store.py', 'adapters.py', 'inbound_connector.py', 'runtime.py',
     'voice/agentcall_phone_tts.py', 'messenger_telegram_mirror.py',
-    'relay_account_bridge.py', 'contact_start.py', 'connector_contract.py', 'mcp_dispatch.py',
+    'relay_account_bridge.py', 'contact_start.py', 'connector_contract.py', 'connector_live_history.py', 'mcp_dispatch.py',
     'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html')) + tuple(
     'connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'Cargo.lock',
         'src/account_page.rs', 'src/candidate.rs', 'src/contact_resolve.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
@@ -99,10 +99,11 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'connectors/telegram-grammers/src/history_page.rs',
     'connectors/telegram-grammers/src/contact_resolve.rs',
 )
-# The registry already existed when older receipts were made. Its hash is
-# mandatory for the new resolver revision but absent from old hash contracts.
+# These existing sources become mandatory provenance checks only in the
+# immutable revisions that introduce their corresponding native capabilities.
 BACKEND_EXISTING_HASH_GATES = {
     'src/universal_userio/connector_contract.py': 'connectors/telegram-grammers/src/contact_resolve.rs',
+    'src/universal_userio/connector_live_history.py': 'connectors/telegram-grammers/src/history_page.rs',
 }
 
 
