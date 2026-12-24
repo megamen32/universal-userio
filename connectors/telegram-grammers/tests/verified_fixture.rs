@@ -38,7 +38,14 @@ impl Invoker for Synthetic {
             e::messages::Dialogs::Dialogs(t::messages::Dialogs { dialogs:vec![],messages:vec![],chats:vec![],users:vec![e::User::from_bytes(&user).unwrap()] }).to_bytes()
         } else if id==f::messages::GetHistory::CONSTRUCTOR_ID {
             let request=f::messages::GetHistory::from_bytes(&bytes[4..]).unwrap();
-            if std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some() {
+            if std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some() && request.limit==50 {
+                assert!(matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,access_hash:456 })));
+                let e::Message::Message(mut message)=fixtures::raw_message_id(None,8) else { unreachable!() };
+                message.date=1700000008;
+                message.message="latest native message".into();
+                message.peer_id=e::Peer::User(t::PeerUser {user_id:99});
+                e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+            } else if std::env::var_os("USERIO_TEST_HISTORY_PAGE").is_some() {
                 assert_eq!(request.limit,1);
                 assert!(matches!(request.peer,e::InputPeer::User(t::InputPeerUser { user_id:99,access_hash:456 })));
                 let messages=match request.offset_id {

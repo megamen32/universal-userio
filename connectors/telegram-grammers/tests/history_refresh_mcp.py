@@ -43,6 +43,12 @@ with tempfile.TemporaryDirectory() as directory:
         connector = HttpConnector("http://" + address, token=token.read_text())
         service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
         surface = UserIOMcpSurface(store, service)
+        # Actual public consumer path: channels.read (not the new history operation).
+        legacy = surface.dispatch("userio.channels.read", {"channel":"telegram","chat_id":chat,
+                                                           "history_limit":1,"include_images":False})
+        assert legacy.get("ok"), legacy
+        assert legacy["chat"]["messages"][-1]["body"] == "latest native message"
+        print("PASS: actual public channels.read with restored cold peer")
         args = {"account_ref":account, "conversation_id":chat, "limit":1, "refresh":True}
         first = surface.dispatch("userio.messenger.history", args)
         assert first.get("ok"), first
