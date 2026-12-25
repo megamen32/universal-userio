@@ -27,6 +27,16 @@ impl Invoker for Synthetic {
             let mut log=std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
             writeln!(log,"{id:08x}").unwrap();
         }
+        if let Ok(path)=std::env::var("USERIO_TEST_PROVIDER_HEALTH") {
+            assert!([f::updates::GetState::CONSTRUCTOR_ID, f::users::GetUsers::CONSTRUCTOR_ID].contains(&id),
+                "health must only read provider state or self identity, never messages, ACK or send");
+            match std::fs::read_to_string(path).unwrap().as_str() {
+                "up"=>(),
+                "down"=>return Err(InvocationError::Dropped("synthetic provider connection unavailable")),
+                "timeout"=>return std::future::pending().await,
+                _=>panic!("invalid synthetic health state"),
+            }
+        }
         let result=if id==f::updates::GetState::CONSTRUCTOR_ID {
             e::updates::State::State(t::updates::State { pts:1,qts:2,date:3,seq:4,unread_count:0 }).to_bytes()
         } else if id==f::users::GetUsers::CONSTRUCTOR_ID {
@@ -162,7 +172,7 @@ impl Invoker for Synthetic {
     }
 }
 fn main() {
-    let runtime=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let runtime=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_time().build().unwrap();
     let session=Arc::new(MemorySession::default());
     runtime.block_on(session.cache_peer(PeerInfo::Channel { id:42,auth:Some(PeerAuth::from_hash(123)),kind:None })).unwrap();
     if std::env::var_os("USERIO_TEST_HISTORY_COLD").is_none() {
