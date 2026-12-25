@@ -58,6 +58,9 @@ class SemanticSettings:
     dimensions: int = POINT_HASH
     embedding_timeout: int = EMBEDDING_TIMEOUT_SECONDS
     limits: Limits = Limits()
+    response_identity_version: str = ""
+    expected_http_model: str = ""
+    expected_mesh_model: str = ""
 
     def configured(self) -> bool:
         return bool(self.qdrant_url and self.qdrant_collection
@@ -127,6 +130,9 @@ def resolve_settings(store: Any, *, user_id: str | None = None,
         embedding_token=pick("embedding_token", "USERIO_SEARCH_EMBEDDING_TOKEN"),
         dimensions=dimensions if dimensions > 0 else POINT_HASH,
         embedding_timeout=embedding_timeout,
+        response_identity_version=environment.get("USERIO_SEARCH_RESPONSE_IDENTITY_VERSION", "").strip(),
+        expected_http_model=environment.get("USERIO_SEARCH_EXPECTED_HTTP_MODEL", "").strip(),
+        expected_mesh_model=environment.get("USERIO_SEARCH_EXPECTED_MESH_MODEL", "").strip(),
         limits=limits_from_sources(
             environment,
             decode_saved_limits(saved.get("limits_json")),
@@ -259,6 +265,18 @@ def embeddings_endpoint(base_url: str) -> str:
     return base + "/v1/embeddings"
 
 
+def expected_response_model(settings: SemanticSettings, transport: str) -> str | None:
+    """An operator-enabled version pins response identity separately per transport."""
+    if not settings.response_identity_version:
+        return None
+    if settings.response_identity_version != "v1":
+        raise SemanticUnavailable("unsupported embedding response identity version")
+    expected = settings.expected_mesh_model if transport == "mesh" else settings.expected_http_model
+    if not expected:
+        raise SemanticUnavailable("embedding response identity pin missing for selected transport")
+    return expected
+
+
 def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | None = None) -> list[list[float]]:
     if not texts:
         return []
@@ -267,6 +285,7 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
     payload = {"model": settings.embedding_model, "input": list(texts)}
     mesh_socket = os.environ.get("USERIO_MESH_CORE_SOCKET")
     if mesh_socket:
+        expected = expected_response_model(settings, "mesh")
         try:
             remote = run_task(MeshTaskConfig(mesh_socket), "embed:" + settings.embedding_model,
                               json.dumps({"input": list(texts)}, ensure_ascii=False,
@@ -280,8 +299,9 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
             except (TypeError, ValueError):
                 data = None
             if isinstance(data, dict):
-                return _vectors_from_response(data, texts, settings.dimensions)
+                return _vectors_from_response(data, texts, settings.dimensions, expected_model=expected)
             raise SemanticUnavailable(f'invalid mesh embedding result: {remote.task_id}')
+    expected = expected_response_model(settings, "http")
     request = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode(), method="POST",
         headers={"Content-Type": "application/json",
@@ -294,10 +314,13 @@ def embed(settings: SemanticSettings, texts: Sequence[str], *, timeout: int | No
         raise SemanticUnavailable(f"embeddings http {error.code}") from None
     except (OSError, urllib.error.URLError, ValueError) as error:
         raise SemanticUnavailable("embeddings unreachable") from error
-    return _vectors_from_response(data, texts, settings.dimensions)
+    return _vectors_from_response(data, texts, settings.dimensions, expected_model=expected)
 
 
-def _vectors_from_response(data: dict[str, Any], texts: Sequence[str], dimensions: int) -> list[list[float]]:
+def _vectors_from_response(data: dict[str, Any], texts: Sequence[str], dimensions: int, *,
+                           expected_model: str | None = None) -> list[list[float]]:
+    if expected_model is not None and (not isinstance(data, dict) or data.get("model") != expected_model):
+        raise SemanticUnavailable("embedding response identity mismatch")
     rows = sorted(data.get("data") or [], key=lambda row: int(row.get("index", 0)))
     if len(rows) != len(texts):
         raise SemanticUnavailable("embeddings returned an incomplete batch")
@@ -792,6 +815,7 @@ def ensure_collection(settings: SemanticSettings) -> dict[str, Any]:
     An existing collection whose contract differs is reported, never modified or
     removed.
     """
+    expected_response_model(settings, "mesh" if os.environ.get("USERIO_MESH_CORE_SOCKET") else "http")
     collection = f"/collections/{settings.qdrant_collection}"
     try:
         status, existing = qdrant_request(settings, "GET", collection, timeout=15)
@@ -840,6 +864,9 @@ def config_fingerprint(settings: SemanticSettings) -> str:
     material = "\\0".join([settings.qdrant_url, settings.qdrant_collection,
                            settings.embedding_url, settings.embedding_model,
                            str(settings.dimensions)])
+    if settings.response_identity_version:
+        material += "\\0response-identity:" + json.dumps([settings.response_identity_version,
+            settings.expected_http_model, settings.expected_mesh_model], ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(material.encode()).hexdigest()[:32]
 
 
