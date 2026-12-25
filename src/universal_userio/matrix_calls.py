@@ -121,6 +121,57 @@ def fresh_answer(events, target, started, prior, rtc_url):
                 for f in e.get('content',{}).get('foci_preferred',[]) if isinstance(f,dict)) for e in events)
 
 
+def _request_binding(user_id, account_ref, room_id, target, participants, request_scope):
+    return dict(user_id=user_id, account_ref=account_ref, room_id=room_id, target=target,
+                participants=sorted(participants) if participants is not None else None,
+                request_scope=request_scope)
+
+
+def _record_binding(record):
+    return _request_binding(record['user_id'], record['account_ref'], record['room_id'],
+                            record['target'], record.get('participants'), record.get('request_scope'))
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate receipt field')
+    return result
+
+
+def _read_claim(path):
+    try:
+        record = json.loads(path.read_text(), object_pairs_hook=_unique_object)
+        return record if isinstance(record, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _sync_claim(folder):
+    # Both admission and negative closure must survive a crash before any
+    # external call or safe-fallback receipt can escape.
+    for path in (folder, folder.parent, folder.parent.parent):
+        _sync_directory(path)
+
+
+def _write_closure(folder, receipt):
+    temporary = folder/('.closed-'+uuid.uuid4().hex)
+    with temporary.open('x') as output:
+        os.chmod(temporary, 0o600)
+        json.dump(receipt, output, ensure_ascii=False)
+        output.flush()
+        os.fsync(output.fileno())
+    temporary.replace(folder/'closed.json')
+
+
 class MatrixCalls:
     def __init__(self, service, root=None):
         self.service = service
@@ -149,6 +200,75 @@ class MatrixCalls:
                 # also keeps subsequent worker snapshots from erasing it.
                 stop.set()
             return record
+
+    def close_noticeplace(self, *, user_id, account_ref, room_id, target, request_id,
+                          participants=None, request_scope=None, _scope_authority=None):
+        """Fence an exact Notice Place admission, never stop or originate a call."""
+        if _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY:
+            raise PermissionError('call closure scope is server-controlled')
+        if not self.service._store.capability_enabled('send', user_id=user_id):
+            raise PermissionError('send capability disabled')
+        if not (16 <= len(request_id) <= 128 and room_id.startswith('!') and target.startswith('@')):
+            raise ValueError('invalid Notice Place call identity')
+        if not any(a['id'] == account_ref and a['provider'] == 'matrix' and a['enabled']
+                   for a in self.service._store.accounts(user_id=user_id)):
+            raise KeyError('Matrix account not found')
+        if (request_scope is None) != (participants is None):
+            raise ValueError('invalid server call request scope')
+        call_id = str(uuid.uuid5(uuid.NAMESPACE_URL, (request_scope or user_id)+'\0'+request_id))
+        binding = _request_binding(user_id, account_ref, room_id, target, participants, request_scope)
+        expected = dict(schema='noticeplace-matrix-close-v1', call_id=call_id,
+                        request_id=request_id, binding=binding)
+        result = dict(call_id=call_id, request_id=request_id, channel='matrix',
+                      account_ref=account_ref, room_id=room_id, target=target,
+                      receipt_type='noticeplace-matrix-close-v1',
+                      outcome='unknown', safe_to_fallback=False)
+        with self.lock:
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            folder = self.root/call_id
+            try:
+                folder.mkdir(mode=0o700)
+            except FileExistsError:
+                # The same exclusive directory is the cross-manager admission
+                # claim. A crash during either claim is ambiguity, not absence.
+                pass
+            else:
+                try:
+                    _write_closure(folder, expected)
+                except OSError:
+                    return result
+            if (folder/'call.json').exists():
+                if (folder/'closed.json').exists():
+                    return result
+                record = _read_claim(folder/'call.json')
+                if record is None or record.get('call_id') != call_id or record.get('status') not in (
+                        'accepted','ringing','active','failed','unknown','completed','unanswered'):
+                    return result
+                try:
+                    owned_binding = _record_binding(record)
+                except (KeyError, TypeError):
+                    return result
+                if owned_binding != binding:
+                    raise ValueError('call request conflict')
+                status = record['status']
+                if status in ('accepted','ringing','active') and call_id not in self.active:
+                    status = 'unknown'
+                return dict(result, outcome='call_exists', status=status)
+            closed = _read_claim(folder/'closed.json')
+            if (closed is None or set(closed) != set(expected) or
+                    closed.get('schema') != expected['schema'] or
+                    not isinstance(closed.get('binding'), dict) or
+                    set(closed['binding']) != set(binding)):
+                return result
+            if closed != expected:
+                raise ValueError('call request conflict')
+            try:
+                # Repeated closes also complete the durability check; a previous
+                # writer may have failed after renaming but before directory fsync.
+                _sync_claim(folder)
+            except OSError:
+                return result
+            return dict(result, outcome='closed_without_admission', safe_to_fallback=True)
 
     def start(self, *, user_id, account_ref, room_id, target, purpose, request_id,
               greeting='', max_seconds=120, confirm=False, agent_context=None,
@@ -210,11 +330,22 @@ class MatrixCalls:
                     raise ValueError('call request conflict') from None
                 if record['fingerprint'] != fingerprint: raise ValueError('call request conflict')
                 return record
+            if (folder/'closed.json').exists():
+                closure = _read_claim(folder/'closed.json')
+                expected = dict(schema='noticeplace-matrix-close-v1', call_id=call_id,
+                                request_id=request_id, binding=_record_binding(config))
+                if closure != expected:
+                    raise ValueError('call request conflict')
+                raise ValueError('call request closed')
             if self.active: raise ValueError('another Matrix voice call is active')
-            folder.mkdir(mode=0o700)
+            try:
+                folder.mkdir(mode=0o700)
+            except FileExistsError:
+                raise ValueError('call request conflict') from None
             record = dict(config, call_id=call_id, fingerprint=fingerprint, status='accepted',
                           answered=False, acknowledged=False, received_audio_bytes=0, created_at=time.time())
             self._save(record)
+            _sync_claim(folder)
             stop = threading.Event()
             self.active[call_id] = stop
             voice_ai = ({'endpoint': ai_settings['endpoint'], 'model': ai_settings['model'],

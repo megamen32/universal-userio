@@ -106,6 +106,21 @@ via another channel. When a safe fallback is permitted, preserve the same questi
 its unresolved state and approved recipient/channel policy. Quiet hours, mute,
 expiry, cancellation, human Stop and one-time exceptions remain explicit.
 
+For an uncertain Matrix Notice Place HTTP request, the same authorized sender
+may send the original Notice Place payload to
+`POST /v1/calls/matrix/noticeplace/close`. This does not stop an admitted call or
+contact a provider. It atomically competes with admission using the same durable
+request claim. A versioned response (`receipt_type: noticeplace-matrix-close-v1`)
+with `outcome: closed_without_admission` and `safe_to_fallback: true` proves the
+original request was fenced before call creation; match the request ID, call ID,
+channel, account, room, recipient and configured policy destination to the
+original delivery before proceeding. A late original POST cannot create that
+call even after a restart. The closure is a permanent negative receipt, not
+an expiring lease or a deletion of a call. An existing call, missing/malformed
+receipt, incomplete claim, conflicting binding or transport error never
+authorizes fallback via this endpoint. The caller must still enforce its
+original unresolved request and contact policy.
+
 ## Operation, documentation and migration
 
 - [Speech recognition and attachment OCR](operations/stt-ocr.md) documents

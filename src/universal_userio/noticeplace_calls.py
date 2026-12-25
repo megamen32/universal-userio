@@ -85,22 +85,45 @@ def _policy_destination(payload, actor_id, *, machine_authorized):
     return binding,matches[0]
 
 
+def _matrix_destination(service, user_id, payload, *, machine_authorized):
+    binding = None
+    if 'destination' in payload:
+        binding,user_id=_policy_destination(payload,user_id,machine_authorized=machine_authorized)
+        if not service._store.capability_enabled('send',user_id=user_id):
+            raise PermissionError('send capability disabled for configured account owner')
+    destination = ({k:binding[k] for k in ('account_ref','room_id','target')} if binding else
+                   dict(account_ref=os.environ['USERIO_MATRIX_NOTICE_ACCOUNT'],
+                        room_id=os.environ['USERIO_MATRIX_NOTICE_ROOM'],
+                        target=os.environ['USERIO_MATRIX_NOTICE_TARGET']))
+    return user_id,binding,destination
+
+
+def noticeplace_close(service, user_id, payload, *, machine_authorized=False):
+    """Close the exact Matrix request after uncertain HTTP delivery."""
+    request_id, _, _ = _request(payload)
+    from .matrix_calls import calls_for, _NOTICEPLACE_SCOPE_AUTHORITY
+    actor_id = user_id
+    user_id,binding,destination = _matrix_destination(
+        service,user_id,payload,machine_authorized=machine_authorized)
+    scoped_options = dict(participants=binding['participants'],request_scope=actor_id) if binding else {}
+    result = calls_for(service).close_noticeplace(
+        user_id=user_id, request_id=request_id, **destination, **scoped_options,
+        _scope_authority=_NOTICEPLACE_SCOPE_AUTHORITY)
+    if binding:
+        result.update(destination=binding)
+    return result
+
+
 def noticeplace_call(service, user_id, payload, *, channel='matrix', machine_authorized=False):
     request_id, purpose, greeting = _request(payload)
     actor_id=user_id
     binding=None
-    if 'destination' in payload:
-        if channel!='matrix':raise ValueError('policy destination requires Matrix')
-        binding,user_id=_policy_destination(payload,actor_id,machine_authorized=machine_authorized)
-        if not service._store.capability_enabled('send',user_id=user_id):
-            raise PermissionError('send capability disabled for configured account owner')
     if channel == 'matrix':
         from .matrix_calls import calls_for, _NOTICEPLACE_SCOPE_AUTHORITY
-        destination = ({k:binding[k] for k in ('account_ref','room_id','target')} if binding else
-                       dict(account_ref=os.environ['USERIO_MATRIX_NOTICE_ACCOUNT'],
-                            room_id=os.environ['USERIO_MATRIX_NOTICE_ROOM'],
-                            target=os.environ['USERIO_MATRIX_NOTICE_TARGET']))
+        user_id,binding,destination = _matrix_destination(
+            service,user_id,payload,machine_authorized=machine_authorized)
     elif channel == 'telegram':
+        if 'destination' in payload:raise ValueError('policy destination requires Matrix')
         from .telegram_calls import calls_for
         destination = dict(account_ref=os.environ['USERIO_TELEGRAM_NOTICE_ACCOUNT'],
                            target=os.environ['USERIO_TELEGRAM_NOTICE_TARGET'])
