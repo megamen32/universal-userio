@@ -359,12 +359,17 @@ def test_primary_control_stream_keeps_backend_receipt_and_transfers_account_snap
         finally:
             server.shutdown()
             thread.join()
-    assert receipt['status']=='completed' and receipt['answered'] is True
+    assert receipt['status']==('completed' if match_voice_id else 'unknown')
+    assert receipt['answered'] is True
     assert receipt['recording_host']=='roomhacker-server-88'
     assert receipt['voice_call_id']==voice_id
     assert receipt['received_audio_bytes']==expected
-    assert terminal_writes[0]['received_audio_bytes']==expected
-    assert terminal_writes[0]['recording_host']=='roomhacker-server-88'
+    if match_voice_id:
+        assert terminal_writes[0]['received_audio_bytes']==expected
+        assert terminal_writes[0]['recording_host']=='roomhacker-server-88'
+    else:
+        # The exact terminal receipt gate (PR81) never accepts a foreign end.
+        assert not terminal_writes
     local_archive.assert_not_called()
 
 
