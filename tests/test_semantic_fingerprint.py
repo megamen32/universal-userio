@@ -461,7 +461,8 @@ def test_probe_rejects_invalid_nested_qdrant_receipt(monkeypatch, receipt):
 @pytest.mark.parametrize("transport", ["http", "mesh"])
 @pytest.mark.parametrize("returned_model,pinned,accepted", [(None, True, False),
     ("synthetic-wrong-model", True, False), ("fixture-http", True, True),
-    ("fixture-http", False, False)])
+    ("fixture-http", False, False), (123, True, False), (True, True, False),
+    (["fixture-http"], True, False), ({"name": "fixture-http"}, True, False)])
 def test_canonical_provenance_refuses_unverified_same_width_before_write(tmp_path, monkeypatch,
                                                                        transport, returned_model, pinned, accepted):
     import io
@@ -579,3 +580,34 @@ def test_invalid_response_identity_configuration_stops_before_collection_request
     with pytest.raises(si.SemanticUnavailable, match="identity"):
         si.ensure_collection(conf)
     assert calls == []
+
+
+def test_response_identity_mesh_fallback_uses_exact_http_pin_before_confirmed_write(tmp_path, monkeypatch):
+    import io
+    import json
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    conf = replace(settings("new", 1024), response_identity_version="v1",
+                   expected_mesh_model="fixture-mesh", expected_http_model="fixture-http")
+    switch(store, uid, conf)
+    add(store, uid, 1)
+    monkeypatch.setenv("USERIO_MESH_CORE_SOCKET", "/fixture/nonexistent.sock")
+    calls = []
+    def mock_mesh(*args, **kwargs):
+        calls.append("mesh-unavailable")
+        return None
+    monkeypatch.setattr(si, "run_task", mock_mesh)
+    def mock_http(*args, **kwargs):
+        calls.append("http")
+        return io.BytesIO(json.dumps({"model": "fixture-http",
+            "data": [{"index": 0, "embedding": [1.0] * 1024}]}).encode())
+    monkeypatch.setattr(si.urllib.request, "urlopen", mock_http)
+    def mock_qdrant(conf, method, path, body=None, **kwargs):
+        assert method == "PUT" and path.endswith("/points?wait=true")
+        calls.append("confirmed-write")
+        return 200, {"status": "ok", "result": {"status": "completed"}}
+    monkeypatch.setattr(si, "qdrant_request", mock_qdrant)
+    result = si.backfill_step(store, conf, user_id=uid)
+    assert calls == ["mesh-unavailable", "http", "confirmed-write"]
+    assert result["indexed"] == 1 and result["failed"] == 0
+    assert si.scope_checkpoint(store, uid, si.config_fingerprint(conf)) == 1
