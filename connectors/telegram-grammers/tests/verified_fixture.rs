@@ -33,6 +33,10 @@ impl Invoker for Synthetic {
             if mode=="dead" && (health || id==f::messages::GetHistory::CONSTRUCTOR_ID) {
                 panic!("synthetic actor ended after verified startup");
             }
+            if health && mode=="startup_fail" {
+                std::fs::write(&path,"startup_failed").unwrap();
+                return Err(InvocationError::Dropped("synthetic initial connection failed"));
+            }
             if health && mode=="one_timeout" {
                 std::fs::write(&path,"up").unwrap();
                 return std::future::pending().await;
