@@ -10,6 +10,30 @@ Both endpoints require `Authorization: Bearer <token>` from trusted configuratio
 {"version":1,"capabilities":["channels.read"]}
 ```
 
+The verified Telegram Rust connector internally observes provider state and its
+own identity, independently of advertised operation support. When the HTTP
+admission handler is idle, a native probe has a three-second total deadline.
+A healthy response resets the failure streak; one timeout or a busy actor
+does not trigger retirement. Three consecutive failures spanning at least
+120 seconds (with bounded growing probe pauses), confirmed identity mismatch,
+or actual actor completion cause a nonzero whole-process exit after the
+current handler has settled. The account/key ownership fence remains pinned
+until process death. The connector never starts another owner or resubmits
+a mutation with an unknown receipt. The deployment supervisor must restart
+a failed process only after its exit. Watchdog retirement and an explicitly
+failed verified-provider connection attempt close any listening socket and wait
+only for the remainder of a minimum 120-second process lifetime, with the
+ownership fence pinned. Pre-connection local configuration, session, ownership
+and listen-port refusals retain their immediate error semantics. This keeps self-failure starts below the existing five-starts in
+300 seconds storm guard without serving stale capabilities. After an explicit
+verification error the prebound listener is closed before a bounded three-second
+native cleanup; remaining runtime retirement retains the account/key fence.
+This is not a retry inside the failed process and does not bound or repeat
+startup verification itself.
+An explicit SIGTERM/INT interrupts the lifetime delay; external kills/restarts
+are outside this self-failure pacing guarantee. Normal SIGTERM remains unchanged.
+No external retry of unknown actions is authorized by this health behavior.
+
 ## Execute
 
 `POST /v1/execute` takes JSON. A read has exactly one target, either `chat_id` or `message_id`; IDs are scoped to the locally authorized account. No credentials or private stored message bodies are included in the request.

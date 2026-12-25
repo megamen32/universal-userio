@@ -17,6 +17,11 @@ WORKDIR /build
 COPY connectors/telegram-grammers /build
 RUN cargo build --release --locked --bin userio-telegram-grammers
 
+FROM rust:1.95-trixie AS archive-intake-build
+WORKDIR /build
+COPY tools/userio-archive-intake /build
+RUN cargo build --release --locked
+
 FROM python:3.12-slim-trixie AS backend
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/opt/universal-userio/src \
@@ -31,6 +36,7 @@ RUN ln -s /usr/local/bin/node /usr/bin/node \
     && ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && git config --global url.https://github.com/.insteadOf ssh://git@github.com/
 WORKDIR /opt/universal-userio
+COPY --from=archive-intake-build /build/target/release/userio-agentcall-archive /usr/local/bin/userio-agentcall-archive
 COPY --from=ocr-build /build/target/release/userio-ocr /opt/userio-ocr/userio-ocr
 COPY --from=ocr-build /models /opt/userio-ocr/models
 COPY --from=dion-call-build /out/userio-dion-call-helper /opt/userio-dion-call-helper

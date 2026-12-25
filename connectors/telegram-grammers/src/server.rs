@@ -16,6 +16,15 @@ fn claim(tx:rusqlite::Transaction<'_>,user:&str,account:&str,key:&str,intent:&st
 
 pub enum VerifiedOwner { Client(crate::native::RunningClient), Synthetic(crate::lifecycle::SyntheticRunner) }
 impl VerifiedOwner {
+    fn actor_finished(&self)->bool {
+        match self { Self::Client(owner)=>owner.actor_finished(), Self::Synthetic(owner)=>owner.actor_finished() }
+    }
+    fn watchdog_requests(&self)->tokio::sync::mpsc::Sender<crate::lifecycle::Command> {
+        match self { Self::Client(owner)=>owner.requests.clone(), Self::Synthetic(owner)=>owner.watchdog_requests() }
+    }
+    async fn shutdown(self)->Result<(),&'static str> {
+        match self { Self::Client(owner)=>owner.shutdown().await, Self::Synthetic(owner)=>owner.shutdown().await }
+    }
     async fn react(&self,config:&Config,id:&str,emoji:&str)->Result<(),&'static str> {
         let db=std::path::Path::new(&config.db);
         match self { Self::Client(owner)=>owner.react_stored(db,&config.user,&config.account,id,emoji).await, Self::Synthetic(owner)=>owner.react_stored(db,&config.user,&config.account,id,emoji).await }
@@ -259,6 +268,7 @@ pub(crate) fn inbound_binding(config:&Config) -> Result<Option<crate::native::In
     Ok(None)
 }
 pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let started=std::time::Instant::now();
     let config = Config::from_environment()?;
     let inbound=inbound_binding(&config)?;
     let address: std::net::SocketAddr = std::env::var("USERIO_CONNECTOR_ADDR")?.parse()?;
@@ -269,13 +279,27 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         _=>return Err("invalid verified owner binding".into()),
     };
     if !owner_enabled { if inbound.is_some() { return Err("inbound requires verified owner".into()); } return serve(Server::http(address)?,config,None); }
+    let minimum=crate::watchdog::MINIMUM_FAILURE_UPTIME;
+    // Local configuration, session identity and listen-port refusals occur
+    // before any provider connection. Keep their original immediate failure.
     let (directory,profile)=owner_environment()?;
     let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let path=directory.join(format!("confirmed-{}.sqlite",crate::native::hash(config.account.as_bytes())));
     let prepared=runtime.block_on(crate::native::PreparedClient::resume(&profile,&directory,&config.account,&path))?;
-    let server=Server::http(address)?;
-    let client=runtime.block_on(prepared.start_verified_inbound(inbound))?;
-    serve_composed(server,config,&runtime,VerifiedOwner::Client(client))
+    let mut server=Some(Server::http(address)?);
+    let generation_fence=prepared.generation_fence();
+    // The existing startup verification is a single attempt. A confirmed
+    // failure closes this unserving socket before bounded native teardown;
+    // never reopen ownership or carry the listener into the lifetime delay.
+    let client=match runtime.block_on(prepared.start_verified_inbound_with_failure(inbound,||drop(server.take()))) {
+        Ok(value)=>value,
+        Err(_)=>{
+            drop(server.take());
+            retire_failed_generation(Some(runtime),Some(generation_fence),started,minimum,"verified_initial_connection_failed")
+        },
+    };
+    let result=serve_composed(server.take().expect("successful verification retains listener"),config,&runtime,VerifiedOwner::Client(client));
+    finish_verified_runtime(result,runtime,generation_fence,started,minimum)
 }
 
 pub(crate) fn owner_environment()->Result<(std::path::PathBuf,opentele2_core::api::ApiProfile),Box<dyn std::error::Error + Send + Sync>> {
@@ -294,18 +318,98 @@ pub(crate) fn owner_environment()->Result<(std::path::PathBuf,opentele2_core::ap
 }
 pub fn serve_composed(server:Server,config:Config,runtime:&tokio::runtime::Runtime,owner:VerifiedOwner)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
     let result=serve(server,config,Some((&owner,runtime)));
-    match owner {
-        VerifiedOwner::Client(client)=>runtime.block_on(client.shutdown())?,
-        VerifiedOwner::Synthetic(runner)=>runtime.block_on(runner.shutdown())?,
+    if crate::watchdog::failure(&result).is_some() {
+        // The HTTP listener is already dropped and its sole admitted handler
+        // has completed. Quit this generation, not a concurrent replacement.
+        // A detached inbound consumer must not stall process-level failure.
+        let _=runtime.block_on(async move {
+            tokio::time::timeout(std::time::Duration::from_secs(3),owner.shutdown()).await
+        });
+        return result;
     }
+    runtime.block_on(owner.shutdown())?;
     result
 }
-pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
+
+/// Only the owning executable calls this (the synthetic process fixture uses
+/// the same path). For watchdog failure, bound runtime teardown and keep the
+/// account/auth-key fence pinned until the OS terminates the entire process.
+pub fn finish_verified_runtime(
+    result:Result<(),Box<dyn std::error::Error+Send+Sync>>,
+    runtime:tokio::runtime::Runtime,
+    generation_fence:std::sync::Arc<crate::native::OwnershipGuard>,
+    started:std::time::Instant,
+    minimum:std::time::Duration,
+)->Result<(),Box<dyn std::error::Error+Send+Sync>> {
+    if let Some(failure)=crate::watchdog::failure(&result) {
+        retire_failed_generation(Some(runtime),Some(generation_fence),started,minimum,failure.reason());
+    }
+    drop(runtime);
+    drop(generation_fence);
+    result
+}
+
+/// Executable boundary: no serving listener remains and no new actor is
+/// admitted. The real startup path and the synthetic failure process use
+/// exactly this retirement. Bound runtime teardown, then preserve any
+/// existing ownership fence during the remaining minimum process lifetime.
+/// No destructors run on exit; the OS releases any pinned generation.
+pub fn retire_failed_generation(
+    runtime:Option<tokio::runtime::Runtime>,
+    generation_fence:Option<std::sync::Arc<crate::native::OwnershipGuard>>,
+    started:std::time::Instant,
+    minimum:std::time::Duration,
+    reason:&'static str,
+)->! {
+    install_stop_signals();
+    eprintln!("Telegram verified provider failure: {reason}; process retirement, no mutation replay");
+    if let Some(runtime)=runtime {
+        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+    }
+    // This is outside the HTTP handler and server loop. Sleep only as long
+    // as this failed process needs to avoid spending the supervisor's restart
+    // budget; an explicit SIGTERM/INT interrupts the delay.
+    while !STOP.load(Ordering::Relaxed) {
+        let remaining=crate::watchdog::failure_wait(minimum,started.elapsed());
+        if remaining.is_zero() { break; }
+        std::thread::sleep(remaining.min(std::time::Duration::from_millis(100)));
+    }
+    let _fence_until_process_exit=generation_fence;
+    std::process::exit(if STOP.load(Ordering::Relaxed) {0} else {1});
+}
+fn install_stop_signals() {
     unsafe { unsafe extern "C" { fn signal(sig:i32,handler:extern "C" fn(i32))->usize; } signal(2,stop); signal(15,stop); }
+}
+pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
+    install_stop_signals();
+    let mut watch=owner.and_then(|(owner,_)| {
+        // The shortened clock is exclusively for the disposable Synthetic
+        // owner; the real Rust connector never accepts a test policy.
+        let fixture=matches!(owner,VerifiedOwner::Synthetic(_)) && std::env::var_os("USERIO_TEST_WATCH_STATE").is_some();
+        (fixture || matches!(owner,VerifiedOwner::Client(_))).then(||crate::watchdog::Watch::new(fixture,std::time::Instant::now()))
+    });
+    let mut admission=crate::watchdog::AdmissionFence::new();
     println!("{}", server.server_addr());
     while !STOP.load(Ordering::Relaxed) {
-        let Some(request)=server.recv_timeout(std::time::Duration::from_millis(200))? else { continue };
-        handle_request(request,&config,owner);
+        if let (Some((owner,_)),Some(watch))=(owner,watch.as_mut()) {
+            if owner.actor_finished() {
+                watch.observe(crate::watchdog::Observation::ActorFinished,admission.idle(),std::time::Instant::now())?;
+            }
+        }
+        let Some(request)=server.recv_timeout(std::time::Duration::from_millis(200))? else {
+            if STOP.load(Ordering::Relaxed) { break; }
+            // Do not compete with a queued/active HTTP handler. In particular,
+            // never stop an admitted write; its own receipt/UNKNOWN path wins.
+            if let (Some((owner,runtime)),Some(watch))=(owner,watch.as_mut()) {
+                if watch.due(admission.idle(),std::time::Instant::now()) {
+                    let observed=runtime.block_on(crate::watchdog::request(&owner.watchdog_requests(),watch.budget()));
+                    if STOP.load(Ordering::Relaxed) { break; }
+                    watch.observe(observed,admission.idle(),std::time::Instant::now())?;
+                }
+            }
+            continue;
+        };
+        admission.handle(||handle_request(request,&config,owner));
     }
     Ok(())
 }
