@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime
+from enum import Enum
 import hashlib
 import json
 import logging
@@ -30,6 +31,72 @@ FILES = {'manifest.json', 'caller.wav', 'assistant.wav', 'transcript.json',
          'transcript.txt', 'timeline.md', 'transcription-job.json'}
 MAX_CALL_BYTES = 512 * 1024 * 1024
 MAX_METADATA_BYTES = 2 * 1024 * 1024
+
+
+class ArchiveReason(str, Enum):
+    SOURCE_METADATA_LIMIT = 'source_metadata_limit'
+    SOURCE_METADATA_INVALID = 'source_metadata_invalid'
+    SOURCE_LIST_REJECTED = 'source_list_rejected'
+    SOURCE_ITEM_INVALID = 'source_item_invalid'
+    ARCHIVE_SCOPE_MISMATCH = 'archive_scope_mismatch'
+    ARCHIVE_TIMESTAMP_INVALID = 'archive_timestamp_invalid'
+    ARCHIVE_MEMBER_INVALID = 'archive_member_invalid'
+    ARCHIVE_BYTE_LIMIT = 'archive_byte_limit'
+    ARCHIVE_TRANSFER_INCOMPLETE = 'archive_transfer_incomplete'
+    SOURCE_TRANSFER_REJECTED = 'source_transfer_rejected'
+    ARCHIVE_CHANGED = 'archive_changed_during_transfer'
+    SOURCE_RECORDING_INVALID = 'source_recording_invalid'
+    ARCHIVE_COLLISION = 'archive_collision'
+    ARCHIVE_RECEIPT_INVALID = 'archive_receipt_invalid'
+    IMPORTED_RECORDING_INVALID = 'imported_recording_invalid'
+    CHECKPOINT_INVALID = 'checkpoint_invalid'
+    CHECKPOINT_LIMIT = 'checkpoint_limit'
+    CHECKPOINT_WRITE_REJECTED = 'checkpoint_write_rejected'
+    PUBLISH_REJECTED = 'publish_rejected'
+    VALIDATION_REJECTED = 'validation_rejected'
+    TRANSFER_TIMEOUT = 'transfer_timeout'
+    CONNECTION_FAILED = 'connection_failed'
+    IO_FAILED = 'io_failed'
+    SUBPROCESS_FAILED = 'subprocess_failed'
+    TAR_FAILED = 'tar_failed'
+
+
+class ArchiveValidationError(ValueError):
+    """A local validation failure with a closed, payload-free diagnostic code."""
+
+    def __init__(self, reason: ArchiveReason, message: str = ''):
+        self.reason = reason
+        super().__init__(message or reason.value)
+
+
+@contextmanager
+def validation_at(reason: ArchiveReason):
+    """Translate untrusted validation exceptions at a specific input boundary."""
+    try:
+        yield
+    except ArchiveValidationError:
+        raise
+    except (ValueError, KeyError, TypeError):
+        # Suppress the untrusted cause from displayed tracebacks; the worker
+        # logs only the static reason, never filenames or remote metadata.
+        raise ArchiveValidationError(reason) from None
+
+
+def deferred_reason(error: Exception) -> ArchiveReason:
+    """Choose a static reason without inspecting exception text or class names."""
+    if isinstance(error, ArchiveValidationError) and isinstance(error.reason, ArchiveReason):
+        return error.reason
+    if isinstance(error, TimeoutError):
+        return ArchiveReason.TRANSFER_TIMEOUT
+    if isinstance(error, ConnectionError):
+        return ArchiveReason.CONNECTION_FAILED
+    if isinstance(error, OSError):
+        return ArchiveReason.IO_FAILED
+    if isinstance(error, subprocess.SubprocessError):
+        return ArchiveReason.SUBPROCESS_FAILED
+    if isinstance(error, tarfile.TarError):
+        return ArchiveReason.TAR_FAILED
+    return ArchiveReason.VALIDATION_REJECTED
 
 # Sent on stdin to the existing remote Python, never installed or daemonized.
 REMOTE = r'''
@@ -131,12 +198,14 @@ class SSHArchives:
                 try:
                     process.stdin.write(self.script({'operation':'list'})); process.stdin.close()
                     raw = process.stdout.read(MAX_METADATA_BYTES + 1)
-                    if len(raw) > MAX_METADATA_BYTES: raise ValueError('source metadata exceeded limit')
+                    if len(raw) > MAX_METADATA_BYTES:
+                        raise ArchiveValidationError(ArchiveReason.SOURCE_METADATA_LIMIT, 'source metadata exceeded limit')
                     if process.wait(timeout=5): raise ConnectionError('source archive read failed')
                 finally:
                     if process.poll() is None: process.kill(); process.wait()
-        result = json.loads(raw)
-        if not isinstance(result, list): raise ValueError('source archive list required')
+        with validation_at(ArchiveReason.SOURCE_METADATA_INVALID):
+            result = json.loads(raw)
+            if not isinstance(result, list): raise ValueError('source archive list required')
         return result
 
     def copy(self, item, destination):
@@ -158,26 +227,31 @@ def receive_tar(stream, destination):
         for member in tar:
             if (member.name not in FILES or member.name in seen or not member.isreg()
                 or member.size < 0 or member.size > (256*1024*1024 if member.name.endswith('.wav') else 131072)):
-                raise ValueError('invalid archive member')
+                raise ArchiveValidationError(ArchiveReason.ARCHIVE_MEMBER_INVALID, 'invalid archive member')
             seen.add(member.name); total += member.size
-            if total > MAX_CALL_BYTES: raise ValueError('call archive exceeds byte budget')
+            if total > MAX_CALL_BYTES:
+                raise ArchiveValidationError(ArchiveReason.ARCHIVE_BYTE_LIMIT, 'call archive exceeds byte budget')
             with (destination/member.name).open('xb') as output:
                 os.chmod(output.name, 0o600)
                 with tar.extractfile(member) as source:
                     shutil.copyfileobj(source, output, length=65536)
                 output.flush(); os.fsync(output.fileno())
-    if seen != FILES: raise ValueError('incomplete call archive transfer')
+    if seen != FILES:
+        raise ArchiveValidationError(ArchiveReason.ARCHIVE_TRANSFER_INCOMPLETE, 'incomplete call archive transfer')
 
 
 def archive_message(item, account_ref):
     manifest = item['manifest']; call_id = str(uuid.UUID(item['call_id']))
-    peer = manifest.get('peerFields', {})
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('peerFields'), dict):
+        raise ArchiveValidationError(ArchiveReason.ARCHIVE_SCOPE_MISMATCH, 'archive does not belong to configured phone account/peer')
+    peer = manifest['peerFields']
     if (manifest.get('callId') != call_id or manifest.get('complete') is not True
         or peer.get('accountRef') != account_ref
         or not re.fullmatch(r'phone:v1:[0-9a-f]{64}', str(peer.get('peerRef','')))):
-        raise ValueError('archive does not belong to configured phone account/peer')
-    at = datetime.fromisoformat(manifest['finishedAt'])
-    if at.tzinfo is None: raise ValueError('archive timestamp needs timezone')
+        raise ArchiveValidationError(ArchiveReason.ARCHIVE_SCOPE_MISMATCH, 'archive does not belong to configured phone account/peer')
+    with validation_at(ArchiveReason.ARCHIVE_TIMESTAMP_INVALID):
+        at = datetime.fromisoformat(manifest['finishedAt'])
+        if at.tzinfo is None: raise ValueError('archive timestamp needs timezone')
     return {'schema':'universal.inbox.message.v1', 'source':'phone',
             'message_id':'agentcall-archive-'+call_id, 'sender':call_id,
             'sender_name':'ИИ-помощник', 'body':'Звонок завершён', 'direction':'system',
@@ -194,49 +268,77 @@ class ArchiveIngress:
         self.account_ref, self.disk_budget = account_ref, disk_budget
 
     def sync_once(self):
-        state = json.loads(self.state.read_text()) if self.state.exists() else {'calls':{}}
-        calls = state['calls']; imported = 0
+        with validation_at(ArchiveReason.CHECKPOINT_INVALID):
+            state = json.loads(self.state.read_text()) if self.state.exists() else {'calls':{}}
+            calls = state['calls']
+            if not isinstance(calls, dict) or any(
+                not isinstance(c, dict) or type(c.get('bytes', 0)) is not int or c.get('bytes', 0) < 0
+                for c in calls.values()
+            ):
+                raise ValueError('archive checkpoint shape invalid')
+        imported = 0
         self.archive.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for item in self.source.list():
-            call_id = str(uuid.UUID(item['call_id']))
-            message = archive_message(item, self.account_ref)
+        with validation_at(ArchiveReason.SOURCE_LIST_REJECTED):
+            items = self.source.list()
+            if not isinstance(items, list): raise ValueError('source archive list required')
+        for item in items:
+            with validation_at(ArchiveReason.SOURCE_ITEM_INVALID):
+                if not isinstance(item, dict) or not isinstance(item.get('call_id'), str):
+                    raise ValueError('invalid archive item')
+                call_id = str(uuid.UUID(item['call_id']))
+                message = archive_message(item, self.account_ref)
+                fingerprint, size = item['fingerprint'], item['bytes']
+                if not isinstance(fingerprint, str) or type(size) is not int or size < 0:
+                    raise ValueError('invalid archive item')
             previous = calls.get(call_id, {})
-            if previous.get('fingerprint') == item['fingerprint'] and previous.get('published'):
+            if previous.get('fingerprint') == fingerprint and previous.get('published'):
                 continue
             folder = self.archive/call_id
             if not folder.exists():
-                if (sum(c.get('bytes',0) for c in calls.values()) + item['bytes'] > self.disk_budget
-                    or shutil.disk_usage(self.archive).free < 20*1024**3 + item['bytes']):
+                if (sum(c.get('bytes',0) for c in calls.values()) + size > self.disk_budget
+                    or shutil.disk_usage(self.archive).free < 20*1024**3 + size):
                     raise OSError('archive disk reserve/budget unavailable')
                 temporary = Path(tempfile.mkdtemp(prefix='.reserve44-', dir=self.archive))
                 try:
                     staged = temporary/call_id
                     staged.mkdir(mode=0o700)
-                    self.source.copy(item, staged)
-                    for name, key in [('manifest.json','manifest_sha256'),('transcript.json','transcript_sha256')]:
-                        if hashlib.sha256((staged/name).read_bytes()).hexdigest() != item[key]:
-                            raise ValueError('archive changed during transfer')
-                    save_json(staged/'reserve-source.json', {'host':'server-44','fingerprint':item['fingerprint']})
+                    with validation_at(ArchiveReason.SOURCE_TRANSFER_REJECTED):
+                        self.source.copy(item, staged)
+                        for name, key in [('manifest.json','manifest_sha256'),('transcript.json','transcript_sha256')]:
+                            if hashlib.sha256((staged/name).read_bytes()).hexdigest() != item[key]:
+                                raise ArchiveValidationError(ArchiveReason.ARCHIVE_CHANGED, 'archive changed during transfer')
+                    save_json(staged/'reserve-source.json', {'host':'server-44','fingerprint':fingerprint})
                     # Existing identity/sample/frame checks also protect the live HTTP path.
                     conv = {'source':'phone','id':'archive-check','account_ref':self.account_ref,'peer_id':message['peer_id']}
                     audio = recording(conv, dict(message, conversation_id=conv['id']), root=temporary)
-                    if not audio or not audio['complete']: raise ValueError('source recording is invalid')
+                    if not audio or not audio['complete']:
+                        raise ArchiveValidationError(ArchiveReason.SOURCE_RECORDING_INVALID, 'source recording is invalid')
                     os.rename(staged, folder)
                 finally:
                     if temporary.exists(): shutil.rmtree(temporary)
             receipt = folder/'reserve-source.json'
-            if (folder.is_symlink() or not receipt.is_file()
-                or json.loads(receipt.read_text()).get('fingerprint') != item['fingerprint']):
-                raise ValueError('existing call archive collision; preserve both sources')
+            if folder.is_symlink() or receipt.is_symlink() or not receipt.is_file():
+                raise ArchiveValidationError(ArchiveReason.ARCHIVE_COLLISION, 'existing call archive collision; preserve both sources')
+            with validation_at(ArchiveReason.ARCHIVE_RECEIPT_INVALID):
+                recorded = json.loads(receipt.read_text())
+                if not isinstance(recorded, dict): raise ValueError('archive receipt shape invalid')
+            if recorded.get('fingerprint') != fingerprint:
+                raise ArchiveValidationError(ArchiveReason.ARCHIVE_COLLISION, 'existing call archive collision; preserve both sources')
             conv = {'source':'phone','id':'archive-check','account_ref':self.account_ref,'peer_id':message['peer_id']}
             audio = recording(conv, dict(message, conversation_id=conv['id']), root=self.archive)
-            if not audio or not audio['complete']: raise ValueError('imported recording is invalid')
-            if len(calls) >= 10000 and call_id not in calls: raise ValueError('archive checkpoint budget exceeded')
-            calls[call_id] = {'fingerprint':item['fingerprint'], 'bytes':item['bytes'], 'published':False}
-            save_json(self.state, state)
-            self.publisher.publish(message)
+            if not audio or not audio['complete']:
+                raise ArchiveValidationError(ArchiveReason.IMPORTED_RECORDING_INVALID, 'imported recording is invalid')
+            if len(calls) >= 10000 and call_id not in calls:
+                raise ArchiveValidationError(ArchiveReason.CHECKPOINT_LIMIT, 'archive checkpoint budget exceeded')
+            calls[call_id] = {'fingerprint':fingerprint, 'bytes':size, 'published':False}
+            with validation_at(ArchiveReason.CHECKPOINT_WRITE_REJECTED):
+                save_json(self.state, state)
+            with validation_at(ArchiveReason.PUBLISH_REJECTED):
+                self.publisher.publish(message)
             calls[call_id]['published'] = True
-            save_json(self.state, state); imported += 1
+            with validation_at(ArchiveReason.CHECKPOINT_WRITE_REJECTED):
+                save_json(self.state, state)
+            imported += 1
             if imported >= 8: break
         return imported
 
@@ -253,7 +355,7 @@ def main():
             count = ingress.sync_once()
             if count: LOG.info('Completed phone archives imported: %s', count)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
-            LOG.warning('Reserve archive sync deferred: %s', type(error).__name__)
+            LOG.warning('Reserve archive sync deferred: reason=%s', deferred_reason(error).value)
         time.sleep(15)
 
 
