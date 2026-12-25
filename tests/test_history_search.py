@@ -907,3 +907,67 @@ def test_email_search_snippet_uses_visible_text_before_clipping(tmp_path):
     assert len(hits)==1
     assert hits[0]['snippet']=='Стоимость пилота согласована'
     assert '<style>' not in hits[0]['snippet']
+
+
+@pytest.mark.parametrize("transport", ["http", "mesh"])
+def test_fictional_meeting_retrieval_preserves_uncertainty_and_source_coordinates(tmp_path, monkeypatch, transport):
+    """Test retrieval plumbing with assigned vectors, not semantic model accuracy."""
+    from types import SimpleNamespace
+    from universal_userio import semantic_index as si
+    service, store = _service(tmp_path)
+    texts = ["Созвон по проекту Маяк, возможно, во вторник; ждём подтверждения",
+             "По Маяку прислали смету, дату созвона ещё не согласовали",
+             "По проекту Кедр встреча точно во вторник"]
+    query = "Подтвердили ли разговор с командой Маяка в начале недели?"
+    prepared = "Instruct: " + si.QUERY_INSTRUCTION + "\nQuery: " + query
+    conversations = [_receive(service, "Фиктивный собеседник", text, peer=f"70000000{i}")
+                     for i, text in enumerate(texts)]
+    originals = {row["body"]: (row["conversation_id"], row["message_id"], row["rowid"])
+                 for row in store._connection.execute("SELECT rowid,conversation_id,message_id,body FROM messages")}
+    fake = _FakeVectorService()
+    model = "qwen3-embedding-fast-1024-v1"
+    identity = "synthetic-http" if transport == "http" else "synthetic-mesh"
+    store.set_user_search_settings({"enabled": True, "qdrant_url": "https://qdrant.invalid",
+        "qdrant_collection": "fixture-qwen1024", "embedding_url": "https://embed.invalid",
+        "embedding_model": model, "dimensions": 1024})
+    monkeypatch.setenv("USERIO_SEARCH_RESPONSE_IDENTITY_VERSION", "v1")
+    monkeypatch.setenv("USERIO_SEARCH_EXPECTED_HTTP_MODEL", "synthetic-http")
+    monkeypatch.setenv("USERIO_SEARCH_EXPECTED_MESH_MODEL", "synthetic-mesh")
+    monkeypatch.setattr(si, "qdrant_request", lambda settings, method, path, body=None, timeout=30:
+                        _fake_qdrant(fake, method, path, body, 1024))
+    requests = []
+    # Assigned fixture vectors only, with A/B deliberately closer than C.
+    vectors = {texts[0]: [1.0, 0.0], texts[1]: [0.8, 0.2], texts[2]: [0.0, 1.0], prepared: [1.0, 0.0]}
+    def response(payload):
+        requests.extend(payload["input"])
+        return json.dumps({"model": identity, "data": [{"index": i,
+            "embedding": vectors[text] + [0.0] * 1022} for i, text in enumerate(payload["input"])]}).encode()
+    def fake_http(request, **kwargs):
+        assert transport == "http"
+        payload = json.loads(request.data)
+        assert payload["model"] == model
+        return io.BytesIO(response(payload))
+    def fake_mesh(config, task_class, body, *args):
+        assert transport == "mesh" and task_class == "embed:" + model
+        return SimpleNamespace(result=response(json.loads(body)), task_id="fixture-task")
+    monkeypatch.setattr(si.urllib.request, "urlopen", fake_http)
+    monkeypatch.setattr(si, "run_task", fake_mesh)
+    if transport == "mesh":
+        monkeypatch.setenv("USERIO_MESH_CORE_SOCKET", "/fixture/nonexistent.sock")
+    else:
+        monkeypatch.delenv("USERIO_MESH_CORE_SOCKET", raising=False)
+    conf = resolve_settings(store)
+    assert backfill_step(store, conf, limit=50)["indexed"] == 3
+    assert requests == texts
+    dense = si.search(store, conf, query)
+    assert [hit["message_rowid"] for hit in dense] == [originals[t][2] for t in texts]
+    assert requests[-1] == prepared
+    result = search_messages(store, query, mode="hybrid", limit=10)
+    assert result["semantic"]["candidates"] == 3
+    assert requests[-1] == prepared
+    assert {hit["snippet"] for hit in result["results"]} == set(texts)
+    for hit in result["results"]:
+        assert (hit["conversation_id"], hit["message_id"]) == originals[hit["snippet"]][:2]
+        assert hit["conversation_id"] in conversations
+        assert hit["deep_link"].startswith("https://msg.bezrabotnyi.com/app/chat/")
+        assert hit["provider_message_id"]
