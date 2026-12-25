@@ -17,11 +17,7 @@ MARKER = '.noticeplace-matrix-generation'
 @pytest.fixture
 def provisioned(setup, monkeypatch):
     service, root, calls, args, call_id, close, worker = setup
-    root.mkdir(mode=0o700)
-    marker = root/MARKER
-    marker.write_text(GEN+'\n')
-    marker.chmod(0o600)
-    monkeypatch.setattr(matrix_calls, '_store_mount_is_rw', lambda _: True, raising=False)
+    assert (root/MARKER).read_text() == GEN+'\n'
     return service, root, calls, args, call_id, worker
 
 
@@ -152,4 +148,70 @@ def test_generation_change_during_preflight_cannot_admit(provisioned, monkeypatc
     with pytest.raises(PermissionError, match='generation|store'):
         noticeplace_calls.noticeplace_fenced_call(service, 'owner', fenced_payload())
     assert not (root/call_id).exists()
+    worker.assert_not_called()
+
+
+def test_duplicate_admitted_record_cannot_return_fallback(provisioned):
+    service, root, calls, args, call_id, worker = provisioned
+    calls.start(**args)
+    calls.active.pop(call_id, None)
+    path = root/call_id/'call.json'
+    text = path.read_text()
+    # A duplicate status cannot be accepted as an authoritative terminal frame.
+    path.write_text(text[:-1]+',"status":"unanswered"}')
+    with pytest.raises(ValueError, match='conflict'):
+        noticeplace_calls.noticeplace_fenced_call(service, 'owner', fenced_payload())
+
+
+def test_marker_replaced_with_same_content_during_preflight_is_rejected(provisioned, monkeypatch):
+    service, root, _, _, call_id, worker = provisioned
+    def replaced(*a, **k):
+        replacement = root/'replacement'
+        replacement.write_text(GEN+'\n')
+        replacement.chmod(0o600)
+        replacement.replace(root/MARKER)
+        return {'user_id':'@a:invalid'}
+    monkeypatch.setattr(matrix_calls, 'request_json', replaced)
+    with pytest.raises(PermissionError, match='generation|store'):
+        noticeplace_calls.noticeplace_fenced_call(service, 'owner', fenced_payload())
+    assert not (root/call_id).exists()
+    worker.assert_not_called()
+
+
+def test_generic_start_cannot_accept_fence_generation_without_server_authority(provisioned):
+    _, root, calls, args, call_id, worker = provisioned
+    with pytest.raises(PermissionError, match='server-controlled'):
+        calls.start(**dict(args, _scope_authority='fake'))
+    assert not (root/call_id).exists()
+    worker.assert_not_called()
+
+
+@pytest.mark.parametrize(('mount_options','fs_options','mountpoint_match','duplicate','expected'),[
+    ('rw','rw',True,False,True), ('ro','rw',True,False,False),
+    ('rw','ro',True,False,False), ('rw','rw',False,False,False),
+    ('rw','rw',True,True,False)])
+def test_exact_rw_mountinfo_guard(tmp_path, monkeypatch, mount_options, fs_options,
+                                 mountpoint_match, duplicate, expected):
+    from pathlib import Path
+    dev = tmp_path.stat().st_dev
+    path = tmp_path if mountpoint_match else tmp_path.parent
+    line = f'42 1 {os.major(dev)}:{os.minor(dev)} / {path} {mount_options} - ext4 fixture {fs_options}\n'
+    if duplicate:
+        line += line
+    read_text = Path.read_text
+    def synthetic(path, *args, **kw):
+        return line if str(path) == '/proc/self/mountinfo' else read_text(path,*args,**kw)
+    monkeypatch.setattr(Path, 'read_text', synthetic)
+    assert matrix_calls._store_mount_is_rw(tmp_path) is expected
+
+
+def test_symlinked_negative_receipt_never_authorizes_fallback(provisioned, tmp_path):
+    service, root, _, _, call_id, worker = provisioned
+    first = noticeplace_calls.noticeplace_close(service, 'owner', fenced_payload())
+    assert first['safe_to_fallback']
+    path = root/call_id/'closed.json'
+    detached = tmp_path/'detached-closure'
+    path.rename(detached)
+    path.symlink_to(detached)
+    assert not noticeplace_calls.noticeplace_close(service, 'owner', fenced_payload())['safe_to_fallback']
     worker.assert_not_called()

@@ -106,20 +106,53 @@ via another channel. When a safe fallback is permitted, preserve the same questi
 its unresolved state and approved recipient/channel policy. Quiet hours, mute,
 expiry, cancellation, human Stop and one-time exceptions remain explicit.
 
-For an uncertain Matrix Notice Place HTTP request, the same authorized sender
-may send the original Notice Place payload to
-`POST /v1/calls/matrix/noticeplace/close`. This does not stop an admitted call or
-contact a provider. It atomically competes with admission using the same durable
-request claim. A versioned response (`receipt_type: noticeplace-matrix-close-v1`)
-with `outcome: closed_without_admission` and `safe_to_fallback: true` proves the
-original request was fenced before call creation; match the request ID, call ID,
-channel, account, room, recipient and configured policy destination to the
-original delivery before proceeding. A late original POST cannot create that
-call even after a restart. The closure is a permanent negative receipt, not
-an expiring lease or a deletion of a call. An existing call, missing/malformed
-receipt, incomplete claim, conflicting binding or transport error never
-authorizes fallback via this endpoint. The caller must still enforce its
-original unresolved request and contact policy.
+For the opt-in fenced Matrix Notice Place protocol, the original request must
+use `POST /v1/calls/matrix/noticeplace/fenced-v1`, not the legacy call endpoint.
+Both that admission and reconciliation
+(`POST /v1/calls/matrix/noticeplace/fenced-v1/close` with the same original
+payload) require the same explicit non-secret `store_generation` (32 lowercase
+hexadecimal characters). Legacy admission never returns fenced proof, even if
+passed a generation field; no unversioned close can authorize fallback.
+
+The backend requires a pre-existing private Matrix call directory (root/service
+owner, no group/other permissions) under its existing writable data mount
+(root/service owner, no group/other write access, no symlinked path). The
+operator provisions the regular, single-link,
+service-owner/root-owned mode-0600
+`/var/lib/universal-userio/matrix-calls/.noticeplace-matrix-generation` marker
+containing precisely the generation and one newline. Neither endpoint creates
+the parent, the call-store root or this marker. A missing/invalid pin, marker
+or mount rejects the request before call admission. An exact writable Linux
+mountpoint is only an additional guard: it does not prove persistent volume
+type, global replica identity or safe restoration. Before activation verify
+that all versioned writers use the same persistent volume and retained call
+store, not an emptyDir or container layer, and no old writers or requests from
+an unverified generation can reach this protocol.
+
+The admission response uses `receipt_type: noticeplace-matrix-admission-fenced-v1`.
+A matching closure response with
+`receipt_type: noticeplace-matrix-close-fenced-v1`,
+`outcome: closed_without_admission` and literal `safe_to_fallback: true`
+proves the versioned request was fenced before call creation in this generation.
+It does not stop an admitted call or contact a provider. Admission and closure
+atomically compete for the same durable request claim. Match generation, request
+ID, call ID, channel, account, room, recipient and configured policy destination
+to the original delivery before proceeding. A late original POST cannot create
+that call even after a restart. The closure is a permanent negative receipt,
+not an expiring lease or a deletion of a call. Existing calls, missing/malformed
+receipts, incomplete claims, conflicting bindings or transport errors never
+authorize fallback via closure.
+
+Preserve the complete claim ledger (including negative receipts and partial
+claims) across restart, migration, backup and rollback; never restore an older
+snapshot on top of a newer ledger or copy its generation marker to a fresh store.
+On unknown/replaced/restored storage, refuse old-generation admission and
+fallback until old requests and retries are fenced or reconciled; a new
+generation must not make previously accepted/closed request IDs reusable.
+Provision or change the marker only while affected writers are drained. A
+matching marker copied with an old snapshot cannot prove monotonic storage:
+the operator must verify that property independently. The caller still
+enforces its original unresolved request and contact policy.
 
 ## Operation, documentation and migration
 

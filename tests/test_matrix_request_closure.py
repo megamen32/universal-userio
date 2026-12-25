@@ -12,6 +12,9 @@ from universal_userio import matrix_calls, noticeplace_calls
 PAYLOAD = {'incident_id': 'synthetic-incident', 'title': 'Synthetic',
            'delivery_key': 'synthetic-delivery'}
 DEST = {'account_ref': 'matrix:test-a', 'room_id': '!test:invalid', 'target': '@b:invalid'}
+GEN = '0123456789abcdef0123456789abcdef'
+MARKER = '.noticeplace-matrix-generation'
+FENCED_PAYLOAD = dict(PAYLOAD, store_generation=GEN)
 
 
 @pytest.fixture
@@ -33,14 +36,20 @@ def setup(tmp_path, monkeypatch):
     worker = Mock()
     monkeypatch.setattr(matrix_calls.MatrixCalls, '_run', worker)
     root = tmp_path/'calls'
+    root.mkdir(mode=0o700)
+    marker = root/MARKER
+    marker.write_text(GEN+'\n')
+    marker.chmod(0o600)
+    monkeypatch.setattr(matrix_calls, '_store_mount_is_rw', lambda _: True)
     calls = matrix_calls.MatrixCalls(service, root)
     request_id, purpose, greeting = noticeplace_calls._request(PAYLOAD)
     args = dict(user_id='owner', **DEST, purpose=purpose, greeting=greeting,
-                request_id=request_id, confirm=True)
+                request_id=request_id, confirm=True, _fence_generation=GEN,
+                _scope_authority=matrix_calls._NOTICEPLACE_SCOPE_AUTHORITY)
     call_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'owner\0'+request_id))
     monkeypatch.setattr(matrix_calls, 'calls_for', lambda _: calls)
     def close():
-        return noticeplace_calls.noticeplace_close(service, 'owner', PAYLOAD)
+        return noticeplace_calls.noticeplace_close(service, 'owner', FENCED_PAYLOAD)
     return service, root, calls, args, call_id, close, worker
 
 
@@ -53,9 +62,9 @@ def test_closed_request_is_durable_and_late_original_post_cannot_start(setup):
     assert first == close()
     # Existing Notice Place retries use delivery identity, not mutable text.
     assert first == noticeplace_calls.noticeplace_close(service, 'owner',
-        dict(PAYLOAD, title='Different synthetic text'))
+        dict(FENCED_PAYLOAD, title='Different synthetic text'))
     another = noticeplace_calls.noticeplace_close(service, 'owner',
-        dict(PAYLOAD, delivery_key='another-synthetic-delivery'))
+        dict(FENCED_PAYLOAD, delivery_key='another-synthetic-delivery'))
     assert another['request_id'] != first['request_id'] and another['call_id'] != call_id
     restarted = matrix_calls.MatrixCalls(service, root)
     with pytest.raises(ValueError, match='closed'):
@@ -91,7 +100,7 @@ def test_foreign_or_changed_destination_never_reads_or_closes_existing_claim(set
     with pytest.raises(ValueError, match='conflict'):
         close()
     monkeypatch.setenv('USERIO_MATRIX_NOTICE_ROOM', DEST['room_id'])
-    foreign = noticeplace_calls.noticeplace_close(service, 'foreign', PAYLOAD)
+    foreign = noticeplace_calls.noticeplace_close(service, 'foreign', FENCED_PAYLOAD)
     assert foreign['call_id'] != call_id  # independent actor namespace, no foreign receipt
     assert foreign['request_id'] == args['request_id']
     assert not (root/call_id/'call.json').exists()
@@ -190,13 +199,13 @@ def test_close_before_or_after_routing_change_is_not_rebound(setup, tmp_path, mo
     config.write_text(json.dumps({'routes':[dict(binding,user_id='qa-owner')]}))
     config.chmod(0o600)
     monkeypatch.setenv('USERIO_MATRIX_NOTICE_ROUTES_FILE', str(config))
-    payload = dict(PAYLOAD, destination=binding)
+    payload = dict(FENCED_PAYLOAD, destination=binding)
     with pytest.raises(PermissionError):
         noticeplace_calls.noticeplace_close(service, 'owner', payload)
-    assert not root.exists()
+    assert not any(p.is_dir() for p in root.iterdir())
     first = noticeplace_calls.noticeplace_close(service, 'owner', payload, machine_authorized=True)
     assert first['safe_to_fallback'] and first['destination'] == binding
-    assert first['receipt_type'] == 'noticeplace-matrix-close-v1'
+    assert first['receipt_type'] == 'noticeplace-matrix-close-fenced-v1'
     config.write_text(json.dumps({'routes':[dict(binding,user_id='different-owner')]}))
     with pytest.raises(ValueError, match='conflict'):
         noticeplace_calls.noticeplace_close(service, 'owner', payload, machine_authorized=True)
@@ -208,7 +217,7 @@ def test_public_caller_cannot_inject_admission_namespace(setup):
     with pytest.raises(PermissionError, match='server-controlled'):
         calls.close_noticeplace(user_id='owner', **DEST, request_id=args['request_id'],
                                 request_scope='foreign', _scope_authority='fake')
-    assert not root.exists()
+    assert not any(p.is_dir() for p in root.iterdir())
     worker.assert_not_called()
 
 
@@ -244,6 +253,8 @@ from universal_userio import matrix_calls
 
 root, ready, released, dialed = map(Path, sys.argv[1:5])
 args = json.loads(sys.argv[5])
+args['_scope_authority'] = matrix_calls._NOTICEPLACE_SCOPE_AUTHORITY
+matrix_calls._store_mount_is_rw = lambda _: True
 service = Mock()
 service._store.default_user_id = 'owner'
 service._store.capability_enabled.return_value = True
@@ -273,7 +284,8 @@ else:
     env = dict(os.environ, PYTHONPATH=str(Path(matrix_calls.__file__).resolve().parents[1]),
                PYTHONDONTWRITEBYTECODE='1')
     with subprocess.Popen([sys.executable, '-c', code, str(root), str(ready), str(released),
-                           str(dialed), json.dumps(args)], env=env, stdout=subprocess.PIPE,
+                           str(dialed), json.dumps({k:v for k,v in args.items() if k!='_scope_authority'})],
+                          env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as child:
         try:
             deadline = time.monotonic()+4
@@ -297,15 +309,20 @@ def test_http_close_uses_exact_noticeplace_token_and_send_capability(tmp_path, m
     from universal_userio.store import SQLiteUserIOStore
     service = UserIOService(SQLiteUserIOStore(tmp_path/'db.sqlite3'), Mock(), Mock())
     monkeypatch.setenv('USERIO_MATRIX_NOTICE_TOKEN', 'synthetic-token')
-    settle = Mock(return_value={'receipt_type':'noticeplace-matrix-close-v1',
+    settle = Mock(return_value={'receipt_type':'noticeplace-matrix-close-fenced-v1',
                                 'outcome':'closed_without_admission','safe_to_fallback':True})
+    admission = Mock(return_value={'receipt_type':'noticeplace-matrix-admission-fenced-v1'})
+    legacy = Mock(return_value={'answered':True})
     monkeypatch.setattr(noticeplace_calls, 'noticeplace_close', settle)
+    monkeypatch.setattr(noticeplace_calls, 'noticeplace_fenced_call', admission)
+    monkeypatch.setattr(noticeplace_calls, 'noticeplace_call', legacy)
     with ThreadingHTTPServer(('127.0.0.1', 0), handler(service, token='owner-test-token')) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        def request(token):
-            req = Request(f'http://127.0.0.1:{server.server_port}/v1/calls/matrix/noticeplace/close',
-                          data=json.dumps(PAYLOAD).encode(), headers={'Authorization':'Bearer '+token,
+        def request(token, path='fenced-v1/close'):
+            suffix = '/'+path if path else ''
+            req = Request(f'http://127.0.0.1:{server.server_port}/v1/calls/matrix/noticeplace{suffix}',
+                          data=json.dumps(FENCED_PAYLOAD).encode(), headers={'Authorization':'Bearer '+token,
                                                                      'Content-Type':'application/json'})
             try:
                 with urlopen(req, timeout=2) as response:
@@ -314,7 +331,14 @@ def test_http_close_uses_exact_noticeplace_token_and_send_capability(tmp_path, m
                 return error.code, json.loads(error.read())
         try:
             assert request('wrong')[0] == 401
+            assert request('synthetic-token', 'close')[0] == 401
             settle.assert_not_called()
+            assert request('synthetic-token', '') == (200, legacy.return_value)
+            assert legacy.call_args.kwargs == {'channel':'matrix','machine_authorized':True}
+            admission.assert_not_called()
+            assert request('synthetic-token', 'fenced-v1') == (200, admission.return_value)
+            assert admission.call_args.kwargs == {'machine_authorized':True}
+            assert admission.call_args.args[-1] == FENCED_PAYLOAD
             assert request('synthetic-token') == (200, settle.return_value)
             assert settle.call_args.kwargs == {'machine_authorized':True}
             assert request('owner-test-token')[0] == 200
@@ -322,6 +346,8 @@ def test_http_close_uses_exact_noticeplace_token_and_send_capability(tmp_path, m
             service._store.set_user_capability('send', False)
             assert request('synthetic-token') == (403, {'error':'send_capability_disabled'})
             assert settle.call_count == 2
+            assert request('synthetic-token', 'fenced-v1') == (403, {'error':'send_capability_disabled'})
+            assert admission.call_count == 1
         finally:
             server.shutdown()
             thread.join(2)
