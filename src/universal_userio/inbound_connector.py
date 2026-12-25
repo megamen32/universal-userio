@@ -9,13 +9,30 @@ from .adapters import inbox_message_from_envelope
 from .contact_keys import peer_conversation_key
 
 
+def outbound_credential_in_use(secret, connector_registry):
+    """Existing distinct-credential policy, including rotated token files."""
+    for connectors in connector_registry.registrations.values():
+        for connector in connectors:
+            outbound = getattr(connector, '_token', None)
+            token_file = getattr(connector, '_token_file', None)
+            if token_file:
+                try:
+                    outbound = Path(token_file).read_text().strip()
+                except (OSError, UnicodeError):
+                    raise ValueError('outbound credential unavailable') from None
+            if outbound == secret:
+                return True
+    return False
+
+
 def registrations(raw, service_token, connector_registry, store):
     entries = json.loads(raw)
-    if not isinstance(entries, list) or any(
-        not isinstance(entry, dict) or set(entry) != {'user_id', 'account_ref', 'token_file'}
-        or any(not isinstance(value, str) or not value for value in entry.values())
-        for entry in entries
-    ):
+    from .agentcall_archive_wire import valid_registration
+    def valid_entry(entry):
+        return valid_registration(entry) or (isinstance(entry, dict)
+            and set(entry) == {'user_id', 'account_ref', 'token_file'}
+            and all(isinstance(value, str) and value for value in entry.values()))
+    if not isinstance(entries, list) or not all(valid_entry(entry) for entry in entries):
         raise ValueError('invalid inbound connector configuration')
     secrets = []
     for entry in entries:
@@ -23,32 +40,25 @@ def registrations(raw, service_token, connector_registry, store):
             secret = Path(entry['token_file']).read_text().strip()
         except (OSError, UnicodeError):
             raise ValueError('inbound credential unavailable') from None
-        if (not secret or any(c.isspace() for c in secret) or secret == service_token
+        if (not secret or not secret.isascii() or any(c.isspace() for c in secret) or secret == service_token
                 or secret in secrets or store.authenticate_token(secret) is not None):
             raise ValueError('inbound credential conflicts with another credential')
-        for connectors in connector_registry.registrations.values():
-            for connector in connectors:
-                outbound = getattr(connector, '_token', None)
-                token_file = getattr(connector, '_token_file', None)
-                if token_file:
-                    try:
-                        outbound = Path(token_file).read_text().strip()
-                    except (OSError, UnicodeError):
-                        raise ValueError('outbound credential unavailable') from None
-                if outbound == secret:
-                    raise ValueError('inbound credential conflicts with another credential')
+        if outbound_credential_in_use(secret, connector_registry):
+            raise ValueError('inbound credential conflicts with another credential')
         secrets.append(secret)
     return entries
 
 
 def authenticate(entries, header):
+    if not isinstance(header, str) or not header.isascii():
+        return []
     matches = []
     for entry in entries:
         try:
             secret = Path(entry['token_file']).read_text().strip()
         except (OSError, UnicodeError):
             continue
-        if secret and not any(c.isspace() for c in secret) and hmac.compare_digest(header, 'Bearer ' + secret):
+        if secret and secret.isascii() and not any(c.isspace() for c in secret) and hmac.compare_digest(header, 'Bearer ' + secret):
             matches.append(entry)
     return matches
 

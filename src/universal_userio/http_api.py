@@ -174,9 +174,13 @@ def handler(
     )
     auto_account_cookie_name = "userio_visitor"
     auto_account_cookie_lifetime = 365 * 24 * 60 * 60
-    from .inbound_connector import registrations, authenticate, ingest
+    from .inbound_connector import registrations, authenticate, ingest, outbound_credential_in_use
     inbound_connectors = registrations(os.environ.get('USERIO_INBOUND_CONNECTORS', '[]'), token,
                                        service.connector_registry, service._store)
+    from .agentcall_archive_wire import (PATH as ARCHIVE_PATH, CONTENT_TYPE as ARCHIVE_CONTENT,
+                                         MAX_BODY as ARCHIVE_MAX_BODY, valid_registration)
+    from .agentcall_archive_push import ArchivePushReceiver, ArchiveConflict
+    archive_receiver = ArchivePushReceiver(service)
 
     class UserIOHandler(BaseHTTPRequestHandler):
         def _request_hostname(self) -> str:
@@ -478,9 +482,47 @@ def handler(
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
-            matches = authenticate(inbound_connectors, self.headers.get('Authorization', ''))
+            presented = self.headers.get('Authorization', '')
+            matches = authenticate(inbound_connectors, presented)
+            if path == ARCHIVE_PATH:
+                # Never fall through to generic owner/service/personal authorization.
+                self.close_connection = True
+                if (len(matches) != 1 or not valid_registration(matches[0])
+                        or len(self.headers.get_all('Authorization', [])) != 1
+                        or (token and (not token.isascii() or hmac.compare_digest(presented, 'Bearer ' + token)))):
+                    self._reply(403, {'error': 'archive_scope_denied'}); return
+                try:
+                    secret = presented.removeprefix('Bearer ')
+                    if (service._store.authenticate_token(secret) is not None
+                            or outbound_credential_in_use(secret, service.connector_registry)):
+                        self._reply(403, {'error': 'archive_scope_denied'}); return
+                except Exception:
+                    self._reply(503, {'error': 'archive_temporarily_unavailable'}); return
+                lengths = self.headers.get_all('Content-Length', [])
+                if (self.path != ARCHIVE_PATH or self.headers.get('Transfer-Encoding') is not None
+                        or len(lengths) != 1 or re.fullmatch(r'[1-9][0-9]{0,9}', lengths[0]) is None
+                        or self.headers.get_all('Content-Type', []) != [ARCHIVE_CONTENT]):
+                    self._reply(400, {'error': 'archive_wire_invalid'}); return
+                length = int(lengths[0])
+                if length > ARCHIVE_MAX_BODY:
+                    self._reply(413, {'error': 'archive_size_limit'}); return
+                try:
+                    self.connection.settimeout(10)
+                    duplicate = archive_receiver.accept(matches[0], self.rfile, length)
+                except PermissionError:
+                    self._reply(403, {'error': 'archive_scope_denied'}); return
+                except ArchiveConflict:
+                    self._reply(409, {'error': 'archive_collision'}); return
+                except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                    self._reply(400, {'error': 'archive_invalid'}); return
+                except Exception:
+                    # Do not log or reflect untrusted provider/recording data.
+                    self._reply(503, {'error': 'archive_temporarily_unavailable'}); return
+                self._reply(200 if duplicate else 202, {'ok': True, 'duplicate': duplicate},
+                            {'Cache-Control': 'no-store'})
+                return
             if matches:
-                if len(matches) != 1 or path != '/v1/messages':
+                if len(matches) != 1 or path != '/v1/messages' or valid_registration(matches[0]):
                     self._reply(403, {'error': 'inbound_scope_denied'}); return
                 try:
                     if not 0 < int(self.headers.get('Content-Length', '0')) <= 1_048_576:
