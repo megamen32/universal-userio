@@ -19,7 +19,8 @@ import uuid
 
 from fixture import (AUTH, DEVICES, DOMAIN, FRAME, MATRIX, RATE, SFU, USERS,
                      authorize_grant, probe, recognize, require_binding, require_members,
-                     require_namespace, require_room, require_room_state)
+                     require_namespace, require_room, require_room_state, RTC_MEMBER,
+                     UNRELATED_STATE, rtc_member_power, require_rtc_power)
 from qa_diagnostic import Progress, PhaseFailure, at_phase, failure, admission_fields
 from universal_userio import matrix_calls
 from universal_userio.matrix_calls import MEMBER, RING, request_json
@@ -116,6 +117,31 @@ def state_path(room, alias):
 
 def members(room, token):
     return request('GET', API + '/rooms/' + quote(room, safe='') + '/joined_members', token, phase='room_membership')['joined']
+
+
+def configure_rtc_power(room, a, b):
+    if MEMBER != RTC_MEMBER:
+        raise PermissionError('isolated_rtc_event_mismatch')
+    require_room(room)
+    require_members(members(room, a))
+    require_members(members(room, b))
+    path = API + '/rooms/' + quote(room, safe='')
+    require_room_state(request('GET', path + '/state', a, phase='room_state_before'))
+    power = path + '/state/m.room.power_levels/'
+    original = request('GET', power, a, phase='room_power_before')
+    expected = rtc_member_power(original)
+    request('PUT', power, a, expected, phase='room_power_override')
+    for token in (a, b):
+        require_rtc_power(request('GET', power, token, phase='room_power_readback'), expected)
+    # B may write the one RTC state event, not arbitrary room state.
+    try:
+        request('PUT', path + '/state/' + UNRELATED_STATE + '/qa', b,
+                {'fixture': True}, phase='unrelated_state_denial')
+    except PhaseFailure as error:
+        if error.http_status == 403 and error.matrix_errcode == 'M_FORBIDDEN':
+            return
+        raise
+    raise PermissionError('unrelated_room_state_was_permitted')
 
 
 async def recipient(room, token, stop, recognized):
@@ -351,7 +377,9 @@ async def scenario(root, room, a, b, progress):
             'caller_recognized': 'b', 'recipient_recognized': 'a',
             'caller_received_pcm_bytes': final['received_audio_bytes'], 'recipient_received_pcm_bytes': peer_bytes,
             'completed': True, 'answered': True, 'same_request_id': True,
-            'call_membership_cleared': True, 'physical_calls': 0, **admission_fields(progress.admission)}), flush=True)
+            'call_membership_cleared': True, 'physical_calls': 0,
+            'rtc_power_policy_verified': True, 'unrelated_state_denied': True,
+            'exact_pair_verified': True, **admission_fields(progress.admission)}), flush=True)
     finally:
         if call_id and not finished:
             try:
@@ -389,6 +417,8 @@ def main(progress):
     require_room(room)
     progress.enter('join_room')
     request('POST', API + '/join/' + quote(room, safe=''), b, {}, phase='join_room')
+    progress.enter('room_power_policy')
+    configure_rtc_power(room, a, b)
     root = Path(tempfile.mkdtemp(prefix='qa-', dir='/qa'))
     os.environ.update(USERIO_CONNECTION_SECRETS_DIR=str(root / 'secrets'), USERIO_MATRIX_RTC_AUTH_URL=AUTH,
                       AGENTCALL_TTS_PHONE_FALLBACK='0')

@@ -112,7 +112,9 @@ def media_receipt(raw):
                 'caller_recognized': 'b', 'recipient_recognized': 'a',
                 'completed': True, 'answered': True, 'same_request_id': True,
                 'call_membership_cleared': True, 'physical_calls': 0,
-                'admission': 'completed', 'start_attempted': True}
+                'admission': 'completed', 'start_attempted': True,
+                'rtc_power_policy_verified': True, 'unrelated_state_denied': True,
+                'exact_pair_verified': True}
     counts = ('caller_received_pcm_bytes', 'recipient_received_pcm_bytes')
     if (not isinstance(data, dict) or set(data) != set(required) | set(counts)
             or any(type(data[key]) is not type(value) or data[key] != value for key, value in required.items())

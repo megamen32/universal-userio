@@ -1,6 +1,7 @@
 """Pure policy and PCM probe oracle; no provider/network effects."""
 from __future__ import annotations
 
+import json
 import math
 import re
 import struct
@@ -12,6 +13,8 @@ AUTH = 'http://127.0.0.1:18769'
 SFU = 'ws://127.0.0.1:18766'
 USERS = {name: '@qa-' + name + ':' + DOMAIN for name in ('a', 'b')}
 DEVICES = {name: 'QA_' + name.upper() for name in USERS}
+RTC_MEMBER = 'org.matrix.msc3401.call.member'
+UNRELATED_STATE = 'org.userio.qa.unrelated'
 FREQUENCIES = {'a': 730, 'b': 1270}
 RATE = 48000
 FRAME = 960  # 20ms, 48kHz mono PCM16
@@ -63,6 +66,34 @@ def require_room_state(events):
             or state.get(('m.room.guest_access', ''), {}).get('guest_access', 'forbidden') != 'forbidden'
             or ('m.room.encryption', '') in state):
         raise PermissionError('closed_unencrypted_nonfederated_room_required')
+
+
+def rtc_member_power(current):
+    """Keep the actual server defaults, adding just the synthetic RTC state event.
+
+    Synapse's createRoom nested events override replaces the whole map. Take
+    the actual existing power state instead so every other key is retained.
+    """
+    if not isinstance(current, dict):
+        raise PermissionError('isolated_power_policy_required')
+    users, events = current.get('users'), current.get('events')
+    if (not isinstance(users, dict) or not isinstance(events, dict)
+            or not set(users) <= set(USERS.values())
+            or any(type(level) is not int for level in users.values())
+            or users.get(USERS['a']) != 100 or users.get(USERS['b'], 0) != 0
+            or type(current.get('users_default', 0)) is not int or current.get('users_default', 0) != 0
+            or type(current.get('state_default', 50)) is not int or current.get('state_default', 50) != 50
+            or any(not isinstance(kind, str) or type(level) is not int for kind, level in events.items())
+            or events.get(UNRELATED_STATE, 50) < 50):
+        raise PermissionError('isolated_default_power_policy_required')
+    return {**current, 'events': {**events, RTC_MEMBER: 0}}
+
+
+def require_rtc_power(actual, expected):
+    normalized = rtc_member_power(actual)
+    if (json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True)
+            or normalized != actual):
+        raise PermissionError('isolated_rtc_power_readback_mismatch')
 
 
 def probe(alias):

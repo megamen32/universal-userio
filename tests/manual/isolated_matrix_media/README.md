@@ -37,6 +37,13 @@ and LiveKit versions in the K3s manifest. No host binds, Docker socket,
 production credentials, or real accounts are mounted. Network restrictions
 must not be waived if the hosted runner cannot support them.
 
+Before the call, the creator reads the actual disposable room power event,
+clones its existing per-event map and grants only the MatrixRTC member state
+event level 0. Both synthetic members must read back the full exact expected
+power policy; the non-creator must receive a real 403 for an unrelated state
+event. The room remains private, nonfederated and restricted to the exact pair.
+All these preflight checks must pass before the single call admission.
+
 The runner executes exactly one existing synthetic scenario, including
 same-request replay and hang-up checks. Only a whitelisted JSON receipt
 is uploaded separately from the pre-run image. An error reports only a

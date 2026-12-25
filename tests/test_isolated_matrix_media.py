@@ -73,6 +73,31 @@ class IsolationTest(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 fixture.require_room_state(bad)
 
+    def test_rtc_member_power_is_only_changed_event_and_wrong_member_denied(self):
+        import copy
+        original = {'users': {fixture.USERS['a']: 100}, 'users_default': 0,
+                    'state_default': 50, 'events_default': 0,
+                    'events': {'m.room.power_levels': 100, 'm.room.encryption': 100,
+                               'm.room.name': 50, 'm.room.server_acl': 100},
+                    'ban': 50, 'kick': 50, 'redact': 50, 'invite': 0}
+        unchanged = copy.deepcopy(original)
+        expected = fixture.rtc_member_power(original)
+        self.assertEqual(original, unchanged)
+        self.assertEqual(expected, {**original, 'events': {**original['events'],
+                        fixture.RTC_MEMBER: 0}})
+        fixture.require_rtc_power(expected, expected)
+        for bad in ({**expected, 'state_default': 0}, {**expected, 'users_default': 50},
+                    {**expected, 'users': {**expected['users'], fixture.USERS['b']: 100}},
+                    {**expected, 'events': {fixture.RTC_MEMBER: 0}},
+                    {**expected, 'events': {**expected['events'], 'org.userio.qa.unrelated': 0}}):
+            with self.assertRaises(PermissionError):
+                fixture.require_rtc_power(bad, expected)
+        with self.assertRaises(PermissionError):
+            fixture.rtc_member_power({**original, 'users': {**original['users'], '@third:matrix-qa.invalid': 0}})
+        fixture.require_members(fixture.USERS.values())
+        with self.assertRaises(PermissionError):
+            fixture.require_members([*fixture.USERS.values(), '@third:matrix-qa.invalid'])
+
     def test_manifest_has_closed_network_and_no_host_credentials(self):
         items = json.loads((ROOT / 'k3s.json').read_text())['items']
         self.assertEqual({i['kind'] for i in items}, {'Namespace', 'NetworkPolicy', 'Job'})
@@ -152,11 +177,14 @@ class HostedWorkflowTest(unittest.TestCase):
                 'caller_received_pcm_bytes': 1, 'recipient_received_pcm_bytes': 1,
                 'completed': True, 'answered': True, 'same_request_id': True,
                 'call_membership_cleared': True, 'physical_calls': 0,
-                'admission': 'completed', 'start_attempted': True}
+                'admission': 'completed', 'start_attempted': True,
+                'rtc_power_policy_verified': True, 'unrelated_state_denied': True,
+                'exact_pair_verified': True}
         self.assertEqual(self.hosted.media_receipt(json.dumps(good).encode()), good)
         for bad in ({**good, 'recipient_recognized': 'b'}, {**good, 'physical_calls': 1},
                     {**good, 'caller_received_pcm_bytes': 0}, {**good, 'token': 'synthetic-private'},
-                    {**good, 'completed': False}, {**good, 'result': 'UNKNOWN'}):
+                    {**good, 'completed': False}, {**good, 'result': 'UNKNOWN'},
+                    {**good, 'unrelated_state_denied': False}, {**good, 'rtc_power_policy_verified': False}):
             with self.assertRaises(ValueError):
                 self.hosted.media_receipt(json.dumps(bad).encode())
         with self.assertRaises(ValueError):
