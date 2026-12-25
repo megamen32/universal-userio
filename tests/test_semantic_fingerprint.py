@@ -25,7 +25,7 @@ def wire(monkeypatch):
     monkeypatch.setattr(si, "embed", lambda conf, texts: [[0.0] * conf.dimensions for _ in texts])
     def request(conf, method, path, body=None, **kwargs):
         calls.append((conf.qdrant_collection, method, path, body))
-        return 200, {"result": True}
+        return 200, {"status": "ok", "result": {"operation_id": 1, "status": "completed"}}
     monkeypatch.setattr(si, "qdrant_request", request)
     return calls
 
@@ -176,11 +176,13 @@ def test_mismatch_and_unconfirmed_write_dont_advance_any_other_cursor(tmp_path, 
     with pytest.raises(si.SemanticUnavailable, match="separate collection"):
         si.ensure_fingerprint(store, uid, replace(new, qdrant_collection=old.qdrant_collection))
     switch(store, uid, new)
-    monkeypatch.setattr(si, "qdrant_request", lambda *args, **kwargs: (200, {"result": {"status": "acknowledged"}}))
-    result = si.backfill_step(store, new, user_id=uid)
-    assert result["failed"] == 1
-    assert si.scope_checkpoint(store, uid, si.config_fingerprint(new)) == 0
-    assert si.scope_checkpoint(store, uid, si.config_fingerprint(old)) == old_cursor
+    for receipt in ({}, {"status": "ok", "result": True},
+                    {"status": "ok", "result": {"status": "acknowledged"}}):
+        monkeypatch.setattr(si, "qdrant_request", lambda *args, **kwargs: (200, receipt))
+        result = si.backfill_step(store, new, user_id=uid)
+        assert result["failed"] == 1
+        assert si.scope_checkpoint(store, uid, si.config_fingerprint(new)) == 0
+        assert si.scope_checkpoint(store, uid, si.config_fingerprint(old)) == old_cursor
     # After restart and confirmed write, only the new cursor advances.
     store._connection.close()
     store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
@@ -266,7 +268,7 @@ def test_new_empty_collection_public_index_path_leaves_legacy_checkpoint_untouch
         if method == "GET":
             return 200, {"result": {"config": {"params": {"vectors": {"size": conf.dimensions}}},
                                     "points_count": 0}}
-        return 200, {"result": {"status": "completed"}}
+        return 200, {"status": "ok", "result": {"operation_id": 1, "status": "completed"}}
     monkeypatch.setattr(si, "qdrant_request", request)
     monkeypatch.setattr(si, "embed", lambda conf, texts: [[0.0] * conf.dimensions for _ in texts])
     store.set_user_search_settings({
@@ -279,3 +281,68 @@ def test_new_empty_collection_public_index_path_leaves_legacy_checkpoint_untouch
     assert legacy_snapshot(store) == before
     switch(store, uid, old)
     assert si.status(store, user_id=uid)["checkpoint"] == legacy_row
+
+
+def test_write_confirmation_requires_completed_qdrant_receipt():
+    import pytest
+
+    for status, receipt in (
+        (200, {}), (200, None), (200, {"status": "ok"}),
+        (200, {"status": "ok", "result": True}),
+        (200, {"status": "ok", "result": {}}),
+        (200, {"status": "ok", "result": {"status": "acknowledged"}}),
+        (200, {"status": "failed", "result": {"status": "completed"}}),
+        (200, {"result": {"status": "completed"}}),
+        (404, {"status": "ok", "result": {"status": "completed"}}),
+    ):
+        with pytest.raises(si.SemanticUnavailable, match="write not confirmed"):
+            si.confirm_vector_write(status, receipt)
+    si.confirm_vector_write(200, {"status": "ok", "result": {
+        "operation_id": 42, "status": "completed"}, "time": 0.01})
+
+
+def test_unknown_legacy_same_dimension_model_cannot_query_old_vectors(tmp_path, monkeypatch):
+    import pytest
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    old = replace(settings("legacy_qwen", 1024), embedding_model="legacy-model")
+    new = replace(old, embedding_model="new-model")
+    add(store, uid, 1)
+    legacy_row = seed_legacy(store, uid, old)
+    before = legacy_snapshot(store)
+    calls = []
+    monkeypatch.setattr(si, "embed", lambda conf, texts: (
+        calls.append(("embed", conf.embedding_model)) or [[1.0] * conf.dimensions]))
+    monkeypatch.setattr(si, "qdrant_request", lambda *args, **kwargs: (
+        calls.append(("query", args[1])) or (200, {"result": []})))
+    with pytest.raises(si.SemanticUnavailable, match="verify.*namespace"):
+        si.search(store, new, "synthetic", user_id=uid)
+    assert calls == []
+    from universal_userio.search import search_coverage, search_messages
+    store.set_user_search_settings({
+        "enabled": True, "qdrant_url": new.qdrant_url, "qdrant_collection": new.qdrant_collection,
+        "embedding_url": new.embedding_url, "embedding_model": new.embedding_model,
+        "dimensions": new.dimensions}, user_id=uid)
+    result = search_messages(store, "synthetic", mode="hybrid", user_id=uid)
+    assert result["mode_used"] == "text"
+    assert result["semantic"]["available"] is False
+    assert search_coverage(store, user_id=uid)["text_only"] is True
+    assert calls == []
+    # The exact old fingerprint can still search during initial migration.
+    assert si.search(store, old, "synthetic", user_id=uid) == []
+    assert calls == [("embed", "legacy-model"), ("query", "POST")]
+    assert si.meta(store, f"checkpoint:{uid}") == str(legacy_row)
+    assert legacy_snapshot(store) == before
+
+
+def test_malformed_qdrant_http_body_is_unconfirmed(tmp_path, monkeypatch):
+    import io
+    import pytest
+
+    # No actual network; an HTTP success body that cannot be parsed must be
+    # handled like a transport failure, not advance the index or crash a slice.
+    conf = settings("synthetic", 1024)
+    monkeypatch.setattr(si.urllib.request, "urlopen",
+                        lambda *args, **kwargs: io.BytesIO(b"{broken"))
+    with pytest.raises(si.SemanticUnavailable, match="invalid.*response"):
+        si.qdrant_request(conf, "PUT", "/collections/synthetic/points?wait=true", {})

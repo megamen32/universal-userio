@@ -340,10 +340,10 @@ def _fake_qdrant(fake: _FakeVectorService, method: str, path: str, body, dimensi
         return 200, {"result": fake.search(body["vector"], body["limit"], body.get("filter"))}
     if "/points/delete" in path:
         fake.delete(body["points"])
-        return 200, {"status": "ok"}
+        return 200, {"status": "ok", "result": {"operation_id": 1, "status": "completed"}}
     if method == "PUT" and "/points" in path:
         fake.upsert(body["points"])
-        return 200, {"status": "completed"}
+        return 200, {"status": "ok", "result": {"operation_id": 1, "status": "completed"}}
     if path.rstrip("/").endswith("/points") and method == "PUT":
         return 200, {"result": True}
     if "/collections/" in path and not body:

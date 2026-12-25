@@ -652,7 +652,7 @@ def search_coverage(store: Any, *, user_id: str | None = None,
     coverage = text_coverage(store, user_id=uid)
     try:
         if settings.enabled:
-            semantic_index.check_namespace(store, uid, settings)
+            semantic_index.require_search_namespace(store, uid, settings)
             semantic = semantic_index.probe(settings)
         else:
             semantic = {'available': False, 'reason': 'not_configured'}

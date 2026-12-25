@@ -214,16 +214,18 @@ def qdrant_request(settings: SemanticSettings, method: str, path: str,
         raise SemanticUnavailable("qdrant unreachable") from error
     if len(raw) > 8_000_000:
         raise SemanticUnavailable("qdrant response exceeds limit")
-    return 200, json.loads(raw or b"{}")
+    try:
+        return 200, json.loads(raw or b"{}")
+    except (ValueError, UnicodeDecodeError):
+        raise SemanticUnavailable("invalid qdrant response") from None
 
 
 def confirm_vector_write(status: int, receipt: Any) -> None:
-    """With wait=true, a failed or explicitly pending write cannot move a cursor."""
+    """Advance only after the Qdrant wait=true completed operation receipt."""
     result = receipt.get("result") if isinstance(receipt, dict) else None
-    operation_status = result.get("status") if isinstance(result, dict) else None
     if (status not in (200, 201) or not isinstance(receipt, dict)
-            or receipt.get("status") in ("error", "failed")
-            or (operation_status is not None and operation_status != "completed")):
+            or receipt.get("status") != "ok"
+            or not isinstance(result, dict) or result.get("status") != "completed"):
         raise SemanticUnavailable("qdrant write not confirmed")
 
 
@@ -729,7 +731,7 @@ def search(store: Any, settings: SemanticSettings, query: str, *, user_id: str |
     again from the live message row by the caller before anything is emitted.
     """
     uid = store._user(user_id)
-    check_namespace(store, uid, settings)
+    require_search_namespace(store, uid, settings)
     vector = embed(settings, [instruction_query(settings.embedding_model, query)])[0]
     must: list[dict[str, Any]] = [{"key": "user_id", "match": {"value": uid}}]
     if conversation_ids:
@@ -852,6 +854,20 @@ def check_namespace(store: Any, uid: str, settings: SemanticSettings) -> None:
         (uid, legacy)).fetchone() is None)
     if count >= MAX_FINGERPRINTS_PER_OWNER - int(reserved_legacy):
         raise SemanticUnavailable("owner index namespace limit reached")
+
+
+def require_search_namespace(store: Any, uid: str, settings: SemanticSettings) -> None:
+    """Read only from a registered exact scope or an exact legacy fingerprint."""
+    current = config_fingerprint(settings)
+    with store._lock:
+        check_namespace(store, uid, settings)
+        if store._connection.execute(
+            "SELECT 1 FROM search_vector_namespace_v2 WHERE user_id=? AND fingerprint=?",
+            (uid, current)).fetchone() is not None:
+            return
+        if meta(store, f"fingerprint:{uid}", "") == current:
+            return
+        raise SemanticUnavailable("verify the exact index namespace before semantic search")
 
 
 def ensure_namespace(store: Any, uid: str, settings: SemanticSettings) -> str:
