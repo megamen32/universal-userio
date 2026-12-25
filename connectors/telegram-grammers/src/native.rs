@@ -407,11 +407,8 @@ impl PreparedClient {
     }
     pub(crate) async fn start_verified_inbound(self,target:Option<IncomingTarget>) -> Result<RunningClient, &'static str> {
         if self.expected.is_none() { return Err("confirmed session required"); }
-        let mut running = self.start_inner(true,StartupSource::Native(target));
-        match running.verify().await {
-            Ok(()) => Ok(running),
-            Err(error) => { let _ = running.shutdown().await; Err(error) },
-        }
+        let running = self.start_inner(true,StartupSource::Native(target));
+        confirm_verified_start(running, || {}).await
     }
     fn start_inner(self, verify_remote: bool, source:StartupSource) -> RunningClient {
         let Self { pool, guard, expected, session } = self;
@@ -544,6 +541,22 @@ impl RunningClient {
         wait_shutdown(self.task.take().unwrap()).await
     }
 }
+// Same startup confirmation boundary used by the native executable.
+// Existing callers use a no-op listener callback until the failure fence is wired.
+async fn confirm_verified_start(mut running:RunningClient,on_failure:impl FnOnce())->Result<RunningClient,&'static str> {
+    match running.verify().await {
+        Ok(())=>Ok(running),
+        Err(error)=>{
+            on_failure();
+            let _=running.shutdown().await;
+            Err(error)
+        },
+    }
+}
+#[cfg(test)]
+#[path = "native/startup_teardown_tests.rs"]
+mod startup_teardown_tests;
+
 async fn wait_shutdown(task:tokio::task::JoinHandle<Result<(), &'static str>>)->Result<(), &'static str> {
     task.await.map_err(|_| "runner task failed")?
 }
