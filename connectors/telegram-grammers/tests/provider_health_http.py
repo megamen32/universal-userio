@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as directory:
         url = "http://" + address + "/v1/capabilities"
 
         def read(auth=True):
-            request = urllib.request.Request(url, headers={"Authorization": "Bearer synthetic-health-token"} if auth else {})
+            request = urllib.request.Request(url, headers={"X-UserIO-Provider-Health": "1", **({"Authorization": "Bearer synthetic-health-token"} if auth else {})})
             started = time.monotonic()
             with urllib.request.urlopen(request, timeout=5) as response:
                 body = json.load(response)
