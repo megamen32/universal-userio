@@ -75,12 +75,26 @@ class Boundary:
         monkeypatch.setenv('USERIO_INBOUND_CONNECTORS', json.dumps([self.entry]))
         monkeypatch.setattr(call_audio, 'ARCHIVE', self.root)
         from universal_userio import agentcall_archive_push as push
+        self.mountinfo_file = tmp_path / "mountinfo-fixture"
         self.mountinfo = synthetic_mount(self.root)
         monkeypatch.setenv('USERIO_ARCHIVE_PUSH_MOUNT', str(self.root))
-        monkeypatch.setattr(push, 'read_mountinfo', lambda: self.mountinfo, raising=False)
+        from universal_userio import agentcall_archive_bridge as bridge
+        monkeypatch.setattr(bridge, 'ARCHIVE_HELPER', os.environ['USERIO_TEST_ARCHIVE_HELPER'])
+        original_config = push.ArchivePushReceiver._config
+        monkeypatch.setattr(push.ArchivePushReceiver, '_config', lambda receiver, entry, length:
+            dict(original_config(receiver, entry, length), fixture_mountinfo=str(self.mountinfo_file),
+                 fixture_free_bytes=shutil.disk_usage(self.root).free))
         monkeypatch.setattr(shutil, 'disk_usage', lambda _: SimpleNamespace(free=99 * 1024**3))
         self.service.receive = self._receive
         self.cls = handler(self.service, token='synthetic-service-fixture')
+
+    @property
+    def mountinfo(self):
+        return self.mountinfo_file.read_text()
+
+    @mountinfo.setter
+    def mountinfo(self, value):
+        self.mountinfo_file.write_text(value)
 
     def _receive(self, message, **kwargs):
         self.attempts.append((message, kwargs))
@@ -258,31 +272,19 @@ def test_producer_frame_matches_wire_and_rejects_wrong_binding(boundary, tmp_pat
         prepare_frame(CALL, ACCOUNT, 'phone:v1:' + 'b'*64, root=source.parent)
 
 
-def test_noreplace_atomic_rename_denies_raced_empty_directory(tmp_path):
-    from universal_userio.agentcall_archive_push import ArchiveConflict, install_noreplace
-    stage, existing = tmp_path / 'stage', tmp_path / 'existing'
-    stage.mkdir(); existing.mkdir()
-    (stage / 'fixture').write_bytes(b'synthetic')
-    inode = existing.stat().st_ino
-    with pytest.raises(ArchiveConflict):
-        install_noreplace(stage, existing)
-    assert existing.stat().st_ino == inode and not list(existing.iterdir())
-    assert (stage / 'fixture').read_bytes() == b'synthetic'
-
-
 def test_receipt_failure_after_inbox_commit_does_not_publish_twice(boundary, tmp_path, monkeypatch):
-    from universal_userio import agentcall_archive_push as push
+    from universal_userio.agentcall_archive_bridge import NativeArchive
     _, _, source = fixture_source(tmp_path)
-    real = push.commit_receipt
-    def fail_once(folder, receipt):
-        if receipt['published']:
+    real = NativeArchive.command
+    def fail_once(proc, command, status):
+        if command == 'publish':
             raise OSError('synthetic-private-detail')
-        return real(folder, receipt)
-    monkeypatch.setattr(push, 'commit_receipt', fail_once)
+        return real(proc, command, status)
+    monkeypatch.setattr(NativeArchive, 'command', fail_once)
     body = frame(source)
     assert boundary.call(body)[0] == 503
     assert boundary.stored() is not None and len(boundary.attempts) == 1
-    monkeypatch.setattr(push, 'commit_receipt', real)
+    monkeypatch.setattr(NativeArchive, 'command', real)
     assert boundary.call(body)[0] == 202
     assert boundary.call(body)[0] == 200
     assert len(boundary.attempts) == 1
@@ -311,25 +313,22 @@ def test_symlink_receipt_and_archive_directory_are_never_followed(boundary, tmp_
     assert not boundary.attempts
 
 
-def test_pure_scope_and_descriptor_denials(tmp_path):
-    from universal_userio.agentcall_archive_wire import (validate_descriptor, with_fingerprint,
-                                                         valid_registration, read_header)
+def test_pure_scope_and_descriptor_denials(tmp_path, boundary):
+    from universal_userio.agentcall_archive_wire import valid_registration
     _, _, source = fixture_source(tmp_path)
     raw = frame(source)
     n, = struct.unpack('!I', raw[:4])
     descriptor = json.loads(raw[4:4+n])
-    assert validate_descriptor(descriptor) == descriptor
     bare = {k: v for k,v in descriptor.items() if k != 'fingerprint'}
     for files in ({**bare['files'], '../outside': {'bytes': 1, 'sha256': 'a'*64}},
                   {**bare['files'], 'caller.wav': {'bytes': True, 'sha256': 'a'*64}},
                   {**bare['files'], 'assistant.wav': {'bytes': 300*1024**2, 'sha256': 'a'*64}}):
-        with pytest.raises(ValueError):
-            validate_descriptor(with_fingerprint({**bare, 'files': files}))
+        invalid = {**bare, 'files': files}
+        invalid['fingerprint'] = hashlib.sha256(canonical(invalid)).hexdigest()
+        header = canonical(invalid)
+        assert boundary.call(struct.pack('!I', len(header)) + header + raw[4+n:])[0] == 400
     duplicate_header = raw[4:4+n-1] + b',"version":1}'
-    with pytest.raises(ValueError):
-        import time
-        read_header(io.BytesIO(struct.pack('!I', len(duplicate_header)) + duplicate_header + raw[4+n:]),
-                    4 + len(duplicate_header) + len(raw[4+n:]), time.monotonic()+2)
+    assert boundary.call(struct.pack('!I', len(duplicate_header)) + duplicate_header + raw[4+n:])[0] == 400
     entry = {'scope': 'phone-archive-v1', 'source_node': 'server-44', 'account_ref': ACCOUNT,
              'user_id': 'fixture', 'token_file': '/synthetic/fixture', 'peer_refs': [PEER]}
     assert valid_registration(entry)

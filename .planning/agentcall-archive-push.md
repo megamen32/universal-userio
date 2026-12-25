@@ -30,6 +30,17 @@ separate authorized ingress credential and exact peer allowlist do not already
 exist, this remains disabled pending an explicit operator decision. No secret
 provisioning or secret value is part of this PR.
 
+## Runtime implementation
+
+The production backend builds the locked Rust crate
+`tools/userio-archive-intake` into `/usr/local/bin/userio-agentcall-archive`.
+The native process handles archive framing, hashing, mount verification, file
+transactions and receipts. Python only bridges the authenticated HTTP stream
+and existing inbox/WAV compatibility checks; it never implements archive
+publication itself. The private subprocess exchanges bounded control messages,
+never the connector token. The fixture-only synthetic mount feature is not
+compiled into the production image.
+
 ## Wire protocol
 
 The existing UserIO HTTP process accepts only `POST /v1/internal/phone-archives`

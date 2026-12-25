@@ -68,20 +68,6 @@ def test_duplicate_or_malformed_mountinfo_fails_closed(boundary, tmp_path):
         assert not list(boundary.root.iterdir()) and not boundary.attempts
 
 
-def test_escaped_mountpoint_parser_is_exact(tmp_path):
-    from universal_userio.agentcall_archive_mount import verified_mount
-    parent = tmp_path / 'approved path\\segment'
-    parent.mkdir()
-    root = parent / 'recordings'
-    root.mkdir()
-    info = synthetic_mount(parent)
-    assert verified_mount(root, str(parent), info).mountpoint == str(parent)
-    with pytest.raises(OSError):
-        verified_mount(root, str(root), info)
-    with pytest.raises(OSError):
-        verified_mount(root, str(parent), info.replace(r'\040', r'\041'))
-
-
 def test_rotated_token_colliding_with_outbound_connector_cannot_upload(boundary, tmp_path):
     credential_file = tmp_path / 'outbound-token'
     credential_file.write_text('synthetic-other-outbound')
@@ -97,10 +83,7 @@ def test_mount_device_mismatch_or_missing_kernel_metadata_refused(boundary, tmp_
     import re
     boundary.mountinfo = re.sub(r'^(\d+ \d+) \d+:\d+', r'\1 999:999', boundary.mountinfo)
     assert boundary.call(frame(source))[0] == 503
-    from universal_userio import agentcall_archive_push as push
-    def unavailable():
-        raise OSError('synthetic private mount detail')
-    monkeypatch.setattr(push, 'read_mountinfo', unavailable)
+    boundary.mountinfo_file.unlink()
     status, error = boundary.call(length=12, stream=Bomb())
     assert status == 503 and 'synthetic private mount detail' not in str(error)
     assert not list(boundary.root.iterdir()) and not boundary.attempts

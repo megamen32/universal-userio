@@ -9,3 +9,4 @@ node_modules
 tools/userio-ocr/target
 **/*.session*
 **/*.sqlite3*
+tools/userio-archive-intake/target
