@@ -17,7 +17,8 @@ GEN = '0123456789abcdef0123456789abcdef'
 OTHER = 'fedcba9876543210fedcba9876543210'
 MARKER = '.noticeplace-telegram-generation'
 PAYLOAD = dict(incident_id='synthetic-incident', title='Synthetic',
-               delivery_key='synthetic-delivery', store_generation=GEN)
+               delivery_key='synthetic-delivery', store_generation=GEN,
+               expected_binding=dict(actor_id=OWNER,**DEST))
 
 
 @pytest.fixture
@@ -117,7 +118,7 @@ def test_legacy_pin_does_not_produce_fenced_proof(setup, monkeypatch):
     service, root, calls, provider, worker, args, call_id = setup
     worker.side_effect = lambda record, *_: calls._save(dict(record, status='active', answered=True))
     monkeypatch.setattr(threading.Thread, 'start', lambda thread:thread._target(*thread._args))
-    first = noticeplace_calls.noticeplace_call(service, OWNER, PAYLOAD, channel='telegram')
+    first = noticeplace_calls.noticeplace_call(service, OWNER, dict(PAYLOAD,expected_binding={'actor_id':'ignored-legacy-field'}), channel='telegram')
     assert first['answered'] and 'receipt_type' not in first
     assert 'store_generation' not in calls.get(call_id, OWNER)
     with pytest.raises(ValueError, match='generation|conflict'):
@@ -145,14 +146,14 @@ def test_wrong_owner_or_changed_binding_never_sees_closure(setup, monkeypatch):
             fn(service, owner='foreign-fixture')
     monkeypatch.setenv('USERIO_TELEGRAM_NOTICE_TARGET', '100003')
     for fn in (fenced, close):
-        with pytest.raises(ValueError, match='conflict'):
+        with pytest.raises(PermissionError, match='binding'):
             fn(service)
     monkeypatch.setenv('USERIO_TELEGRAM_NOTICE_TARGET', DEST['target'])
     monkeypatch.setenv('USERIO_TELEGRAM_NOTICE_ACCOUNT', 'telegram:100003')
     service._store.accounts.return_value.append(
         {'id':'telegram:100003','provider':'telegram','enabled':True})
     for fn in (fenced, close):
-        with pytest.raises(ValueError, match='conflict'):
+        with pytest.raises(PermissionError, match='binding'):
             fn(service)
     assert not (root/call_id/'call.json').exists()
     worker.assert_not_called()

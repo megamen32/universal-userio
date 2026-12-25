@@ -9,9 +9,10 @@ import pytest
 from universal_userio import matrix_calls, noticeplace_calls
 
 
-PAYLOAD = {'incident_id': 'synthetic-incident', 'title': 'Synthetic',
-           'delivery_key': 'synthetic-delivery'}
 DEST = {'account_ref': 'matrix:test-a', 'room_id': '!test:invalid', 'target': '@b:invalid'}
+PAYLOAD = {'incident_id': 'synthetic-incident', 'title': 'Synthetic',
+           'delivery_key': 'synthetic-delivery',
+           'expected_binding':dict(actor_id='owner',**DEST)}
 GEN = '0123456789abcdef0123456789abcdef'
 MARKER = '.noticeplace-matrix-generation'
 FENCED_PAYLOAD = dict(PAYLOAD, store_generation=GEN)
@@ -97,10 +98,13 @@ def test_foreign_or_changed_destination_never_reads_or_closes_existing_claim(set
     service, root, calls, args, call_id, close, worker = setup
     assert close()['safe_to_fallback'] is True
     monkeypatch.setenv('USERIO_MATRIX_NOTICE_ROOM', '!changed:invalid')
-    with pytest.raises(ValueError, match='conflict'):
+    with pytest.raises(PermissionError, match='binding'):
         close()
     monkeypatch.setenv('USERIO_MATRIX_NOTICE_ROOM', DEST['room_id'])
-    foreign = noticeplace_calls.noticeplace_close(service, 'foreign', FENCED_PAYLOAD)
+    with pytest.raises(PermissionError,match='binding'):
+        noticeplace_calls.noticeplace_close(service,'foreign',FENCED_PAYLOAD)
+    foreign = noticeplace_calls.noticeplace_close(service, 'foreign',
+        dict(FENCED_PAYLOAD,expected_binding=dict(actor_id='foreign',**DEST)))
     assert foreign['call_id'] != call_id  # independent actor namespace, no foreign receipt
     assert foreign['request_id'] == args['request_id']
     assert not (root/call_id/'call.json').exists()
