@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import struct
 from email.message import Message
 from types import SimpleNamespace
@@ -161,12 +162,14 @@ def test_exact_binding_is_required(boundary, tmp_path, field, value):
 def test_general_or_unverified_bearer_cannot_read_body(boundary, credential):
     assert boundary.call(credential=credential, length=100, stream=Bomb())[0] == 403
     assert not boundary.attempts and not list(boundary.root.iterdir())
+    from universal_userio.agentcall_archive_ownership import lookup
+    assert lookup(boundary.store, CALL) is None
 
 
 def test_legacy_message_ingress_token_is_not_archive_authority(tmp_path, monkeypatch):
     b = Boundary(tmp_path, monkeypatch, scope=False)
     try:
-        assert b.call(length=100, stream=Bomb())[0] == 403
+        assert b.call(length=100, stream=Bomb())[0] == 404
         assert not list(b.root.iterdir())
     finally:
         b.store.close()
@@ -193,6 +196,8 @@ def test_hash_mismatch_and_partial_frame_never_visible(boundary, tmp_path):
         assert boundary.call(body)[0] == 400
         assert not (boundary.root / CALL).exists() and not boundary.attempts
         assert not list(boundary.root.iterdir())
+    from universal_userio.agentcall_archive_ownership import lookup
+    assert lookup(boundary.store, CALL) is None
 
 
 def test_manifest_job_and_transcript_identity_are_checked_even_with_valid_hash(boundary, tmp_path):
@@ -391,3 +396,41 @@ def test_real_loopback_http_transport_preserves_binary_frame(boundary, tmp_path)
             connection.close()
             server.shutdown(); thread.join(timeout=5)
     assert len(boundary.attempts) == 1
+
+
+def test_failed_commit_keeps_immutable_claim_until_exact_retry(boundary, tmp_path, monkeypatch):
+    from universal_userio.agentcall_archive_bridge import NativeArchive
+    from universal_userio.agentcall_archive_ownership import lookup, claim, ArchiveConflict
+    _, _, source = fixture_source(tmp_path)
+    body = frame(source)
+    real = NativeArchive.command
+
+    def unknown(proc, instruction, status):
+        if instruction == 'commit':
+            raise OSError('synthetic unknown commit')
+        return real(proc, instruction, status)
+
+    monkeypatch.setattr(NativeArchive, 'command', unknown)
+    assert boundary.call(body)[0] == 503
+    saved = lookup(boundary.store, CALL)
+    assert saved['user_id'] == boundary.user and saved['account_ref'] == ACCOUNT
+    assert boundary.store._connection.execute('PRAGMA synchronous').fetchone()[0] == 1
+    assert not list(boundary.root.iterdir()) and not boundary.attempts
+    monkeypatch.setattr(NativeArchive, 'command', real)
+    # An independently valid changed file fingerprint may not overwrite the
+    # durable claim, even when the first native commit was not observed.
+    changed = frame(source, transform=lambda parts: parts.__setitem__(
+        'transcript.txt', parts['transcript.txt'] + b'\nsynthetic change'))
+    assert boundary.call(changed)[0] == 409
+    assert lookup(boundary.store, CALL) == saved
+    assert not list(boundary.root.iterdir()) and not boundary.attempts
+    with pytest.raises(ArchiveConflict):
+        claim(boundary.store, {**boundary.entry, 'user_id': 'synthetic-other-tenant'}, saved)
+    assert lookup(boundary.store, CALL) == saved
+    # Reopen DB to prove the claim exists independently of the connection.
+    with sqlite3.connect(boundary.store._path) as db:
+        row = db.execute('SELECT value FROM settings WHERE key=?', ('agentcall_archive_owner_v1:' + CALL,)).fetchone()
+        assert json.loads(row[0]) == saved
+    assert boundary.call(body)[0] == 202
+    assert boundary.call(body)[0] == 200
+    assert lookup(boundary.store, CALL) == saved and len(boundary.attempts) == 1

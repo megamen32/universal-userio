@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/universal_userio/agentcall_archive_wire.py'
       - 'src/universal_userio/agentcall_archive_bridge.py'
+      - 'src/universal_userio/agentcall_archive_ownership.py'
       - 'tools/userio-archive-intake/**'
       - 'tests/test_agentcall_archive_readback.py'
       - 'Dockerfile'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'src/universal_userio/agentcall_archive_wire.py'
       - 'src/universal_userio/agentcall_archive_bridge.py'
+      - 'src/universal_userio/agentcall_archive_ownership.py'
       - 'tools/userio-archive-intake/**'
       - 'tests/test_agentcall_archive_readback.py'
       - 'Dockerfile'

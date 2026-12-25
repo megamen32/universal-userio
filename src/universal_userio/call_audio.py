@@ -1,8 +1,10 @@
 """Expose the existing private gateway archive through an owned call message."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import uuid
 import wave
@@ -52,14 +54,15 @@ def _unique_pairs(pairs):
     return value
 
 
-def _owned_archive_receipt(folder, conversation, message, user_id, call_id):
+def _owned_archive_receipt(folder, conversation, message, user_id, call_id, binding):
     """Legacy audio stays compatible; new push receipts are tenant-bound."""
     path = folder / 'reserve-source.json'
     try:
         metadata = path.lstat()
     except FileNotFoundError:
-        # Native recordings have no reserve ingress receipt.
-        return True
+        # Reserve imports always carry a source receipt. A committed v1 DB
+        # binding also blocks native-looking aliases of this same UUID.
+        return binding is None and message.get('message_id') != 'agentcall-archive-' + call_id
     if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= 8192:
         return False
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -78,8 +81,10 @@ def _owned_archive_receipt(folder, conversation, message, user_id, call_id):
     if set(receipt) == {'host', 'fingerprint'}:
         # The existing SSH importer has this exact historical format. Do not
         # reinterpret old imports or a malformed newer receipt as a new grant.
-        return True
-    return (set(receipt) == {'schema', 'host', 'user_id', 'account_ref', 'peer_ref',
+        return binding is None
+    return (binding is not None
+            and all(receipt.get(key) == value for key, value in binding.items())
+            and set(receipt) == {'schema', 'host', 'user_id', 'account_ref', 'peer_ref',
                              'call_id', 'fingerprint', 'bytes', 'published'}
             and receipt['schema'] == 'phone-archive-v1' and receipt['published'] is True
             and type(receipt['bytes']) is int and 0 <= receipt['bytes'] <= 512 * 1024**2
@@ -91,16 +96,21 @@ def _owned_archive_receipt(folder, conversation, message, user_id, call_id):
             and message.get('direction') == 'system' and message.get('body') == 'Звонок завершён')
 
 
-def recording(conversation, message, root=None, *, user_id=None):
+def recording(conversation, message, root=None, *, user_id=None, store=None):
     """Read only audio published for the authenticated tenant's owned message."""
+    from .agentcall_archive_ownership import lookup
     try:
         call_id = str(uuid.UUID(str(message['sender'])))
         folder = (root or archive_for(conversation)) / call_id
-        if folder.is_symlink() or not _owned_archive_receipt(folder, conversation, message, user_id, call_id):
-            return None
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        # Serialize the DB claim check and filesystem validation with archive
+        # publication. An unclaimed legacy read cannot cross a new commit.
+        with store._lock if store is not None else nullcontext():
+            binding = lookup(store, call_id) if store is not None else None
+            if folder.is_symlink() or not _owned_archive_receipt(folder, conversation, message, user_id, call_id, binding):
+                return None
+            return _recording(conversation, message, root)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, sqlite3.Error):
         return None
-    return _recording(conversation, message, root)
 
 
 def validate_completed_recording(conversation, message, root):
@@ -175,11 +185,11 @@ def _recording(conversation, message, root=None):
         return None
 
 
-def enrich(conversation, *, user_id=None):
+def enrich(conversation, *, user_id=None, store=None):
     if conversation and (conversation.get('source') in {'phone','telegram'} or str(conversation.get('source', '')).startswith('matrix:')):
         for message in conversation.get('messages', []):
             if message.get('direction') == 'system' and message.get('body', '').startswith('Звонок завершён'):
-                audio = recording(conversation, dict(message, conversation_id=conversation['id']), user_id=user_id)
+                audio = recording(conversation, dict(message, conversation_id=conversation['id']), user_id=user_id, store=store)
                 if audio:
                     message['call_audio'] = audio
     return conversation

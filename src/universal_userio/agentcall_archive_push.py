@@ -7,7 +7,7 @@ from pathlib import Path
 import threading
 import time
 
-from . import call_audio
+from . import call_audio, agentcall_archive_ownership
 from .adapters import inbox_message_from_envelope
 from .agentcall_archive_ingress import archive_message
 from .agentcall_archive_wire import authorize_descriptor, call_uuid, is_account, is_peer
@@ -136,6 +136,7 @@ class ArchivePushReceiver:
                     existing = authorize_publish(self.service, entry, message)
                     if ready['published'] and not existing:
                         raise ArchiveConflict('published inbox receipt missing')
+                    agentcall_archive_ownership.claim(self.service._store, entry, descriptor)
                     proc.command('commit', 'committed')
                     if not ready['published']:
                         publish_once(self.service, entry, message)

@@ -75,6 +75,30 @@ same immutable descriptor, never a different fingerprint or call ID.
 
 ## Durability and safety
 
+With no strict archive registration the handler has no archive receiver and
+the reserved path returns 404 before reading a body or starting the native
+worker. Existing legacy Telegram registrations do not enable the archive
+route. A configured archive registration with an absent/unapproved mount
+still fails closed through the existing mount check.
+
+Before native publication, after the owned active account and route have
+been rechecked under the store lock, a durable claim keyed by the global call
+UUID records the exact v1 user/account/peer/fingerprint in the existing
+private settings table. A dedicated FULL-synchronous transaction is committed
+before native install, then the ordinary SQLite policy is restored. Repeated
+identical claims are idempotent; changed owner/fingerprint is denied, and an
+unknown install outcome never deletes the claim. No settings or archive
+writes are performed when the route is disabled.
+
+HTTP archive readback requires both that durable claim and the exact
+published v1 receipt. A missing, damaged or downgraded receipt cannot grant
+native/legacy access even through a different message with the same UUID.
+An unclaimed reserve message with no receipt is ambiguous and denied; existing
+native non-reserve messages and the old exact two-field SSH receipts retain
+compatibility. A missing v1 receipt is not reconstructed from an untrusted
+request; restore only independently verified exact ownership/receipt proof
+under the operator's recovery procedure.
+
 The operator must explicitly set `USERIO_ARCHIVE_PUSH_MOUNT` to the exact
 approved, persistent, writable mountpoint (the canonical archive directory
 `/var/lib/agentcall/recordings` itself, or a verified persistent parent that

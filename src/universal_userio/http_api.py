@@ -180,7 +180,7 @@ def handler(
     from .agentcall_archive_wire import (PATH as ARCHIVE_PATH, CONTENT_TYPE as ARCHIVE_CONTENT,
                                          MAX_BODY as ARCHIVE_MAX_BODY, valid_registration)
     from .agentcall_archive_push import ArchivePushReceiver, ArchiveConflict
-    archive_receiver = ArchivePushReceiver(service)
+    archive_receiver = ArchivePushReceiver(service) if any(valid_registration(entry) for entry in inbound_connectors) else None
 
     class UserIOHandler(BaseHTTPRequestHandler):
         def _request_hostname(self) -> str:
@@ -487,6 +487,8 @@ def handler(
             if path == ARCHIVE_PATH:
                 # Never fall through to generic owner/service/personal authorization.
                 self.close_connection = True
+                if archive_receiver is None:
+                    self._reply(404, {'error': 'not found'}); return
                 if (len(matches) != 1 or not valid_registration(matches[0])
                         or len(self.headers.get_all('Authorization', [])) != 1
                         or (token and (not token.isascii() or hmac.compare_digest(presented, 'Bearer ' + token)))):
@@ -2328,7 +2330,7 @@ def handler(
                 conversation_id, message_id, track = map(unquote, audio_route.groups())
                 conv = service._store.conversation(conversation_id, user_id=user_id)
                 message = service._store.message(message_id, source=conv['source'], user_id=user_id) if conv else None
-                if not conv or not message or not call_audio.recording(conv, message, user_id=user_id):
+                if not conv or not message or not call_audio.recording(conv, message, user_id=user_id, store=service._store):
                     self._reply(404, {'error': 'call recording not found'})
                     return
                 audio_path = call_audio.archive_for(conv) / message['sender'] / (track + '.wav')
@@ -2799,7 +2801,7 @@ def handler(
                     return
                 conv = service._store.conversation(conversation_id, user_id=user_id)
                 if conv:
-                    call_audio.enrich(dict(conv, messages=page.get('messages', [])), user_id=user_id)
+                    call_audio.enrich(dict(conv, messages=page.get('messages', [])), user_id=user_id, store=service._store)
                 self._reply(200, page)
                 return
             conversation_id = path.removeprefix("/v1/conversations/")
@@ -3009,7 +3011,7 @@ def handler(
                     message['can_edit']=bool(capability and conversation_supported
                         and message.get('direction')=='outgoing' and not message.get('attachments')
                         and str(message.get('body') or '').strip())
-            call_audio.enrich(record, user_id=user_id)
+            call_audio.enrich(record, user_id=user_id, store=service._store)
             self._reply(200 if record else 404, record or {"error": "conversation not found"})
 
         def do_DELETE(self) -> None:  # noqa: N802
