@@ -1,6 +1,8 @@
 """Synthetic source-only regression for versioned semantic cursor/state."""
 from dataclasses import replace
 
+import pytest
+
 from universal_userio import semantic_index as si
 from universal_userio.store import SQLiteUserIOStore
 
@@ -342,7 +344,83 @@ def test_malformed_qdrant_http_body_is_unconfirmed(tmp_path, monkeypatch):
     # No actual network; an HTTP success body that cannot be parsed must be
     # handled like a transport failure, not advance the index or crash a slice.
     conf = settings("synthetic", 1024)
+    class Response(io.BytesIO):
+        def getcode(self):
+            return 200
     monkeypatch.setattr(si.urllib.request, "urlopen",
-                        lambda *args, **kwargs: io.BytesIO(b"{broken"))
+                        lambda *args, **kwargs: Response(b"{broken"))
     with pytest.raises(si.SemanticUnavailable, match="invalid.*response"):
         si.qdrant_request(conf, "PUT", "/collections/synthetic/points?wait=true", {})
+
+
+@pytest.mark.parametrize("status", [200, 201, 202, 206])
+def test_qdrant_http_actual_status_and_completed_receipt(monkeypatch, status):
+    import io
+    import json
+
+    class Response(io.BytesIO):
+        def getcode(self):
+            return status
+
+    conf = settings("synthetic", 1024)
+    body = json.dumps({"status": "ok", "result": {"operation_id": 1, "status": "completed"}}).encode()
+    monkeypatch.setattr(si.urllib.request, "urlopen", lambda *args, **kwargs: Response(body))
+    if status in (200, 201):
+        actual, receipt = si.qdrant_request(conf, "PUT", "/collections/synthetic/points?wait=true", {})
+        assert actual == status
+        si.confirm_vector_write(actual, receipt)
+    else:
+        with pytest.raises(si.SemanticUnavailable, match=f"qdrant http {status}"):
+            si.qdrant_request(conf, "PUT", "/collections/synthetic/points?wait=true", {})
+
+
+def test_qdrant_404_json_is_bounded_and_typed(tmp_path, monkeypatch):
+    import io
+    import pytest
+
+    conf = settings("synthetic", 1024)
+    def install(body):
+        def unavailable(*args, **kwargs):
+            raise si.urllib.error.HTTPError("https://fixture.invalid", 404,
+                "synthetic", None, io.BytesIO(body))
+        monkeypatch.setattr(si.urllib.request, "urlopen", unavailable)
+
+    install(b'{"status":{"error":"not found"}}')
+    assert si.qdrant_request(conf, "GET", "/collections/synthetic")[0] == 404
+    for malformed in (b"{broken", b"[]", b"null", b""):
+        install(malformed)
+        with pytest.raises(si.SemanticUnavailable, match="invalid qdrant response"):
+            si.qdrant_request(conf, "GET", "/collections/synthetic")
+    install(b" " * 8_000_001)
+    with pytest.raises(si.SemanticUnavailable, match="response exceeds limit"):
+        si.qdrant_request(conf, "GET", "/collections/synthetic")
+
+
+@pytest.mark.parametrize("http_status,body", [
+    (404, b"{broken"),
+    (404, b'{"status":{"error":"missing"}}'),
+    (206, b'{"status":"ok","result":[]}'),
+    (200, b'{"status":"ok","result":{"unexpected":true}}'),
+])
+def test_hybrid_search_keeps_text_fallback_for_bad_qdrant_http(tmp_path, monkeypatch, http_status, body):
+    import io
+    from universal_userio.search import search_messages
+
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    conf = settings("new_qwen1024", 1024)
+    add(store, uid, 1)
+    switch(store, uid, conf)
+    monkeypatch.setattr(si, "embed", lambda conf, texts: [[1.0] * conf.dimensions])
+    class Response(io.BytesIO):
+        def getcode(self):
+            return http_status
+    def fake_open(*args, **kwargs):
+        if http_status == 404:
+            raise si.urllib.error.HTTPError("https://fixture.invalid", 404,
+                "synthetic", None, io.BytesIO(body))
+        return Response(body)
+    monkeypatch.setattr(si.urllib.request, "urlopen", fake_open)
+    result = search_messages(store, "synthetic", mode="hybrid", user_id=uid)
+    assert result["mode_used"] == "text"
+    assert result["semantic"]["available"] is False

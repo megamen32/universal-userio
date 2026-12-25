@@ -13,6 +13,7 @@ opted in, and the embeddings endpoint and collection are the owner's own.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -192,9 +193,26 @@ def _ssl_context(ca_path: str) -> ssl.SSLContext | None:
     return ssl.create_default_context(cafile=ca_path) if ca_path and os.path.exists(ca_path) else None
 
 
+def _decode_qdrant_response(response: Any) -> dict[str, Any]:
+    """Parse the same bounded JSON envelope for successful and missing requests."""
+    try:
+        raw = response.read(8_000_001)
+    except (OSError, http.client.HTTPException):
+        raise SemanticUnavailable("qdrant unreachable") from None
+    if len(raw) > 8_000_000:
+        raise SemanticUnavailable("qdrant response exceeds limit")
+    try:
+        decoded = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise SemanticUnavailable("invalid qdrant response") from None
+    if not isinstance(decoded, dict) or not decoded:
+        raise SemanticUnavailable("invalid qdrant response")
+    return decoded
+
+
 def qdrant_request(settings: SemanticSettings, method: str, path: str,
                    body: Any = None, *, timeout: int = 30) -> Any:
-    """One Qdrant call. Returns ``(status, payload)`` so a 404 stays visible."""
+    """Return the actual accepted HTTP status and bounded Qdrant JSON object."""
     url = settings.qdrant_url.rstrip("/") + path
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
     headers = {"Content-Type": "application/json"}
@@ -204,20 +222,17 @@ def qdrant_request(settings: SemanticSettings, method: str, path: str,
     context = _ssl_context(settings.qdrant_ca_path) if url.startswith("https://") else None
     try:
         with urllib.request.urlopen(request, timeout=timeout, context=context) as response:  # noqa: S310
-            raw = response.read(8_000_001)
+            status = response.getcode()
+            if status not in (200, 201):
+                raise SemanticUnavailable(f"qdrant http {status}")
+            return status, _decode_qdrant_response(response)
     except urllib.error.HTTPError as error:
-        detail = error.read()
-        if error.code == 404:
-            return 404, json.loads(detail or b"{}")
-        raise SemanticUnavailable(f"qdrant http {error.code}") from None
-    except (OSError, urllib.error.URLError) as error:
+        with error:
+            if error.code == 404:
+                return 404, _decode_qdrant_response(error)
+            raise SemanticUnavailable(f"qdrant http {error.code}") from None
+    except (OSError, http.client.HTTPException) as error:
         raise SemanticUnavailable("qdrant unreachable") from error
-    if len(raw) > 8_000_000:
-        raise SemanticUnavailable("qdrant response exceeds limit")
-    try:
-        return 200, json.loads(raw or b"{}")
-    except (ValueError, UnicodeDecodeError):
-        raise SemanticUnavailable("invalid qdrant response") from None
 
 
 def confirm_vector_write(status: int, receipt: Any) -> None:
@@ -736,12 +751,17 @@ def search(store: Any, settings: SemanticSettings, query: str, *, user_id: str |
     must: list[dict[str, Any]] = [{"key": "user_id", "match": {"value": uid}}]
     if conversation_ids:
         must.append({"key": "conversation_id", "match": {"any": list(conversation_ids)}})
-    _, result = qdrant_request(settings, "POST",
+    http_status, result = qdrant_request(settings, "POST",
                                f"/collections/{settings.qdrant_collection}/points/search",
                                {"vector": vector, "limit": max(1, min(int(limit), 200)),
                                 "with_payload": True, "filter": {"must": must}}, timeout=45)
+    if http_status != 200:
+        raise SemanticUnavailable(f"qdrant http {http_status}")
     hits: dict[int, dict[str, Any]] = {}
-    for item in result.get("result") or []:
+    candidates = result.get("result")
+    if not isinstance(candidates, list):
+        raise SemanticUnavailable("invalid qdrant search response")
+    for item in candidates:
         payload = item.get("payload") or {}
         try:
             rowid = int(payload.get("message_rowid"))
@@ -968,6 +988,8 @@ def probe(settings: SemanticSettings) -> dict[str, Any]:
         return {"available": False, "reason": error.reason}
     if status == 404:
         return {"available": False, "reason": "collection_missing"}
+    if status != 200:
+        return {"available": False, "reason": f"qdrant http {status}"}
     info = result.get("result") or {}
     vectors = (info.get("config") or {}).get("params", {}).get("vectors") or {}
     if int(vectors.get("size") or 0) != settings.dimensions:
