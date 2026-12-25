@@ -27,24 +27,24 @@ def test_identical_state_write_is_skipped_but_progress_updates_timestamp(tmp_pat
     row = _message_row(store)
     monkeypatch.setattr("universal_userio.semantic_index.time.time", lambda: 100.0)
 
-    _write_state(store, "owner", row, 2, "digest", "partial", "waiting")
+    _write_state(store, "owner", "fixture-fingerprint", row, 2, "digest", "partial", "waiting")
     first = store._connection.execute(
-        "SELECT body_sha256, chunks, state, error, updated_at FROM search_vector_state"
+        "SELECT body_sha256, chunks, state, error, updated_at FROM search_vector_state_v2"
     ).fetchone()
     changes = store._connection.total_changes
 
     monkeypatch.setattr("universal_userio.semantic_index.time.time", lambda: 200.0)
-    _write_state(store, "owner", row, 2, "digest", "partial", "waiting")
+    _write_state(store, "owner", "fixture-fingerprint", row, 2, "digest", "partial", "waiting")
     second = store._connection.execute(
-        "SELECT body_sha256, chunks, state, error, updated_at FROM search_vector_state"
+        "SELECT body_sha256, chunks, state, error, updated_at FROM search_vector_state_v2"
     ).fetchone()
 
     assert tuple(second) == tuple(first)
     assert store._connection.total_changes == changes
 
-    _write_state(store, "owner", row, 3, "digest", "indexed")
+    _write_state(store, "owner", "fixture-fingerprint", row, 3, "digest", "indexed")
     progressed = store._connection.execute(
-        "SELECT chunks, state, error, updated_at FROM search_vector_state"
+        "SELECT chunks, state, error, updated_at FROM search_vector_state_v2"
     ).fetchone()
     assert tuple(progressed) == (3, "indexed", "", 200.0)
     assert store._connection.total_changes == changes + 1

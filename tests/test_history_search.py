@@ -390,7 +390,7 @@ def test_semantic_hits_are_reread_and_dropped_when_the_source_moves_on(tmp_path,
     store._connection.commit()
     assert search_messages(store, query, mode="semantic", limit=10)["results"] == []
     assert store._connection.execute(
-        "SELECT COUNT(*) FROM search_vector_queue WHERE operation='upsert'").fetchone()[0] == 1
+        "SELECT COUNT(*) FROM search_vector_queue_v2 WHERE operation='upsert'").fetchone()[0] == 1
     # Moved to another conversation: the allow-list no longer matches it.
     store._connection.execute("UPDATE messages SET body='проценты по годовому плану выросли'")
     store._connection.execute("UPDATE messages SET conversation_id='conv_moved'")
@@ -564,13 +564,13 @@ def test_outage_keeps_the_work_and_resumes_without_losing_it(tmp_path, monkeypat
     assert failed["failed"] >= 1
     assert failed["deferred"] >= 1
     assert status(store)["checkpoint"] == checkpoint
-    queued = store._connection.execute("SELECT COUNT(*) FROM search_vector_queue").fetchone()[0]
+    queued = store._connection.execute("SELECT COUNT(*) FROM search_vector_queue_v2").fetchone()[0]
     assert queued == 4
     # The service comes back: the same slice completes and the queue empties.
     fake.down = False
     recovered = drain_queue(store, settings, limit=50)
     assert recovered["indexed"] == 4
-    assert store._connection.execute("SELECT COUNT(*) FROM search_vector_queue").fetchone()[0] == 0
+    assert store._connection.execute("SELECT COUNT(*) FROM search_vector_queue_v2").fetchone()[0] == 0
     assert status(store)["indexed_messages"] == 4
 
 
@@ -594,7 +594,7 @@ def test_chunked_message_never_sends_an_unbounded_request(tmp_path, monkeypatch)
     assert result["step"]["chunks"] > 8
     assert max(seen_batches) <= 8
     state = store._connection.execute(
-        "SELECT state,chunks FROM search_vector_state").fetchall()
+        "SELECT state,chunks FROM search_vector_state_v2").fetchall()
     assert {str(row["state"]) for row in state} <= {"indexed", "partial"}
     # A later step finishes the remaining chunks of the same message.
     total = status(store)["indexed_chunks"]
@@ -730,7 +730,7 @@ def test_second_owner_indexes_own_history_without_inheriting_the_owner(tmp_path,
     assert store.user_search_settings_public(user_id=second_user)["qdrant_collection"] == "second_collection"
     # Each owner only ever indexed their own messages.
     rows = store._connection.execute(
-        "SELECT user_id, COUNT(*) FROM search_vector_state GROUP BY user_id").fetchall()
+        "SELECT user_id, COUNT(*) FROM search_vector_state_v2 GROUP BY user_id").fetchall()
     assert {str(row["user_id"]) for row in rows} <= {"user_owner", second_user}
     assert semantic_index_status(store, second_user)["indexed_messages"] == 1
     assert semantic_index_status(store, second_user)["live_messages"] == 1
@@ -742,7 +742,7 @@ def semantic_index_status(store, user_id):
     return status(store, user_id=user_id)
 
 
-def test_switching_the_index_configuration_resets_only_own_derived_state(tmp_path, monkeypatch):
+def test_switching_the_index_configuration_retains_separate_own_derived_state(tmp_path, monkeypatch):
     service, store = _service(tmp_path)
     _receive(service, "Менеджер", "проценты по годовому плану выросли")
     fake = _FakeVectorService()

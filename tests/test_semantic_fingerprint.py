@@ -1,0 +1,281 @@
+"""Synthetic source-only regression for versioned semantic cursor/state."""
+from dataclasses import replace
+
+from universal_userio import semantic_index as si
+from universal_userio.store import SQLiteUserIOStore
+
+
+def settings(collection, dims):
+    return si.SemanticSettings(enabled=True, qdrant_url="https://qdrant.invalid",
+        qdrant_collection=collection, embedding_url="https://embed.invalid",
+        embedding_model="kalm" if dims == 3840 else "qwen3-embedding-fast-1024-v1",
+        dimensions=dims)
+
+
+def add(store, uid, index):
+    db = store._connection
+    db.execute("INSERT INTO messages(user_id,conversation_id,message_id,source,sender,body,received_at)"
+               " VALUES(?,?,?,?,?,?,?)",
+               (uid, "fixture-chat", f"fixture-{index}", "test", "fixture", f"synthetic {index}", index))
+    db.commit()
+
+
+def wire(monkeypatch):
+    calls = []
+    monkeypatch.setattr(si, "embed", lambda conf, texts: [[0.0] * conf.dimensions for _ in texts])
+    def request(conf, method, path, body=None, **kwargs):
+        calls.append((conf.qdrant_collection, method, path, body))
+        return 200, {"result": True}
+    monkeypatch.setattr(si, "qdrant_request", request)
+    return calls
+
+
+def switch(store, uid, conf):
+    store.set_user_search_settings({
+        "enabled": True, "qdrant_url": conf.qdrant_url, "qdrant_collection": conf.qdrant_collection,
+        "embedding_url": conf.embedding_url, "embedding_model": conf.embedding_model,
+        "dimensions": conf.dimensions}, user_id=uid)
+    si.ensure_fingerprint(store, uid, conf)
+
+
+def test_switch_and_restart_retains_old_cursor_and_new_is_independent(tmp_path, monkeypatch):
+    dbfile = tmp_path / "fixture.sqlite3"
+    store = SQLiteUserIOStore(dbfile)
+    uid = store.owner().user_id
+    old, new = settings("legacy_kalm", 3840), settings("new_qwen1024", 1024)
+    calls = wire(monkeypatch)
+    for i in range(1, 4):
+        add(store, uid, i)
+    switch(store, uid, old)
+    si.backfill_step(store, old, user_id=uid, limit=2)
+    old_cursor = si.status(store, user_id=uid)["checkpoint"]
+    assert old_cursor > 0
+    switch(store, uid, new)
+    assert si.status(store, user_id=uid)["checkpoint"] == 0
+    si.backfill_step(store, new, user_id=uid, limit=1)
+    new_cursor = si.status(store, user_id=uid)["checkpoint"]
+    assert new_cursor != old_cursor
+    store._connection.close()
+    store = SQLiteUserIOStore(dbfile)
+    switch(store, uid, old)
+    assert si.status(store, user_id=uid)["checkpoint"] == old_cursor
+    switch(store, uid, new)
+    assert si.status(store, user_id=uid)["checkpoint"] == new_cursor
+    assert all((len(point["vector"]) == (3840 if collection == "legacy_kalm" else 1024))
+               for collection, method, path, body in calls if method == "PUT"
+               for point in (body or {}).get("points", []))
+
+
+def seed_legacy(store, uid, old):
+    db = store._connection
+    row = db.execute("SELECT rowid,conversation_id,message_id,body FROM messages WHERE user_id=?", (uid,)).fetchone()
+    rowid = row["rowid"]
+    db.execute("INSERT INTO search_vector_state(message_rowid,user_id,conversation_id,message_id,body_sha256,chunks,state)"
+               " VALUES(?,?,?,?,?,1,'indexed')",
+               (rowid, uid, row["conversation_id"], row["message_id"], si.body_hash(row["body"])))
+    si.set_meta(store, f"fingerprint:{uid}", si.config_fingerprint(old))
+    si.set_meta(store, f"checkpoint:{uid}", str(rowid))
+    db.commit()
+    return rowid
+
+
+def legacy_snapshot(store):
+    return tuple(tuple(tuple(row) for row in store._connection.execute(f"SELECT * FROM {table} ORDER BY 1"))
+                 for table in ("search_vector_state", "search_vector_queue", "search_vector_meta"))
+
+
+def test_legacy_import_is_exact_owner_matching_once_and_transactional(tmp_path, monkeypatch):
+    import sqlite3
+    import pytest
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    foreign_principal, _ = store.create_user("fixture-foreign", "synthetic-password-not-real")
+    foreign = foreign_principal.user_id
+    old, new = settings("legacy_kalm", 3840), settings("new_qwen1024", 1024)
+    add(store, uid, 1); add(store, foreign, 1)
+    old_row = seed_legacy(store, uid, old)
+    foreign_row = seed_legacy(store, foreign, old)
+    before = legacy_snapshot(store)
+    calls = wire(monkeypatch)
+    # Unknown existing collection is not safe to use before proving distinct.
+    with pytest.raises(si.SemanticUnavailable):
+        si.ensure_fingerprint(store, uid, new)
+    # An independently verified empty collection starts from zero, never reads
+    # the legacy cursor/state, and does not require the old endpoint to work.
+    si.ensure_fingerprint(store, uid, new, fresh_collection_verified=True)
+    assert si.scope_checkpoint(store, uid, si.config_fingerprint(new)) == 0
+    db = store._connection
+    assert db.execute("SELECT COUNT(*) FROM search_vector_state_v2").fetchone()[0] == 0
+    assert legacy_snapshot(store) == before
+    # Interrupt the import after namespace insertion, before copying state.
+    db.execute("CREATE TRIGGER fixture_abort_import BEFORE INSERT ON search_vector_state_v2 "
+               "BEGIN SELECT RAISE(ABORT,'fixture interruption'); END")
+    db.commit()
+    with pytest.raises(sqlite3.IntegrityError):
+        si.ensure_fingerprint(store, uid, old)
+    assert db.execute("SELECT COUNT(*) FROM search_vector_namespace_v2 WHERE user_id=?", (uid,)).fetchone()[0] == 1
+    assert legacy_snapshot(store) == before
+    db.execute("DROP TRIGGER fixture_abort_import")
+    db.commit()
+    si.ensure_fingerprint(store, uid, old)
+    assert si.scope_checkpoint(store, uid, si.config_fingerprint(old)) == old_row
+    rows = [tuple(r) for r in db.execute("SELECT user_id,fingerprint,message_rowid FROM search_vector_state_v2")]
+    assert rows == [(uid, si.config_fingerprint(old), old_row)]
+    assert not any(r[2] == foreign_row for r in rows)
+    assert legacy_snapshot(store) == before
+    # Switching is metadata-only, and repeating import cannot copy again.
+    si.ensure_fingerprint(store, uid, new)
+    si.ensure_fingerprint(store, uid, old)
+    assert db.execute("SELECT COUNT(*) FROM search_vector_state_v2").fetchone()[0] == 1
+    assert calls == []
+
+
+def test_edits_deletes_fanout_only_to_known_owner_namespaces(tmp_path, monkeypatch):
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    foreign_principal, _ = store.create_user("fixture-foreign", "synthetic-password-not-real")
+    foreign = foreign_principal.user_id
+    old, new = settings("legacy_kalm", 3840), settings("new_qwen1024", 1024)
+    calls = wire(monkeypatch)
+    for i in (1, 2):
+        add(store, uid, i)
+    add(store, foreign, 1)
+    switch(store, uid, old); si.backfill_step(store, old, user_id=uid)
+    switch(store, uid, new); si.backfill_step(store, new, user_id=uid)
+    db = store._connection
+    db.execute("UPDATE messages SET body='synthetic edit' WHERE user_id=? AND message_id='fixture-1'", (uid,))
+    db.execute("DELETE FROM messages WHERE user_id=? AND message_id='fixture-2'", (uid,))
+    db.execute("UPDATE messages SET body='foreign edit' WHERE user_id=?", (foreign,))
+    db.commit()
+    assert db.execute("SELECT COUNT(*) FROM search_vector_queue_v2 WHERE user_id=?", (foreign,)).fetchone()[0] == 0
+    for conf in (old, new):
+        assert db.execute("SELECT COUNT(*) FROM search_vector_queue_v2 WHERE user_id=? AND fingerprint=?",
+                          (uid, si.config_fingerprint(conf))).fetchone()[0] == 2
+    calls.clear()
+    si.drain_queue(store, new, user_id=uid)
+    assert {c[0] for c in calls} == {"new_qwen1024"}
+    assert db.execute("SELECT COUNT(*) FROM search_vector_queue_v2 WHERE fingerprint=?",
+                      (si.config_fingerprint(old),)).fetchone()[0] == 2
+    switch(store, uid, old)
+    calls.clear()
+    si.drain_queue(store, old, user_id=uid)
+    assert {c[0] for c in calls} == {"legacy_kalm"}
+    assert any("/points/delete" in c[2] for c in calls)
+    assert db.execute("SELECT COUNT(*) FROM search_vector_queue_v2").fetchone()[0] == 0
+
+
+def test_mismatch_and_unconfirmed_write_dont_advance_any_other_cursor(tmp_path, monkeypatch):
+    import pytest
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    old, new = settings("legacy_kalm", 3840), settings("new_qwen1024", 1024)
+    calls = wire(monkeypatch)
+    add(store, uid, 1)
+    switch(store, uid, old); si.backfill_step(store, old, user_id=uid)
+    old_cursor = si.scope_checkpoint(store, uid, si.config_fingerprint(old))
+    with pytest.raises(si.SemanticUnavailable, match="separate collection"):
+        si.ensure_fingerprint(store, uid, replace(new, qdrant_collection=old.qdrant_collection))
+    switch(store, uid, new)
+    monkeypatch.setattr(si, "qdrant_request", lambda *args, **kwargs: (200, {"result": {"status": "acknowledged"}}))
+    result = si.backfill_step(store, new, user_id=uid)
+    assert result["failed"] == 1
+    assert si.scope_checkpoint(store, uid, si.config_fingerprint(new)) == 0
+    assert si.scope_checkpoint(store, uid, si.config_fingerprint(old)) == old_cursor
+    # After restart and confirmed write, only the new cursor advances.
+    store._connection.close()
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    wire(monkeypatch)
+    si.backfill_step(store, new, user_id=uid)
+    assert si.scope_checkpoint(store, uid, si.config_fingerprint(new)) > 0
+    assert si.scope_checkpoint(store, uid, si.config_fingerprint(old)) == old_cursor
+
+
+def test_edited_while_embedding_keeps_exact_namespace_hint(tmp_path, monkeypatch):
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    conf = settings("new_qwen1024", 1024)
+    wire(monkeypatch)
+    switch(store, uid, conf)
+    add(store, uid, 1)
+    db = store._connection
+    def embed_with_edit(settings, texts):
+        db.execute("UPDATE messages SET body='new synthetic text' WHERE user_id=?", (uid,))
+        db.commit()
+        return [[0.0] * settings.dimensions for _ in texts]
+    monkeypatch.setattr(si, "embed", embed_with_edit)
+    si.drain_queue(store, conf, user_id=uid)
+    assert db.execute("SELECT COUNT(*) FROM search_vector_queue_v2 WHERE user_id=?", (uid,)).fetchone()[0] == 1
+    wire(monkeypatch)
+    si.drain_queue(store, conf, user_id=uid)
+    assert db.execute("SELECT COUNT(*) FROM search_vector_queue_v2 WHERE user_id=?", (uid,)).fetchone()[0] == 0
+
+
+def test_namespaces_are_bounded_and_same_collection_different_fingerprint_is_refused(tmp_path):
+    import pytest
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    initial = settings("fixture-0", 1024)
+    si.ensure_fingerprint(store, uid, initial)
+    with pytest.raises(si.SemanticUnavailable, match="separate collection"):
+        si.ensure_fingerprint(store, uid, replace(initial, embedding_model="another-model"))
+    for i in range(1, si.MAX_FINGERPRINTS_PER_OWNER):
+        si.ensure_fingerprint(store, uid, replace(initial, qdrant_collection=f"fixture-{i}"))
+    with pytest.raises(si.SemanticUnavailable, match="limit"):
+        si.ensure_fingerprint(store, uid, replace(initial, qdrant_collection="fixture-over-limit"))
+    add(store, uid, 1)
+    assert store._connection.execute("SELECT COUNT(*) FROM search_vector_queue_v2 WHERE user_id=?",
+                                     (uid,)).fetchone()[0] == si.MAX_FINGERPRINTS_PER_OWNER
+
+
+def test_wrong_dimension_preflight_does_not_register_new_scope_or_reset_legacy(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from universal_userio.search import run_search_index
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    old, new = settings("legacy_kalm", 3840), settings("new_qwen1024", 1024)
+    add(store, uid, 1)
+    rowid = seed_legacy(store, uid, old)
+    before = legacy_snapshot(store)
+    store.set_user_search_settings({
+        "enabled": True, "qdrant_url": new.qdrant_url, "qdrant_collection": new.qdrant_collection,
+        "embedding_url": new.embedding_url, "embedding_model": new.embedding_model,
+        "dimensions": new.dimensions}, user_id=uid)
+    def wrong(*args, **kwargs):
+        return 200, {"result": {"config": {"params": {"vectors": {"size": 3840}}}, "points_count": 1}}
+    monkeypatch.setattr(si, "qdrant_request", wrong)
+    result = run_search_index(SimpleNamespace(_store=store), user_id=uid)
+    assert not result["ran"]
+    assert result["checkpoint"] == 0
+    assert store._connection.execute("SELECT COUNT(*) FROM search_vector_namespace_v2").fetchone()[0] == 0
+    assert si.meta(store, f"checkpoint:{uid}") == str(rowid)
+    assert legacy_snapshot(store) == before
+
+
+def test_new_empty_collection_public_index_path_leaves_legacy_checkpoint_untouched(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from universal_userio.search import run_search_index
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    old, new = settings("legacy_kalm", 3840), settings("new_qwen1024", 1024)
+    add(store, uid, 1)
+    legacy_row = seed_legacy(store, uid, old)
+    before = legacy_snapshot(store)
+    calls = []
+    def request(conf, method, path, body=None, **kwargs):
+        calls.append((conf.qdrant_collection, method, path))
+        if method == "GET":
+            return 200, {"result": {"config": {"params": {"vectors": {"size": conf.dimensions}}},
+                                    "points_count": 0}}
+        return 200, {"result": {"status": "completed"}}
+    monkeypatch.setattr(si, "qdrant_request", request)
+    monkeypatch.setattr(si, "embed", lambda conf, texts: [[0.0] * conf.dimensions for _ in texts])
+    store.set_user_search_settings({
+        "enabled": True, "qdrant_url": new.qdrant_url, "qdrant_collection": new.qdrant_collection,
+        "embedding_url": new.embedding_url, "embedding_model": new.embedding_model,
+        "dimensions": new.dimensions}, user_id=uid)
+    result = run_search_index(SimpleNamespace(_store=store), user_id=uid)
+    assert result["ran"] and result["indexed_messages"] == 1
+    assert {c[0] for c in calls} == {"new_qwen1024"}
+    assert legacy_snapshot(store) == before
+    switch(store, uid, old)
+    assert si.status(store, user_id=uid)["checkpoint"] == legacy_row
