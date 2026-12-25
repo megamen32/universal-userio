@@ -52,6 +52,33 @@ fn release_admission(mutex: std::fs::File, opposing: std::fs::File) -> std::io::
 mod admission_tests {
     use super::*;
     #[tokio::test]
+    async fn closed_actor_is_finished_even_while_transport_teardown_is_pending() {
+        // No provider or running sender pool: explicit channels distinguish
+        // ordinary active admission from a receiver that has ended while the
+        // outer transport task is still waiting on its teardown.
+        let pool=SenderPool::with_configuration(Arc::new(MemorySession::default()),1,Default::default());
+        let (requests, receiver)=tokio::sync::mpsc::channel(1);
+        let (close_actor, close_rx)=tokio::sync::oneshot::channel::<()>();
+        let (closed, closed_rx)=tokio::sync::oneshot::channel::<()>();
+        let (finish, finish_rx)=tokio::sync::oneshot::channel::<()>();
+        let task=tokio::spawn(async move {
+            close_rx.await.unwrap();
+            drop(receiver);
+            closed.send(()).unwrap();
+            let _=finish_rx.await;
+            Ok(())
+        });
+        let mut client=RunningClient { quit:pool.handle.thin.clone(), task:Some(task), result:None, requests };
+        assert!(!client.actor_finished(), "a live command receiver is not a failure");
+        close_actor.send(()).unwrap();
+        closed_rx.await.unwrap();
+        assert!(client.requests.is_closed());
+        assert!(!client.task.as_ref().unwrap().is_finished(), "the transport teardown must still be pending");
+        assert!(client.actor_finished(), "a closed command receiver is proven actor death, even before transport teardown completes");
+        finish.send(()).unwrap();
+        client.task.take().unwrap().await.unwrap().unwrap();
+    }
+    #[tokio::test]
     async fn shutdown_returns_worker_outcome() {
         let success=tokio::spawn(async { Ok(()) });
         assert_eq!(wait_shutdown(success).await,Ok(()));
