@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import sys
 import re
 from ..contracts import InboxMessage, DeliveryNotSubmittedError
 
@@ -26,17 +27,25 @@ def connect(service, *, user_id, credentials, vault=None):
     return account_id, record
 
 
-def read(account, *, chat_id='', before=0, limit=20, operation='history',
-         text='',payload_id='',target_guid=''):
-    host = os.environ.get('USERIO_TELEMOST_SSH_HOST', '')
+def _read_command(local, host, python):
+    # The consolidated runtime uses its own interpreter and OS identity, just
+    # like Telemost Meetings. The legacy remote allowlist remains unchanged.
+    if local == '1':
+        return [python, '-m', 'universal_userio.yandex.client']
     if host not in {'192.168.2.5','192.168.2.75'}:
         raise RuntimeError('Yandex reader not configured')
     remote = '/home/roomhacker/.local/share/userio-telemost'
-    command = ['runuser','-u','roomhacker','--','ssh','-o','BatchMode=yes',
+    return ['runuser','-u','roomhacker','--','ssh','-o','BatchMode=yes',
         '-o','ConnectTimeout=5','roomhacker@'+host,'timeout','45','prlimit',
         '--as=268435456','--cpu=15','--nofile=64','--',
         'env','PYTHONPATH='+remote+'/source',remote+'/venv/bin/python',
         '-m','universal_userio.yandex.client']
+
+
+def read(account, *, chat_id='', before=0, limit=20, operation='history',
+         text='',payload_id='',target_guid=''):
+    command = _read_command(os.environ.get('USERIO_TELEMOST_LOCAL', ''),
+                            os.environ.get('USERIO_TELEMOST_SSH_HOST', ''), sys.executable)
     result = subprocess.run(command, input=json.dumps({'credentials':account,
         'chat_id':chat_id,'before':before,'limit':limit,'operation':operation,
         'text':text,'payload_id':payload_id,'target_guid':target_guid}).encode(),

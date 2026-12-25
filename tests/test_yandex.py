@@ -114,3 +114,87 @@ def test_projection_repair_preserves_message_id_without_fake_edit(tmp_path):
     assert result['messages'][0]['edited_at'] is None
     assert result['messages'][0]['received_at']==1700000000
     store.close()
+
+
+@pytest.mark.parametrize('ssh_host', [None, 'unapproved.invalid', '192.168.2.5'])
+def test_read_local_command_never_invokes_ssh_or_runuser(monkeypatch, ssh_host):
+    """Exercise the actual reader with an intercepted subprocess boundary."""
+    import sys
+    from subprocess import CompletedProcess
+    from universal_userio.yandex import sync
+    monkeypatch.setenv('USERIO_TELEMOST_LOCAL', '1')
+    if ssh_host is None:
+        monkeypatch.delenv('USERIO_TELEMOST_SSH_HOST', raising=False)
+    else:
+        monkeypatch.setenv('USERIO_TELEMOST_SSH_HOST', ssh_host)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return CompletedProcess(command, 0, stdout=b'{"chats":[]}', stderr=b'')
+
+    monkeypatch.setattr(sync.subprocess, 'run', run)
+    assert sync.read(ACCOUNT, chat_id='synthetic-room', before=42, limit=7) == {'chats': []}
+    assert calls == [([sys.executable, '-m', 'universal_userio.yandex.client'], {
+        'input': json.dumps({'credentials': ACCOUNT, 'chat_id': 'synthetic-room', 'before': 42,
+                            'limit': 7, 'operation': 'history', 'text': '', 'payload_id': '',
+                            'target_guid': ''}).encode(), 'capture_output': True, 'timeout': 50})]
+
+
+@pytest.mark.parametrize('local_flag', [None, '0', 'true'])
+@pytest.mark.parametrize('ssh_host', ['192.168.2.5', '192.168.2.75'])
+def test_read_default_preserves_exact_bounded_ssh_command(monkeypatch, local_flag, ssh_host):
+    from subprocess import CompletedProcess
+    from universal_userio.yandex import sync
+    if local_flag is None:
+        monkeypatch.delenv('USERIO_TELEMOST_LOCAL', raising=False)
+    else:
+        monkeypatch.setenv('USERIO_TELEMOST_LOCAL', local_flag)
+    monkeypatch.setenv('USERIO_TELEMOST_SSH_HOST', ssh_host)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return CompletedProcess(command, 0, stdout=b'{"chats":[]}', stderr=b'')
+
+    monkeypatch.setattr(sync.subprocess, 'run', run)
+    assert sync.read(ACCOUNT) == {'chats': []}
+    assert calls == [['runuser', '-u', 'roomhacker', '--', 'ssh', '-o', 'BatchMode=yes',
+                      '-o', 'ConnectTimeout=5', 'roomhacker@'+ssh_host, 'timeout', '45', 'prlimit',
+                      '--as=268435456', '--cpu=15', '--nofile=64', '--', 'env',
+                      'PYTHONPATH=/home/roomhacker/.local/share/userio-telemost/source',
+                      '/home/roomhacker/.local/share/userio-telemost/venv/bin/python',
+                      '-m', 'universal_userio.yandex.client']]
+
+
+@pytest.mark.parametrize('ssh_host', [None, 'unapproved.invalid'])
+def test_read_default_refuses_unconfigured_remote_without_subprocess(monkeypatch, ssh_host):
+    from universal_userio.yandex import sync
+    monkeypatch.delenv('USERIO_TELEMOST_LOCAL', raising=False)
+    if ssh_host is None:
+        monkeypatch.delenv('USERIO_TELEMOST_SSH_HOST', raising=False)
+    else:
+        monkeypatch.setenv('USERIO_TELEMOST_SSH_HOST', ssh_host)
+    monkeypatch.setattr(sync.subprocess, 'run', lambda *a, **k: pytest.fail('unexpected subprocess'))
+    with pytest.raises(RuntimeError, match='Yandex reader not configured'):
+        sync.read(ACCOUNT)
+
+
+def test_read_local_failure_preserves_single_attempt_and_redacted_delivery_error(monkeypatch):
+    import sys
+    from subprocess import CompletedProcess
+    from universal_userio.contracts import DeliveryNotSubmittedError
+    from universal_userio.yandex import sync
+    monkeypatch.setenv('USERIO_TELEMOST_LOCAL', '1')
+    monkeypatch.setenv('USERIO_TELEMOST_SSH_HOST', '192.168.2.5')
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return CompletedProcess(command, 1, stdout=b'{"stage":"identity_read","message_submitted":false}',
+                                stderr=b'synthetic private data must not escape')
+
+    monkeypatch.setattr(sync.subprocess, 'run', run)
+    with pytest.raises(DeliveryNotSubmittedError, match='Yandex send not submitted: identity_read'):
+        sync.read(ACCOUNT, operation='send', text='synthetic fixture', payload_id='fixture')
+    assert calls == [[sys.executable, '-m', 'universal_userio.yandex.client']]
