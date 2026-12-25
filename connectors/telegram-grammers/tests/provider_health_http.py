@@ -53,8 +53,11 @@ with tempfile.TemporaryDirectory() as directory:
         assert address, "fixture returned no address"
         url = "http://" + address + "/v1/capabilities"
 
-        def read(auth=True):
-            request = urllib.request.Request(url, headers={"X-UserIO-Provider-Health": "1", **({"Authorization": "Bearer synthetic-health-token"} if auth else {})})
+        def read(auth=True, opt_in=True):
+            headers = {"Authorization": "Bearer synthetic-health-token"} if auth else {}
+            if opt_in:
+                headers["X-UserIO-Provider-Health"] = "1"
+            request = urllib.request.Request(url, headers=headers)
             started = time.monotonic()
             with urllib.request.urlopen(request, timeout=5) as response:
                 body = json.load(response)
@@ -68,6 +71,8 @@ with tempfile.TemporaryDirectory() as directory:
         except urllib.error.HTTPError as error:
             assert error.code == 401
         assert calls.read_text() == baseline, "unauthorized request triggered provider RPC"
+        ordinary = read(opt_in=False)
+        assert "provider_health" not in ordinary and calls.read_text() == baseline
         initial = read()
         assert "download" in initial["capabilities"]
         # Old connector is already falsely healthy after authenticated native

@@ -16,6 +16,9 @@ fn claim(tx:rusqlite::Transaction<'_>,user:&str,account:&str,key:&str,intent:&st
 
 pub enum VerifiedOwner { Client(crate::native::RunningClient), Synthetic(crate::lifecycle::SyntheticRunner) }
 impl VerifiedOwner {
+    fn health_requests(&self)->tokio::sync::mpsc::Sender<crate::lifecycle::Command> {
+        match self { Self::Client(owner)=>owner.requests.clone(), Self::Synthetic(owner)=>owner.health_requests() }
+    }
     async fn react(&self,config:&Config,id:&str,emoji:&str)->Result<(),&'static str> {
         let db=std::path::Path::new(&config.db);
         match self { Self::Client(owner)=>owner.react_stored(db,&config.user,&config.account,id,emoji).await, Self::Synthetic(owner)=>owner.react_stored(db,&config.user,&config.account,id,emoji).await }
@@ -302,10 +305,11 @@ pub fn serve_composed(server:Server,config:Config,runtime:&tokio::runtime::Runti
 }
 pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
     unsafe { unsafe extern "C" { fn signal(sig:i32,handler:extern "C" fn(i32))->usize; } signal(2,stop); signal(15,stop); }
+    let mut health=owner.map(|(owner,runtime)|crate::health::Monitor::new(owner.health_requests(),runtime.handle().clone()));
     println!("{}", server.server_addr());
     while !STOP.load(Ordering::Relaxed) {
         let Some(request)=server.recv_timeout(std::time::Duration::from_millis(200))? else { continue };
-        handle_request(request,&config,owner);
+        handle_request_with_health(request,&config,owner,health.as_mut());
     }
     Ok(())
 }
@@ -327,7 +331,12 @@ fn contact_resolution_ready(config:&Config)->bool {
     db.query_row("SELECT EXISTS(SELECT 1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram' AND enabled=1 AND can_read=1)",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false)
 }
 unsafe extern "C" { #[link_name="geteuid"] fn libc_geteuid()->u32; }
-pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) {
+#[cfg(test)]
+pub(crate) fn handle_request(request:tiny_http::Request,config:&Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) {
+    handle_request_with_health(request,config,owner,None)
+}
+
+fn handle_request_with_health(mut request:tiny_http::Request,config:&Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>,health:Option<&mut crate::health::Monitor>) {
         if request.method() == &tiny_http::Method::Get && matches!(request.url(), "/" | "/telegram-qr/") {
             return crate::account_page::show(request, config, matches!(owner, Some((VerifiedOwner::Client(_), _))));
         }
@@ -348,7 +357,16 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
                 Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_CONNECTOR_ENABLE_REACT").as_deref()==Ok("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some()=>caps.push("react"),
                 _=>()
             }
-            (200,json!({"version":1,"capabilities":caps}))
+            let mut body=json!({"version":1,"capabilities":caps});
+            // Support discovery remains unchanged. Only an authenticated explicit
+            // watcher opt-in starts the account-bound background health probe.
+            if request.headers().iter().any(|h| h.field.equiv("X-UserIO-Provider-Health") && h.value.as_str()=="1") {
+                body["provider_health"]=match health {
+                    Some(monitor)=>monitor.observe(),
+                    None=>crate::health::Report::not_configured().to_json(None),
+                };
+            }
+            (200,body)
         } else if request.method().as_str() == "POST" && request.url() == "/v1/execute" {
             let mut bytes = Vec::new();
             let read = request.as_reader().take(65537).read_to_end(&mut bytes);

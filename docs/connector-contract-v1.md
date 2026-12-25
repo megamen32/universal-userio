@@ -10,6 +10,24 @@ Both endpoints require `Authorization: Bearer <token>` from trusted configuratio
 {"version":1,"capabilities":["channels.read"]}
 ```
 
+An optional Telegram Rust connector health observation uses the same authenticated
+GET with header `X-UserIO-Provider-Health: 1`. Ordinary discovery is unchanged
+and does not start provider health probes. The opt-in adds:
+```json
+{"provider_health":{"status":"healthy","reason":"verified_provider","age_ms":0}}
+```
+This is not an operation capability or a delivery receipt. A single background
+monitor of that verified actor checks native state and self identity every 30 s
+with a 3 s total queue-plus-provider deadline. It does not open another session,
+read a chat, acknowledge messages, send or call. Status is `degraded` while
+pending, expired, busy, timed out or when the provider request fails; a closed
+actor or verified identity mismatch is `unhealthy`. A stored-only connector is
+not a verified provider. No healthy state survives an observation older than
+36 s; age is measured from the actual observation, null until observed.
+The health field uses static reason codes, no account or provider response data.
+Watchers must not treat a missing field as proof of health, or restart for a
+single degraded observation. Capability names continue to indicate support only.
+
 ## Execute
 
 `POST /v1/execute` takes JSON. A read has exactly one target, either `chat_id` or `message_id`; IDs are scoped to the locally authorized account. No credentials or private stored message bodies are included in the request.

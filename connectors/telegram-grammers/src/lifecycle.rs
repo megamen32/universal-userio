@@ -161,6 +161,7 @@ mod incoming_handoff_tests {
 }
 
 pub enum Command {
+    Health(tokio::time::Instant,oneshot::Sender<crate::health::Report>),
     History(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Read(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
@@ -208,6 +209,13 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
             result = async { consumer.as_mut().unwrap().await }, if consumer.is_some() => return result.map_err(|_| "consumer failed")?.and(Err("consumer stopped")),
         };
         match command {
+            Command::Health(deadline,reply) => {
+                // A health probe that timed out in the queue must never run later.
+                if !reply.is_closed() && tokio::time::Instant::now() < deadline {
+                    let report=crate::health::probe(&invoker,expected,guard.matches(expected),deadline).await;
+                    let _=reply.send(report);
+                }
+            }
             Command::History(scope,limit,reply) => {
                 let result = if guard.matches(expected) && scope.account_ref==format!("telegram:{expected}") {
                     provider::history(&invoker,&scope,&scope.account_ref,limit).await.map_err(|_| "read unavailable")
@@ -379,6 +387,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
 
 pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
 impl SyntheticRunner {
+    pub(crate) fn health_requests(&self)->mpsc::Sender<Command> { self.requests.clone() }
     pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
         request_draft(&self.requests,db,user,account,chat,text,random).await
     }

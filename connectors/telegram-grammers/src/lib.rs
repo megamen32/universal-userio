@@ -5,6 +5,7 @@ pub mod operations;
 pub mod provider;
 pub mod native_http;
 pub mod verify;
+mod health;
 pub mod lifecycle;
 pub mod handover;
 pub mod candidate;
