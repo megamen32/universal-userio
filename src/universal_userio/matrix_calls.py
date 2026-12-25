@@ -75,13 +75,31 @@ def control_route(*, required=False):
 
 
 
+def disconnected_status(status):
+    # A local stop acknowledgement is not a remote terminal receipt.
+    return 'unknown' if status in {'accepted', 'ringing', 'active'} else status
+
+
 def settle_disconnected_call(record):
-    if record.get('status') in {'accepted', 'ringing', 'active'}:
-        if record.get('stop_requested') is True and record.get('answered') is True and not record.get('error'):
-            record['status'] = 'completed'
-            return record
-        raise RuntimeError('voice transport outcome unknown; do not replay')
+    record['status'] = disconnected_status(record.get('status'))
+    if record['status'] == 'unknown':
+        record['error'] = record.get('error') or 'voice_transport_outcome_unknown'
     return record
+
+
+def terminal_update(record, voice_id, received, *, routed, max_pcm_bytes):
+    """Only a terminal event of the explicitly bound worker may end this call."""
+    if not voice_id or record.get('voice_call_id') != voice_id:
+        return None
+    if record.get('status') in {'completed', 'unanswered'}:
+        return None
+    update = {'status': 'completed' if record.get('answered') is True else 'unanswered'}
+    if routed and type(received) is int and 0 <= received <= max_pcm_bytes and received % 2 == 0:
+        update['received_audio_bytes'] = received
+    return update
+
+
+TERMINAL_DRAIN_SECONDS = 5
 
 
 def request_json(url, token='', payload=None, method='GET'):
@@ -107,27 +125,30 @@ class MatrixCalls:
     def __init__(self, service, root=None):
         self.service = service
         self.root = Path(root or ROOT)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.active = {}
 
     def get(self, call_id, user_id):
-        call_id = str(uuid.UUID(call_id))
-        try: record = json.loads((self.root/call_id/'call.json').read_text())
-        except FileNotFoundError: raise KeyError('call not found') from None
-        if record['user_id'] != user_id: raise KeyError('call not found')
-        if record['status'] in {'accepted','ringing','active'} and call_id not in self.active:
-            record['status'] = 'unknown'
-        return record
+        with self.lock:
+            call_id = str(uuid.UUID(call_id))
+            try: record = json.loads((self.root/call_id/'call.json').read_text())
+            except FileNotFoundError: raise KeyError('call not found') from None
+            if record['user_id'] != user_id: raise KeyError('call not found')
+            if record['status'] in {'accepted','ringing','active'} and call_id not in self.active:
+                record['status'] = 'unknown'
+            return record
 
     def stop(self, call_id, user_id):
-        record = self.get(call_id, user_id)
         with self.lock:
+            record = self.get(call_id, user_id)
             stop = self.active.get(record['call_id'])
             if stop:
                 record['stop_requested'] = True
                 self._save(record)
+                # Signal only after durable acknowledgement. The active event
+                # also keeps subsequent worker snapshots from erasing it.
                 stop.set()
-        return record
+            return record
 
     def start(self, *, user_id, account_ref, room_id, target, purpose, request_id,
               greeting='', max_seconds=120, confirm=False, agent_context=None,
@@ -202,12 +223,16 @@ class MatrixCalls:
         return record.copy()
 
     def _save(self, record):
-        folder = self.root/record['call_id']
-        temporary = folder/('.call-'+uuid.uuid4().hex)
-        with temporary.open('x') as output:
-            os.chmod(temporary, 0o600)
-            json.dump(record, output, ensure_ascii=False); output.flush(); os.fsync(output.fileno())
-        temporary.replace(folder/'call.json')
+        with self.lock:
+            stop = self.active.get(record['call_id'])
+            if stop is not None and stop.is_set():
+                record['stop_requested'] = True
+            folder = self.root/record['call_id']
+            temporary = folder/('.call-'+uuid.uuid4().hex)
+            with temporary.open('x') as output:
+                os.chmod(temporary, 0o600)
+                json.dump(record, output, ensure_ascii=False); output.flush(); os.fsync(output.fileno())
+            temporary.replace(folder/'call.json')
 
     def _emit(self, record, body, direction='system', suffix='status'):
         label = next((a['display_name'] for a in self.service._store.accounts(user_id=record['user_id'])
@@ -225,8 +250,9 @@ class MatrixCalls:
             record.update(status='failed', error=record.get('error') or type(error).__name__)
             self._emit(record, 'Не удалось завершить Matrix-звонок. Запись сохранена, если звук поступал.', suffix='error')
         finally:
-            self._save(record)
-            with self.lock: self.active.pop(record['call_id'], None)
+            with self.lock:
+                self._save(record)
+                self.active.pop(record['call_id'], None)
 
     async def _call(self, record, secret, identity, stop, voice_ai=None):
         # The existing voice service launches the fixed worker in its own
@@ -250,6 +276,7 @@ class MatrixCalls:
             record['recording_host'] = route['execution_host']
         try:
             transcripts = {'caller':[], 'assistant':[]}
+            closing_input = False
             async def consume():
                 while True:
                     line = await reader.readline()
@@ -257,17 +284,26 @@ class MatrixCalls:
                     event = json.loads(line)
                     if event.get('ok') is False: raise RuntimeError('voice service refused Matrix transport')
                     kind = event.get('event')
-                    voice_id = str(uuid.UUID(event['callId'])) if event.get('callId') else None
-                    if voice_id and (not route or kind != 'ended' or not record.get('voice_call_id')):
+                    try:
+                        voice_id = str(uuid.UUID(event['callId'])) if event.get('callId') else None
+                    except (ValueError, TypeError, AttributeError):
+                        if kind == 'ended': continue
+                        raise
+                    if voice_id and kind != 'ended':
+                        if record.get('voice_call_id') not in (None, voice_id):
+                            continue
                         record['voice_call_id'] = voice_id
                     if kind == 'matrix_crypto':
+                        if closing_input:
+                            continue  # The stop EOF closed only this input; keep reading terminal events.
                         from .matrix_rtc_crypto import CryptoControl
                         try:
                             result = await asyncio.to_thread(CryptoControl(request).handle, event)
                         except Exception as error:
                             result = {'type':'matrix_crypto_result', 'request_id':event.get('request_id'),
                                       'error':type(error).__name__}
-                        writer.write((json.dumps(result)+'\n').encode()); await writer.drain()
+                        if not closing_input:
+                            writer.write((json.dumps(result)+'\n').encode()); await writer.drain()
                         continue  # Media keys never enter call receipts or history.
                     if kind in {'ringing','active'}:
                         record['status'] = kind
@@ -284,12 +320,11 @@ class MatrixCalls:
                                 'incoming' if remote else 'outgoing',suffix='turn-'+str(sum(map(len,transcripts.values()))))
                     elif kind == 'acknowledged': record['acknowledged'] = True
                     elif kind == 'ended':
-                        received = event.get('received_audio_bytes')
-                        if (route and voice_id and voice_id == record.get('voice_call_id')
-                                and type(received) is int and 0 <= received <= MAX_RECORDING_PCM_BYTES
-                                and received % 2 == 0):
-                            record['received_audio_bytes'] = received
-                        record['status'] = 'completed' if record['answered'] else 'unanswered'
+                        update = terminal_update(record, voice_id, event.get('received_audio_bytes'),
+                                                 routed=bool(route), max_pcm_bytes=MAX_RECORDING_PCM_BYTES)
+                        if update is None:
+                            continue
+                        record.update(update)
                     elif kind == 'error':
                         reason = str(event.get('reason') or '')
                         record['warning' if event.get('recoverable') is True else 'error'] = reason if reason.isidentifier() and len(reason)<80 else 'voice_transport_error'
@@ -298,12 +333,29 @@ class MatrixCalls:
             deadline = time.monotonic()+record['max_seconds']+240
             while not consumer.done() and not stop.is_set() and time.monotonic()<deadline:
                 await asyncio.sleep(.25)
-            if not consumer.done():
-                writer.close(); await writer.wait_closed()
-                try: await asyncio.wait_for(consumer,timeout=70)
-                except asyncio.TimeoutError: consumer.cancel(); await asyncio.gather(consumer,return_exceptions=True)
-            else: await consumer
+            try:
+                if not consumer.done():
+                    closing_input = True
+                    # The private Unix control protocol stops its owned worker
+                    # on input EOF. Do not close the receiving side before the
+                    # worker can finalize its terminal receipt.
+                    if writer.can_write_eof():
+                        try: writer.write_eof()
+                        except (BrokenPipeError, ConnectionResetError): pass
+                    else:
+                        writer.close()
+                    try: await asyncio.wait_for(consumer, timeout=TERMINAL_DRAIN_SECONDS)
+                    except asyncio.TimeoutError:
+                        consumer.cancel()
+                        await asyncio.gather(consumer, return_exceptions=True)
+                else:
+                    await consumer
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # No terminal evidence is handled below, not inferred from EOF.
             settle_disconnected_call(record)
+            if record['status'] == 'unknown':
+                self._emit(record, 'Не удалось подтвердить завершение Matrix-звонка.', suffix='error')
+                return
             if not route and record.get('voice_call_id'):
                 folder = ARCHIVE/record['voice_call_id']
                 record['received_audio_bytes'] = recorded_track_bytes(record['voice_call_id'], 'caller')
@@ -314,7 +366,8 @@ class MatrixCalls:
             self._emit(record,'Звонок завершён через Matrix',suffix='ended')
         finally:
             writer.close()
-            await writer.wait_closed()
+            try: await writer.wait_closed()
+            except (BrokenPipeError, ConnectionResetError): pass
 
 
 

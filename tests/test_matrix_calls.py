@@ -328,7 +328,7 @@ def test_disconnected_transport_requires_terminal_evidence(status, answered, sto
     assert record['received_audio_bytes'] == 0
 
 
-@pytest.mark.parametrize('terminal', ['exact', 'missing', 'foreign'])
+@pytest.mark.parametrize('terminal', ['exact', 'missing', 'foreign', 'silent'])
 def test_owned_stop_drains_late_terminal_on_real_unix_stream(tmp_path, monkeypatch, terminal):
     """Actual caller manager/socket, synthetic worker only; no provider or device."""
     import asyncio
@@ -383,7 +383,9 @@ def test_owned_stop_drains_late_terminal_on_real_unix_stream(tmp_path, monkeypat
                 # Client EOF requests stop. Keep the output side open so the
                 # worker can still finalize and report its owned recording.
                 assert await reader.read() == b''
-                if terminal != 'missing':
+                if terminal == 'silent':
+                    await finished.wait()  # No EOF or terminal until bounded caller drain ends.
+                elif terminal != 'missing':
                     terminal_generated.set()
                     event = {'event': 'ended', 'callId': voice_id if terminal == 'exact' else str(uuid.uuid4()),
                              'received_audio_bytes': 96000}
@@ -406,13 +408,17 @@ def test_owned_stop_drains_late_terminal_on_real_unix_stream(tmp_path, monkeypat
             await asyncio.wait_for(active.wait(), 5)
             assert calls.get(first['call_id'], 'owner')['answered']
             assert calls.stop(first['call_id'], 'owner')['stop_requested'] is True
-            await asyncio.wait_for(peer_done.wait(), 5)
-            await asyncio.wait_for(finished.wait(), 5)
+            if terminal == 'silent':
+                await asyncio.wait_for(finished.wait(), 6.5)
+                await asyncio.wait_for(peer_done.wait(), 1)
+            else:
+                await asyncio.wait_for(peer_done.wait(), 5)
+                await asyncio.wait_for(finished.wait(), 5)
             final = calls.get(first['call_id'], 'owner')
             replay = calls.start(**args)
             assert requests == [first['call_id']]
             assert replay == final and not calls.active
-            assert terminal_generated.is_set() == (terminal != 'missing')
+            assert terminal_generated.is_set() == (terminal in {'exact', 'foreign'})
             if terminal == 'exact':
                 assert final['status'] == 'completed', 'late exact ended frame was not consumed'
                 assert final['voice_call_id'] == voice_id
@@ -556,3 +562,19 @@ def test_worker_snapshot_cannot_erase_durable_stop_requested(tmp_path):
     durable = calls.get(call_id, 'owner')
     assert durable['received_audio_bytes'] == 96000
     assert durable['stop_requested'] is True
+
+@pytest.mark.parametrize('voice_id,pcm,routed,answered,expected', [
+    ('bound', 96000, True, True, {'status': 'completed', 'received_audio_bytes': 96000}),
+    ('bound', 0, True, False, {'status': 'unanswered', 'received_audio_bytes': 0}),
+    ('bound', True, True, True, {'status': 'completed'}),
+    ('bound', 3, True, True, {'status': 'completed'}),
+    ('bound', 96002, True, True, {'status': 'completed'}),
+    ('bound', 96000, False, True, {'status': 'completed'}),
+    ('foreign', 96000, True, True, None),
+    (None, 96000, True, True, None),
+])
+def test_terminal_update_is_exact_and_never_invents_pcm(voice_id, pcm, routed, answered, expected):
+    record = dict(voice_call_id='bound', status='active', answered=answered, received_audio_bytes=0)
+    before = dict(record)
+    assert matrix_calls.terminal_update(record, voice_id, pcm, routed=routed, max_pcm_bytes=96000) == expected
+    assert record == before
