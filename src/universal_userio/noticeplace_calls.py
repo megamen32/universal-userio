@@ -98,13 +98,38 @@ def _matrix_destination(service, user_id, payload, *, machine_authorized):
     return user_id,binding,destination
 
 
-def noticeplace_close(service, user_id, payload, *, machine_authorized=False):
-    """Close the exact Matrix request after uncertain HTTP delivery."""
+def _telegram_destination(payload):
+    if 'destination' in payload:
+        raise ValueError('policy destination requires Matrix')
+    return dict(account_ref=os.environ['USERIO_TELEGRAM_NOTICE_ACCOUNT'],
+                target=os.environ['USERIO_TELEGRAM_NOTICE_TARGET'])
+
+
+def _require_expected_binding(payload, actor_id, destination):
+    """Check the authenticated actor and effective route before admission/closure."""
+    expected = dict(actor_id=actor_id, **destination)
+    supplied = payload.get('expected_binding')
+    if (not isinstance(supplied, dict) or set(supplied)!=set(expected)
+            or any(type(value) is not str or not value for value in expected.values())
+            or any(type(value) is not str for value in supplied.values())
+            or supplied != expected):
+        raise PermissionError('Notice Place expected binding mismatch')
+
+
+def noticeplace_close(service, user_id, payload, *, machine_authorized=False, channel='matrix'):
+    """Close an exact versioned request after uncertain HTTP delivery."""
     request_id, _, _ = _request(payload)
-    from .matrix_calls import calls_for, _NOTICEPLACE_SCOPE_AUTHORITY
     actor_id = user_id
-    user_id,binding,destination = _matrix_destination(
-        service,user_id,payload,machine_authorized=machine_authorized)
+    if channel == 'matrix':
+        from .matrix_calls import calls_for, _NOTICEPLACE_SCOPE_AUTHORITY
+        user_id,binding,destination = _matrix_destination(
+            service,user_id,payload,machine_authorized=machine_authorized)
+    elif channel == 'telegram':
+        from .telegram_calls import calls_for, _NOTICEPLACE_SCOPE_AUTHORITY
+        destination, binding = _telegram_destination(payload), None
+    else:
+        raise ValueError('unsupported Notice Place call channel')
+    _require_expected_binding(payload, actor_id, destination)
     scoped_options = dict(participants=binding['participants'],request_scope=actor_id) if binding else {}
     result = calls_for(service).close_noticeplace(
         user_id=user_id, request_id=request_id, store_generation=payload.get('store_generation'),
@@ -114,8 +139,8 @@ def noticeplace_close(service, user_id, payload, *, machine_authorized=False):
     return result
 
 
-def noticeplace_fenced_call(service, user_id, payload, *, machine_authorized=False):
-    return noticeplace_call(service, user_id, payload, channel='matrix',
+def noticeplace_fenced_call(service, user_id, payload, *, machine_authorized=False, channel='matrix'):
+    return noticeplace_call(service, user_id, payload, channel=channel,
                             machine_authorized=machine_authorized, _fenced=True)
 
 
@@ -129,12 +154,12 @@ def noticeplace_call(service, user_id, payload, *, channel='matrix', machine_aut
         user_id,binding,destination = _matrix_destination(
             service,user_id,payload,machine_authorized=machine_authorized)
     elif channel == 'telegram':
-        if 'destination' in payload:raise ValueError('policy destination requires Matrix')
-        from .telegram_calls import calls_for
-        destination = dict(account_ref=os.environ['USERIO_TELEGRAM_NOTICE_ACCOUNT'],
-                           target=os.environ['USERIO_TELEGRAM_NOTICE_TARGET'])
+        from .telegram_calls import calls_for, _NOTICEPLACE_SCOPE_AUTHORITY
+        destination = _telegram_destination(payload)
     else:
         raise ValueError('unsupported Notice Place call channel')
+    if _fenced:
+        _require_expected_binding(payload, actor_id, destination)
     calls = calls_for(service)
     generation = payload.get('store_generation') if _fenced else None
     proof = calls.validate_generation(generation) if _fenced else None
@@ -166,13 +191,19 @@ def noticeplace_call(service, user_id, payload, *, channel='matrix', machine_aut
     deadline = time.monotonic() + (535 if channel == 'telegram' else 435)
     while True:
         if _fenced:
-            from .matrix_calls import FENCE_ADMISSION_TYPE
+            if channel == 'matrix':
+                from .matrix_calls import FENCE_ADMISSION_TYPE
+            else:
+                from .telegram_calls import FENCE_ADMISSION_TYPE
             calls.validate_generation(generation, proof)
             if call.get('store_generation') != generation:
                 raise ValueError('call request generation conflict')
             frozen = dict(destination, **({'participants':binding['participants']} if binding else {}))
             if (call.get('call_id') != call_id or call.get('request_scope') != (actor_id if binding else None)
                     or any(call.get(key) != value for key,value in frozen.items())):
+                raise ValueError('call request conflict')
+            if channel == 'telegram' and (call.get('owner_user_id') != user_id
+                    or call.get('request_id') != request_id):
                 raise ValueError('call request conflict')
         ended = call['call_id'] not in calls.active and call['status'] in {'completed', 'unanswered'}
         result = dict(call_id=call['call_id'], target=call['target'], channel=channel,
@@ -182,8 +213,10 @@ def noticeplace_call(service, user_id, payload, *, channel='matrix', machine_aut
             result.update(account_ref=call['account_ref'],room_id=call['room_id'],destination=binding,
                           request_id=request_id,actor=call['target'])
         if _fenced:
-            result.update(account_ref=call['account_ref'],room_id=call['room_id'],request_id=request_id,
+            result.update(account_ref=call['account_ref'],request_id=request_id,
                           receipt_type=FENCE_ADMISSION_TYPE,store_generation=generation)
+            if channel == 'matrix':
+                result['room_id'] = call['room_id']
         if call.get('answered') is True:
             return dict(result, ok=True, answered=True)
         if (channel == 'matrix' and call['status'] == 'failed' and call['call_id'] not in calls.active
@@ -192,6 +225,16 @@ def noticeplace_call(service, user_id, payload, *, channel='matrix', machine_aut
                 and not call.get('voice_call_id')):
             return dict(result, ok=False, answered=False, ended=True, safe_to_fallback=True,
                         error='control_connect_refused', admission='not_admitted')
+        # A local unanswered frame alone precedes relay reconciliation.
+        # Only a bound, durable provider discard receipt qualifies the
+        # versioned call as a proven missed call.
+        if (_fenced and channel == 'telegram' and call['status'] == 'unanswered'
+                and (ended or time.monotonic() >= deadline)):
+            from .telegram_terminal_receipt import terminal_missed_proof
+            if ended and terminal_missed_proof(call):
+                return dict(result, ok=True, answered=False, safe_to_fallback=True)
+            return dict(result, status='unknown', ended=False, ok=False, answered=None,
+                        uncertain=True, error='call_outcome_unknown')
         if ended and call['status'] == 'unanswered' and call.get('relay_reconciliation') not in {'pending', 'unavailable'}:
             return dict(result, ok=True, answered=False, safe_to_fallback=True)
         if call['status'] == 'unknown' or call['call_id'] not in calls.active or time.monotonic() >= deadline:

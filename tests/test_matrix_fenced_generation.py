@@ -93,7 +93,7 @@ def test_legacy_endpoint_with_pin_does_not_return_versioned_proof(provisioned, m
         calls._save(record)
     monkeypatch.setattr(calls, '_run', answer)
     monkeypatch.setattr(threading.Thread, 'start', lambda thread:thread._target(*thread._args))
-    legacy = noticeplace_calls.noticeplace_call(service, 'owner', fenced_payload())
+    legacy = noticeplace_calls.noticeplace_call(service, 'owner', fenced_payload(expected_binding={'actor_id':'ignored-legacy-field'}))
     assert legacy['answered'] and 'receipt_type' not in legacy
     assert 'store_generation' not in calls.get(call_id, 'owner')
     with pytest.raises((PermissionError, ValueError), match='generation|conflict'):

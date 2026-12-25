@@ -190,10 +190,10 @@ def _marker_metadata(metadata):
             and metadata.st_size == 33)
 
 
-def _generation_proof(root, generation):
+def _generation_proof(root, generation, marker_name=FENCE_MARKER, channel='Matrix'):
     """Read only a pre-provisioned private marker from the existing call store."""
     if not isinstance(generation, str) or not re.fullmatch(r'[0-9a-f]{32}', generation):
-        raise PermissionError('Matrix fenced store generation is not authorized')
+        raise PermissionError(f'{channel} fenced store generation is not authorized')
     try:
         if root.resolve(strict=True) != root.absolute():
             raise ValueError('symlinked store')
@@ -207,10 +207,10 @@ def _generation_proof(root, generation):
             metadata = os.fstat(descriptor)
             if metadata.st_uid not in {0, os.geteuid()} or metadata.st_mode & 0o077:
                 raise ValueError('private call store required')
-            marker_info = os.stat(FENCE_MARKER, dir_fd=descriptor, follow_symlinks=False)
+            marker_info = os.stat(marker_name, dir_fd=descriptor, follow_symlinks=False)
             if not _marker_metadata(marker_info):
                 raise ValueError('invalid store generation marker')
-            marker = os.open(FENCE_MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+            marker = os.open(marker_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
             with os.fdopen(marker, 'rb') as stream:
                 info = os.fstat(stream.fileno())
                 if (not _marker_metadata(info)
@@ -222,7 +222,7 @@ def _generation_proof(root, generation):
         finally:
             os.close(descriptor)
     except (OSError, ValueError, RuntimeError):
-        raise PermissionError('Matrix fenced store generation is not authorized') from None
+        raise PermissionError(f'{channel} fenced store generation is not authorized') from None
 
 
 def _sync_directory(path):
@@ -248,6 +248,63 @@ def _write_closure(folder, receipt):
         output.flush()
         os.fsync(output.fileno())
     temporary.replace(folder/'closed.json')
+
+
+def _close_claim(root, active, validate_generation, expected, result, record_binding):
+    """Compete with admission for the same retained, generation-bound directory."""
+    call_id, binding = expected['call_id'], expected['binding']
+    store_generation = expected['store_generation']
+    proof = validate_generation(store_generation)
+    folder = root/call_id
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        # The same exclusive directory is the cross-manager admission
+        # claim. A crash during either claim is ambiguity, not absence.
+        pass
+    else:
+        try:
+            _write_closure(folder, expected)
+        except OSError:
+            return result
+    if (folder/'call.json').exists():
+        if (folder/'closed.json').exists():
+            return result
+        record = _read_claim(folder/'call.json')
+        if record is None or record.get('call_id') != call_id or record.get('status') not in (
+                'accepted','ringing','active','failed','unknown','completed','unanswered'):
+            return result
+        try:
+            owned_binding = record_binding(record)
+        except (KeyError, TypeError):
+            return result
+        if owned_binding != binding:
+            raise ValueError('call request conflict')
+        if 'store_generation' not in record:
+            return result
+        if record['store_generation'] != store_generation:
+            raise ValueError('call request generation conflict')
+        validate_generation(store_generation, proof)
+        status = record['status']
+        if status in ('accepted','ringing','active') and call_id not in active:
+            status = 'unknown'
+        return dict(result, outcome='call_exists', status=status)
+    closed = _read_claim(folder/'closed.json')
+    if (closed is None or set(closed) != set(expected) or
+            closed.get('schema') != expected['schema'] or
+            not isinstance(closed.get('binding'), dict) or
+            set(closed['binding']) != set(binding)):
+        return result
+    if closed != expected:
+        raise ValueError('call request conflict')
+    try:
+        # Repeated closes also complete the durability check; a previous
+        # writer may have failed after renaming but before directory fsync.
+        _sync_claim(folder)
+    except OSError:
+        return result
+    validate_generation(store_generation, proof)
+    return dict(result, outcome='closed_without_admission', safe_to_fallback=True)
 
 
 class MatrixCalls:
@@ -329,57 +386,8 @@ class MatrixCalls:
                       receipt_type=FENCE_CLOSE_TYPE, store_generation=store_generation,
                       outcome='unknown', safe_to_fallback=False)
         with self.lock:
-            proof = self.validate_generation(store_generation)
-            folder = self.root/call_id
-            try:
-                folder.mkdir(mode=0o700)
-            except FileExistsError:
-                # The same exclusive directory is the cross-manager admission
-                # claim. A crash during either claim is ambiguity, not absence.
-                pass
-            else:
-                try:
-                    _write_closure(folder, expected)
-                except OSError:
-                    return result
-            if (folder/'call.json').exists():
-                if (folder/'closed.json').exists():
-                    return result
-                record = _read_claim(folder/'call.json')
-                if record is None or record.get('call_id') != call_id or record.get('status') not in (
-                        'accepted','ringing','active','failed','unknown','completed','unanswered'):
-                    return result
-                try:
-                    owned_binding = _record_binding(record)
-                except (KeyError, TypeError):
-                    return result
-                if owned_binding != binding:
-                    raise ValueError('call request conflict')
-                if 'store_generation' not in record:
-                    return result
-                if record['store_generation'] != store_generation:
-                    raise ValueError('call request generation conflict')
-                self.validate_generation(store_generation, proof)
-                status = record['status']
-                if status in ('accepted','ringing','active') and call_id not in self.active:
-                    status = 'unknown'
-                return dict(result, outcome='call_exists', status=status)
-            closed = _read_claim(folder/'closed.json')
-            if (closed is None or set(closed) != set(expected) or
-                    closed.get('schema') != expected['schema'] or
-                    not isinstance(closed.get('binding'), dict) or
-                    set(closed['binding']) != set(binding)):
-                return result
-            if closed != expected:
-                raise ValueError('call request conflict')
-            try:
-                # Repeated closes also complete the durability check; a previous
-                # writer may have failed after renaming but before directory fsync.
-                _sync_claim(folder)
-            except OSError:
-                return result
-            self.validate_generation(store_generation, proof)
-            return dict(result, outcome='closed_without_admission', safe_to_fallback=True)
+            return _close_claim(self.root, self.active, self.validate_generation,
+                                expected, result, _record_binding)
 
     def start(self, *, user_id, account_ref, room_id, target, purpose, request_id,
               greeting='', max_seconds=120, confirm=False, agent_context=None,

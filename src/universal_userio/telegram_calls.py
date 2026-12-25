@@ -12,9 +12,36 @@ from urllib.parse import quote
 import uuid
 
 from .contracts import InboxMessage
+from .matrix_calls import _close_claim, _generation_proof, _read_claim, _sync_claim
+from .telegram_terminal_receipt import (DISCARD_RECEIPT, relay_call_peer,
+                                        validated_discard, terminal_missed_proof)
 
 ROOT = Path('/var/lib/universal-userio/telegram-calls')
 PREFIX = '/userio/telegram/calls/'
+_NOTICEPLACE_SCOPE_AUTHORITY = object()
+FENCE_MARKER = '.noticeplace-telegram-generation'
+FENCE_CLOSE_TYPE = 'noticeplace-telegram-close-fenced-v1'
+FENCE_ADMISSION_TYPE = 'noticeplace-telegram-admission-fenced-v1'
+
+
+def _call_id(user_id, request_id):
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'userio:telegram:'+user_id+':'+request_id))
+
+
+def _call_binding(user_id, account_ref, target, request_id):
+    return dict(user_id=user_id, account_ref=account_ref, target=target, request_id=request_id)
+
+
+def _record_binding(record):
+    return _call_binding(record['owner_user_id'], record['account_ref'], record['target'],
+                         record['request_id'])
+
+
+def _valid_destination(account_ref, target):
+    return (isinstance(account_ref, str) and isinstance(target, str)
+            and re.fullmatch(r'[1-9][0-9]{0,18}', target) is not None
+            and re.fullmatch(r'telegram:[1-9][0-9]{0,18}', account_ref) is not None
+            and account_ref.split(':', 1)[1] != target)
 
 
 def record_call_error(record, event):
@@ -40,7 +67,9 @@ class TelegramCalls:
         self.lock = threading.Lock(); self.active = {}
 
     def _save(self, record):
-        folder = self.root/record['call_id']; folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        folder = self.root/record['call_id']
+        if 'store_generation' not in record:
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = folder/('.call-'+uuid.uuid4().hex)
         with temporary.open('x') as output:
             os.chmod(temporary,0o600); json.dump(record,output,ensure_ascii=False)
@@ -62,45 +91,141 @@ class TelegramCalls:
             if stop:=self.active.get(record['call_id']): stop.set()
         return record
 
-    def start(self, *, user_id, account_ref, target, purpose, request_id,
-              greeting='', max_seconds=120, confirm=False, agent_context=None):
-        agent_context = dict(agent_context or {})
-        if confirm is not True: raise ValueError('explicit call confirmation required')
+    def validate_generation(self, generation, previous=None):
+        proof = _generation_proof(self.root, generation, FENCE_MARKER, 'Telegram')
+        if previous is not None and proof != previous:
+            raise PermissionError('Telegram fenced store generation changed')
+        return proof
+
+    def get_fenced(self, call_id, user_id, generation, proof):
+        self._require_owner(user_id)
+        self.validate_generation(generation, proof)
+        call_id = str(uuid.UUID(call_id))
+        folder = self.root/call_id
+        path = folder/'call.json'
+        if not path.exists():
+            raise KeyError('call not found')
+        record = _read_claim(path)
+        if ((folder/'closed.json').exists() or record is None or record.get('call_id') != call_id
+                or record.get('owner_user_id') != user_id
+                or record.get('status') not in ('accepted','ringing','active','failed','unknown','completed','unanswered')
+                or type(record.get('answered')) is not bool):
+            raise ValueError('call request conflict')
+        if record.get('store_generation') != generation:
+            raise ValueError('call request generation conflict')
+        self.validate_generation(generation, proof)
+        if terminal_missed_proof(record):
+            try:
+                _sync_claim(folder)
+                self.validate_generation(generation, proof)
+            except OSError:
+                record.pop('relay_terminal_missed',None)
+        if record['status'] in ('accepted','ringing','active') and call_id not in self.active:
+            record['status'] = 'unknown'
+        return record
+
+    def _require_owner(self, user_id):
         if user_id != self.service._store.default_user_id:
             raise PermissionError('voice gateway is bound to its owner')
-        if not self.service._store.capability_enabled('send',user_id=user_id):
+        if not self.service._store.capability_enabled('send', user_id=user_id):
             raise PermissionError('send capability disabled')
+
+    def _account(self, user_id, account_ref):
+        return next((a for a in self.service._store.accounts(user_id=user_id)
+                     if a['id']==account_ref and a['provider']=='telegram' and a['enabled']), None)
+
+    def close_noticeplace(self, *, user_id, account_ref, target, request_id,
+                          store_generation=None, _scope_authority=None):
+        """Close only a never-admitted request, not an existing relay call."""
+        if _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY:
+            raise PermissionError('call closure scope is server-controlled')
+        self._require_owner(user_id)
+        if not (_valid_destination(account_ref, target) and isinstance(request_id, str)
+                and 16 <= len(request_id) <= 128):
+            raise ValueError('invalid Notice Place call identity')
+        if not self._account(user_id, account_ref):
+            raise KeyError('Telegram account not found')
+        call_id = _call_id(user_id, request_id)
+        binding = _call_binding(user_id, account_ref, target, request_id)
+        expected = dict(schema=FENCE_CLOSE_TYPE, call_id=call_id, request_id=request_id,
+                        binding=binding, store_generation=store_generation)
+        result = dict(call_id=call_id, request_id=request_id, channel='telegram',
+                      account_ref=account_ref, target=target, receipt_type=FENCE_CLOSE_TYPE,
+                      store_generation=store_generation, outcome='unknown', safe_to_fallback=False)
+        with self.lock:
+            return _close_claim(self.root, self.active, self.validate_generation,
+                                expected, result, _record_binding)
+
+    def start(self, *, user_id, account_ref, target, purpose, request_id,
+              greeting='', max_seconds=120, confirm=False, agent_context=None,
+              _fence_generation=None, _fence_proof=None, _scope_authority=None):
+        if ((_fence_generation is not None or _fence_proof is not None)
+                and _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY):
+            raise PermissionError('call request scope is server-controlled')
+        if _fence_proof is not None and _fence_generation is None:
+            raise PermissionError('Telegram fenced store generation is not authorized')
+        proof = (self.validate_generation(_fence_generation, _fence_proof)
+                 if _fence_generation is not None else None)
+        agent_context = dict(agent_context or {})
+        if confirm is not True: raise ValueError('explicit call confirmation required')
+        self._require_owner(user_id)
         target=str(target)
-        if (not re.fullmatch(r'[1-9][0-9]{0,18}',target)
-            or not re.fullmatch(r'telegram:[1-9][0-9]{0,18}',account_ref)
-            or account_ref.split(':',1)[1]==target or not purpose.strip()
+        if (not _valid_destination(account_ref, target) or not purpose.strip()
             or not 16<=len(request_id)<=128 or len(purpose)>500 or len(greeting)>1000
             or type(max_seconds) is not int or not 30<=max_seconds<=600):
             raise ValueError('invalid Telegram call bounds')
-        account=next((a for a in self.service._store.accounts(user_id=user_id)
-                      if a['id']==account_ref and a['provider']=='telegram' and a['enabled']),None)
-        provider=self.service.messenger_providers.get(account_ref)
-        if not account or not provider or provider.authorized_user!=user_id:
-            raise PermissionError('existing account-bound Telegram relay required')
-        call_id=str(uuid.uuid5(uuid.NAMESPACE_URL,'userio:telegram:'+user_id+':'+request_id))
+        call_id = _call_id(user_id, request_id)
         with self.lock:
-            if (self.root/call_id/'call.json').exists():
-                previous=self.get(call_id,user_id)
+            if _fence_generation is not None:
+                self.validate_generation(_fence_generation, proof)
+            folder = self.root/call_id
+            if (folder/'call.json').exists():
+                previous = (self.get_fenced(call_id, user_id, _fence_generation, proof)
+                            if _fence_generation is not None else self.get(call_id,user_id))
                 if (previous['account_ref'],previous['target'],previous['purpose'],previous['greeting'],previous['max_seconds']) != (account_ref,target,purpose,greeting,max_seconds):
                     raise ValueError('request ID already belongs to another call')
                 if previous.get('agent_context', {}) != agent_context:
                     raise ValueError('request ID already belongs to another context')
+                if _fence_generation is not None and _record_binding(previous) != _call_binding(
+                        user_id, account_ref, target, request_id):
+                    raise ValueError('call request conflict')
                 return previous
+            if (folder/'closed.json').exists():
+                expected = dict(schema=FENCE_CLOSE_TYPE, call_id=call_id, request_id=request_id,
+                                binding=_call_binding(user_id, account_ref, target, request_id),
+                                store_generation=_fence_generation)
+                if _read_claim(folder/'closed.json') != expected:
+                    raise ValueError('call request conflict')
+                raise ValueError('call request closed')
+            if folder.exists():
+                raise ValueError('call request conflict')
+            account = self._account(user_id, account_ref)
+            provider = self.service.messenger_providers.get(account_ref)
+            if not account or not provider or provider.authorized_user!=user_id:
+                raise PermissionError('existing account-bound Telegram relay required')
             if self.active: raise RuntimeError('a Telegram call is already active')
             # A fresh read verifies the existing sender; it never creates a client.
             provider._capabilities()
             if provider.account_ref!=account_ref or provider.sender_id!=account_ref.split(':',1)[1]:
                 raise ValueError('relay caller identity changed')
+            if _fence_generation is not None:
+                self.validate_generation(_fence_generation, proof)
+            else:
+                self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try:
+                folder.mkdir(mode=0o700)
+            except FileExistsError:
+                raise ValueError('call request conflict') from None
             record={'call_id':call_id,'admission_id':call_id,'owner_user_id':user_id,
                     'agent_context':agent_context,
                     'account_ref':account_ref,'target':target,'purpose':purpose,'greeting':greeting,
                     'max_seconds':max_seconds,'status':'accepted','answered':False,'started_at':time.time()}
+            if _fence_generation is not None:
+                record.update(store_generation=_fence_generation, request_id=request_id)
             self._save(record)
+            if _fence_generation is not None:
+                _sync_claim(folder)
+                self.validate_generation(_fence_generation, proof)
             stop=threading.Event(); self.active[call_id]=stop
             threading.Thread(target=self._run,args=(record,provider,stop),daemon=True,
                              name='userio-telegram-call').start()
@@ -132,6 +257,12 @@ class TelegramCalls:
         reader=writer=None; consumer=updates=None; rpc_tasks=set(); transcripts={'caller':[],'assistant':[]}
         rpc_attempted=rpc_uncertain=teardown_confirmed=hangup_sent=False; turns=0
         update_ack=None; update_id=0
+        generation=record.get('store_generation')
+        generation_proof=self.validate_generation(generation) if generation is not None else None
+        original_peer=discard_proof=None
+        answer_observed=worker_error=flow_complete=poll_failed=False
+        normal_unanswered=ended_events=0
+        discard_attempted=False
         try:
             # Claim the existing client's durable admission before any worker RPC.
             await asyncio.to_thread(provider._request,'POST',PREFIX+'start',{
@@ -146,22 +277,49 @@ class TelegramCalls:
                 writer.write(json.dumps(frame,ensure_ascii=False).encode()+b'\n'); await writer.drain()
             await send({'action':'telegram_transport','call':call})
             async def handle_rpc(event):
-                nonlocal rpc_attempted,rpc_uncertain
-                if event['method']=='phone.requestCall' and (hangup_sent or stop.is_set()):
+                nonlocal rpc_attempted,rpc_uncertain,original_peer,discard_proof,answer_observed,discard_attempted
+                method=event['method']
+                if method=='phone.requestCall' and (hangup_sent or stop.is_set()):
                     await send({'type':'rpc_result','request_id':event['request_id'],'error':True})
                     return
-                if event['method']=='phone.requestCall': rpc_attempted=True
+                if method=='phone.requestCall': rpc_attempted=True
                 try:
-                    result=await relay('POST','/rpc',{'request_id':relay_request_id(event['request_id']),
-                        'method':event['method'],'params':event['params']})
-                    await send({'type':'rpc_result','request_id':event['request_id'],'result':result['result']})
+                    rpc_id=relay_request_id(event['request_id'])
+                    params=event['params']
+                    fenced_missed=False
+                    if generation is not None:
+                        if method=='phone.confirmCall':
+                            answer_observed=True
+                        if method=='phone.discardCall':
+                            if discard_attempted:
+                                discard_proof=None
+                                raise ValueError('repeated Telegram discard RPC')
+                            discard_attempted=True
+                            if params.get('reason')=='missed':
+                                if original_peer is None or params.get('peer')!=original_peer:
+                                    raise ValueError('Telegram discard peer conflict')
+                                fenced_missed=True
+                                record['relay_discard_request_id']=rpc_id
+                                params=dict(params,receipt_version=DISCARD_RECEIPT,receipt_request_id=rpc_id)
+                    result=await relay('POST','/rpc',{'request_id':rpc_id,'method':method,'params':params})
+                    value=result['result']
+                    if generation is not None and method=='phone.requestCall':
+                        if original_peer is not None:
+                            raise ValueError('repeated Telegram request receipt')
+                        original_peer=relay_call_peer(record,value)
+                        record['provider_call_id']=original_peer['id']
+                        if value['type']!='phoneCallWaiting':
+                            answer_observed=True
+                    if fenced_missed:
+                        discard_proof=validated_discard(record,original_peer['id'],rpc_id,value)
+                    await send({'type':'rpc_result','request_id':event['request_id'],'result':value})
                 except Exception:
                     if rpc_attempted:
                         rpc_uncertain=True
                         record['status']='unknown'
                     await send({'type':'rpc_result','request_id':event['request_id'],'error':True})
             async def consume():
-                nonlocal rpc_attempted,rpc_uncertain,teardown_confirmed,turns
+                nonlocal rpc_attempted,rpc_uncertain,teardown_confirmed,turns,answer_observed,worker_error,normal_unanswered,ended_events
                 while True:
                     line=await reader.readline()
                     if not line:
@@ -190,32 +348,49 @@ class TelegramCalls:
                     if kind=='prepared': record['status']='ringing'; self._emit(record,'ИИ-секретарь звонит через Telegram',suffix='ringing')
                     elif kind in {'connected','active'}:
                         record['status']='active'; record['answered']=True
+                        answer_observed=True
                     elif kind=='transcript_final':
                         text=str(event.get('text') or '').strip(); remote=event.get('speaker')=='remote'
                         if text:
                             transcripts['caller' if remote else 'assistant'].append(text); turns+=1
                             self._emit(record,('Собеседник: ' if remote else 'ИИ: ')+text,
                                        'incoming' if remote else 'outgoing',suffix='turn-'+str(turns))
-                    elif kind=='ended': record['status']='completed' if record['answered'] else 'unanswered'
+                    elif kind=='ended':
+                        ended_events+=1
+                        if event.get('reason')=='unanswered' and record['answered'] is False:
+                            normal_unanswered+=1
+                        record['status']='completed' if record['answered'] else 'unanswered'
                     elif kind=='error':
+                        worker_error=True
                         record_call_error(record, event)
                     self._save(record)
             async def poll():
-                nonlocal update_ack,update_id
-                cursor=0
-                while True:
-                    result=await relay('GET','/updates?after='+str(cursor))
-                    events=result.get('events',[]); next_cursor=result.get('next_cursor',cursor)
-                    if not isinstance(events,list) or len(events)>64 or type(next_cursor) is not int or next_cursor<cursor:
-                        raise ValueError('invalid relay update page')
-                    for item in events:
-                        update=item.get('update',item)
-                        update_id+=1
-                        update_ack=asyncio.get_running_loop().create_future()
-                        await send({'type':'telegram_update','update':update,'update_id':str(update_id)})
-                        await asyncio.wait_for(update_ack,75)
-                    cursor=next_cursor
-                    await asyncio.sleep(.25)
+                nonlocal update_ack,update_id,answer_observed,poll_failed
+                try:
+                    cursor=0
+                    while True:
+                        result=await relay('GET','/updates?after='+str(cursor))
+                        events=result.get('events',[]); next_cursor=result.get('next_cursor',cursor)
+                        if not isinstance(events,list) or len(events)>64 or type(next_cursor) is not int or next_cursor<cursor:
+                            raise ValueError('invalid relay update page')
+                        for item in events:
+                            update=item.get('update',item)
+                            if (generation is not None and update.get('type') in
+                                    {'phoneCallAccepted','phoneCall'}):
+                                # Any accepted frame on this account-bound stream
+                                # makes a missed-call conclusion unsafe.
+                                answer_observed=True
+                            update_id+=1
+                            update_ack=asyncio.get_running_loop().create_future()
+                            await send({'type':'telegram_update','update':update,'update_id':str(update_id)})
+                            await asyncio.wait_for(update_ack,75)
+                        cursor=next_cursor
+                        await asyncio.sleep(.25)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    poll_failed=True
+                    raise
             consumer,updates=asyncio.create_task(consume()),asyncio.create_task(poll())
             # Preparation/ringing/connection are separate from the talk budget.
             # Allow the extra100s granted by the120s answer +60s media windows.
@@ -246,6 +421,7 @@ class TelegramCalls:
             if record['status']=='unanswered':
                 self._emit(record,'Звонок через Telegram завершён без ответа.',suffix='ended')
             if poll_error: raise poll_error
+            flow_complete=True
         finally:
             for task in (consumer,updates):
                 if task and not task.done(): task.cancel()
@@ -264,8 +440,22 @@ class TelegramCalls:
                 if rpc_uncertain or uncertain or rpc_attempted and not teardown_confirmed:
                     record['status']='unknown'
                     record['relay_reconciliation']='pending'
-                else: await relay('POST','/close',{})
+                else:
+                    await relay('POST','/close',{})
+                    if (generation is not None and flow_complete and normal_unanswered==ended_events==1
+                            and teardown_confirmed and not answer_observed and not worker_error
+                            and not rpc_uncertain and not poll_failed and not hangup_sent and not stop.is_set()
+                            and discard_proof is not None
+                            and record['status']=='unanswered' and record['answered'] is False
+                            and status.get('state') in {'ACCEPTED','CLOSED'}
+                            and status.get('provider_attempted') is True):
+                        self.validate_generation(generation,generation_proof)
+                        record['relay_terminal_missed']=discard_proof
+                        self._save(record)
+                        _sync_claim(self.root/record['call_id'])
+                        self.validate_generation(generation,generation_proof)
             except Exception:
+                record.pop('relay_terminal_missed',None)
                 record['relay_reconciliation']='unavailable'
                 if rpc_attempted and (rpc_uncertain or not teardown_confirmed): record['status']='unknown'
 
