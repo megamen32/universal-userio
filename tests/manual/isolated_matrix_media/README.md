@@ -19,6 +19,34 @@ identity, room, namespace and OpenID grant boundaries, and the manifest's
 network and host isolation. All test signals are nonmusical synthetic transport
 probes. No test audio, credentials or conversations are published.
 
+## Hosted one-shot image and media qualification
+
+The public `Isolated Matrix media QA` workflow runs on the exact reviewed
+PR head (or exact manual-dispatch commit), not a moving branch checkout.
+It builds the QA Dockerfile, verifies the source label, and uploads **only**
+a Docker-loadable zstd image archive and image receipt (source SHA/tree,
+immutable image ID, image archive SHA-256) before any runtime data exists.
+The same image ID is then launched in the disposable hosted Docker stand.
+
+The stand uses one internal bridge with isolated gateway mode, no default
+route, no published ports or host network, and one shared network namespace.
+All containers use UID/GID 10001, read-only roots, no capabilities or
+privilege escalation, and a single 128-MiB tmpfs scratch volume held open
+by a dedicated anchor. The only service images are the pinned Synapse
+and LiveKit versions in the K3s manifest. No host binds, Docker socket,
+production credentials, or real accounts are mounted. Network restrictions
+must not be waived if the hosted runner cannot support them.
+
+The runner executes exactly one existing synthetic scenario, including
+same-request replay and hang-up checks. Only a whitelisted JSON receipt
+is uploaded separately from the pre-run image. Raw service logs, tokens,
+generated databases, PCM and transcripts are never uploaded. A failed or
+uncertain scenario is a FAIL; do not rerun the same workflow attempt or
+dispatch another call to mask it. Read the sanitized receipt, correct the
+cause in source and review before any new attempt. Cleanup is limited to
+the attempt's unique labeled disposable Docker resources. A hosted PASS
+does **not** establish K3s CNI isolation or authorize cluster activation.
+
 ## Operator prerequisites, only after the K3s owner approves
 
 - Use a new, empty `userio-qa` namespace (never reuse an existing namespace).

@@ -1,0 +1,87 @@
+name: Isolated Matrix media QA
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/isolated-matrix-media.yml'
+      - 'tests/manual/isolated_matrix_media/**'
+      - 'tests/test_isolated_matrix_media.py'
+      - 'deploy/containers/requirements.txt'
+      - 'src/universal_userio/matrix_calls.py'
+      - 'src/universal_userio/matrix_call_worker.py'
+      - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+      - 'src/universal_userio/mcp_dispatch.py'
+permissions:
+  contents: read
+concurrency:
+  group: matrix-media-qa-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+jobs:
+  matrix-media:
+    if: github.repository == 'megamen32/universal-userio' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and offline fixture
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python3 scripts/validate_no_credentials.py
+          python3 -m unittest discover -s tests -p test_isolated_matrix_media.py
+      - name: Build and export the QA image before runtime
+        id: image
+        run: |
+          set -euo pipefail
+          test -n "$RUNNER_TEMP"
+          mkdir -m 0700 "$RUNNER_TEMP/matrix-qa-image"
+          source="$(git rev-parse HEAD)"
+          tree="$(git rev-parse HEAD^{tree})"
+          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$source" \
+            -f tests/manual/isolated_matrix_media/Dockerfile -t userio-matrix-media-qa:local .
+          image="$(docker image inspect --format '{{.Id}}' userio-matrix-media-qa:local)"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$source"
+          docker save userio-matrix-media-qa:local | zstd -q -T1 -3 \
+            -o "$RUNNER_TEMP/matrix-qa-image/qa-image.tar.zst"
+          archive="$(sha256sum "$RUNNER_TEMP/matrix-qa-image/qa-image.tar.zst" | cut -d' ' -f1)"
+          jq -n --arg source "$source" --arg tree "$tree" --arg image "$image" --arg archive "$archive" \
+            '{source_sha:$source,source_tree:$tree,image_id:$image,archive_sha256:$archive,platform:"linux/amd64",tag:"userio-matrix-media-qa:local"}' \
+            > "$RUNNER_TEMP/matrix-qa-image/image-receipt.json"
+          echo "image_id=$image" >> "$GITHUB_OUTPUT"
+      - name: Upload pre-run QA image only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: matrix-media-qa-image-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/matrix-qa-image/qa-image.tar.zst
+            ${{ runner.temp }}/matrix-qa-image/image-receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Fetch pinned synthetic service images
+        run: |
+          docker pull --platform linux/amd64 matrixdotorg/synapse:v1.167.1
+          docker pull --platform linux/amd64 livekit/livekit-server:v1.9.12
+      - name: One isolated synthetic Matrix media call
+        env:
+          QA_IMAGE_ID: ${{ steps.image.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 "$RUNNER_TEMP/matrix-qa-proof"
+          python3 tests/manual/isolated_matrix_media/hosted.py \
+            --image-id "$QA_IMAGE_ID" --receipt "$RUNNER_TEMP/matrix-qa-proof/media-receipt.json"
+      - name: Upload sanitized media receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: matrix-media-qa-receipt-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/matrix-qa-proof/media-receipt.json
+          if-no-files-found: ignore
+          retention-days: 3

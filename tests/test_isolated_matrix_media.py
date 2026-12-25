@@ -92,5 +92,75 @@ class IsolationTest(unittest.TestCase):
             self.assertFalse(container.get('ports'))
 
 
+class HostedWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        hosted_spec = importlib.util.spec_from_file_location('isolated_matrix_hosted', ROOT / 'hosted.py')
+        self.hosted = importlib.util.module_from_spec(hosted_spec)
+        hosted_spec.loader.exec_module(self.hosted)
+
+    def test_hosted_plan_uses_only_isolated_namespace_and_bounded_owned_scratch(self):
+        image = 'sha256:' + 'a' * 64
+        names = self.hosted.Names('userio-qa-fixture')
+        network = self.hosted.network_argv(names)
+        self.assertIn('--internal', network)
+        self.assertIn('com.docker.network.bridge.gateway_mode_ipv4=isolated', network)
+        volume = self.hosted.volume_argv(names)
+        self.assertIn('type=tmpfs', volume)
+        self.assertIn('o=size=128m,uid=10001,gid=10001,mode=0700', volume)
+        anchor = self.hosted.anchor_argv(names, image)
+        self.assertIn('type=volume,source=' + names.scratch + ',target=/qa,volume-nocopy', anchor)
+        self.assertIn(names.network, anchor)
+        self.assertIn('127.0.0.1', anchor)
+        for role in ('prepare', 'synapse', 'livekit', 'media'):
+            cmd = self.hosted.container_argv(names, role, image, '172.20.0.2')
+            self.assertIn('container:' + names.anchor, cmd)
+            self.assertIn('10001:10001', cmd)
+            self.assertIn('--read-only', cmd)
+            self.assertIn('no-new-privileges', cmd)
+            self.assertIn('ALL', cmd)
+            self.assertIn('QA_NAMESPACE=userio-qa', cmd)
+            self.assertIn('QA_POD_IP=172.20.0.2', cmd)
+            self.assertFalse(any(x in cmd for x in ('--privileged', '--publish', '-p', '--pid', 'host', '--volume', '-v')))
+            mounts = [cmd[i + 1] for i, x in enumerate(cmd) if x == '--mount']
+            self.assertTrue(all(m.startswith('type=volume,source=' + names.scratch + ',target=') for m in mounts))
+        self.assertRaises(ValueError, self.hosted.container_argv, names, 'media', image, '8.8.8.8')
+
+    def test_workflow_exports_only_pre_run_image_then_separate_sanitized_receipt(self):
+        workflow = (ROOT.parents[2] / '.github/workflows/isolated-matrix-media.yml').read_text()
+        for required in ('workflow_dispatch:', 'pull_request:', 'contents: read',
+                         'runs-on: ubuntu-latest', 'persist-credentials: false',
+                         'docker save userio-matrix-media-qa:local | zstd',
+                         'archive_sha256', 'source_tree', 'image_id'):
+            self.assertIn(required, workflow)
+        self.assertNotIn('pull_request_target:', workflow)
+        self.assertNotIn('    secrets:', workflow)
+        self.assertLess(workflow.index('Upload pre-run QA image only'),
+                        workflow.index('One isolated synthetic Matrix media call'))
+        self.assertEqual(workflow.count('isolated_matrix_media/hosted.py'), 1)
+        artifact = workflow[workflow.index('name: Upload pre-run QA image only'):
+                            workflow.index('name: Fetch pinned synthetic service images')]
+        self.assertIn('qa-image.tar.zst', artifact)
+        self.assertIn('image-receipt.json', artifact)
+        self.assertNotIn('media-receipt.json', artifact)
+        proof = workflow[workflow.index('name: Upload sanitized media receipt only'):]
+        self.assertIn('matrix-qa-proof/media-receipt.json', proof)
+        self.assertNotIn('qa-image.tar.zst', proof)
+
+    def test_sanitized_receipt_rejects_unknown_wrong_direction_or_extra_values(self):
+        good = {'result': 'PASS', 'scope': 'isolated Matrix transport only',
+                'caller_recognized': 'b', 'recipient_recognized': 'a',
+                'caller_received_pcm_bytes': 1, 'recipient_received_pcm_bytes': 1,
+                'completed': True, 'answered': True, 'same_request_id': True,
+                'call_membership_cleared': True, 'physical_calls': 0}
+        self.assertEqual(self.hosted.media_receipt(json.dumps(good).encode()), good)
+        for bad in ({**good, 'recipient_recognized': 'b'}, {**good, 'physical_calls': 1},
+                    {**good, 'caller_received_pcm_bytes': 0}, {**good, 'token': 'synthetic-private'},
+                    {**good, 'completed': False}, {**good, 'result': 'UNKNOWN'}):
+            with self.assertRaises(ValueError):
+                self.hosted.media_receipt(json.dumps(bad).encode())
+        with self.assertRaises(ValueError):
+            self.hosted.media_receipt(b'unsanitized\n' + json.dumps(good).encode())
+
+
 if __name__ == '__main__':
     unittest.main()
