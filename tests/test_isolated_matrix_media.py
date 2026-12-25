@@ -162,5 +162,28 @@ class HostedWorkflowTest(unittest.TestCase):
             self.hosted.media_receipt(b'unsanitized\n' + json.dumps(good).encode())
 
 
+class ConstraintsTest(unittest.TestCase):
+    def test_extras_removed_only_from_exact_pins_and_markers_preserved(self):
+        module_spec = importlib.util.spec_from_file_location('qa_constraints', ROOT / 'constraints.py')
+        module = importlib.util.module_from_spec(module_spec)
+        module_spec.loader.exec_module(module)
+        raw = 'matrix-nio[e2e]==0.26.0\nPyJWT==2.15.1; python_version >= "3.12"\n'
+        self.assertEqual(module.normalize(raw),
+                         'matrix-nio==0.26.0\nPyJWT==2.15.1; python_version >= "3.12"\n')
+        for invalid in ('matrix-nio[e2e]', 'matrix-nio>=0.26', 'matrix-nio==0.26.*',
+                        'matrix-nio==0.26,<1', 'matrix-nio @ https://example.invalid/x',
+                        '-r other.txt', 'matrix-nio==not-a-version', 'broken['):
+            with self.assertRaises(ValueError, msg=invalid):
+                module.normalize(invalid)
+        repo_pins = (ROOT.parents[2] / 'deploy/containers/requirements.txt').read_text()
+        clean = module.normalize(repo_pins)
+        self.assertIn('matrix-nio==0.26.0\n', clean)
+        self.assertNotIn('matrix-nio[e2e]', clean)
+        self.assertIn('livekit==1.1.20\n', clean)
+        self.assertIn('numpy==2.5.4\n', clean)
+        self.assertEqual(len(clean.splitlines()), len([line for line in repo_pins.splitlines()
+                                                      if line.strip() and not line.lstrip().startswith('#')]))
+
+
 if __name__ == '__main__':
     unittest.main()
