@@ -406,9 +406,12 @@ impl PreparedClient {
         self.start_verified_inbound(None).await
     }
     pub(crate) async fn start_verified_inbound(self,target:Option<IncomingTarget>) -> Result<RunningClient, &'static str> {
+        self.start_verified_inbound_with_failure(target, || {}).await
+    }
+    pub(crate) async fn start_verified_inbound_with_failure(self,target:Option<IncomingTarget>,on_failure:impl FnOnce()) -> Result<RunningClient, &'static str> {
         if self.expected.is_none() { return Err("confirmed session required"); }
         let running = self.start_inner(true,StartupSource::Native(target));
-        confirm_verified_start(running, || {}).await
+        confirm_verified_start(running, on_failure).await
     }
     fn start_inner(self, verify_remote: bool, source:StartupSource) -> RunningClient {
         let Self { pool, guard, expected, session } = self;
@@ -541,14 +544,15 @@ impl RunningClient {
         wait_shutdown(self.task.take().unwrap()).await
     }
 }
-// Same startup confirmation boundary used by the native executable.
-// Existing callers use a no-op listener callback until the failure fence is wired.
+// Same startup confirmation boundary used by the native executable. Only
+// after a confirmed verification error do we close any prebound listener and
+// bound teardown; a timeout never becomes successful verification or retry.
 async fn confirm_verified_start(mut running:RunningClient,on_failure:impl FnOnce())->Result<RunningClient,&'static str> {
     match running.verify().await {
         Ok(())=>Ok(running),
         Err(error)=>{
             on_failure();
-            let _=running.shutdown().await;
+            let _=tokio::time::timeout(std::time::Duration::from_secs(3),running.shutdown()).await;
             Err(error)
         },
     }

@@ -25,8 +25,11 @@ failed verified-provider connection attempt close any listening socket and wait
 only for the remainder of a minimum 120-second process lifetime, with the
 ownership fence pinned. Pre-connection local configuration, session, ownership
 and listen-port refusals retain their immediate error semantics. This keeps self-failure starts below the existing five-starts in
-300 seconds storm guard without serving stale capabilities. It is not a retry
-inside the failed process and does not bound or repeat startup verification.
+300 seconds storm guard without serving stale capabilities. After an explicit
+verification error the prebound listener is closed before a bounded three-second
+native cleanup; remaining runtime retirement retains the account/key fence.
+This is not a retry inside the failed process and does not bound or repeat
+startup verification itself.
 An explicit SIGTERM/INT interrupts the lifetime delay; external kills/restarts
 are outside this self-failure pacing guarantee. Normal SIGTERM remains unchanged.
 No external retry of unknown actions is authorized by this health behavior.

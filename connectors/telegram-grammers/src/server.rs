@@ -286,19 +286,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let path=directory.join(format!("confirmed-{}.sqlite",crate::native::hash(config.account.as_bytes())));
     let prepared=runtime.block_on(crate::native::PreparedClient::resume(&profile,&directory,&config.account,&path))?;
-    let server=Server::http(address)?;
+    let mut server=Some(Server::http(address)?);
     let generation_fence=prepared.generation_fence();
-    // The existing startup verification/cleanup is a single attempt. On
-    // failure do not start another actor or leave a bound listener during
-    // the remaining process lifetime.
-    let client=match runtime.block_on(prepared.start_verified_inbound(inbound)) {
+    // The existing startup verification is a single attempt. A confirmed
+    // failure closes this unserving socket before bounded native teardown;
+    // never reopen ownership or carry the listener into the lifetime delay.
+    let client=match runtime.block_on(prepared.start_verified_inbound_with_failure(inbound,||drop(server.take()))) {
         Ok(value)=>value,
         Err(_)=>{
-            drop(server);
+            drop(server.take());
             retire_failed_generation(Some(runtime),Some(generation_fence),started,minimum,"verified_initial_connection_failed")
         },
     };
-    let result=serve_composed(server,config,&runtime,VerifiedOwner::Client(client));
+    let result=serve_composed(server.take().expect("successful verification retains listener"),config,&runtime,VerifiedOwner::Client(client));
     finish_verified_runtime(result,runtime,generation_fence,started,minimum)
 }
 
