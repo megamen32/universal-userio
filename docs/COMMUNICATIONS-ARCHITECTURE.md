@@ -154,6 +154,32 @@ matching marker copied with an old snapshot cannot prove monotonic storage:
 the operator must verify that property independently. The caller still
 enforces its original unresolved request and contact policy.
 
+The same fenced protocol has an owner-only Telegram route:
+`POST /v1/calls/telegram/noticeplace/fenced-v1` and
+`POST /v1/calls/telegram/noticeplace/fenced-v1/close`, using the same
+request, generation pin and existing Notice Place authentication. The separate
+private marker is
+`/var/lib/universal-userio/telegram-calls/.noticeplace-telegram-generation`;
+the Matrix marker does not qualify the Telegram store. Apply the same
+provisioning, retained-ledger and drained-writer rules to that store. The
+unversioned Telegram route never returns a fenced admission receipt.
+
+Telegram uses `noticeplace-telegram-admission-fenced-v1` and
+`noticeplace-telegram-close-fenced-v1` receipt types, binding channel,
+authenticated owner (via the deterministic call ID), account, target,
+request ID and store generation. A positive close names
+`closed_without_admission` with literal `safe_to_fallback: true`; it never
+contacts the relay, starts a call, or stops an existing call. The legacy
+relay-required HTTP 409 proves only that invocation refused admission; an
+earlier or delayed same-request invocation can still win. It is not a
+negative admission receipt. The downstream relay teardown operation is a
+different contract, not this admission fence. A versioned Telegram call with
+a local unanswered frame remains unknown for fallback: its worker can persist
+that frame before relay teardown, and the current relay status/close contract
+does not return an exact, durable terminal receipt for that admission. Neither
+a restart nor a generic relay response authorizes another channel. Legacy
+unversioned behavior remains separate from this opt-in contract.
+
 ## Operation, documentation and migration
 
 - [Speech recognition and attachment OCR](operations/stt-ocr.md) documents

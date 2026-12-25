@@ -12,9 +12,34 @@ from urllib.parse import quote
 import uuid
 
 from .contracts import InboxMessage
+from .matrix_calls import _close_claim, _generation_proof, _read_claim, _sync_claim
 
 ROOT = Path('/var/lib/universal-userio/telegram-calls')
 PREFIX = '/userio/telegram/calls/'
+_NOTICEPLACE_SCOPE_AUTHORITY = object()
+FENCE_MARKER = '.noticeplace-telegram-generation'
+FENCE_CLOSE_TYPE = 'noticeplace-telegram-close-fenced-v1'
+FENCE_ADMISSION_TYPE = 'noticeplace-telegram-admission-fenced-v1'
+
+
+def _call_id(user_id, request_id):
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'userio:telegram:'+user_id+':'+request_id))
+
+
+def _call_binding(user_id, account_ref, target, request_id):
+    return dict(user_id=user_id, account_ref=account_ref, target=target, request_id=request_id)
+
+
+def _record_binding(record):
+    return _call_binding(record['owner_user_id'], record['account_ref'], record['target'],
+                         record['request_id'])
+
+
+def _valid_destination(account_ref, target):
+    return (isinstance(account_ref, str) and isinstance(target, str)
+            and re.fullmatch(r'[1-9][0-9]{0,18}', target) is not None
+            and re.fullmatch(r'telegram:[1-9][0-9]{0,18}', account_ref) is not None
+            and account_ref.split(':', 1)[1] != target)
 
 
 def record_call_error(record, event):
@@ -40,7 +65,9 @@ class TelegramCalls:
         self.lock = threading.Lock(); self.active = {}
 
     def _save(self, record):
-        folder = self.root/record['call_id']; folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        folder = self.root/record['call_id']
+        if 'store_generation' not in record:
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = folder/('.call-'+uuid.uuid4().hex)
         with temporary.open('x') as output:
             os.chmod(temporary,0o600); json.dump(record,output,ensure_ascii=False)
@@ -62,45 +89,135 @@ class TelegramCalls:
             if stop:=self.active.get(record['call_id']): stop.set()
         return record
 
-    def start(self, *, user_id, account_ref, target, purpose, request_id,
-              greeting='', max_seconds=120, confirm=False, agent_context=None):
-        agent_context = dict(agent_context or {})
-        if confirm is not True: raise ValueError('explicit call confirmation required')
+    def validate_generation(self, generation, previous=None):
+        proof = _generation_proof(self.root, generation, FENCE_MARKER, 'Telegram')
+        if previous is not None and proof != previous:
+            raise PermissionError('Telegram fenced store generation changed')
+        return proof
+
+    def get_fenced(self, call_id, user_id, generation, proof):
+        self._require_owner(user_id)
+        self.validate_generation(generation, proof)
+        call_id = str(uuid.UUID(call_id))
+        folder = self.root/call_id
+        path = folder/'call.json'
+        if not path.exists():
+            raise KeyError('call not found')
+        record = _read_claim(path)
+        if ((folder/'closed.json').exists() or record is None or record.get('call_id') != call_id
+                or record.get('owner_user_id') != user_id
+                or record.get('status') not in ('accepted','ringing','active','failed','unknown','completed','unanswered')
+                or type(record.get('answered')) is not bool):
+            raise ValueError('call request conflict')
+        if record.get('store_generation') != generation:
+            raise ValueError('call request generation conflict')
+        self.validate_generation(generation, proof)
+        if record['status'] in ('accepted','ringing','active') and call_id not in self.active:
+            record['status'] = 'unknown'
+        return record
+
+    def _require_owner(self, user_id):
         if user_id != self.service._store.default_user_id:
             raise PermissionError('voice gateway is bound to its owner')
-        if not self.service._store.capability_enabled('send',user_id=user_id):
+        if not self.service._store.capability_enabled('send', user_id=user_id):
             raise PermissionError('send capability disabled')
+
+    def _account(self, user_id, account_ref):
+        return next((a for a in self.service._store.accounts(user_id=user_id)
+                     if a['id']==account_ref and a['provider']=='telegram' and a['enabled']), None)
+
+    def close_noticeplace(self, *, user_id, account_ref, target, request_id,
+                          store_generation=None, _scope_authority=None):
+        """Close only a never-admitted request, not an existing relay call."""
+        if _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY:
+            raise PermissionError('call closure scope is server-controlled')
+        self._require_owner(user_id)
+        if not (_valid_destination(account_ref, target) and isinstance(request_id, str)
+                and 16 <= len(request_id) <= 128):
+            raise ValueError('invalid Notice Place call identity')
+        if not self._account(user_id, account_ref):
+            raise KeyError('Telegram account not found')
+        call_id = _call_id(user_id, request_id)
+        binding = _call_binding(user_id, account_ref, target, request_id)
+        expected = dict(schema=FENCE_CLOSE_TYPE, call_id=call_id, request_id=request_id,
+                        binding=binding, store_generation=store_generation)
+        result = dict(call_id=call_id, request_id=request_id, channel='telegram',
+                      account_ref=account_ref, target=target, receipt_type=FENCE_CLOSE_TYPE,
+                      store_generation=store_generation, outcome='unknown', safe_to_fallback=False)
+        with self.lock:
+            return _close_claim(self.root, self.active, self.validate_generation,
+                                expected, result, _record_binding)
+
+    def start(self, *, user_id, account_ref, target, purpose, request_id,
+              greeting='', max_seconds=120, confirm=False, agent_context=None,
+              _fence_generation=None, _fence_proof=None, _scope_authority=None):
+        if ((_fence_generation is not None or _fence_proof is not None)
+                and _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY):
+            raise PermissionError('call request scope is server-controlled')
+        if _fence_proof is not None and _fence_generation is None:
+            raise PermissionError('Telegram fenced store generation is not authorized')
+        proof = (self.validate_generation(_fence_generation, _fence_proof)
+                 if _fence_generation is not None else None)
+        agent_context = dict(agent_context or {})
+        if confirm is not True: raise ValueError('explicit call confirmation required')
+        self._require_owner(user_id)
         target=str(target)
-        if (not re.fullmatch(r'[1-9][0-9]{0,18}',target)
-            or not re.fullmatch(r'telegram:[1-9][0-9]{0,18}',account_ref)
-            or account_ref.split(':',1)[1]==target or not purpose.strip()
+        if (not _valid_destination(account_ref, target) or not purpose.strip()
             or not 16<=len(request_id)<=128 or len(purpose)>500 or len(greeting)>1000
             or type(max_seconds) is not int or not 30<=max_seconds<=600):
             raise ValueError('invalid Telegram call bounds')
-        account=next((a for a in self.service._store.accounts(user_id=user_id)
-                      if a['id']==account_ref and a['provider']=='telegram' and a['enabled']),None)
-        provider=self.service.messenger_providers.get(account_ref)
-        if not account or not provider or provider.authorized_user!=user_id:
-            raise PermissionError('existing account-bound Telegram relay required')
-        call_id=str(uuid.uuid5(uuid.NAMESPACE_URL,'userio:telegram:'+user_id+':'+request_id))
+        call_id = _call_id(user_id, request_id)
         with self.lock:
-            if (self.root/call_id/'call.json').exists():
-                previous=self.get(call_id,user_id)
+            if _fence_generation is not None:
+                self.validate_generation(_fence_generation, proof)
+            folder = self.root/call_id
+            if (folder/'call.json').exists():
+                previous = (self.get_fenced(call_id, user_id, _fence_generation, proof)
+                            if _fence_generation is not None else self.get(call_id,user_id))
                 if (previous['account_ref'],previous['target'],previous['purpose'],previous['greeting'],previous['max_seconds']) != (account_ref,target,purpose,greeting,max_seconds):
                     raise ValueError('request ID already belongs to another call')
                 if previous.get('agent_context', {}) != agent_context:
                     raise ValueError('request ID already belongs to another context')
+                if _fence_generation is not None and _record_binding(previous) != _call_binding(
+                        user_id, account_ref, target, request_id):
+                    raise ValueError('call request conflict')
                 return previous
+            if (folder/'closed.json').exists():
+                expected = dict(schema=FENCE_CLOSE_TYPE, call_id=call_id, request_id=request_id,
+                                binding=_call_binding(user_id, account_ref, target, request_id),
+                                store_generation=_fence_generation)
+                if _read_claim(folder/'closed.json') != expected:
+                    raise ValueError('call request conflict')
+                raise ValueError('call request closed')
+            if folder.exists():
+                raise ValueError('call request conflict')
+            account = self._account(user_id, account_ref)
+            provider = self.service.messenger_providers.get(account_ref)
+            if not account or not provider or provider.authorized_user!=user_id:
+                raise PermissionError('existing account-bound Telegram relay required')
             if self.active: raise RuntimeError('a Telegram call is already active')
             # A fresh read verifies the existing sender; it never creates a client.
             provider._capabilities()
             if provider.account_ref!=account_ref or provider.sender_id!=account_ref.split(':',1)[1]:
                 raise ValueError('relay caller identity changed')
+            if _fence_generation is not None:
+                self.validate_generation(_fence_generation, proof)
+            else:
+                self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try:
+                folder.mkdir(mode=0o700)
+            except FileExistsError:
+                raise ValueError('call request conflict') from None
             record={'call_id':call_id,'admission_id':call_id,'owner_user_id':user_id,
                     'agent_context':agent_context,
                     'account_ref':account_ref,'target':target,'purpose':purpose,'greeting':greeting,
                     'max_seconds':max_seconds,'status':'accepted','answered':False,'started_at':time.time()}
+            if _fence_generation is not None:
+                record.update(store_generation=_fence_generation, request_id=request_id)
             self._save(record)
+            if _fence_generation is not None:
+                _sync_claim(folder)
+                self.validate_generation(_fence_generation, proof)
             stop=threading.Event(); self.active[call_id]=stop
             threading.Thread(target=self._run,args=(record,provider,stop),daemon=True,
                              name='userio-telegram-call').start()
