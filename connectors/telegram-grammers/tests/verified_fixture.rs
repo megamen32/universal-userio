@@ -27,6 +27,23 @@ impl Invoker for Synthetic {
             let mut log=std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
             writeln!(log,"{id:08x}").unwrap();
         }
+        if let Ok(path)=std::env::var("USERIO_TEST_WATCH_STATE") {
+            let mode=std::fs::read_to_string(&path).unwrap();
+            let health=[f::updates::GetState::CONSTRUCTOR_ID, f::users::GetUsers::CONSTRUCTOR_ID].contains(&id);
+            if mode=="dead" && (health || id==f::messages::GetHistory::CONSTRUCTOR_ID) {
+                panic!("synthetic actor ended after verified startup");
+            }
+            if health && mode=="one_timeout" {
+                std::fs::write(&path,"up").unwrap();
+                return std::future::pending().await;
+            }
+            if health && mode=="silent" {
+                return std::future::pending().await;
+            }
+            if id==f::messages::GetHistory::CONSTRUCTOR_ID && mode=="silent" {
+                return Err(InvocationError::Dropped("synthetic disconnected provider"));
+            }
+        }
         let result=if id==f::updates::GetState::CONSTRUCTOR_ID {
             e::updates::State::State(t::updates::State { pts:1,qts:2,date:3,seq:4,unread_count:0 }).to_bytes()
         } else if id==f::users::GetUsers::CONSTRUCTOR_ID {
@@ -121,6 +138,17 @@ impl Invoker for Synthetic {
             assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 }) | e::InputPeer::User(t::InputPeerUser { user_id:99,access_hash:456 })));
             if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("before") { std::process::exit(73); }
             if let Ok(path)=std::env::var("USERIO_TEST_DRAFT_EFFECTS") { use std::io::Write; writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"effect").unwrap(); }
+            if let Ok(path)=std::env::var("USERIO_TEST_WATCH_STATE") {
+                if std::fs::read_to_string(&path).unwrap()=="blocked_write" {
+                    loop {
+                        match std::fs::read_to_string(&path).unwrap().as_str() {
+                            "blocked_write"=>tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                            "release_unknown"=>panic!("synthetic actor ended after exactly one admission"),
+                            _=>panic!("unexpected fixture write state"),
+                        }
+                    }
+                }
+            }
             if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("after") { std::process::exit(74); }
             if matches!(request.peer,e::InputPeer::User(_)) {
                 e::Updates::UpdateShortSentMessage(t::UpdateShortSentMessage { out:true,id:77,pts:1,pts_count:1,date:1,media:None,entities:None,ttl_period:None }).to_bytes()
