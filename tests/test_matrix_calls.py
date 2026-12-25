@@ -212,7 +212,7 @@ def test_matrix_start_schema_does_not_expose_agent_context():
     assert 'agent_context' not in spec.input_schema['properties']
 
 
-def test_explicit_stop_after_answer_is_recorded_and_not_misclassified_as_unknown(tmp_path):
+def test_explicit_stop_after_answer_is_recorded_but_not_a_terminal_receipt(tmp_path):
     call_id=str(uuid.uuid4());folder=tmp_path/call_id;folder.mkdir()
     record={'call_id':call_id,'user_id':'owner','status':'active','answered':True}
     (folder/'call.json').write_text(json.dumps(record))
@@ -223,7 +223,7 @@ def test_explicit_stop_after_answer_is_recorded_and_not_misclassified_as_unknown
     assert result['stop_requested'] is True
     assert json.loads((folder/'call.json').read_text())['stop_requested'] is True
     matrix_calls.settle_disconnected_call(result)
-    assert result['status']=='completed'
+    assert result['status']=='unknown'
 
 
 def test_voice_config_for_record_applies_only_model_alias():
@@ -312,3 +312,247 @@ def test_matrix_recording_transcript_is_bound_to_room_and_account(tmp_path,rate)
     assert audio['duration']==1
     assert call_audio.recording(dict(conv,peer_id='!different:hs'),msg,tmp_path) is None
     assert call_audio.recording(dict(conv,account_ref='matrix:other'),msg,tmp_path) is None
+
+ 
+@pytest.mark.parametrize("status,answered,stopped,expected", [
+    ('accepted', False, False, 'unknown'),
+    ('ringing', False, True, 'unknown'),
+    ('active', True, True, 'unknown'),
+    ('active', True, False, 'unknown'),
+    ('completed', True, True, 'completed'),
+    ('unanswered', False, False, 'unanswered'),
+])
+def test_disconnected_transport_requires_terminal_evidence(status, answered, stopped, expected):
+    record = dict(status=status, answered=answered, stop_requested=stopped, received_audio_bytes=0)
+    assert matrix_calls.settle_disconnected_call(record)['status'] == expected
+    assert record['received_audio_bytes'] == 0
+
+
+@pytest.mark.parametrize('terminal', ['exact', 'missing', 'foreign'])
+def test_owned_stop_drains_late_terminal_on_real_unix_stream(tmp_path, monkeypatch, terminal):
+    """Actual caller manager/socket, synthetic worker only; no provider or device."""
+    import asyncio
+    socket_path = str(tmp_path/'s')
+    voice_id = str(uuid.uuid4())
+    service = Mock()
+    service._store.default_user_id = 'owner'
+    service._store.capability_enabled.return_value = True
+    service._store.accounts.return_value = [
+        dict(id='matrix:fixture', provider='matrix', enabled=True,
+             display_name='@synthetic-a:fixture.invalid', credential_ref='connector:fixture')]
+    service._store.ai_settings.return_value = None
+    monkeypatch.setattr(matrix_calls.ConnectorSecrets, 'load', lambda *a, **k: {
+        'homeserver': 'https://fixture.invalid', 'access_token': 'fixture-only',
+        'matrix_user_id': '@synthetic-a:fixture.invalid'})
+    monkeypatch.setattr(matrix_calls, 'request_json', lambda *a, **k: {'user_id': '@synthetic-a:fixture.invalid'})
+    monkeypatch.setattr(matrix_calls, 'control_route', lambda **_: {
+        'execution_host': 'synthetic-only', 'socket_path': socket_path})
+    monkeypatch.setenv('USERIO_MATRIX_RTC_AUTH_URL', 'https://fixture.invalid')
+    args = dict(user_id='owner', account_ref='matrix:fixture', room_id='!synthetic:fixture.invalid',
+                target='@synthetic-b:fixture.invalid', purpose='Synthetic test', request_id='fixture-stop-receipt',
+                max_seconds=30, confirm=True)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        active, finished, peer_done, terminal_generated = (asyncio.Event() for _ in range(4))
+        requests, history = [], []
+
+        class ObservedCalls(MatrixCalls):
+            def _save(self, record):
+                super()._save(record)
+                if record['status'] == 'active':
+                    loop.call_soon_threadsafe(active.set)
+
+            def _run(self, *args):
+                try:
+                    super()._run(*args)
+                finally:
+                    loop.call_soon_threadsafe(finished.set)
+
+            def _emit(self, record, body, direction='system', suffix='status'):
+                history.append(suffix)
+
+        async def control(reader, writer):
+            try:
+                request = json.loads(await reader.readline())
+                requests.append(request['call']['call_id'])
+                assert request['action'] == 'matrix_transport'
+                for event in ('prepared', 'ringing', 'active'):
+                    writer.write((json.dumps({'event': event, 'callId': voice_id}) + '\n').encode())
+                await writer.drain()
+                # Client EOF requests stop. Keep the output side open so the
+                # worker can still finalize and report its owned recording.
+                assert await reader.read() == b''
+                if terminal != 'missing':
+                    terminal_generated.set()
+                    event = {'event': 'ended', 'callId': voice_id if terminal == 'exact' else str(uuid.uuid4()),
+                             'received_audio_bytes': 96000}
+                    writer.write((json.dumps(event) + '\n').encode())
+                    await writer.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # Old caller closes both directions before the terminal.
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                peer_done.set()
+
+        server = await asyncio.start_unix_server(control, path=socket_path)
+        calls = ObservedCalls(service, tmp_path/'owned')
+        try:
+            first = calls.start(**args)
+            await asyncio.wait_for(active.wait(), 5)
+            assert calls.get(first['call_id'], 'owner')['answered']
+            assert calls.stop(first['call_id'], 'owner')['stop_requested'] is True
+            await asyncio.wait_for(peer_done.wait(), 5)
+            await asyncio.wait_for(finished.wait(), 5)
+            final = calls.get(first['call_id'], 'owner')
+            replay = calls.start(**args)
+            assert requests == [first['call_id']]
+            assert replay == final and not calls.active
+            assert terminal_generated.is_set() == (terminal != 'missing')
+            if terminal == 'exact':
+                assert final['status'] == 'completed', 'late exact ended frame was not consumed'
+                assert final['voice_call_id'] == voice_id
+                assert final['received_audio_bytes'] == 96000
+                assert 'ended' in history
+            else:
+                assert final['status'] == 'unknown', 'missing or foreign terminal is not completion'
+                assert final['received_audio_bytes'] == 0
+                assert 'ended' not in history
+            assert final['stop_requested'] is True, 'worker save lost the durable stop flag'
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_production_gateway_drains_worker_terminal_after_eof_and_process_exit(tmp_path, monkeypatch):
+    """Real Unix boundary + real synthetic child; deterministic delayed relay."""
+    import asyncio
+    import sys
+    from types import SimpleNamespace
+    from universal_userio.voice.agentcall_realtime_bridge import CallController
+
+    worker = """import json, signal, sys
+request = json.loads(sys.stdin.readline())
+call_id = request['call']['call_id']
+def terminate(*args):
+    print(json.dumps({'event':'ended','callId':call_id,'received_audio_bytes':96000}), flush=True)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, terminate)
+print(json.dumps({'event':'active','callId':call_id}), flush=True)
+while True:
+    signal.pause()
+"""
+    real_spawn = asyncio.create_subprocess_exec
+
+    async def scenario():
+        terminal_read, exited, release, server_done = (asyncio.Event() for _ in range(4))
+        processes = []
+        failures = []
+
+        class DelayedOutput:
+            def __init__(self, process):
+                self.reader = process.stdout
+
+            async def readline(self):
+                line = await self.reader.readline()
+                if line and json.loads(line)['event'] == 'ended':
+                    terminal_read.set()
+                    await release.wait()
+                return line
+
+        class Process:
+            def __init__(self, process):
+                self.process = process
+                self.stdout = DelayedOutput(process)
+                self.stdin = process.stdin
+
+            def __getattr__(self, name):
+                return getattr(self.process, name)
+
+            async def wait(self):
+                result = await self.process.wait()
+                await terminal_read.wait()
+                exited.set()
+                return result
+
+        async def spawn(*argv, **kwargs):
+            assert argv[1:] == ('-m', 'universal_userio.matrix_call_worker')
+            process = await real_spawn(sys.executable, '-c', worker,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                env={'PYTHONUNBUFFERED': '1'})
+            processes.append(process)
+            return Process(process)
+
+        monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
+        controller = object.__new__(CallController)
+        controller.config = SimpleNamespace(request_timeout=1)
+
+        async def handle(reader, writer):
+            try:
+                request = json.loads(await reader.readline())
+                await controller.stream_matrix_transport(request, reader, writer)
+            except Exception as error:
+                failures.append(type(error).__name__)
+            finally:
+                server_done.set()
+
+        socket_path = str(tmp_path/'g')
+        server = await asyncio.start_unix_server(handle, path=socket_path)
+        client = None
+        try:
+            reader, client = await asyncio.open_unix_connection(socket_path)
+            call_id = str(uuid.uuid4())
+            client.write((json.dumps({'call': {'call_id': call_id, 'max_seconds': 30},
+                                     'rtc_auth_url': 'https://fixture.invalid'}) + '\n').encode())
+            await client.drain()
+            active = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            assert active == {'event': 'active', 'callId': call_id}
+            client.write_eof()
+            await asyncio.wait_for(exited.wait(), 5)
+            # Worker has exited, but its terminal event is still buffered in
+            # the real stdout relay. Only after that boundary let it through.
+            release.set()
+            line = await asyncio.wait_for(reader.readline(), 5)
+            await asyncio.wait_for(server_done.wait(), 5)
+            assert not failures
+            assert len(processes) == 1 and processes[0].returncode == 0
+            assert line, 'gateway cancelled terminal relay after worker exit'
+            assert json.loads(line) == {'event': 'ended', 'callId': call_id, 'received_audio_bytes': 96000}
+            assert await asyncio.wait_for(reader.read(), 5) == b''
+        finally:
+            release.set()
+            if client is not None:
+                client.close()
+                await client.wait_closed()
+            server.close()
+            await server.wait_closed()
+            for process in processes:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+
+    asyncio.run(scenario())
+
+def test_worker_snapshot_cannot_erase_durable_stop_requested(tmp_path):
+    call_id = str(uuid.uuid4())
+    folder = tmp_path/call_id
+    folder.mkdir()
+    record = {'call_id': call_id, 'user_id': 'owner', 'status': 'active', 'answered': True}
+    calls = MatrixCalls(Mock(), tmp_path)
+    calls._save(record)
+    stopped = matrix_calls.threading.Event()
+    calls.active[call_id] = stopped
+    assert calls.stop(call_id, 'owner')['stop_requested'] is True
+    assert stopped.is_set()
+    # A worker event racing the stop still owns its original snapshot.
+    record['received_audio_bytes'] = 96000
+    calls._save(record)
+    durable = calls.get(call_id, 'owner')
+    assert durable['received_audio_bytes'] == 96000
+    assert durable['stop_requested'] is True
