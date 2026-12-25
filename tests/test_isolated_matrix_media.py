@@ -151,7 +151,8 @@ class HostedWorkflowTest(unittest.TestCase):
                 'caller_recognized': 'b', 'recipient_recognized': 'a',
                 'caller_received_pcm_bytes': 1, 'recipient_received_pcm_bytes': 1,
                 'completed': True, 'answered': True, 'same_request_id': True,
-                'call_membership_cleared': True, 'physical_calls': 0}
+                'call_membership_cleared': True, 'physical_calls': 0,
+                'admission': 'completed', 'start_attempted': True}
         self.assertEqual(self.hosted.media_receipt(json.dumps(good).encode()), good)
         for bad in ({**good, 'recipient_recognized': 'b'}, {**good, 'physical_calls': 1},
                     {**good, 'caller_received_pcm_bytes': 0}, {**good, 'token': 'synthetic-private'},
@@ -183,6 +184,44 @@ class ConstraintsTest(unittest.TestCase):
         self.assertIn('numpy==2.5.4\n', clean)
         self.assertEqual(len(clean.splitlines()), len([line for line in repo_pins.splitlines()
                                                       if line.strip() and not line.lstrip().startswith('#')]))
+
+
+class DiagnosticTest(unittest.TestCase):
+    def test_http_error_receipt_is_allowlisted_and_admission_explicit(self):
+        from urllib.error import HTTPError
+        from io import BytesIO
+        spec = importlib.util.spec_from_file_location('matrix_qa_diagnostic', ROOT / 'qa_diagnostic.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        error = HTTPError('http://private.invalid/?token=never-show', 403, 'private-body',
+                          {'Authorization': 'private-header'},
+                          BytesIO(b'{"errcode":"M_FORBIDDEN","error":"private-body"}'))
+        wrapped = module.PhaseFailure('register_a', error)
+        receipt = module.failure(wrapped, 'unknown', 'not_attempted')
+        self.assertEqual(receipt, {'result': 'FAIL', 'reason': 'HTTPError', 'phase': 'register_a',
+                                  'method': 'POST', 'route_template': '/_matrix/client/v3/register',
+                                  'http_status': 403, 'matrix_errcode': 'M_FORBIDDEN',
+                                  'admission': 'not_attempted', 'start_attempted': False})
+        self.assertNotIn('private', json.dumps(receipt))
+        self.assertEqual(module.failure(error, 'caller_start', 'attempted_unknown')['start_attempted'], True)
+        self.assertEqual(module.failure(error, 'caller_start', 'attempted_unknown')['admission'], 'attempted_unknown')
+        self.assertEqual(module.failure(RuntimeError('private'), 'private-phase', 'unknown')['phase'], 'unknown')
+        self.assertIsNone(module.failure(RuntimeError('private'), 'private-phase', 'unknown')['start_attempted'])
+        self.assertEqual(module.decode_failure(json.dumps(receipt).encode()), receipt)
+        for bad in ({**receipt, 'url': 'private'}, {**receipt, 'phase': 'private-phase'},
+                    {**receipt, 'http_status': 999}, {**receipt, 'start_attempted': True},
+                    {**receipt, 'route_template': 'private'}, {**receipt, 'matrix_errcode': 'private'}):
+            with self.assertRaises(ValueError):
+                module.decode_failure(json.dumps(bad).encode())
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'admission.json'
+            progress = module.Progress(path)
+            for state in module.ADMISSIONS:
+                progress.record(state)
+                self.assertEqual(module.decode_marker(path.read_bytes()), module.admission_fields(state))
+            with self.assertRaises(ValueError):
+                progress.record('not_attempted')
 
 
 if __name__ == '__main__':

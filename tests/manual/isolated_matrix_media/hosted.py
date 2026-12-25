@@ -111,7 +111,8 @@ def media_receipt(raw):
     required = {'result': 'PASS', 'scope': 'isolated Matrix transport only',
                 'caller_recognized': 'b', 'recipient_recognized': 'a',
                 'completed': True, 'answered': True, 'same_request_id': True,
-                'call_membership_cleared': True, 'physical_calls': 0}
+                'call_membership_cleared': True, 'physical_calls': 0,
+                'admission': 'completed', 'start_attempted': True}
     counts = ('caller_received_pcm_bytes', 'recipient_received_pcm_bytes')
     if (not isinstance(data, dict) or set(data) != set(required) | set(counts)
             or any(type(data[key]) is not type(value) or data[key] != value for key, value in required.items())
@@ -158,19 +159,31 @@ def verify_network(names):
     return address
 
 
-def failure_reason(output):
-    # Only a fixed exception-class vocabulary is permitted; no error text.
-    allowed = {'RuntimeError', 'PermissionError', 'TimeoutError', 'HTTPError',
-               'URLError', 'OSError', 'ValueError', 'KeyError', 'FileNotFoundError',
-               'TypeError', 'AssertionError', 'JSONDecodeError', 'ConnectionError'}
+def read_admission(names):
+    from qa_diagnostic import admission_fields, decode_marker
+    # The anchor already owns the QA-only scratch mount. Read only the
+    # fixed, bounded sanitized marker, never the generated runtime files.
+    script = ("from pathlib import Path; f=Path('/qa/media-admission.json').open('rb'); "
+              "print(f.read(257).decode())")
     try:
-        if len(output) <= 4096:
-            value = json.loads(output, object_pairs_hook=unique_json)
-            if set(value) == {'result', 'reason'} and value['result'] == 'FAIL' and value['reason'] in allowed:
-                return value['reason']
+        observed = run(['docker', 'exec', names.anchor, 'python', '-c', script], timeout=5)
+        return decode_marker(observed.stdout)
+    except (ValueError, TypeError, OSError, subprocess.SubprocessError):
+        return admission_fields('unknown')
+
+
+def media_failure(raw, names):
+    from qa_diagnostic import decode_failure, failure, admission_fields
+    observed = read_admission(names)
+    try:
+        result = decode_failure(raw)
+        verified = result['admission'] == observed['admission'] and observed['admission'] != 'unknown'
+        if not verified:
+            result.update(admission_fields('unknown'))
+        return {**result, 'admission_marker_verified': verified}
     except (ValueError, TypeError):
-        pass
-    return 'fixture_process_failed'
+        return {**failure(Exception(), 'unknown', observed['admission']),
+                'admission_marker_verified': observed['admission'] != 'unknown'}
 
 
 def execute(qa_image):
@@ -209,13 +222,18 @@ def execute(qa_image):
         # never cause a second start; cleanup only this disposable stand.
         completed = run(container_argv(names, 'media', actual, address), timeout=240, check=False)
         if completed.returncode:
-            return {'result': 'FAIL', 'stage': stage, 'reason': failure_reason(completed.stdout),
+            return {**media_failure(completed.stdout, names), 'stage': stage,
                     'qa_image_id': actual, 'synapse_image_id': synapse, 'livekit_image_id': livekit}
         result = media_receipt(completed.stdout)
-        return {**result, 'qa_image_id': actual, 'synapse_image_id': synapse,
+        if read_admission(names)['admission'] != 'completed':
+            raise ValueError('completed admission marker missing')
+        return {**result, 'admission_marker_verified': True, 'qa_image_id': actual, 'synapse_image_id': synapse,
                 'livekit_image_id': livekit, 'network_internal': True, 'default_route_absent': True}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        return {'result': 'FAIL', 'stage': stage, 'reason': type(error).__name__}
+        from qa_diagnostic import failure
+        admission = read_admission(names)['admission'] if stage == 'media' else 'not_attempted'
+        return {**failure(error, 'unknown', admission), 'stage': stage,
+                'admission_marker_verified': stage == 'media' and admission != 'unknown'}
     finally:
         for command in reversed(owned):
             try:

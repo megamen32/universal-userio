@@ -39,8 +39,15 @@ must not be waived if the hosted runner cannot support them.
 
 The runner executes exactly one existing synthetic scenario, including
 same-request replay and hang-up checks. Only a whitelisted JSON receipt
-is uploaded separately from the pre-run image. Raw service logs, tokens,
-generated databases, PCM and transcripts are never uploaded. A failed or
+is uploaded separately from the pre-run image. An error reports only a
+fixed phase/method/route template, HTTP status and recognized Matrix errcode
+if present, never the URL, query string, response body, headers or identities.
+A bounded scratch marker records whether the single start was not attempted,
+attempted with unknown outcome, accepted or completed; it is written before
+the dispatch and advanced only on exact receipts. The host reads only this
+marker from scratch, not other generated files, and requires agreement for
+a verified result. Raw service logs, tokens, generated databases, PCM and
+transcripts are never uploaded. A failed or
 uncertain scenario is a FAIL; do not rerun the same workflow attempt or
 dispatch another call to mask it. Read the sanitized receipt, correct the
 cause in source and review before any new attempt. Cleanup is limited to

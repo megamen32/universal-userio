@@ -20,21 +20,22 @@ import uuid
 from fixture import (AUTH, DEVICES, DOMAIN, FRAME, MATRIX, RATE, SFU, USERS,
                      authorize_grant, probe, recognize, require_binding, require_members,
                      require_namespace, require_room, require_room_state)
+from qa_diagnostic import Progress, PhaseFailure, at_phase, failure, admission_fields
 from universal_userio import matrix_calls
 from universal_userio.matrix_calls import MEMBER, RING, request_json
 
 API = '/_matrix/client/v3'
 
 
-def request(method, path, token='', data=None):
-    return request_json(MATRIX + path, token, data, method)
+def request(method, path, token='', data=None, *, phase):
+    return at_phase(phase, request_json, MATRIX + path, token, data, method)
 
 
 def wait_ready():
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         try:
-            request('GET', '/_matrix/client/versions')
+            request('GET', '/_matrix/client/versions', phase='service_readiness')
             request_json('http://127.0.0.1:18766/')
             return
         except Exception:
@@ -42,7 +43,7 @@ def wait_ready():
             from urllib.request import build_opener
             from universal_userio.account_connections import _NoRedirect
             try:
-                request('GET', '/_matrix/client/versions')
+                request('GET', '/_matrix/client/versions', phase='service_readiness')
                 with build_opener(_NoRedirect).open('http://127.0.0.1:18766/', timeout=2) as response:
                     if response.status == 200:
                         return
@@ -53,12 +54,12 @@ def wait_ready():
 
 
 def register(alias):
-    data = request('POST', API + '/register', data={
+    data = request('POST', API + '/register', phase='register_' + alias, data={
         'username': 'qa-' + alias, 'password': secrets.token_urlsafe(32),
         'auth': {'type': 'm.login.dummy'}, 'device_id': DEVICES[alias]})
     if data['user_id'] != USERS[alias] or data['device_id'] != DEVICES[alias]:
         raise PermissionError('synthetic_registration_mismatch')
-    identity = request('GET', API + '/account/whoami', data['access_token'])
+    identity = request('GET', API + '/account/whoami', data['access_token'], phase='whoami_' + alias)
     if identity.get('user_id') != USERS[alias] or identity.get('device_id') != DEVICES[alias]:
         raise PermissionError('synthetic_whoami_mismatch')
     return data['access_token']
@@ -82,7 +83,7 @@ def auth_server(room, key):
     def verify_openid(access):
         # Never use an address from the supplied token, only this fixed listener.
         return request('GET', '/_matrix/federation/v1/openid/userinfo?access_token='
-                       + quote(access, safe=''))['sub']
+                       + quote(access, safe=''), phase='openid_verify')['sub']
 
     class Auth(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -114,16 +115,23 @@ def state_path(room, alias):
 
 
 def members(room, token):
-    return request('GET', API + '/rooms/' + quote(room, safe='') + '/joined_members', token)['joined']
+    return request('GET', API + '/rooms/' + quote(room, safe='') + '/joined_members', token, phase='room_membership')['joined']
 
 
 async def recipient(room, token, stop, recognized):
+    try:
+        return await recipient_media(room, token, stop, recognized)
+    except Exception as error:
+        raise PhaseFailure('recipient_media', error) from None
+
+
+async def recipient_media(room, token, stop, recognized):
     from livekit import rtc
     path = API + '/rooms/' + quote(room, safe='')
     # Wait for the real ring from A, addressed only to B.
     deadline = time.monotonic() + 50
     while time.monotonic() < deadline:
-        history = await asyncio.to_thread(request, 'GET', path + '/messages?dir=b&limit=20', token)
+        history = await asyncio.to_thread(request, 'GET', path + '/messages?dir=b&limit=20', token, phase='recipient_ring_history')
         if any(e.get('type') == RING and e.get('sender') == USERS['a']
                and e.get('content', {}).get('m.mentions', {}).get('user_ids') == [USERS['b']]
                for e in history.get('chunk', [])):
@@ -132,8 +140,8 @@ async def recipient(room, token, stop, recognized):
     else:
         raise RuntimeError('real_matrix_ring_missing')
     require_members(await asyncio.to_thread(members, room, token))
-    oid = await asyncio.to_thread(request, 'POST', API + '/user/' + quote(USERS['b'], safe='') + '/openid/request_token', token, {})
-    grant = await asyncio.to_thread(request_json, AUTH + '/sfu/get', '',
+    oid = await asyncio.to_thread(request, 'POST', API + '/user/' + quote(USERS['b'], safe='') + '/openid/request_token', token, {}, phase='recipient_openid')
+    grant = await asyncio.to_thread(at_phase, 'recipient_sfu_grant', request_json, AUTH + '/sfu/get', '',
                                     {'room': room, 'openid_token': oid, 'device_id': DEVICES['b']}, 'POST')
     if grant['url'] != SFU:
         raise PermissionError('isolated_sfu_required')
@@ -172,7 +180,7 @@ async def recipient(room, token, stop, recognized):
             'application': 'm.call', 'call_id': '', 'device_id': DEVICES['b'], 'expires': 90000,
             'foci_preferred': [{'type': 'livekit', 'livekit_service_url': AUTH, 'livekit_alias': room}],
             'focus_active': {'focus_selection': 'oldest_membership', 'type': 'livekit'},
-            'm.call.intent': 'audio', 'membershipID': str(uuid.uuid4()), 'scope': 'm.room'})
+            'm.call.intent': 'audio', 'membershipID': str(uuid.uuid4()), 'scope': 'm.room'}, phase='recipient_membership')
         joined = True
         pcm = probe('b')
         while not stop.is_set():
@@ -198,7 +206,7 @@ async def recipient(room, token, stop, recognized):
                 await source.aclose()
         finally:
             if joined:
-                await asyncio.to_thread(request, 'PUT', state_path(room, 'b'), token, {})
+                await asyncio.to_thread(request, 'PUT', state_path(room, 'b'), token, {}, phase='recipient_leave')
 
 
 async def voice_control(reader, writer, root, room):
@@ -249,7 +257,7 @@ async def voice_control(reader, writer, root, room):
         await writer.wait_closed()
 
 
-async def scenario(root, room, a, b):
+async def scenario(root, room, a, b, progress):
     from universal_userio.account_connections import ConnectorSecrets
     from universal_userio.mcp_dispatch import UserIOToolDispatcher
     from universal_userio.service import UserIOService
@@ -273,8 +281,9 @@ async def scenario(root, room, a, b):
         raise PermissionError('only_qa_account_required')
     dispatcher = UserIOToolDispatcher(store, service)
 
-    async def call(action, args):
-        result = await asyncio.to_thread(dispatcher.dispatch, 'userio.calls.matrix.' + action, args, principal=owner)
+    async def call(action, args, phase):
+        progress.enter(phase)
+        result = await asyncio.to_thread(at_phase, phase, dispatcher.dispatch, 'userio.calls.matrix.' + action, args, principal=owner)
         if result.get('ok') is not True:
             raise RuntimeError('qa_dispatch_failed')
         return result['call']
@@ -289,17 +298,20 @@ async def scenario(root, room, a, b):
     try:
         require_members(members(room, a))
         require_members(members(room, b))
-        require_room_state(request('GET', API + '/rooms/' + quote(room, safe='') + '/state', a))
-        start = await call('start', args)
+        require_room_state(request('GET', API + '/rooms/' + quote(room, safe='') + '/state', a, phase='room_state_before'))
+        progress.enter('caller_start')
+        progress.record('attempted_unknown')
+        start = await call('start', args, 'caller_start')
         call_id = start['call_id']
         if start['status'] != 'accepted':
             raise RuntimeError('qa_call_not_accepted')
-        duplicate = await call('start', args)
+        progress.record('accepted')
+        duplicate = await call('start', args, 'caller_replay')
         if duplicate['call_id'] != call_id:
             raise RuntimeError('qa_duplicate_changed_call')
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            current = await call('get', {'call_id': call_id})
+            current = await call('get', {'call_id': call_id}, 'caller_poll')
             if current['status'] in {'failed', 'unanswered', 'unknown', 'completed'}:
                 raise RuntimeError('qa_call_ended_before_media_proof')
             if peer.done():
@@ -310,12 +322,12 @@ async def scenario(root, room, a, b):
             await asyncio.sleep(.25)
         else:
             raise RuntimeError('qa_duplex_media_timeout')
-        response = await call('stop', {'call_id': call_id})
+        response = await call('stop', {'call_id': call_id}, 'caller_stop')
         if not response.get('stop_requested'):
             raise RuntimeError('qa_stop_not_acknowledged')
         # Keep the recipient in the SFU until the actual caller has ended.
         for _ in range(120):
-            final = await call('get', {'call_id': call_id})
+            final = await call('get', {'call_id': call_id}, 'caller_poll')
             if final['status'] not in {'accepted', 'ringing', 'active'}:
                 break
             await asyncio.sleep(.25)
@@ -324,12 +336,13 @@ async def scenario(root, room, a, b):
                 or proof['voice_call_id'] != final.get('voice_call_id') or proof['recognized_probe'] != 'b'
                 or final.get('received_audio_bytes', 0) <= 0):
             raise RuntimeError('qa_terminal_media_receipt_invalid')
+        progress.record('completed')
         stop.set()
         peer_bytes = await asyncio.wait_for(peer, 10)
-        replay = await call('start', args)
+        replay = await call('start', args, 'caller_replay')
         if replay['call_id'] != call_id or replay['status'] != 'completed':
             raise RuntimeError('qa_terminal_duplicate_changed')
-        state = request('GET', API + '/rooms/' + quote(room, safe='') + '/state', a)
+        state = request('GET', API + '/rooms/' + quote(room, safe='') + '/state', a, phase='room_state_after')
         if any(e.get('type') == MEMBER and e.get('content') for e in state):
             raise RuntimeError('qa_stale_call_membership')
         require_members(members(room, a))
@@ -338,11 +351,11 @@ async def scenario(root, room, a, b):
             'caller_recognized': 'b', 'recipient_recognized': 'a',
             'caller_received_pcm_bytes': final['received_audio_bytes'], 'recipient_received_pcm_bytes': peer_bytes,
             'completed': True, 'answered': True, 'same_request_id': True,
-            'call_membership_cleared': True, 'physical_calls': 0}), flush=True)
+            'call_membership_cleared': True, 'physical_calls': 0, **admission_fields(progress.admission)}), flush=True)
     finally:
         if call_id and not finished:
             try:
-                await call('stop', {'call_id': call_id})  # same owned call only, no retry of start
+                await asyncio.to_thread(dispatcher.dispatch, 'userio.calls.matrix.stop', {'call_id': call_id}, principal=owner)  # same owned call only, no retry of start
             except Exception:
                 pass
         stop.set()
@@ -354,29 +367,38 @@ async def scenario(root, room, a, b):
         store.close()
 
 
-def main():
+def main(progress):
     require_namespace(os.environ.get('QA_NAMESPACE'))
     # No proxies or externally inherited settings. The pod has no production mounts.
     for name in list(os.environ):
         if name.lower().endswith('_proxy'):
             del os.environ[name]
     os.umask(0o077)
+    progress.record('not_attempted')
+    progress.enter('service_readiness')
     wait_ready()
-    a, b = register('a'), register('b')
+    progress.enter('register_a')
+    a = register('a')
+    progress.enter('register_b')
+    b = register('b')
+    progress.enter('create_room')
     room = request('POST', API + '/createRoom', a, {'visibility': 'private', 'preset': 'private_chat',
         'room_version': '10', 'invite': [USERS['b']], 'creation_content': {'m.federate': False},
         'initial_state': [{'type': 'm.room.guest_access', 'state_key': '',
-                           'content': {'guest_access': 'forbidden'}}]})['room_id']
+                           'content': {'guest_access': 'forbidden'}}]}, phase='create_room')['room_id']
     require_room(room)
-    request('POST', API + '/join/' + quote(room, safe=''), b, {})
+    progress.enter('join_room')
+    request('POST', API + '/join/' + quote(room, safe=''), b, {}, phase='join_room')
     root = Path(tempfile.mkdtemp(prefix='qa-', dir='/qa'))
     os.environ.update(USERIO_CONNECTION_SECRETS_DIR=str(root / 'secrets'), USERIO_MATRIX_RTC_AUTH_URL=AUTH,
                       AGENTCALL_TTS_PHONE_FALLBACK='0')
+    progress.enter('auth_server')
     auth = auth_server(room, json.loads(Path('/qa/livekit.json').read_text())['keys']['qa'])
     thread = threading.Thread(target=auth.serve_forever, daemon=True)
     thread.start()
     try:
-        asyncio.run(scenario(root, room, a, b))
+        progress.enter('caller_setup')
+        asyncio.run(scenario(root, room, a, b, progress))
     finally:
         auth.shutdown()
         auth.server_close()
@@ -384,8 +406,9 @@ def main():
 
 
 if __name__ == '__main__':
+    progress = Progress()
     try:
-        main()
+        main(progress)
     except Exception as error:
-        print(json.dumps({'result': 'FAIL', 'reason': type(error).__name__}), flush=True)
+        print(json.dumps(failure(error, progress.phase, progress.admission)), flush=True)
         raise SystemExit(1) from None
