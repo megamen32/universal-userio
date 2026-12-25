@@ -63,7 +63,7 @@ class Stand:
             USERIO_CONNECTOR_ACCOUNT=self.account, USERIO_CONNECTOR_TOKEN_FILE=str(self.token),
             USERIO_CONNECTOR_ADDR="127.0.0.1:0", USERIO_CONNECTOR_REACT_JOURNAL_DIR=str(self.root),
             USERIO_TEST_DRAFT="1", USERIO_TEST_DRAFT_EFFECTS=str(self.effects),
-            USERIO_TEST_WATCH_STATE=str(self.mode))
+            USERIO_TEST_WATCH_STATE=str(self.mode), USERIO_TEST_WATCH_BOUND_ADDR=str(self.root/"bound-address"))
         self.started_at = time.monotonic()
         self.process = subprocess.Popen([os.environ["TELEGRAM_VERIFIED_FIXTURE_BINARY"]],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)

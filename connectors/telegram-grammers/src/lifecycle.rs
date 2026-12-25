@@ -509,15 +509,19 @@ async fn stored_peer<I:Invoker,S:grammers_session::Session>(library:Option<&gram
 }
 
 pub async fn launch<I:Invoker+Send+'static>(invoker:I, expected:i64, guard:OwnershipGuard)->Result<SyntheticRunner,&'static str> {
-    launch_inner(invoker,expected,guard,None::<Arc<grammers_session::storages::MemorySession>>).await
+    launch_inner(invoker,expected,Arc::new(guard),None::<Arc<grammers_session::storages::MemorySession>>).await
 }
 pub async fn launch_with_session<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, guard:OwnershipGuard,session:Arc<S>)->Result<SyntheticRunner,&'static str> {
-    launch_inner(invoker,expected,guard,Some(session)).await
+    launch_with_fence(invoker,expected,Arc::new(guard),session).await
 }
-async fn launch_inner<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, guard:OwnershipGuard,session:Option<Arc<S>>)->Result<SyntheticRunner,&'static str> {
+/// The synthetic executable can retain its generation even when initial
+/// verification fails, exactly like the native executable.
+pub async fn launch_with_fence<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I,expected:i64,fence:Arc<OwnershipGuard>,session:Arc<S>)->Result<SyntheticRunner,&'static str> {
+    launch_inner(invoker,expected,fence,Some(session)).await
+}
+async fn launch_inner<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, fence:Arc<OwnershipGuard>,session:Option<Arc<S>>)->Result<SyntheticRunner,&'static str> {
     let (tx,rx)=mpsc::channel(8); let (ready,result)=oneshot::channel();
     let (_updates_tx, updates_rx) = mpsc::channel(1);
-    let fence=Arc::new(guard);
     let actor_fence=fence.clone();
     tokio::spawn(async move { let _=serve(invoker,expected,&actor_fence,session,rx,ready,updates_rx,None,None).await; });
     result.await.map_err(|_| "runner closed")??;

@@ -194,6 +194,9 @@ impl Invoker for Synthetic {
     }
 }
 fn main() {
+    let started=std::time::Instant::now();
+    let watch_fixture=std::env::var_os("USERIO_TEST_WATCH_STATE").is_some();
+    let minimum=if watch_fixture { std::time::Duration::from_secs(2) } else { std::time::Duration::ZERO };
     let runtime=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let session=Arc::new(MemorySession::default());
     runtime.block_on(session.cache_peer(PeerInfo::Channel { id:42,auth:Some(PeerAuth::from_hash(123)),kind:None })).unwrap();
@@ -202,11 +205,26 @@ fn main() {
     }
     let config=userio_telegram_grammers::store::Config::from_environment().unwrap();
     let locks=std::path::Path::new(&config.db).parent().unwrap();
-    let guard=userio_telegram_grammers::native::OwnershipGuard::live(locks,&config.account,&[42u8;256]).unwrap();
-    let runner=runtime.block_on(userio_telegram_grammers::lifecycle::launch_with_session(Synthetic(std::sync::atomic::AtomicBool::new(false)),123,guard,session)).unwrap();
-    let generation_fence=runner.generation_fence();
+    let generation_fence=Arc::new(userio_telegram_grammers::native::OwnershipGuard::live(locks,&config.account,&[42u8;256]).unwrap());
+    // Mirror the native executable's pre-bound socket in this one offline
+    // fixture. Report its address through private scratch, never stdout
+    // until verification succeeds.
+    let prebound=if watch_fixture {
+        let server=tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let path=std::env::var("USERIO_TEST_WATCH_BOUND_ADDR").unwrap();
+        std::fs::write(path,server.server_addr().to_string()).unwrap();
+        Some(server)
+    } else {None};
+    let runner=match runtime.block_on(userio_telegram_grammers::lifecycle::launch_with_fence(Synthetic(std::sync::atomic::AtomicBool::new(false)),123,generation_fence.clone(),session)) {
+        Ok(value)=>value,
+        Err(_) if watch_fixture=>{
+            drop(prebound);
+            userio_telegram_grammers::server::retire_failed_generation(Some(runtime),Some(generation_fence),started,minimum,"verified_initial_connection_failed")
+        },
+        Err(error)=>panic!("synthetic verification failed: {error}"),
+    };
     let owner=userio_telegram_grammers::server::VerifiedOwner::Synthetic(runner);
-    let server=tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let server=prebound.unwrap_or_else(||tiny_http::Server::http("127.0.0.1:0").unwrap());
     let result=userio_telegram_grammers::server::serve_composed(server,config,&runtime,owner);
-    userio_telegram_grammers::server::finish_verified_runtime(result,runtime,generation_fence).unwrap();
+    userio_telegram_grammers::server::finish_verified_runtime(result,runtime,generation_fence,started,minimum).unwrap();
 }

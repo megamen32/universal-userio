@@ -20,8 +20,15 @@ or actual actor completion cause a nonzero whole-process exit after the
 current handler has settled. The account/key ownership fence remains pinned
 until process death. The connector never starts another owner or resubmits
 a mutation with an unknown receipt. The deployment supervisor must restart
-a failed process with bounded backoff; no external retry of unknown actions
-is authorized by this health behavior. Normal SIGTERM remains unchanged.
+a failed process only after its exit. Internal verified-owner failures (including
+an explicitly failed first connection) close any listening socket and wait only
+for the remainder of a minimum 120-second process lifetime, with the ownership
+fence pinned. This keeps self-failure starts below the existing five-starts in
+300 seconds storm guard without serving stale capabilities. It is not a retry
+inside the failed process and does not bound or repeat startup verification.
+An explicit SIGTERM/INT interrupts the lifetime delay; external kills/restarts
+are outside this self-failure pacing guarantee. Normal SIGTERM remains unchanged.
+No external retry of unknown actions is authorized by this health behavior.
 
 ## Execute
 

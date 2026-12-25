@@ -48,6 +48,8 @@ class FailureLifetime(unittest.TestCase):
                 time.sleep(0.15)
                 self.assertIsNone(stand.process.poll(), "initial connection failure exited before minimum lifetime")
                 stand.assert_fence(True)
+                stand.address=(stand.root/"bound-address").read_text()
+                until(lambda: listener_closed(stand), timeout=1.0)
                 with selectors.DefaultSelector() as ready:
                     ready.register(stand.process.stdout, selectors.EVENT_READ)
                     self.assertFalse(ready.select(timeout=0.1), "unverified startup exposed a listener")

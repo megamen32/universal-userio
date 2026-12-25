@@ -21,6 +21,14 @@ impl fmt::Display for Failure {
     fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result { f.write_str(self.0) }
 }
 impl std::error::Error for Failure {}
+impl Failure { pub(crate) fn reason(&self)->&'static str { self.0 } }
+
+pub(crate) const MINIMUM_FAILURE_UPTIME:Duration=Duration::from_secs(120);
+/// Pure: an early self-failure waits only the remaining process uptime.
+/// A normally long-lived failed process does not incur an additional delay.
+pub(crate) fn failure_wait(minimum:Duration,uptime:Duration)->Duration {
+    minimum.saturating_sub(uptime)
+}
 pub(crate) fn failure(result:&Result<(),Box<dyn std::error::Error+Send+Sync>>)->Option<&Failure> {
     result.as_ref().err()?.downcast_ref::<Failure>()
 }
@@ -154,6 +162,27 @@ mod tests {
         for observation in [Observation::Healthy,Observation::QueueBusy] {
             let (reset,fail)=decide(two,policy,two.next,true,observation);
             assert!(fail.is_none() && reset.consecutive==0 && reset.first_failure.is_none());
+        }
+    }
+    #[test]
+    fn early_failures_cannot_exhaust_the_existing_supervisor_sliding_window() {
+        let minimum=MINIMUM_FAILURE_UPTIME;
+        assert_eq!(failure_wait(minimum,Duration::ZERO),minimum);
+        assert_eq!(failure_wait(minimum,Duration::from_secs(119)),Duration::from_secs(1));
+        assert_eq!(failure_wait(minimum,minimum),Duration::ZERO);
+        assert_eq!(failure_wait(minimum,Duration::from_secs(240)),Duration::ZERO);
+        // Exact supervisor policy: old starts are pruned only when strictly
+        // earlier than now-300 s; after a child exits it sleeps 3 s before
+        // the next start. Test repeated immediate initial failures mixed
+        // with slower failures and include the boundary of the window.
+        let mut starts=vec![Duration::ZERO];
+        for failed_in in [0,1,10,0,119,0,120,240,1,0,0,0] {
+            let uptime=Duration::from_secs(failed_in);
+            let now=*starts.last().unwrap()+uptime+failure_wait(minimum,uptime)+Duration::from_secs(3);
+            starts.push(now);
+            let lower=now.saturating_sub(Duration::from_secs(300));
+            let recent=starts.iter().filter(|start| **start>=lower && **start<=now).count();
+            assert!(recent<5,"would trip supervisor five-start storm guard");
         }
     }
     #[tokio::test]
