@@ -15,6 +15,7 @@ import uuid
 import wave
 
 from fixture import AUTH, FRAME, RATE, probe, recognize, require_binding
+from qa_diagnostic import allowed, failure_code, SAFE_CALL_REASONS, WORKER_PHASES
 
 
 @dataclass
@@ -95,7 +96,7 @@ def engine(root, voice):
     return handle
 
 
-def main():
+def main(stage):
     request = json.loads(sys.stdin.readline(65537))
     require_binding(request, os.environ.get('QA_ROOM'), os.environ.get('QA_NAMESPACE'))
     if os.environ.get('USERIO_MATRIX_RTC_AUTH_URL') != AUTH or request.get('rtc_auth_url') != AUTH:
@@ -109,13 +110,17 @@ def main():
     voice.CallController = Controller
     voice.handle_call = engine(root, voice)
     sys.modules['agentcall_realtime_bridge'] = voice
-    asyncio.run(matrix_call_worker.run(request, {'name': 'qa'}))
+    asyncio.run(matrix_call_worker.run(request, stage))
 
 
 if __name__ == '__main__':
+    stage = {'name': 'request_decode'}
     try:
-        main()
+        main(stage)
     except Exception as error:
         # Never print a provider response, credential, request or traceback.
-        print(json.dumps({'event': 'error', 'reason': type(error).__name__}), flush=True)
+        print(json.dumps({'event': 'error',
+                          'reason': allowed(type(error).__name__, SAFE_CALL_REASONS) or 'fixture_process_failed',
+                          'phase': allowed(stage['name'], WORKER_PHASES),
+                          'qa_failure_code': failure_code(error)}), flush=True)
         raise SystemExit(1) from None

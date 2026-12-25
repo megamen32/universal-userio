@@ -235,7 +235,7 @@ async def recipient_media(room, token, stop, recognized):
                 await asyncio.to_thread(request, 'PUT', state_path(room, 'b'), token, {}, phase='recipient_leave')
 
 
-async def voice_control(reader, writer, root, room):
+async def voice_control(reader, writer, root, room, progress):
     process = None
     try:
         line = await reader.readline()
@@ -256,6 +256,7 @@ async def voice_control(reader, writer, root, room):
                 event = json.loads(data)
                 if event.get('event') not in {'prepared', 'ringing', 'active', 'ended', 'error'}:
                     raise RuntimeError('unexpected_worker_event')
+                progress.observe_worker(event)
                 writer.write(data)
                 await writer.drain()
         output = asyncio.create_task(forward())
@@ -289,7 +290,7 @@ async def scenario(root, room, a, b, progress):
     from universal_userio.service import UserIOService
     from universal_userio.store import SQLiteUserIOStore
     sock = str(root / 'qa.sock')
-    server = await asyncio.start_unix_server(lambda r, w: voice_control(r, w, root, room), sock)
+    server = await asyncio.start_unix_server(lambda r, w: voice_control(r, w, root, room, progress), sock)
     # This route override exists only in this throwaway process. Never touches /run/agentcall.
     matrix_calls.ROOT = root / 'calls'
     matrix_calls.control_route = lambda **_: {'execution_host': 'isolated-matrix-qa', 'socket_path': sock}
@@ -312,7 +313,27 @@ async def scenario(root, room, a, b, progress):
         result = await asyncio.to_thread(at_phase, phase, dispatcher.dispatch, 'userio.calls.matrix.' + action, args, principal=owner)
         if result.get('ok') is not True:
             raise RuntimeError('qa_dispatch_failed')
-        return result['call']
+        record = result['call']
+        progress.observe_call(record)
+        return record
+
+    def observe_media(current):
+        # Inspect only bounded fixture proof; never retain its IDs or data in
+        # the diagnostic. A file's existence alone is not evidence of B.
+        verified_b = False
+        try:
+            with (root / 'worker-proof.json').open('rb') as source:
+                raw = source.read(4097)
+            if len(raw) <= 4096:
+                proof = json.loads(raw)
+                received = proof.get('received_pcm_bytes')
+                verified_b = (proof.get('recognized_probe') == 'b' and proof.get('test_only') is True
+                              and bool(current.get('voice_call_id'))
+                              and proof.get('voice_call_id') == current.get('voice_call_id')
+                              and type(received) is int and received > 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        progress.observe_media(recognized.is_set(), verified_b)
 
     args = {'account_ref': 'matrix:qa-a', 'room_id': room, 'target': USERS['b'],
             'purpose': 'Isolated two-bot media transport QA', 'request_id': 'qa-' + uuid.uuid4().hex,
@@ -338,6 +359,7 @@ async def scenario(root, room, a, b, progress):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             current = await call('get', {'call_id': call_id}, 'caller_poll')
+            observe_media(current)
             if current['status'] in {'failed', 'unanswered', 'unknown', 'completed'}:
                 raise RuntimeError('qa_call_ended_before_media_proof')
             if peer.done():
@@ -354,6 +376,7 @@ async def scenario(root, room, a, b, progress):
         # Keep the recipient in the SFU until the actual caller has ended.
         for _ in range(120):
             final = await call('get', {'call_id': call_id}, 'caller_poll')
+            observe_media(final)
             if final['status'] not in {'accepted', 'ringing', 'active'}:
                 break
             await asyncio.sleep(.25)
@@ -440,5 +463,5 @@ if __name__ == '__main__':
     try:
         main(progress)
     except Exception as error:
-        print(json.dumps(failure(error, progress.phase, progress.admission)), flush=True)
+        print(json.dumps(failure(error, progress.phase, progress.admission, progress.evidence)), flush=True)
         raise SystemExit(1) from None

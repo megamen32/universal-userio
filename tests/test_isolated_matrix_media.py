@@ -215,6 +215,41 @@ class ConstraintsTest(unittest.TestCase):
 
 
 class DiagnosticTest(unittest.TestCase):
+    def test_safe_internal_code_and_media_observations_never_reflect_raw_record(self):
+        spec = importlib.util.spec_from_file_location('matrix_qa_diagnostic', ROOT / 'qa_diagnostic.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        progress = module.Progress()
+        progress.observe_call({'status': 'failed', 'error': 'RuntimeError', 'answered': True,
+                               'received_audio_bytes': 2, 'room_id': 'private-room',
+                               'source': 'private-record', 'warning': 'private-warning'})
+        progress.observe_worker({'event': 'prepared', 'callId': 'private-id'})
+        progress.observe_worker({'event': 'error', 'reason': 'RuntimeError',
+                                 'phase': 'voice_conversation', 'qa_failure_code': 'recipient_probe_not_recognized',
+                                 'text': 'private-log'})
+        progress.observe_media(True, False)
+        result = module.failure(RuntimeError('qa_call_ended_before_media_proof'), 'caller_poll',
+                                'accepted', progress.evidence)
+        self.assertEqual(result['failure_code'], 'qa_call_ended_before_media_proof')
+        self.assertEqual(result['media_evidence']['call_status'], 'failed')
+        self.assertTrue(result['media_evidence']['call_answered'])
+        self.assertTrue(result['media_evidence']['received_pcm_observed'])
+        self.assertTrue(result['media_evidence']['recipient_recognized_a'])
+        self.assertFalse(result['media_evidence']['caller_recognized_b'])
+        self.assertTrue(result['media_evidence']['worker_prepared'])
+        self.assertTrue(result['media_evidence']['worker_error'])
+        self.assertEqual(result['media_evidence']['worker_phase'], 'voice_conversation')
+        self.assertEqual(result['media_evidence']['worker_failure_code'], 'recipient_probe_not_recognized')
+        self.assertNotIn('private', json.dumps(result))
+        self.assertEqual(module.decode_failure(json.dumps(result).encode()), result)
+        self.assertIsNone(module.failure(RuntimeError('private-log'), 'caller_poll', 'accepted')['failure_code'])
+        for bad in ({**result, 'failure_code': 'private'},
+                    {**result, 'media_evidence': {**result['media_evidence'], 'worker_phase': 'private'}},
+                    {**result, 'media_evidence': {**result['media_evidence'], 'call_status': 'private'}},
+                    {**result, 'media_evidence': {**result['media_evidence'], 'record': 'private'}}):
+            with self.assertRaises(ValueError):
+                module.decode_failure(json.dumps(bad).encode())
+
     def test_http_error_receipt_is_allowlisted_and_admission_explicit(self):
         from urllib.error import HTTPError
         from io import BytesIO
@@ -229,6 +264,7 @@ class DiagnosticTest(unittest.TestCase):
         self.assertEqual(receipt, {'result': 'FAIL', 'reason': 'HTTPError', 'phase': 'register_a',
                                   'method': 'POST', 'route_template': '/_matrix/client/v3/register',
                                   'http_status': 403, 'matrix_errcode': 'M_FORBIDDEN',
+                                  'failure_code': None, 'media_evidence': module.empty_evidence(),
                                   'admission': 'not_attempted', 'start_attempted': False})
         self.assertNotIn('private', json.dumps(receipt))
         self.assertEqual(module.failure(error, 'caller_start', 'attempted_unknown')['start_attempted'], True)
