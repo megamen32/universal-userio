@@ -5,6 +5,12 @@ on:
     paths:
       - '.github/workflows/matrix-terminal-receipt.yml'
       - 'tests/test_matrix_calls.py'
+      - 'tests/test_matrix_inbound_calls.py'
+      - 'tests/test_matrix_call_answer_worker.py'
+      - 'tests/test_voice_incoming_host_contract.py'
+      - 'tests/test_voice_answer_first.py'
+      - 'tests/test_matrix_fixture_barge.py'
+      - 'tests/test_matrix_fixture_receipts.py'
       - 'tests/test_matrix_request_closure.py'
       - 'tests/test_matrix_fenced_generation.py'
       - 'tests/test_noticeplace_calls.py'
@@ -23,6 +29,8 @@ on:
       - 'src/universal_userio/http_api.py'
       - 'src/universal_userio/matrix_calls.py'
       - 'src/universal_userio/matrix_call_worker.py'
+      - 'src/universal_userio/matrix_inbound_calls.py'
+      - 'src/universal_userio/voice/matrix_call_answer_worker.py'
       - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
 
 permissions:
@@ -42,7 +50,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install only offline test dependencies
-        run: python -m pip install '.[test,max]'
+        run: python -m pip install '.[test,max]' 'PyYAML==6.0.3'
       - name: Verify exact synthetic Unix boundary, no provider
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
@@ -50,6 +58,18 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           python -m pytest -q tests/test_matrix_calls.py tests/test_noticeplace_calls.py tests/test_matrix_request_closure.py tests/test_matrix_fenced_generation.py tests/test_telegram_fenced_generation.py tests/test_telegram_fenced_terminal.py tests/test_telegram_calls.py tests/test_missing_call_http_status.py tests/test_noticeplace_fenced_binding.py tests/test_telegram_missed_terminal_receipt.py tests/test_telegram_call_transport.py
+      - name: Install PCM tempo filter used by offline voice fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
+      - name: Verify exact inbound and voice synthetic fixtures, no provider
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          USERIO_TEST_NATIVE_CALL_LOOPBACK: '0'
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python -m pytest -q tests/test_matrix_inbound_calls.py tests/test_matrix_call_answer_worker.py tests/test_voice_incoming_host_contract.py tests/test_voice_answer_first.py tests/test_matrix_fixture_barge.py tests/test_matrix_fixture_receipts.py
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

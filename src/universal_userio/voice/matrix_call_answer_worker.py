@@ -100,18 +100,23 @@ def load_identities(settings: Mapping[str, str] | None = None) -> Mapping[str, s
 
 
 class _ControlBroker:
-    """Forward engine events to the control stream and keep the spoken text.
+    """Forward engine events and correlate announced text with local PCM ACKs.
 
-    The engine emits safe_event dictionaries: the event name is the string in
-    "event", the spoken text in "text" and the speaker in "speaker". The full
-    agent transcript is the transport text of the call; whether the Secretary
-    answer was completed is read from the application ledger, not from here.
+    The full agent transcript consists of announced phrases, not proof they
+    played. Only locally captured PCM after the matching event contributes to
+    the transport receipt; Secretary completion comes from the separate ledger.
     """
 
-    def __init__(self, inner: EventBroker, writer: asyncio.StreamWriter) -> None:
+    def __init__(self, inner: EventBroker, writer: asyncio.StreamWriter, *,
+                 call_id: str | None = None) -> None:
         self.inner = inner
         self.writer = writer
+        self.call_id = call_id
         self.spoken: list[str] = []
+        self.captured: list[str] = []
+        self.pending_text = ""
+        self.failed = False
+        self.ended = False
 
     async def accept(self, reader, writer) -> None:
         await self.inner.accept(reader, writer)
@@ -119,14 +124,29 @@ class _ControlBroker:
     async def emit(self, event: Mapping[str, Any]) -> None:
         payload = dict(event)
         if payload.get("event") == "transcript_final" and payload.get("speaker") == "agent":
-            text = str(payload.get("text") or "").strip()
+            raw_text = payload.get("text")
+            text = raw_text.strip() if isinstance(raw_text, str) else ""
             if text:
                 self.spoken.append(text)
+            self.pending_text = text if self.call_id and payload.get("callId") == self.call_id and not self.ended else ""
+        if self.call_id and payload.get("callId") == self.call_id:
+            if payload.get("event") == "error" and payload.get("recoverable") is not True:
+                self.failed = True
+            elif payload.get("event") == "ended":
+                self.ended = True
+                self.pending_text = ""
         await self.inner.emit(payload)
+
+    def acknowledge_pcm(self, pcm: bytes) -> None:
+        # A successful local SDK capture after the announced phrase is
+        # evidence of non-silent PCM, not proof of remote playback or a turn.
+        if self.pending_text and pcm and len(pcm) % 2 == 0 and any(pcm):
+            self.captured.append(self.pending_text)
+            self.pending_text = ""
 
     @property
     def transcript(self) -> str:
-        """The whole spoken text of this call, in order."""
+        """The announced transcript of this call, in order."""
         return " ".join(self.spoken).strip()
 
 
@@ -158,8 +178,10 @@ class _RtcWriter:
     LiveKit source.
     """
 
-    def __init__(self, source, hung_up: asyncio.Event, rtc: Any = None) -> None:
+    def __init__(self, source, hung_up: asyncio.Event, rtc: Any = None, *,
+                 broker: _ControlBroker | None = None) -> None:
         self.source = source
+        self.broker = broker
         self.hung_up = hung_up
         self.rtc = rtc
         self.sample_rate = 48000
@@ -182,7 +204,16 @@ class _RtcWriter:
             pcm = bytes(self.pending[3:3 + length])
             del self.pending[:3 + length]
             if kind == 0x16:
-                await self.source.capture_frame(rtc.AudioFrame(pcm, 48000, 1, len(pcm) // 2))
+                if self.hung_up.is_set() or self.closed:
+                    continue
+                try:
+                    await self.source.capture_frame(rtc.AudioFrame(pcm, 48000, 1, len(pcm) // 2))
+                except Exception:
+                    if self.broker is not None:
+                        self.broker.failed = True
+                    raise
+                if self.broker is not None:
+                    self.broker.acknowledge_pcm(pcm)
             elif kind == 0x02:
                 self.hung_up.set()
 
@@ -205,19 +236,29 @@ class _RtcWriter:
         return None
 
 
-def transport_receipt(broker: "_ControlBroker", person: str, call_id: str) -> dict[str, Any]:
+def transport_receipt(broker: "_ControlBroker", person: str, call_id: str, *,
+                      cleanup_acknowledged: bool = False) -> dict[str, Any]:
     """A transport receipt of the answered call.
 
     The state of the Secretary turn is read from the application ledger of
-    that call and turn, so the transport reports only what it spoke.
+    that call and turn. The local speech ACK requires non-silent captured PCM
+    after an exact agent transcript, an exact ended event and no fatal error.
+    This is not a claim of intelligible or remotely received audio.
+    Cleanup ACK means the own-membership clear PUT returned an event id and
+    local disconnect/close returned normally. It is not remote membership
+    readback or application completion.
     """
+    speech_ack = (broker.call_id == call_id and bool(broker.captured)
+                  and broker.ended and not broker.failed)
     return {
         "type": "receipt",
-        "state": "answered" if broker.spoken else "unanswered",
-        "text": broker.transcript,
+        "state": "answered" if speech_ack else "unknown" if broker.spoken or broker.failed else "unanswered",
+        "text": " ".join(broker.captured),
         "person": person,
         "callId": call_id,
-        "turns": len(broker.spoken),
+        "turns": len(broker.captured),
+        "cleanup_acknowledged": cleanup_acknowledged,
+        "local_speech_acknowledged": speech_ack,
     }
 
 
@@ -294,11 +335,15 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
     transport_ready = asyncio.Event()
     media_tasks: set[asyncio.Task] = set()
     published = False
+    membership_clear_ack = False
+    disconnected = False
+    source_closed = False
 
     async def capture(track, publication=None, participant=None) -> None:
         try:
             if crypto and (publication.encryption_type != rtc.EncryptionType.GCM or
                            not await crypto.authorize(room, participant.identity)):
+                control_broker.failed = True
                 stopped.set()
                 audio_reader.feed_eof()
                 return
@@ -311,10 +356,11 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             await feed_incoming_audio(audio_reader, frames(),
                                        transport_ready=transport_ready, stopped=stopped)
         except Exception as error:
+            control_broker.failed = True
             if crypto:
                 crypto.failure = type(error).__name__
-                stopped.set()
-                audio_reader.feed_eof()
+            stopped.set()
+            audio_reader.feed_eof()
 
     @room.on("track_subscribed")
     def subscribed(track, publication, participant) -> None:
@@ -323,9 +369,9 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             media_tasks.add(task)
             task.add_done_callback(media_tasks.discard)
 
-    control_broker = _ControlBroker(broker, writer)
     # The engine expects the call id as the first audio frame.
     engine_call_id = str(call.get("engine_call_id") or uuid.uuid4())
+    control_broker = _ControlBroker(broker, writer, call_id=engine_call_id)
     max_seconds = int(call.get("max_seconds") or 120)
     if not 30 <= max_seconds <= 600:
         max_seconds = 120
@@ -368,7 +414,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         transport_ready.set()
         await asyncio.wait_for(
             handle_call(
-                audio_reader, _RtcWriter(source, stopped), control_broker, config,
+                audio_reader, _RtcWriter(source, stopped, broker=control_broker), control_broker, config,
                 {engine_call_id: prepared},
             ),
             timeout=max_seconds + 120)
@@ -382,17 +428,22 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         if published:
             # The call member of this participant never outlives the call.
             try:
-                _request(server, token, "PUT", membership_path, {})
+                clear = _request(server, token, "PUT", membership_path, {})
+                event_id = clear.get("event_id") if isinstance(clear, Mapping) else None
+                membership_clear_ack = isinstance(event_id, str) and bool(event_id.strip())
             except Exception:
                 pass
         try:
             await room.disconnect()
+            disconnected = True
         except Exception:
             pass
         try:
             await source.aclose()
+            source_closed = True
         except Exception:
             pass
     if crypto and crypto.failure:
         raise RuntimeError("Matrix media key lifecycle failed")
-    return transport_receipt(control_broker, person, engine_call_id)
+    return transport_receipt(control_broker, person, engine_call_id,
+                             cleanup_acknowledged=membership_clear_ack and disconnected and source_closed)

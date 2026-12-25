@@ -408,12 +408,23 @@ def test_the_transport_receipt_follows_the_broker_contract():
         async def emit(self, event):
             self.events.append(event)
 
+    import types
+    from unittest.mock import AsyncMock
     async def check():
-        broker = worker._ControlBroker(Inner(), None)
+        broker = worker._ControlBroker(Inner(), None, call_id="c1")
         await broker.emit(bridge.safe_event("transcript_final", "c1", speaker="agent",
                                            text="Здравствуйте. Я голосовой секретарь."))
-        # The receipt is built from the broker that collected the transcript.
-        receipt = worker.transport_receipt(broker, OWNER, "c1")
+        # The announced phrase is not proof of PCM delivery. A real sink ACK
+        # after the event marks only local capture, not remote audibility.
+        before = worker.transport_receipt(broker, OWNER, "c1", cleanup_acknowledged=True)
+        assert before["local_speech_acknowledged"] is False
+        source = types.SimpleNamespace(capture_frame=AsyncMock())
+        rtc = types.SimpleNamespace(AudioFrame=lambda data, *args: data)
+        sink = worker._RtcWriter(source, asyncio.Event(), rtc, broker=broker)
+        sink.write(bridge.pack_audiosocket_frame(0x16, b"\x01\x02" * 160))
+        await sink.drain()
+        await broker.emit(bridge.safe_event("ended", "c1"))
+        receipt = worker.transport_receipt(broker, OWNER, "c1", cleanup_acknowledged=True)
         assert receipt == {
             "type": "receipt",
             "state": "answered",
@@ -421,18 +432,26 @@ def test_the_transport_receipt_follows_the_broker_contract():
             "person": OWNER,
             "callId": "c1",
             "turns": 1,
+            "cleanup_acknowledged": True,
+            "local_speech_acknowledged": True,
         }
         # A call without spoken text is reported as unanswered.
         empty = worker.transport_receipt(worker._ControlBroker(Inner(), None), OWNER, "c2")
         assert empty["state"] == "unanswered"
         assert empty["turns"] == 0
+        assert empty["cleanup_acknowledged"] is False
+        assert empty["local_speech_acknowledged"] is False
         assert empty["text"] == ""
         assert empty["callId"] == "c2"
 
     asyncio.run(check())
 
 
-def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch):
+@pytest.mark.parametrize("variant", ["setup_failure", "exact", "cleanup_put_error",
+                                     "cleanup_no_event_id", "disconnect_error", "source_close_error",
+    "no_pcm", "silent_pcm", "capture_error", "capture_error_after_pcm", "fatal_event", "stopped_before_frame",
+    "foreign_event", "missing_event_id", "pcm_before_event", "no_ended", "recoverable_stt"])
+def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, variant):
     """A failure after the membership is published must not leave it behind."""
     import types
 
@@ -453,18 +472,26 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch):
 
         async def disconnect(self):
             self.disconnected = True
+            if variant == "disconnect_error":
+                raise RuntimeError("disconnect failed")
 
         def on(self, event):
             return lambda function: function
 
+    frames = []
     class Source:
+        async def capture_frame(self, frame):
+            frames.append(frame)
+            if variant == "capture_error" or (variant == "capture_error_after_pcm" and len(frames) > 1):
+                raise RuntimeError("capture failed")
         async def wait_for_playout(self):
             return None
 
         async def aclose(self):
-            return None
+            if variant == "source_close_error":
+                raise RuntimeError("source close failed")
 
-    class AudioSource:
+    class AudioSource(Source):
         def __init__(self, *args, **kwargs):
             pass
 
@@ -493,7 +520,7 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch):
 
     livekit = types.ModuleType("livekit")
     livekit.rtc = types.SimpleNamespace(
-        Room=TrackedRoom, AudioSource=AudioSource, LocalAudioTrack=LocalAudioTrack,
+        Room=TrackedRoom, AudioSource=AudioSource, AudioFrame=lambda data,*args: data, LocalAudioTrack=LocalAudioTrack,
         TrackPublishOptions=TrackPublishOptions, TrackSource=TrackSource, RoomOptions=RoomOptions)
     monkeypatch.setitem(sys.modules, "livekit", livekit)
 
@@ -502,7 +529,9 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch):
             pass
 
         def synthesize(self, text):
-            raise RuntimeError("speech synthesis failed")
+            if variant == "setup_failure":
+                raise RuntimeError("speech synthesis failed")
+            return b"\x00\x00"
 
     monkeypatch.setattr(worker, "LocalSpeechPipeline", BrokenPipeline)
 
@@ -519,9 +548,52 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch):
                      "content": {"membership": "join"}}]
         if path.endswith("/sfu/get"):
             return {"url": "wss://rtc.example", "jwt": "jwt"}
+        if method == "PUT" and payload == {}:
+            if variant == "cleanup_put_error":
+                raise RuntimeError("cleanup outcome unknown")
+            return {} if variant == "cleanup_no_event_id" else {"event_id": "$cleanup"}
         return {}
 
     monkeypatch.setattr(worker, "_request", fake_request)
+    class Broker:
+        async def emit(self, event):
+            pass
+    async def fake_handle(reader, writer, broker, config, prepared):
+        call_id = next(iter(prepared))
+        event_id = "foreign" if variant == "foreign_event" else call_id
+        event = bridge.safe_event("transcript_final", event_id, speaker="agent", text="Synthetic greeting")
+        if variant == "missing_event_id":
+            event.pop("callId")
+        async def play(pcm):
+            writer.write(bridge.pack_audiosocket_frame(0x16, pcm))
+            await writer.drain()
+        if variant == "pcm_before_event":
+            await play(b"\x01\x02" * 160)
+        await broker.emit(event)
+        if variant == "recoverable_stt":
+            await broker.emit(bridge.safe_event("error", call_id, recoverable=True, incompleteReason="recognition_failed"))
+            await broker.emit(bridge.safe_event("transcript_final", call_id, speaker="agent", text="Recovered greeting"))
+        if variant == "stopped_before_frame":
+            writer.hung_up.set()
+        if variant not in {"no_pcm", "pcm_before_event"}:
+            try:
+                await play((b"\x00\x00" if variant == "silent_pcm" else b"\x01\x02") * 160)
+            except RuntimeError:
+                # The real engine catches fatal exceptions, emits error then ended.
+                await broker.emit(bridge.safe_event("error", call_id, reason="capture failed"))
+        if variant == "capture_error_after_pcm":
+            # A previously proved greeting must not hide a later capture
+            # failure even when the failing adapter does not emit error.
+            try:
+                await play(b"\x01\x02" * 160)
+            except RuntimeError:
+                pass
+        if variant == "fatal_event":
+            await broker.emit(bridge.safe_event("error", call_id, reason="capture fatal"))
+        if variant != "no_ended":
+            await broker.emit(bridge.safe_event("ended", call_id))
+    monkeypatch.setattr(worker, "handle_call", fake_handle)
+    monkeypatch.setattr(worker, "load_wait_prompts", lambda: [])
 
     request = {
         "call": {"room_id": "!room:chat.bezrabotnyi.com", "caller": CALLER,
@@ -534,10 +606,22 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch):
     }
 
     async def check():
-        with pytest.raises(RuntimeError):
-            await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
-                                             broker=None, writer=None,
-                                             identities={"matrix:" + CALLER: OWNER})
+        if variant == "setup_failure":
+            with pytest.raises(RuntimeError):
+                await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
+                                                   broker=Broker(), writer=None,
+                                                   identities={"matrix:" + CALLER: OWNER})
+        else:
+            result = await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
+                                                      broker=Broker(), writer=None,
+                                                      identities={"matrix:" + CALLER: OWNER})
+            cleanup_ok = variant not in {"cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error"}
+            media_ok = variant in {"exact", "cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error", "recoverable_stt"}
+            assert result["cleanup_acknowledged"] is cleanup_ok
+            assert result["local_speech_acknowledged"] is media_ok
+            assert (result["state"] == "answered") is media_ok
+            if variant == "stopped_before_frame":
+                assert not frames
 
     asyncio.run(check())
     # The published membership is cleared and the room is disconnected.

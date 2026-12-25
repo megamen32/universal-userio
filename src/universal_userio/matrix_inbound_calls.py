@@ -379,6 +379,23 @@ def answer_call(request: Mapping[str, Any], socket_path: str, *, timeout: float 
     return {"type": "error", "error": "no_receipt"}
 
 
+def verified_answer_receipt(result: Any, engine_call_id: str) -> bool:
+    """Recognize only exact local speech capture and cleanup acknowledgements.
+
+    The voice host's receipt establishes local transport evidence, not that
+    the Secretary completed a request or that both memberships were read back.
+    Old, unbound, unanswered or uncertain receipts cannot establish success.
+    """
+    return (isinstance(result, Mapping)
+            and result.get("type") == "receipt"
+            and result.get("state") == "answered"
+            and result.get("callId") == engine_call_id
+            and type(result.get("turns")) is int and result["turns"] > 0
+            and isinstance(result.get("text"), str) and bool(result["text"].strip())
+            and result.get("cleanup_acknowledged") is True
+            and result.get("local_speech_acknowledged") is True)
+
+
 def receipt_path(root: str | Path, receipt_id: str) -> Path:
     return Path(root) / receipt_id / "call.json"
 
@@ -522,12 +539,13 @@ class MatrixInboundCallWorker:
                         log.warning("matrix inbound call answer failed room=%s error=%s",
                                    call.room_id, type(error).__name__)
                         continue
+                    verified = verified_answer_receipt(receipt, base["engine_call_id"])
                     write_receipt(self.call_root, receipt_id, dict(
-                        base, status="sent" if receipt.get("type") == "receipt" else "unknown",
-                        answered=receipt.get("type") == "receipt", result=receipt))
-                    answered += 1
-                    log.info("matrix inbound call handled room=%s caller=%s receipt=%s",
-                             call.room_id, call.caller, receipt.get("type"))
+                        base, status="sent" if verified else "unknown",
+                        answered=verified, result=receipt))
+                    answered += int(verified)
+                    log.info("matrix inbound call handled room=%s caller=%s verified_transport=%s",
+                             call.room_id, call.caller, verified)
             except Exception as error:
                 log.warning("matrix inbound call account %s failed: %s", account.get("id"), type(error).__name__)
         return answered
