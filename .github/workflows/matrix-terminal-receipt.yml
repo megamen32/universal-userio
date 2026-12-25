@@ -12,7 +12,13 @@ on:
       - 'tests/test_telegram_fenced_terminal.py'
       - 'tests/test_telegram_calls.py'
       - 'tests/test_missing_call_http_status.py'
+      - 'tests/test_noticeplace_fenced_binding.py'
+      - 'tests/test_telegram_missed_terminal_receipt.py'
+      - 'tests/test_telegram_call_transport.py'
       - 'src/universal_userio/noticeplace_calls.py'
+      - 'src/universal_userio/telegram_terminal_receipt.py'
+      - 'deploy/telegram-qr-connector/call-ipc.mjs'
+      - 'deploy/telegram-qr-connector/call-ipc.test.mjs'
       - 'src/universal_userio/telegram_calls.py'
       - 'src/universal_userio/http_api.py'
       - 'src/universal_userio/matrix_calls.py'
@@ -40,6 +46,17 @@ jobs:
       - name: Verify exact synthetic Unix boundary, no provider
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          USERIO_TEST_NATIVE_CALL_LOOPBACK: '0'
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          python -m pytest -q tests/test_matrix_calls.py tests/test_noticeplace_calls.py tests/test_matrix_request_closure.py tests/test_matrix_fenced_generation.py tests/test_telegram_fenced_generation.py tests/test_telegram_fenced_terminal.py tests/test_telegram_calls.py tests/test_missing_call_http_status.py
+          python -m pytest -q tests/test_matrix_calls.py tests/test_noticeplace_calls.py tests/test_matrix_request_closure.py tests/test_matrix_fenced_generation.py tests/test_telegram_fenced_generation.py tests/test_telegram_fenced_terminal.py tests/test_telegram_calls.py tests/test_missing_call_http_status.py tests/test_noticeplace_fenced_binding.py tests/test_telegram_missed_terminal_receipt.py tests/test_telegram_call_transport.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact synthetic Telegram connector, no provider
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          USERIO_GRAMJS_TEST_MODULE_ROOT: ''
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          node --test deploy/telegram-qr-connector/call-ipc.test.mjs
