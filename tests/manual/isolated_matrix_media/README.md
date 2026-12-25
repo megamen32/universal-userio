@@ -122,7 +122,35 @@ the sanitized evidence, ask the owner/cluster operator to clean up **only** this
 new QA namespace. The source change itself never creates or deletes anything in
 K3s.
 
-No live media pass is claimed by this PR: a prior direct cloud attempt reached
-real Synapse but LiveKit startup was denied by sandbox networking (`netlinkrib`
-operation not permitted; Unix socket creation also denied). Do not bypass
-those restrictions. Run only on an expressly approved isolated node.
+## Recorded operator evidence (2026-12-25)
+
+The hosted isolated run [51800320307](https://github.com/megamen32/universal-userio/actions/runs/51800320307)
+on source `0c714ac93333a9ca327340787466c697c353c6dc` passed the
+synthetic duplex-media, terminal receipt and cleanup checks. This is not
+evidence of K3s network policy enforcement.
+
+The K3s operator reported two distinct attempts using the reviewed synthetic
+image on an approved node:
+
+- The strict, default AppArmor profile failed at hang-up: the container's
+  signal to its own child process returned EACCES, including SIGTERM.
+  The operator reported working sound; the terminal acceptance failed.
+- In a separate attempt, the media-check container alone used an explicit
+  Unconfined AppArmor profile. The operator reported PASS: answered and
+  completed, both independent PCM probes recognized, 134400 caller and
+  96000 recipient PCM bytes, the same request ID, cleared call membership,
+  exact pair and RTC power policy verified, unrelated state denied, and zero
+  physical calls. The isolated namespace was then removed.
+
+The operator reported an emptyDir only and no host mounts, with deny-all
+NetworkPolicy installed before the Job. Enforcement by the cluster network
+plugin was not independently tested. These results do not qualify the unchanged
+strict manifest, authorize an AppArmor exception, or qualify production
+calling. Keep the strict manifest unchanged; address the signal-handling
+compatibility and verify policy enforcement before claiming strict K3s
+acceptance. Do not retry an uncertain call to obtain a better result.
+
+A prior direct cloud attempt reached real Synapse but LiveKit startup was
+denied by sandbox networking (`netlinkrib` operation not permitted; Unix
+socket creation also denied). Do not bypass those restrictions. Run only on
+an expressly approved isolated node.
