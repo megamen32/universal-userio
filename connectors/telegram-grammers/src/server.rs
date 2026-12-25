@@ -280,27 +280,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
     if !owner_enabled { if inbound.is_some() { return Err("inbound requires verified owner".into()); } return serve(Server::http(address)?,config,None); }
     let minimum=crate::watchdog::MINIMUM_FAILURE_UPTIME;
-    let (directory,profile)=match owner_environment() {
-        Ok(value)=>value,
-        Err(_)=>retire_failed_generation(None,None,started,minimum,"verified_owner_configuration_failed"),
-    };
-    let runtime=match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(value)=>value,
-        Err(_)=>retire_failed_generation(None,None,started,minimum,"verified_runtime_start_failed"),
-    };
+    // Local configuration, session identity and listen-port refusals occur
+    // before any provider connection. Keep their original immediate failure.
+    let (directory,profile)=owner_environment()?;
+    let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let path=directory.join(format!("confirmed-{}.sqlite",crate::native::hash(config.account.as_bytes())));
-    let prepared=match runtime.block_on(crate::native::PreparedClient::resume(&profile,&directory,&config.account,&path)) {
-        Ok(value)=>value,
-        Err(_)=>retire_failed_generation(Some(runtime),None,started,minimum,"verified_session_resume_failed"),
-    };
+    let prepared=runtime.block_on(crate::native::PreparedClient::resume(&profile,&directory,&config.account,&path))?;
+    let server=Server::http(address)?;
     let generation_fence=prepared.generation_fence();
-    let server=match Server::http(address) {
-        Ok(value)=>value,
-        Err(_)=>{
-            drop(prepared);
-            retire_failed_generation(Some(runtime),Some(generation_fence),started,minimum,"verified_listener_bind_failed")
-        },
-    };
     // The existing startup verification/cleanup is a single attempt. On
     // failure do not start another actor or leave a bound listener during
     // the remaining process lifetime.
