@@ -383,10 +383,15 @@ class MatrixCalls:
 
     def start(self, *, user_id, account_ref, room_id, target, purpose, request_id,
               greeting='', max_seconds=120, confirm=False, agent_context=None,
-              participants=None, request_scope=None, _scope_authority=None, _fence_generation=None):
-        if (request_scope is not None or _fence_generation is not None) and _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY:
+              participants=None, request_scope=None, _scope_authority=None, _fence_generation=None,
+              _fence_proof=None):
+        if ((request_scope is not None or _fence_generation is not None or _fence_proof is not None)
+                and _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY):
             raise PermissionError('call request scope is server-controlled')
-        proof = self.validate_generation(_fence_generation) if _fence_generation is not None else None
+        if _fence_proof is not None and _fence_generation is None:
+            raise PermissionError('Matrix fenced store generation is not authorized')
+        proof = (self.validate_generation(_fence_generation, _fence_proof)
+                 if _fence_generation is not None else None)
         route=control_route(required=request_scope is not None)
         if confirm is not True: raise ValueError('explicit call confirmation required')
         if not self.service._store.capability_enabled('send', user_id=user_id):

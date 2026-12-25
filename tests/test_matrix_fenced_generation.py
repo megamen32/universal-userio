@@ -215,3 +215,26 @@ def test_symlinked_negative_receipt_never_authorizes_fallback(provisioned, tmp_p
     path.symlink_to(detached)
     assert not noticeplace_calls.noticeplace_close(service, 'owner', fenced_payload())['safe_to_fallback']
     worker.assert_not_called()
+
+
+@pytest.mark.parametrize('replace_root', [False, True])
+def test_store_replaced_between_absence_and_admission_is_rejected_before_claim(
+        provisioned, monkeypatch, replace_root):
+    service, root, calls, _, call_id, worker = provisioned
+    provider = Mock(side_effect=AssertionError('provider must not be contacted'))
+    monkeypatch.setattr(matrix_calls, 'request_json', provider)
+    def replaced(*a, **k):
+        if replace_root:
+            root.rename(root.with_name('previous-calls'))
+            root.mkdir(mode=0o700)
+        replacement = root/'replacement'
+        replacement.write_text(GEN+'\n')
+        replacement.chmod(0o600)
+        replacement.replace(root/MARKER)
+        raise KeyError('call not found')
+    monkeypatch.setattr(calls, 'get_fenced', replaced)
+    with pytest.raises(PermissionError, match='generation|store'):
+        noticeplace_calls.noticeplace_fenced_call(service, 'owner', fenced_payload())
+    assert not (root/call_id).exists()
+    worker.assert_not_called()
+    provider.assert_not_called()

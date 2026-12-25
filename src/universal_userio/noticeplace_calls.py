@@ -148,7 +148,8 @@ def noticeplace_call(service, user_id, payload, *, channel='matrix', machine_aut
         scoped_options=({'participants':binding['participants'],'request_scope':actor_id,
                          '_scope_authority':_NOTICEPLACE_SCOPE_AUTHORITY} if binding else {})
         if _fenced:
-            scoped_options.update(_fence_generation=generation, _scope_authority=_NOTICEPLACE_SCOPE_AUTHORITY)
+            scoped_options.update(_fence_generation=generation, _fence_proof=proof,
+                                  _scope_authority=_NOTICEPLACE_SCOPE_AUTHORITY)
         call = calls.start(user_id=user_id, **scoped_options, **destination, purpose=purpose, greeting=greeting,
                            request_id=request_id, max_seconds=120, confirm=True,
                            agent_context=({'incident_id':payload['incident_id'],
