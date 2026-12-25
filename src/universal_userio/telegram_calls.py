@@ -13,6 +13,8 @@ import uuid
 
 from .contracts import InboxMessage
 from .matrix_calls import _close_claim, _generation_proof, _read_claim, _sync_claim
+from .telegram_terminal_receipt import (DISCARD_RECEIPT, relay_call_peer,
+                                        validated_discard, terminal_missed_proof)
 
 ROOT = Path('/var/lib/universal-userio/telegram-calls')
 PREFIX = '/userio/telegram/calls/'
@@ -112,6 +114,12 @@ class TelegramCalls:
         if record.get('store_generation') != generation:
             raise ValueError('call request generation conflict')
         self.validate_generation(generation, proof)
+        if terminal_missed_proof(record):
+            try:
+                _sync_claim(folder)
+                self.validate_generation(generation, proof)
+            except OSError:
+                record.pop('relay_terminal_missed',None)
         if record['status'] in ('accepted','ringing','active') and call_id not in self.active:
             record['status'] = 'unknown'
         return record
@@ -249,6 +257,12 @@ class TelegramCalls:
         reader=writer=None; consumer=updates=None; rpc_tasks=set(); transcripts={'caller':[],'assistant':[]}
         rpc_attempted=rpc_uncertain=teardown_confirmed=hangup_sent=False; turns=0
         update_ack=None; update_id=0
+        generation=record.get('store_generation')
+        generation_proof=self.validate_generation(generation) if generation is not None else None
+        original_peer=discard_proof=None
+        answer_observed=worker_error=flow_complete=poll_failed=False
+        normal_unanswered=ended_events=0
+        discard_attempted=False
         try:
             # Claim the existing client's durable admission before any worker RPC.
             await asyncio.to_thread(provider._request,'POST',PREFIX+'start',{
@@ -263,22 +277,49 @@ class TelegramCalls:
                 writer.write(json.dumps(frame,ensure_ascii=False).encode()+b'\n'); await writer.drain()
             await send({'action':'telegram_transport','call':call})
             async def handle_rpc(event):
-                nonlocal rpc_attempted,rpc_uncertain
-                if event['method']=='phone.requestCall' and (hangup_sent or stop.is_set()):
+                nonlocal rpc_attempted,rpc_uncertain,original_peer,discard_proof,answer_observed,discard_attempted
+                method=event['method']
+                if method=='phone.requestCall' and (hangup_sent or stop.is_set()):
                     await send({'type':'rpc_result','request_id':event['request_id'],'error':True})
                     return
-                if event['method']=='phone.requestCall': rpc_attempted=True
+                if method=='phone.requestCall': rpc_attempted=True
                 try:
-                    result=await relay('POST','/rpc',{'request_id':relay_request_id(event['request_id']),
-                        'method':event['method'],'params':event['params']})
-                    await send({'type':'rpc_result','request_id':event['request_id'],'result':result['result']})
+                    rpc_id=relay_request_id(event['request_id'])
+                    params=event['params']
+                    fenced_missed=False
+                    if generation is not None:
+                        if method=='phone.confirmCall':
+                            answer_observed=True
+                        if method=='phone.discardCall':
+                            if discard_attempted:
+                                discard_proof=None
+                                raise ValueError('repeated Telegram discard RPC')
+                            discard_attempted=True
+                            if params.get('reason')=='missed':
+                                if original_peer is None or params.get('peer')!=original_peer:
+                                    raise ValueError('Telegram discard peer conflict')
+                                fenced_missed=True
+                                record['relay_discard_request_id']=rpc_id
+                                params=dict(params,receipt_version=DISCARD_RECEIPT,receipt_request_id=rpc_id)
+                    result=await relay('POST','/rpc',{'request_id':rpc_id,'method':method,'params':params})
+                    value=result['result']
+                    if generation is not None and method=='phone.requestCall':
+                        if original_peer is not None:
+                            raise ValueError('repeated Telegram request receipt')
+                        original_peer=relay_call_peer(record,value)
+                        record['provider_call_id']=original_peer['id']
+                        if value['type']!='phoneCallWaiting':
+                            answer_observed=True
+                    if fenced_missed:
+                        discard_proof=validated_discard(record,original_peer['id'],rpc_id,value)
+                    await send({'type':'rpc_result','request_id':event['request_id'],'result':value})
                 except Exception:
                     if rpc_attempted:
                         rpc_uncertain=True
                         record['status']='unknown'
                     await send({'type':'rpc_result','request_id':event['request_id'],'error':True})
             async def consume():
-                nonlocal rpc_attempted,rpc_uncertain,teardown_confirmed,turns
+                nonlocal rpc_attempted,rpc_uncertain,teardown_confirmed,turns,answer_observed,worker_error,normal_unanswered,ended_events
                 while True:
                     line=await reader.readline()
                     if not line:
@@ -307,32 +348,49 @@ class TelegramCalls:
                     if kind=='prepared': record['status']='ringing'; self._emit(record,'ИИ-секретарь звонит через Telegram',suffix='ringing')
                     elif kind in {'connected','active'}:
                         record['status']='active'; record['answered']=True
+                        answer_observed=True
                     elif kind=='transcript_final':
                         text=str(event.get('text') or '').strip(); remote=event.get('speaker')=='remote'
                         if text:
                             transcripts['caller' if remote else 'assistant'].append(text); turns+=1
                             self._emit(record,('Собеседник: ' if remote else 'ИИ: ')+text,
                                        'incoming' if remote else 'outgoing',suffix='turn-'+str(turns))
-                    elif kind=='ended': record['status']='completed' if record['answered'] else 'unanswered'
+                    elif kind=='ended':
+                        ended_events+=1
+                        if event.get('reason')=='unanswered' and record['answered'] is False:
+                            normal_unanswered+=1
+                        record['status']='completed' if record['answered'] else 'unanswered'
                     elif kind=='error':
+                        worker_error=True
                         record_call_error(record, event)
                     self._save(record)
             async def poll():
-                nonlocal update_ack,update_id
-                cursor=0
-                while True:
-                    result=await relay('GET','/updates?after='+str(cursor))
-                    events=result.get('events',[]); next_cursor=result.get('next_cursor',cursor)
-                    if not isinstance(events,list) or len(events)>64 or type(next_cursor) is not int or next_cursor<cursor:
-                        raise ValueError('invalid relay update page')
-                    for item in events:
-                        update=item.get('update',item)
-                        update_id+=1
-                        update_ack=asyncio.get_running_loop().create_future()
-                        await send({'type':'telegram_update','update':update,'update_id':str(update_id)})
-                        await asyncio.wait_for(update_ack,75)
-                    cursor=next_cursor
-                    await asyncio.sleep(.25)
+                nonlocal update_ack,update_id,answer_observed,poll_failed
+                try:
+                    cursor=0
+                    while True:
+                        result=await relay('GET','/updates?after='+str(cursor))
+                        events=result.get('events',[]); next_cursor=result.get('next_cursor',cursor)
+                        if not isinstance(events,list) or len(events)>64 or type(next_cursor) is not int or next_cursor<cursor:
+                            raise ValueError('invalid relay update page')
+                        for item in events:
+                            update=item.get('update',item)
+                            if (generation is not None and update.get('type') in
+                                    {'phoneCallAccepted','phoneCall'}):
+                                # Any accepted frame on this account-bound stream
+                                # makes a missed-call conclusion unsafe.
+                                answer_observed=True
+                            update_id+=1
+                            update_ack=asyncio.get_running_loop().create_future()
+                            await send({'type':'telegram_update','update':update,'update_id':str(update_id)})
+                            await asyncio.wait_for(update_ack,75)
+                        cursor=next_cursor
+                        await asyncio.sleep(.25)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    poll_failed=True
+                    raise
             consumer,updates=asyncio.create_task(consume()),asyncio.create_task(poll())
             # Preparation/ringing/connection are separate from the talk budget.
             # Allow the extra100s granted by the120s answer +60s media windows.
@@ -363,6 +421,7 @@ class TelegramCalls:
             if record['status']=='unanswered':
                 self._emit(record,'Звонок через Telegram завершён без ответа.',suffix='ended')
             if poll_error: raise poll_error
+            flow_complete=True
         finally:
             for task in (consumer,updates):
                 if task and not task.done(): task.cancel()
@@ -381,8 +440,22 @@ class TelegramCalls:
                 if rpc_uncertain or uncertain or rpc_attempted and not teardown_confirmed:
                     record['status']='unknown'
                     record['relay_reconciliation']='pending'
-                else: await relay('POST','/close',{})
+                else:
+                    await relay('POST','/close',{})
+                    if (generation is not None and flow_complete and normal_unanswered==ended_events==1
+                            and teardown_confirmed and not answer_observed and not worker_error
+                            and not rpc_uncertain and not poll_failed and not hangup_sent and not stop.is_set()
+                            and discard_proof is not None
+                            and record['status']=='unanswered' and record['answered'] is False
+                            and status.get('state') in {'ACCEPTED','CLOSED'}
+                            and status.get('provider_attempted') is True):
+                        self.validate_generation(generation,generation_proof)
+                        record['relay_terminal_missed']=discard_proof
+                        self._save(record)
+                        _sync_claim(self.root/record['call_id'])
+                        self.validate_generation(generation,generation_proof)
             except Exception:
+                record.pop('relay_terminal_missed',None)
                 record['relay_reconciliation']='unavailable'
                 if rpc_attempted and (rpc_uncertain or not teardown_confirmed): record['status']='unknown'
 

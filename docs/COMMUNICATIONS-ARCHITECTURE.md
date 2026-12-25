@@ -111,8 +111,14 @@ use `POST /v1/calls/matrix/noticeplace/fenced-v1`, not the legacy call endpoint.
 Both that admission and reconciliation
 (`POST /v1/calls/matrix/noticeplace/fenced-v1/close` with the same original
 payload) require the same explicit non-secret `store_generation` (32 lowercase
-hexadecimal characters). Legacy admission never returns fenced proof, even if
-passed a generation field; no unversioned close can authorize fallback.
+hexadecimal characters). Both also require an exact `expected_binding` object:
+`actor_id` (authenticated caller), `account_ref`, `target` and, for Matrix,
+`room_id`. Verify literal values against the authenticated actor and effective
+configured route before the provider, manager or durable claim is accessed;
+a scoped destination still independently verifies its participants and routed
+account owner. A missing, stale or extra binding field rejects the operation.
+Legacy admission never returns fenced proof, even if passed a generation field;
+no unversioned close can authorize fallback.
 
 The backend requires a pre-existing private Matrix call directory (root/service
 owner, no group/other permissions) under its existing writable data mount
@@ -174,11 +180,26 @@ relay-required HTTP 409 proves only that invocation refused admission; an
 earlier or delayed same-request invocation can still win. It is not a
 negative admission receipt. The downstream relay teardown operation is a
 different contract, not this admission fence. A versioned Telegram call with
-a local unanswered frame remains unknown for fallback: its worker can persist
-that frame before relay teardown, and the current relay status/close contract
-does not return an exact, durable terminal receipt for that admission. Neither
-a restart nor a generic relay response authorizes another channel. Legacy
-unversioned behavior remains separate from this opt-in contract.
+a local unanswered frame remains unknown for fallback unless an exact provider
+discard receipt has also been verified and durably recorded. The versioned
+manager adds `receipt_version: telegram-relay-discard-fenced-v1` and the exact
+originating `receipt_request_id` to its existing missed discard RPC. The
+connector returns a typed positive result only for a matching actual provider
+discard update with explicit Missed reason from that invocation, provided the
+connector has never observed acceptance/confirmation of the bound call. The
+manager validates the original
+provider call and receipt identities, normal unanswered worker completion,
+and unambiguous teardown before persisting the generation/owner/request-bound
+terminal proof. A generic boolean, queued terminal update, EOF, status, close
+response or restart is not that proof. An earlier answer, uncertain result,
+or missing provider receipt still denies fallback, with no extra provider RPC.
+
+Before enabling the positive terminal path, the protected relay owner must
+verify that the existing root forwards those opt-in parameters and exact
+typed result unmodified, on the same account-bound admission, in a synthetic
+test. The root relay implementation is outside this public source; source
+tests alone do not establish its deployed contract. Legacy unversioned
+behavior remains separate from the opt-in contract.
 
 ## Operation, documentation and migration
 

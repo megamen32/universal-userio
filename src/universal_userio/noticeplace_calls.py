@@ -105,6 +105,17 @@ def _telegram_destination(payload):
                 target=os.environ['USERIO_TELEGRAM_NOTICE_TARGET'])
 
 
+def _require_expected_binding(payload, actor_id, destination):
+    """Check the authenticated actor and effective route before admission/closure."""
+    expected = dict(actor_id=actor_id, **destination)
+    supplied = payload.get('expected_binding')
+    if (not isinstance(supplied, dict) or set(supplied)!=set(expected)
+            or any(type(value) is not str or not value for value in expected.values())
+            or any(type(value) is not str for value in supplied.values())
+            or supplied != expected):
+        raise PermissionError('Notice Place expected binding mismatch')
+
+
 def noticeplace_close(service, user_id, payload, *, machine_authorized=False, channel='matrix'):
     """Close an exact versioned request after uncertain HTTP delivery."""
     request_id, _, _ = _request(payload)
@@ -118,6 +129,7 @@ def noticeplace_close(service, user_id, payload, *, machine_authorized=False, ch
         destination, binding = _telegram_destination(payload), None
     else:
         raise ValueError('unsupported Notice Place call channel')
+    _require_expected_binding(payload, actor_id, destination)
     scoped_options = dict(participants=binding['participants'],request_scope=actor_id) if binding else {}
     result = calls_for(service).close_noticeplace(
         user_id=user_id, request_id=request_id, store_generation=payload.get('store_generation'),
@@ -146,6 +158,8 @@ def noticeplace_call(service, user_id, payload, *, channel='matrix', machine_aut
         destination = _telegram_destination(payload)
     else:
         raise ValueError('unsupported Notice Place call channel')
+    if _fenced:
+        _require_expected_binding(payload, actor_id, destination)
     calls = calls_for(service)
     generation = payload.get('store_generation') if _fenced else None
     proof = calls.validate_generation(generation) if _fenced else None
@@ -211,12 +225,14 @@ def noticeplace_call(service, user_id, payload, *, channel='matrix', machine_aut
                 and not call.get('voice_call_id')):
             return dict(result, ok=False, answered=False, ended=True, safe_to_fallback=True,
                         error='control_connect_refused', admission='not_admitted')
-        # A Telegram worker persists its local unanswered frame before relay
-        # reconciliation. A restart (or a generic relay response) cannot prove
-        # that the same admitted provider call has ended. The fenced protocol
-        # has no bound durable terminal receipt for that case yet.
+        # A local unanswered frame alone precedes relay reconciliation.
+        # Only a bound, durable provider discard receipt qualifies the
+        # versioned call as a proven missed call.
         if (_fenced and channel == 'telegram' and call['status'] == 'unanswered'
                 and (ended or time.monotonic() >= deadline)):
+            from .telegram_terminal_receipt import terminal_missed_proof
+            if ended and terminal_missed_proof(call):
+                return dict(result, ok=True, answered=False, safe_to_fallback=True)
             return dict(result, status='unknown', ended=False, ok=False, answered=None,
                         uncertain=True, error='call_outcome_unknown')
         if ended and call['status'] == 'unanswered' and call.get('relay_reconciliation') not in {'pending', 'unavailable'}:
