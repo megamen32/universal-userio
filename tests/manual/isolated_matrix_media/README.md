@@ -1,0 +1,81 @@
+# Isolated Matrix media acceptance (not deployed)
+
+This is a **test-only** disposable harness, not a production deployment or an
+alternative calling product. See [the owner rules](../../../AGENTS.md) and
+[communications architecture](../../../docs/COMMUNICATIONS-ARCHITECTURE.md).
+It must never be connected to the owner's account, phone, SIP, S21 or the real
+voice socket. It does not repair production socket forwarding.
+
+## Offline checks
+
+From the repository root:
+
+```sh
+python -m unittest discover -s tests -p test_isolated_matrix_media.py
+```
+
+The fixture checks distinct received PCM signatures (not just frame bytes),
+identity, room, namespace and OpenID grant boundaries, and the manifest's
+network and host isolation. All test signals are nonmusical synthetic transport
+probes. No test audio, credentials or conversations are published.
+
+## Operator prerequisites, only after the K3s owner approves
+
+- Use a new, empty `userio-qa` namespace (never reuse an existing namespace).
+- Require K3s/Kubernetes with native sidecar init containers (v1.29+ feature
+  enabled), a CNI that enforces NetworkPolicy, and a node approved for this QA.
+  Verify the deny-all policy is enforced before running the Job. Do not waive
+  policy, host isolation or network restrictions to get a pass.
+- Build the QA-only image from the reviewed checkout. The package pins match
+  the repository's existing container constraints. Record the source commit,
+  image IDs/digests and the pinned Synapse 1.167.1/LiveKit 1.9.12 images on the
+  approved node. Load the exact QA image there under the local tag in the
+  manifest (or use its immutable digest). The Docker build is not a production
+  image build, and the manifest intentionally contains no registry credentials.
+
+```sh
+# On an approved build host, from the reviewed checkout:
+docker build -f tests/manual/isolated_matrix_media/Dockerfile \
+  -t userio-matrix-media-qa:local .
+```
+
+`k3s.json` describes the namespace, deny-all ingress/egress policy and bounded
+one-shot Job, with a scratch emptyDir shared only by its pod. **Do not blindly
+apply the List to a shared cluster**: the operator must first establish the
+new namespace and policy and confirm isolation, then create the Job with an
+approved node selector and verified image. There are no Services, host mounts,
+port mappings, ServiceAccount tokens, privilege escalation, TURN/STUN URLs,
+or federation. The listener and auth endpoints are loopback-only; SFU ICE
+uses the same pod IP. No production service is needed. Synapse and LiveKit use
+fresh secrets in the emptyDir, mode 0600; no caller can supply a phone or external
+homeserver. The QA runner keeps bot access tokens in memory except for the
+ordinary test-only UserIO vault inside that same volume. No secret values are
+logged or committed.
+
+## Acceptance and evidence
+
+The test uses the real UserIO dispatcher and `MatrixCalls.start/get/stop`, a
+private per-run Unix socket, actual Synapse registration for two new synthetic
+accounts, a private non-federated room with exactly those members, real ring and
+fresh MatrixRTC answer, the unmodified `matrix_call_worker.run`, and actual
+LiveKit publish/subscribe. It replaces only the conversational engine with
+fixed PCM framing over the same production writer/reader seam; the small local
+SFU token issuer verifies OpenID with the isolated homeserver and grants only
+the exact room and device. This is **media transport acceptance**, not speech
+recognition, AI conversation, E2EE or physical telephone acceptance.
+
+The caller reads probe B from the worker's received PCM, and B recognizes
+probe A, each using independent frequency signatures, not silence or raw byte
+counts. A PASS requires an answered completed call, both recognized signals,
+actual nonzero recorded PCM, same request receipt on replay and no remaining
+call membership state. The runner prints one sanitized JSON result. Failure or
+uncertain status is a FAIL; do not start a second call to paper over it. Read
+only the existing receipt and logs. Job backoff is zero. After preserving only
+the sanitized evidence, ask the owner/cluster operator to clean up **only** this
+new QA namespace. The source change itself never creates or deletes anything in
+K3s.
+
+No live media pass is claimed by this PR: a prior direct cloud attempt reached
+real Synapse but LiveKit startup was denied by sandbox networking (`netlinkrib`
+operation not permitted; Unix socket creation also denied). Do not bypass
+those restrictions. Run only on an expressly approved isolated node.

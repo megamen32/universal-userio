@@ -1,0 +1,265 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "name": "userio-qa"
+      }
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "name": "deny-all",
+        "namespace": "userio-qa"
+      },
+      "spec": {
+        "podSelector": {},
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ],
+        "ingress": [],
+        "egress": []
+      }
+    },
+    {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "metadata": {
+        "name": "matrix-media",
+        "namespace": "userio-qa"
+      },
+      "spec": {
+        "backoffLimit": 0,
+        "activeDeadlineSeconds": 240,
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "matrix-media-qa"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "restartPolicy": "Never",
+            "securityContext": {
+              "fsGroup": 10001
+            },
+            "terminationGracePeriodSeconds": 15,
+            "volumes": [
+              {
+                "name": "scratch",
+                "emptyDir": {
+                  "sizeLimit": "128Mi"
+                }
+              }
+            ],
+            "initContainers": [
+              {
+                "name": "prepare",
+                "image": "userio-matrix-media-qa:local",
+                "imagePullPolicy": "Never",
+                "command": [
+                  "python",
+                  "/opt/qa/prepare.py"
+                ],
+                "volumeMounts": [
+                  {
+                    "name": "scratch",
+                    "mountPath": "/qa"
+                  }
+                ],
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "runAsNonRoot": true,
+                  "runAsUser": 10001,
+                  "runAsGroup": 10001,
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
+                "resources": {
+                  "requests": {
+                    "cpu": "100m",
+                    "memory": "128Mi"
+                  },
+                  "limits": {
+                    "cpu": "1",
+                    "memory": "768Mi"
+                  }
+                },
+                "env": [
+                  {
+                    "name": "QA_NAMESPACE",
+                    "valueFrom": {
+                      "fieldRef": {
+                        "fieldPath": "metadata.namespace"
+                      }
+                    }
+                  },
+                  {
+                    "name": "QA_POD_IP",
+                    "valueFrom": {
+                      "fieldRef": {
+                        "fieldPath": "status.podIP"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "synapse",
+                "image": "matrixdotorg/synapse:v1.167.1",
+                "imagePullPolicy": "IfNotPresent",
+                "command": [
+                  "sh",
+                  "-ec",
+                  "python -m synapse.app.homeserver -c /qa/synapse.json --generate-keys && exec python -m synapse.app.homeserver -c /qa/synapse.json"
+                ],
+                "volumeMounts": [
+                  {
+                    "name": "scratch",
+                    "mountPath": "/qa"
+                  }
+                ],
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "runAsNonRoot": true,
+                  "runAsUser": 10001,
+                  "runAsGroup": 10001,
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
+                "resources": {
+                  "requests": {
+                    "cpu": "100m",
+                    "memory": "128Mi"
+                  },
+                  "limits": {
+                    "cpu": "1",
+                    "memory": "768Mi"
+                  }
+                },
+                "restartPolicy": "Always"
+              },
+              {
+                "name": "livekit",
+                "image": "livekit/livekit-server:v1.9.12",
+                "imagePullPolicy": "IfNotPresent",
+                "command": [
+                  "/livekit-server",
+                  "--config",
+                  "/qa/livekit.json"
+                ],
+                "volumeMounts": [
+                  {
+                    "name": "scratch",
+                    "mountPath": "/qa"
+                  }
+                ],
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "runAsNonRoot": true,
+                  "runAsUser": 10001,
+                  "runAsGroup": 10001,
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
+                "resources": {
+                  "requests": {
+                    "cpu": "100m",
+                    "memory": "128Mi"
+                  },
+                  "limits": {
+                    "cpu": "1",
+                    "memory": "768Mi"
+                  }
+                },
+                "restartPolicy": "Always"
+              }
+            ],
+            "containers": [
+              {
+                "name": "media-check",
+                "image": "userio-matrix-media-qa:local",
+                "imagePullPolicy": "Never",
+                "command": [
+                  "python",
+                  "/opt/qa/run.py"
+                ],
+                "volumeMounts": [
+                  {
+                    "name": "scratch",
+                    "mountPath": "/qa"
+                  }
+                ],
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "runAsNonRoot": true,
+                  "runAsUser": 10001,
+                  "runAsGroup": 10001,
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
+                "resources": {
+                  "requests": {
+                    "cpu": "100m",
+                    "memory": "128Mi"
+                  },
+                  "limits": {
+                    "cpu": "1",
+                    "memory": "768Mi"
+                  }
+                },
+                "env": [
+                  {
+                    "name": "QA_NAMESPACE",
+                    "valueFrom": {
+                      "fieldRef": {
+                        "fieldPath": "metadata.namespace"
+                      }
+                    }
+                  },
+                  {
+                    "name": "QA_POD_IP",
+                    "valueFrom": {
+                      "fieldRef": {
+                        "fieldPath": "status.podIP"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
