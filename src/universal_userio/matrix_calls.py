@@ -10,6 +10,7 @@ from dataclasses import replace
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import stat
@@ -28,6 +29,9 @@ RING = 'org.matrix.msc4075.rtc.notification'
 # In-process authority; HTTP/MCP JSON cannot supply a server admission namespace.
 _NOTICEPLACE_SCOPE_AUTHORITY = object()
 CONTROL_CONFIG = Path('/etc/userio-containers/matrix-call-control.json')
+FENCE_MARKER = '.noticeplace-matrix-generation'
+FENCE_CLOSE_TYPE = 'noticeplace-matrix-close-fenced-v1'
+FENCE_ADMISSION_TYPE = 'noticeplace-matrix-admission-fenced-v1'
 
 
 def validate_control_route(value):
@@ -121,6 +125,131 @@ def fresh_answer(events, target, started, prior, rtc_url):
                 for f in e.get('content',{}).get('foci_preferred',[]) if isinstance(f,dict)) for e in events)
 
 
+def _request_binding(user_id, account_ref, room_id, target, participants, request_scope):
+    return dict(user_id=user_id, account_ref=account_ref, room_id=room_id, target=target,
+                participants=sorted(participants) if participants is not None else None,
+                request_scope=request_scope)
+
+
+def _record_binding(record):
+    return _request_binding(record['user_id'], record['account_ref'], record['room_id'],
+                            record['target'], record.get('participants'), record.get('request_scope'))
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate receipt field')
+    return result
+
+
+def _claim_metadata(metadata):
+    return (stat.S_ISREG(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) == 0o600
+            and metadata.st_uid in {0, os.geteuid()} and metadata.st_nlink == 1
+            and 0 < metadata.st_size <= 131072)
+
+
+def _read_claim(path):
+    try:
+        folder = path.parent.lstat()
+        info = path.lstat()
+        if (not stat.S_ISDIR(folder.st_mode) or folder.st_mode & 0o077
+                or folder.st_uid not in {0, os.geteuid()} or not _claim_metadata(info)):
+            return None
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, 'rb') as stream:
+            opened = os.fstat(stream.fileno())
+            if (not _claim_metadata(opened) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)):
+                return None
+            raw = stream.read(131073)
+            if len(raw) > 131072:
+                return None
+        record = json.loads(raw, object_pairs_hook=_unique_object)
+        return record if isinstance(record, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _store_mount_is_rw(path):
+    """An exact writable mountpoint is a guard, not proof of persistent volume type."""
+    device = path.stat().st_dev
+    dev = f'{os.major(device)}:{os.minor(device)}'
+    matches = []
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        left, separator, right = line.partition(' - ')
+        fields, filesystem = left.split(), right.split()
+        if separator and len(fields) >= 6 and len(filesystem) >= 3:
+            if fields[2] == dev and fields[4] == str(path):
+                matches.append('rw' in fields[5].split(',') and 'rw' in filesystem[2].split(','))
+    return matches == [True]
+
+
+def _marker_metadata(metadata):
+    return (stat.S_ISREG(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) == 0o600
+            and metadata.st_uid in {0, os.geteuid()} and metadata.st_nlink == 1
+            and metadata.st_size == 33)
+
+
+def _generation_proof(root, generation):
+    """Read only a pre-provisioned private marker from the existing call store."""
+    if not isinstance(generation, str) or not re.fullmatch(r'[0-9a-f]{32}', generation):
+        raise PermissionError('Matrix fenced store generation is not authorized')
+    try:
+        if root.resolve(strict=True) != root.absolute():
+            raise ValueError('symlinked store')
+        parent = root.parent.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_mode & 0o022 or parent.st_uid not in {0, os.geteuid()}:
+            raise ValueError('invalid store parent')
+        if not _store_mount_is_rw(root.parent):
+            raise ValueError('store parent mount unavailable')
+        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            metadata = os.fstat(descriptor)
+            if metadata.st_uid not in {0, os.geteuid()} or metadata.st_mode & 0o077:
+                raise ValueError('private call store required')
+            marker_info = os.stat(FENCE_MARKER, dir_fd=descriptor, follow_symlinks=False)
+            if not _marker_metadata(marker_info):
+                raise ValueError('invalid store generation marker')
+            marker = os.open(FENCE_MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+            with os.fdopen(marker, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if (not _marker_metadata(info)
+                        or (info.st_dev, info.st_ino) != (marker_info.st_dev, marker_info.st_ino)
+                        or stream.read(34) != (generation+'\n').encode('ascii')):
+                    raise ValueError('invalid store generation marker')
+                return (parent.st_dev, parent.st_ino, metadata.st_dev, metadata.st_ino,
+                        info.st_dev, info.st_ino)
+        finally:
+            os.close(descriptor)
+    except (OSError, ValueError, RuntimeError):
+        raise PermissionError('Matrix fenced store generation is not authorized') from None
+
+
+def _sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _sync_claim(folder):
+    # Both admission and negative closure must survive a crash before any
+    # external call or safe-fallback receipt can escape.
+    for path in (folder, folder.parent, folder.parent.parent):
+        _sync_directory(path)
+
+
+def _write_closure(folder, receipt):
+    temporary = folder/('.closed-'+uuid.uuid4().hex)
+    with temporary.open('x') as output:
+        os.chmod(temporary, 0o600)
+        json.dump(receipt, output, ensure_ascii=False)
+        output.flush()
+        os.fsync(output.fileno())
+    temporary.replace(folder/'closed.json')
+
+
 class MatrixCalls:
     def __init__(self, service, root=None):
         self.service = service
@@ -150,11 +279,119 @@ class MatrixCalls:
                 stop.set()
             return record
 
+    def validate_generation(self, generation, previous=None):
+        proof = _generation_proof(self.root, generation)
+        if previous is not None and proof != previous:
+            raise PermissionError('Matrix fenced store generation changed')
+        return proof
+
+    def get_fenced(self, call_id, user_id, generation, proof):
+        with self.lock:
+            self.validate_generation(generation, proof)
+            call_id = str(uuid.UUID(call_id))
+            folder = self.root/call_id
+            path = folder/'call.json'
+            if not path.exists():
+                raise KeyError('call not found')
+            record = _read_claim(path)
+            if ((folder/'closed.json').exists() or record is None or record.get('call_id') != call_id
+                    or record.get('user_id') != user_id
+                    or record.get('status') not in ('accepted','ringing','active','failed','unknown','completed','unanswered')
+                    or type(record.get('answered')) is not bool or type(record.get('acknowledged')) is not bool):
+                raise ValueError('call request conflict')
+            if record.get('store_generation') != generation:
+                raise ValueError('call request generation conflict')
+            if record['status'] in ('accepted','ringing','active') and call_id not in self.active:
+                record['status'] = 'unknown'
+            return record
+
+    def close_noticeplace(self, *, user_id, account_ref, room_id, target, request_id,
+                          store_generation=None, participants=None, request_scope=None,
+                          _scope_authority=None):
+        """Fence an exact Notice Place admission, never stop or originate a call."""
+        if _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY:
+            raise PermissionError('call closure scope is server-controlled')
+        if not self.service._store.capability_enabled('send', user_id=user_id):
+            raise PermissionError('send capability disabled')
+        if not (16 <= len(request_id) <= 128 and room_id.startswith('!') and target.startswith('@')):
+            raise ValueError('invalid Notice Place call identity')
+        if not any(a['id'] == account_ref and a['provider'] == 'matrix' and a['enabled']
+                   for a in self.service._store.accounts(user_id=user_id)):
+            raise KeyError('Matrix account not found')
+        if (request_scope is None) != (participants is None):
+            raise ValueError('invalid server call request scope')
+        call_id = str(uuid.uuid5(uuid.NAMESPACE_URL, (request_scope or user_id)+'\0'+request_id))
+        binding = _request_binding(user_id, account_ref, room_id, target, participants, request_scope)
+        expected = dict(schema=FENCE_CLOSE_TYPE, call_id=call_id,
+                        request_id=request_id, binding=binding, store_generation=store_generation)
+        result = dict(call_id=call_id, request_id=request_id, channel='matrix',
+                      account_ref=account_ref, room_id=room_id, target=target,
+                      receipt_type=FENCE_CLOSE_TYPE, store_generation=store_generation,
+                      outcome='unknown', safe_to_fallback=False)
+        with self.lock:
+            proof = self.validate_generation(store_generation)
+            folder = self.root/call_id
+            try:
+                folder.mkdir(mode=0o700)
+            except FileExistsError:
+                # The same exclusive directory is the cross-manager admission
+                # claim. A crash during either claim is ambiguity, not absence.
+                pass
+            else:
+                try:
+                    _write_closure(folder, expected)
+                except OSError:
+                    return result
+            if (folder/'call.json').exists():
+                if (folder/'closed.json').exists():
+                    return result
+                record = _read_claim(folder/'call.json')
+                if record is None or record.get('call_id') != call_id or record.get('status') not in (
+                        'accepted','ringing','active','failed','unknown','completed','unanswered'):
+                    return result
+                try:
+                    owned_binding = _record_binding(record)
+                except (KeyError, TypeError):
+                    return result
+                if owned_binding != binding:
+                    raise ValueError('call request conflict')
+                if 'store_generation' not in record:
+                    return result
+                if record['store_generation'] != store_generation:
+                    raise ValueError('call request generation conflict')
+                self.validate_generation(store_generation, proof)
+                status = record['status']
+                if status in ('accepted','ringing','active') and call_id not in self.active:
+                    status = 'unknown'
+                return dict(result, outcome='call_exists', status=status)
+            closed = _read_claim(folder/'closed.json')
+            if (closed is None or set(closed) != set(expected) or
+                    closed.get('schema') != expected['schema'] or
+                    not isinstance(closed.get('binding'), dict) or
+                    set(closed['binding']) != set(binding)):
+                return result
+            if closed != expected:
+                raise ValueError('call request conflict')
+            try:
+                # Repeated closes also complete the durability check; a previous
+                # writer may have failed after renaming but before directory fsync.
+                _sync_claim(folder)
+            except OSError:
+                return result
+            self.validate_generation(store_generation, proof)
+            return dict(result, outcome='closed_without_admission', safe_to_fallback=True)
+
     def start(self, *, user_id, account_ref, room_id, target, purpose, request_id,
               greeting='', max_seconds=120, confirm=False, agent_context=None,
-              participants=None, request_scope=None, _scope_authority=None):
-        if request_scope is not None and _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY:
+              participants=None, request_scope=None, _scope_authority=None, _fence_generation=None,
+              _fence_proof=None):
+        if ((request_scope is not None or _fence_generation is not None or _fence_proof is not None)
+                and _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY):
             raise PermissionError('call request scope is server-controlled')
+        if _fence_proof is not None and _fence_generation is None:
+            raise PermissionError('Matrix fenced store generation is not authorized')
+        proof = (self.validate_generation(_fence_generation, _fence_proof)
+                 if _fence_generation is not None else None)
         route=control_route(required=request_scope is not None)
         if confirm is not True: raise ValueError('explicit call confirmation required')
         if not self.service._store.capability_enabled('send', user_id=user_id):
@@ -197,24 +434,42 @@ class MatrixCalls:
             if participants is None or not isinstance(request_scope,str) or not request_scope:
                 raise ValueError('invalid server call request scope')
             config['request_scope']=request_scope
+        if _fence_generation is not None:config['store_generation'] = _fence_generation
         call_id = str(uuid.uuid5(uuid.NAMESPACE_URL, (request_scope or user_id)+'\0'+request_id))
         fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
         # Same request after a restart returns its receipt; it never rings twice.
         with self.lock:
-            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if _fence_generation is not None:
+                self.validate_generation(_fence_generation, proof)
+            else:
+                self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder = self.root/call_id
             if (folder/'call.json').exists():
                 try:
-                    record = self.get(call_id, user_id)
+                    record = (self.get_fenced(call_id, user_id, _fence_generation, proof)
+                              if _fence_generation is not None else self.get(call_id, user_id))
                 except KeyError:
                     raise ValueError('call request conflict') from None
                 if record['fingerprint'] != fingerprint: raise ValueError('call request conflict')
                 return record
+            if (folder/'closed.json').exists():
+                closure = _read_claim(folder/'closed.json')
+                expected = dict(schema=FENCE_CLOSE_TYPE, call_id=call_id, request_id=request_id,
+                                binding=_record_binding(config), store_generation=_fence_generation)
+                if closure != expected:
+                    raise ValueError('call request conflict')
+                raise ValueError('call request closed')
             if self.active: raise ValueError('another Matrix voice call is active')
-            folder.mkdir(mode=0o700)
+            try:
+                folder.mkdir(mode=0o700)
+            except FileExistsError:
+                raise ValueError('call request conflict') from None
             record = dict(config, call_id=call_id, fingerprint=fingerprint, status='accepted',
                           answered=False, acknowledged=False, received_audio_bytes=0, created_at=time.time())
             self._save(record)
+            if _fence_generation is not None:
+                _sync_claim(folder)
+                self.validate_generation(_fence_generation, proof)
             stop = threading.Event()
             self.active[call_id] = stop
             voice_ai = ({'endpoint': ai_settings['endpoint'], 'model': ai_settings['model'],

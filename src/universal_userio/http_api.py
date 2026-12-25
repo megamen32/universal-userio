@@ -857,7 +857,9 @@ def handler(
             principal = self._principal(allow_proxy=path != "/mcp")
             noticeplace_machine=False
             matrix_notice_token = os.environ.get('USERIO_MATRIX_NOTICE_TOKEN','')
-            if (principal is None and path in {'/v1/calls/matrix/noticeplace', '/v1/calls/telegram/noticeplace'} and matrix_notice_token
+            if (principal is None and path in {'/v1/calls/matrix/noticeplace', '/v1/calls/telegram/noticeplace',
+                                              '/v1/calls/matrix/noticeplace/fenced-v1',
+                                              '/v1/calls/matrix/noticeplace/fenced-v1/close'} and matrix_notice_token
                     and hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+matrix_notice_token)):
                 principal = service._store.owner()
                 noticeplace_machine=True
@@ -1365,6 +1367,15 @@ def handler(
                     from .telegram_calls import calls_for
                     record = calls_for(service).stop(path.split('/')[-2],user_id)
                     self._reply(200, {'ok':True,'call':record})
+                    return
+                if path in {'/v1/calls/matrix/noticeplace/fenced-v1', '/v1/calls/matrix/noticeplace/fenced-v1/close'}:
+                    from .noticeplace_calls import noticeplace_close, noticeplace_fenced_call
+                    if not service._store.capability_enabled('send', user_id=user_id):
+                        self._reply(403, {'error':'send_capability_disabled'})
+                        return
+                    operation = noticeplace_close if path.endswith('/close') else noticeplace_fenced_call
+                    self._reply(200, operation(service,user_id,self._json(),
+                                               machine_authorized=noticeplace_machine))
                     return
                 if path in {'/v1/calls/matrix/noticeplace', '/v1/calls/telegram/noticeplace'}:
                     from .noticeplace_calls import noticeplace_call
