@@ -316,7 +316,7 @@ def test_unknown_legacy_same_dimension_model_cannot_query_old_vectors(tmp_path, 
     monkeypatch.setattr(si, "embed", lambda conf, texts: (
         calls.append(("embed", conf.embedding_model)) or [[1.0] * conf.dimensions]))
     monkeypatch.setattr(si, "qdrant_request", lambda *args, **kwargs: (
-        calls.append(("query", args[1])) or (200, {"result": []})))
+        calls.append(("query", args[1])) or (200, {"status": "ok", "result": []})))
     with pytest.raises(si.SemanticUnavailable, match="verify.*namespace"):
         si.search(store, new, "synthetic", user_id=uid)
     assert calls == []
@@ -401,6 +401,13 @@ def test_qdrant_404_json_is_bounded_and_typed(tmp_path, monkeypatch):
     (404, b'{"status":{"error":"missing"}}'),
     (206, b'{"status":"ok","result":[]}'),
     (200, b'{"status":"ok","result":{"unexpected":true}}'),
+    (200, b'{"status":"ok","result":[null]}'),
+    (200, b'{"status":"ok","result":[{"payload":["bad"],"score":1}]}'),
+    (200, b'{"status":"ok","result":[{"payload":{"message_rowid":1},"score":"bad"}]}'),
+    (200, b'{"status":"ok","result":[{"payload":{"message_rowid":1},"score":NaN}]}'),
+    (200, b'{"status":"ok","result":[{"payload":{"message_rowid":1},"score":Infinity}]}'),
+    (200, b'{"status":{"error":"synthetic"},"result":[]}'),
+    (200, b'{"result":[]}'),
 ])
 def test_hybrid_search_keeps_text_fallback_for_bad_qdrant_http(tmp_path, monkeypatch, http_status, body):
     import io
@@ -424,3 +431,28 @@ def test_hybrid_search_keeps_text_fallback_for_bad_qdrant_http(tmp_path, monkeyp
     result = search_messages(store, "synthetic", mode="hybrid", user_id=uid)
     assert result["mode_used"] == "text"
     assert result["semantic"]["available"] is False
+
+
+@pytest.mark.parametrize("receipt", [
+    {"status": "ok", "result": []},
+    {"status": "ok", "result": {"config": ["bad"]}},
+    {"status": "ok", "result": {"config": {"params": ["bad"]}}},
+    {"status": "ok", "result": {"config": {"params": {"vectors": ["bad"]}}}},
+    {"status": "ok", "result": {"config": {"params": {"vectors": {"size": "bad"}}}}},
+    {"status": "ok", "result": {"config": {"params": {"vectors": {"size": 1024}}}, "points_count": "bad"}},
+    {"status": {"error": "synthetic"}, "result": {"config": {"params": {"vectors": {"size": 1024}}}, "points_count": 0}},
+])
+def test_probe_rejects_invalid_nested_qdrant_receipt(monkeypatch, receipt):
+    import io
+    import json
+    conf = settings("new_qwen1024", 1024)
+    calls = []
+    monkeypatch.setattr(si, "embed", lambda *args: calls.append("embed"))
+    class Response(io.BytesIO):
+        def getcode(self):
+            return 200
+    monkeypatch.setattr(si.urllib.request, "urlopen",
+                        lambda *args, **kwargs: Response(json.dumps(receipt).encode()))
+    result = si.probe(conf)
+    assert result["available"] is False
+    assert calls == []

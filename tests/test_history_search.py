@@ -337,7 +337,7 @@ def _wire(monkeypatch, service, fake, **settings_overrides):
 def _fake_qdrant(fake: _FakeVectorService, method: str, path: str, body, dimensions: int = 16):
     """Stand-in for the Qdrant REST API, including the status tuple."""
     if "/points/search" in path:
-        return 200, {"result": fake.search(body["vector"], body["limit"], body.get("filter"))}
+        return 200, {"status": "ok", "result": fake.search(body["vector"], body["limit"], body.get("filter"))}
     if "/points/delete" in path:
         fake.delete(body["points"])
         return 200, {"status": "ok", "result": {"operation_id": 1, "status": "completed"}}
@@ -347,7 +347,7 @@ def _fake_qdrant(fake: _FakeVectorService, method: str, path: str, body, dimensi
     if path.rstrip("/").endswith("/points") and method == "PUT":
         return 200, {"result": True}
     if "/collections/" in path and not body:
-        return 200, {"result": {"config": {"params": {"vectors": {"size": dimensions}}},
+        return 200, {"status": "ok", "result": {"config": {"params": {"vectors": {"size": dimensions}}},
                                 "points_count": fake.count()}}
     return 200, {"result": True}
 

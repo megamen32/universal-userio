@@ -759,15 +759,23 @@ def search(store: Any, settings: SemanticSettings, query: str, *, user_id: str |
         raise SemanticUnavailable(f"qdrant http {http_status}")
     hits: dict[int, dict[str, Any]] = {}
     candidates = result.get("result")
-    if not isinstance(candidates, list):
+    if result.get("status") != "ok" or not isinstance(candidates, list):
         raise SemanticUnavailable("invalid qdrant search response")
     for item in candidates:
-        payload = item.get("payload") or {}
+        if not isinstance(item, dict) or not isinstance(item.get("payload"), dict):
+            raise SemanticUnavailable("invalid qdrant search response")
+        payload = item["payload"]
+        value = item.get("score")
+        try:
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError("invalid score")
+            score = float(value)
+        except (TypeError, ValueError, OverflowError):
+            raise SemanticUnavailable("invalid qdrant search response") from None
         try:
             rowid = int(payload.get("message_rowid"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
-        score = float(item.get("score") or 0.0)
         if rowid not in hits or score > hits[rowid]["score"]:
             hits[rowid] = {"message_rowid": rowid, "score": score,
                            "message_id": str(payload.get("message_id") or ""),
@@ -990,13 +998,20 @@ def probe(settings: SemanticSettings) -> dict[str, Any]:
         return {"available": False, "reason": "collection_missing"}
     if status != 200:
         return {"available": False, "reason": f"qdrant http {status}"}
-    info = result.get("result") or {}
-    vectors = (info.get("config") or {}).get("params", {}).get("vectors") or {}
-    if int(vectors.get("size") or 0) != settings.dimensions:
+    info = result.get("result")
+    config = info.get("config") if isinstance(info, dict) else None
+    params = config.get("params") if isinstance(config, dict) else None
+    vectors = params.get("vectors") if isinstance(params, dict) else None
+    size = vectors.get("size") if isinstance(vectors, dict) else None
+    points = info.get("points_count") if isinstance(info, dict) else None
+    if (result.get("status") != "ok" or type(size) is not int or size <= 0
+            or (points is not None and (type(points) is not int or points < 0))):
+        return {"available": False, "reason": "invalid qdrant collection response"}
+    if size != settings.dimensions:
         return {"available": False, "reason": "dimension_mismatch"}
     try:
         embed(settings, ["проверка индекса"])
     except SemanticUnavailable as error:
         return {"available": False, "reason": error.reason}
     return {"available": True, "reason": "", "dimensions": settings.dimensions,
-            "points": int(info.get("points_count") or 0)}
+            "points": points or 0}
