@@ -161,3 +161,37 @@ def test_response_identity_mesh_fallback_uses_exact_http_pin_before_confirmed_wr
     assert calls == ["mesh-unavailable", "http", "confirmed-write"]
     assert result["indexed"] == 1 and result["failed"] == 0
     assert si.scope_checkpoint(store, uid, si.config_fingerprint(conf)) == 1
+
+
+@pytest.mark.parametrize("transport", ["http", "mesh"])
+def test_response_identity_rejects_other_transport_pin_before_write(tmp_path, monkeypatch, transport):
+    import io
+    import json
+    from types import SimpleNamespace
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite3")
+    uid = store.owner().user_id
+    conf = replace(settings("new", 1024), response_identity_version="v1",
+                   expected_http_model="fixture-http", expected_mesh_model="fixture-mesh")
+    switch(store, uid, conf)
+    add(store, uid, 1)
+    wrong = conf.expected_mesh_model if transport == "http" else conf.expected_http_model
+    body = json.dumps({"model": wrong, "data": [{"index": 0, "embedding": [1.0] * 1024}]}).encode()
+    calls = []
+    def mock_http(*args, **kwargs):
+        calls.append("http")
+        assert transport == "http"
+        return io.BytesIO(body)
+    def mock_mesh(*args, **kwargs):
+        calls.append("mesh")
+        assert transport == "mesh"
+        return SimpleNamespace(result=body, task_id="fixture")
+    monkeypatch.setattr(si.urllib.request, "urlopen", mock_http)
+    monkeypatch.setattr(si, "run_task", mock_mesh)
+    monkeypatch.setattr(si, "qdrant_request", lambda *args, **kwargs: pytest.fail("unverified vector write"))
+    if transport == "mesh":
+        monkeypatch.setenv("USERIO_MESH_CORE_SOCKET", "/fixture/nonexistent.sock")
+    else:
+        monkeypatch.delenv("USERIO_MESH_CORE_SOCKET", raising=False)
+    result = si.backfill_step(store, conf, user_id=uid)
+    assert calls == [transport] and result["failed"] == 1
+    assert si.scope_checkpoint(store, uid, si.config_fingerprint(conf)) == 0
