@@ -60,6 +60,6 @@ regenerate the documentation site with the existing builder after guide edits.
 6. Руководитель передаёт это правило каждому уже назначенному голосовому/уведомительному исполнителю и включает его в существующий TEST_ACCESS/план приёмки. Доказательство приёмки: тестовые Matrix-участники и квитанция; реальных телефонных наборов/уведомлений владельцу ноль.
 <!-- owner-rule:no-personal-phone-tests:2026-10-23:end -->
 
-## Требования владельца — в WISHES.md
+## Owner requirements go to WISHES.md
 
-Услышал требование владельца об этом проекте — в том же ходу допиши его в [WISHES.md](WISHES.md) и доведи коммит до основной ветки. Свои предложения пиши туда же, в отдельный раздел с именем автора. Репозиторий публичный: без секретов, адресов и личного. Roadmap строится из этого файла.
+When you hear an owner requirement about this project, add it to [WISHES.md](WISHES.md) in the same turn and get the commit onto the default branch. Put your own proposals in the separate section of that file, with the author name. The repository is public: no secrets, addresses or personal details. The roadmap is built from this file.
