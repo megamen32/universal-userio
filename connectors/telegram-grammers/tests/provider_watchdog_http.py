@@ -6,6 +6,8 @@ naturally after failing; cleanup only terminates the child owned by this fixture
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
+import fcntl
+import hashlib
 from pathlib import Path
 import selectors
 import sqlite3
@@ -38,6 +40,23 @@ class Stand:
             route_id="telegram", account_ref=self.account)
         self.process = None
 
+    def set_mode(self, mode):
+        pending=self.root/"mode-next"
+        pending.write_text(mode)
+        pending.replace(self.mode)
+
+    def assert_fence(self, held):
+        lock=self.root/("account-"+hashlib.sha256(self.account.encode()).hexdigest()+".lock")
+        with lock.open("rb") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                actual=True
+            else:
+                actual=False
+                fcntl.flock(handle, fcntl.LOCK_UN)
+        assert actual==held, "unexpected synthetic generation fence state"
+
     def start(self):
         assert self.process is None or self.process.poll() is not None, "prior owner is still alive"
         env = dict(os.environ, USERIO_CONNECTOR_DB=str(self.db), USERIO_CONNECTOR_USER=self.user,
@@ -56,6 +75,7 @@ class Stand:
         self.service.connector_registry = ConnectorRegistry({(self.user, self.account): [self.connector]})
         self.surface = UserIOMcpSurface(self.store, self.service)
         assert "download" in self.connector.capabilities()
+        self.assert_fence(True)
 
     def read(self):
         return self.surface.dispatch("userio.channels.read", {"channel":"telegram",
@@ -71,6 +91,7 @@ class Stand:
             assert "download" not in caps, f"{label}: stale HTTP listener still advertises verified capability download"
             raise AssertionError(f"{label}: old process did not exit")
         assert code != 0, f"{label}: failure was incorrectly reported as normal shutdown"
+        self.assert_fence(False)
 
     def close(self):
         if self.process and self.process.poll() is None:
@@ -119,30 +140,30 @@ def until(condition, timeout=4):
 
 
 with fixture() as stand:
-    stand.mode.write_text("dead")
+    stand.set_mode("dead")
     assert not stand.read().get("ok"), "failed actor incorrectly returned a native read"
     stand.require_exit("actor ended")
-    stand.mode.write_text("up")
+    stand.set_mode("up")
     stand.start()  # only after the old process and its guard have gone
     assert stand.read().get("ok"), "new supervised owner did not read"
     print("PASS: actor death no stale listener, sequential replacement reads")
 
 with fixture() as stand:
-    stand.mode.write_text("one_timeout")
+    stand.set_mode("one_timeout")
     until(lambda: stand.mode.read_text()=="up")
     time.sleep(0.15)
     assert stand.process.poll() is None and stand.read().get("ok"), "one timeout caused restart"
-    stand.mode.write_text("silent")
+    stand.set_mode("silent")
     assert not stand.read().get("ok"), "silent provider incorrectly returned a read"
     stand.require_exit("sustained silence")
-    stand.mode.write_text("up")
+    stand.set_mode("up")
     stand.start()
     assert stand.read().get("ok"), "new supervised owner did not read after silence"
     print("PASS: transient timeout tolerated; sustained silence exits and sequential replacement reads")
 
 with fixture() as stand:
     request=stand.draft_request()
-    stand.mode.write_text("blocked_write")
+    stand.set_mode("blocked_write")
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending=pool.submit(stand.connector.execute,request)
         until(lambda: stand.count()==["effect"])
@@ -150,12 +171,13 @@ with fixture() as stand:
         time.sleep(1.2)
         assert stand.process.poll() is None and not pending.done(), "watchdog interrupted an admitted mutation"
         assert stand.claim()==(None,), "pending write is not durably claimed"
-        stand.mode.write_text("release_unknown")
+        stand.assert_fence(True)
+        stand.set_mode("release_unknown")
         result=pending.result(timeout=5)
     assert not result["ok"] and result["error"]["code"]=="unknown", result
     stand.require_exit("actor ended after admission")
     assert stand.claim()==(None,) and stand.count()==["effect"]
-    stand.mode.write_text("up")
+    stand.set_mode("up")
     stand.start()
     recovered=stand.connector.execute(request)  # same synthetic key, only durable claim readback
     assert not recovered["ok"] and recovered["error"]["code"]=="unknown", recovered

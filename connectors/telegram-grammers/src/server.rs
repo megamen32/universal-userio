@@ -16,6 +16,15 @@ fn claim(tx:rusqlite::Transaction<'_>,user:&str,account:&str,key:&str,intent:&st
 
 pub enum VerifiedOwner { Client(crate::native::RunningClient), Synthetic(crate::lifecycle::SyntheticRunner) }
 impl VerifiedOwner {
+    fn actor_finished(&self)->bool {
+        match self { Self::Client(owner)=>owner.actor_finished(), Self::Synthetic(owner)=>owner.actor_finished() }
+    }
+    fn watchdog_requests(&self)->tokio::sync::mpsc::Sender<crate::lifecycle::Command> {
+        match self { Self::Client(owner)=>owner.requests.clone(), Self::Synthetic(owner)=>owner.watchdog_requests() }
+    }
+    async fn shutdown(self)->Result<(),&'static str> {
+        match self { Self::Client(owner)=>owner.shutdown().await, Self::Synthetic(owner)=>owner.shutdown().await }
+    }
     async fn react(&self,config:&Config,id:&str,emoji:&str)->Result<(),&'static str> {
         let db=std::path::Path::new(&config.db);
         match self { Self::Client(owner)=>owner.react_stored(db,&config.user,&config.account,id,emoji).await, Self::Synthetic(owner)=>owner.react_stored(db,&config.user,&config.account,id,emoji).await }
@@ -274,8 +283,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let path=directory.join(format!("confirmed-{}.sqlite",crate::native::hash(config.account.as_bytes())));
     let prepared=runtime.block_on(crate::native::PreparedClient::resume(&profile,&directory,&config.account,&path))?;
     let server=Server::http(address)?;
+    let generation_fence=prepared.generation_fence();
     let client=runtime.block_on(prepared.start_verified_inbound(inbound))?;
-    serve_composed(server,config,&runtime,VerifiedOwner::Client(client))
+    let result=serve_composed(server,config,&runtime,VerifiedOwner::Client(client));
+    finish_verified_runtime(result,runtime,generation_fence)
 }
 
 pub(crate) fn owner_environment()->Result<(std::path::PathBuf,opentele2_core::api::ApiProfile),Box<dyn std::error::Error + Send + Sync>> {
@@ -294,18 +305,69 @@ pub(crate) fn owner_environment()->Result<(std::path::PathBuf,opentele2_core::ap
 }
 pub fn serve_composed(server:Server,config:Config,runtime:&tokio::runtime::Runtime,owner:VerifiedOwner)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
     let result=serve(server,config,Some((&owner,runtime)));
-    match owner {
-        VerifiedOwner::Client(client)=>runtime.block_on(client.shutdown())?,
-        VerifiedOwner::Synthetic(runner)=>runtime.block_on(runner.shutdown())?,
+    if crate::watchdog::failure(&result).is_some() {
+        // The HTTP listener is already dropped and its sole admitted handler
+        // has completed. Quit this generation, not a concurrent replacement.
+        // A detached inbound consumer must not stall process-level failure.
+        let _=runtime.block_on(async move {
+            tokio::time::timeout(std::time::Duration::from_secs(3),owner.shutdown()).await
+        });
+        return result;
     }
+    runtime.block_on(owner.shutdown())?;
+    result
+}
+
+/// Only the owning executable calls this (the synthetic process fixture uses
+/// the same path). For watchdog failure, bound runtime teardown and keep the
+/// account/auth-key fence pinned until the OS terminates the entire process.
+pub fn finish_verified_runtime(
+    result:Result<(),Box<dyn std::error::Error+Send+Sync>>,
+    runtime:tokio::runtime::Runtime,
+    generation_fence:std::sync::Arc<crate::native::OwnershipGuard>,
+)->Result<(),Box<dyn std::error::Error+Send+Sync>> {
+    if let Some(failure)=crate::watchdog::failure(&result) {
+        eprintln!("Telegram verified provider watchdog: {failure}; process exit, no mutation replay");
+        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+        // No new owner can acquire this account/key while a shutting-down
+        // consumer still holds provider state. No destructors run on exit.
+        let _fence_until_process_exit=generation_fence;
+        std::process::exit(1);
+    }
+    drop(runtime);
+    drop(generation_fence);
     result
 }
 pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>)->Result<(),Box<dyn std::error::Error + Send + Sync>> {
     unsafe { unsafe extern "C" { fn signal(sig:i32,handler:extern "C" fn(i32))->usize; } signal(2,stop); signal(15,stop); }
+    let mut watch=owner.and_then(|(owner,_)| {
+        // The shortened clock is exclusively for the disposable Synthetic
+        // owner; the real Rust connector never accepts a test policy.
+        let fixture=matches!(owner,VerifiedOwner::Synthetic(_)) && std::env::var_os("USERIO_TEST_WATCH_STATE").is_some();
+        (fixture || matches!(owner,VerifiedOwner::Client(_))).then(||crate::watchdog::Watch::new(fixture,std::time::Instant::now()))
+    });
+    let mut admission=crate::watchdog::AdmissionFence::new();
     println!("{}", server.server_addr());
     while !STOP.load(Ordering::Relaxed) {
-        let Some(request)=server.recv_timeout(std::time::Duration::from_millis(200))? else { continue };
-        handle_request(request,&config,owner);
+        if let (Some((owner,_)),Some(watch))=(owner,watch.as_mut()) {
+            if owner.actor_finished() {
+                watch.observe(crate::watchdog::Observation::ActorFinished,admission.idle(),std::time::Instant::now())?;
+            }
+        }
+        let Some(request)=server.recv_timeout(std::time::Duration::from_millis(200))? else {
+            if STOP.load(Ordering::Relaxed) { break; }
+            // Do not compete with a queued/active HTTP handler. In particular,
+            // never stop an admitted write; its own receipt/UNKNOWN path wins.
+            if let (Some((owner,runtime)),Some(watch))=(owner,watch.as_mut()) {
+                if watch.due(admission.idle(),std::time::Instant::now()) {
+                    let observed=runtime.block_on(crate::watchdog::request(&owner.watchdog_requests(),watch.budget()));
+                    if STOP.load(Ordering::Relaxed) { break; }
+                    watch.observe(observed,admission.idle(),std::time::Instant::now())?;
+                }
+            }
+            continue;
+        };
+        admission.handle(||handle_request(request,&config,owner));
     }
     Ok(())
 }

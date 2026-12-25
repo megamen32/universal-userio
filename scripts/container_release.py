@@ -85,7 +85,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
         'src/account_page.rs', 'src/candidate.rs', 'src/contact_resolve.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
         'src/history_page.rs', 'src/incoming.rs', 'src/key_session.rs', 'src/lib.rs', 'src/lifecycle.rs',
         'src/main.rs', 'src/native_http.rs', 'src/native.rs', 'src/operations.rs',
-        'src/provider.rs', 'src/server.rs', 'src/store.rs', 'src/verify.rs')) + (
+        'src/provider.rs', 'src/server.rs', 'src/store.rs', 'src/verify.rs', 'src/watchdog.rs')) + (
     'deploy/whatsapp-qr-connector/server.mjs',
     'deploy/whatsapp-qr-connector/whatsapp-send-recovery.mjs',
 )
@@ -98,6 +98,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
 BACKEND_REVISION_ADDED_SOURCES = (
     'connectors/telegram-grammers/src/history_page.rs',
     'connectors/telegram-grammers/src/contact_resolve.rs',
+    'connectors/telegram-grammers/src/watchdog.rs',
 )
 # These existing sources become mandatory provenance checks only in the
 # immutable revisions that introduce their corresponding native capabilities.

@@ -10,6 +10,19 @@ Both endpoints require `Authorization: Bearer <token>` from trusted configuratio
 {"version":1,"capabilities":["channels.read"]}
 ```
 
+The verified Telegram Rust connector internally observes provider state and its
+own identity, independently of advertised operation support. When the HTTP
+admission handler is idle, a native probe has a three-second total deadline.
+A healthy response resets the failure streak; one timeout or a busy actor
+does not trigger retirement. Three consecutive failures spanning at least
+120 seconds (with bounded growing probe pauses), confirmed identity mismatch,
+or actual actor completion cause a nonzero whole-process exit after the
+current handler has settled. The account/key ownership fence remains pinned
+until process death. The connector never starts another owner or resubmits
+a mutation with an unknown receipt. The deployment supervisor must restart
+a failed process with bounded backoff; no external retry of unknown actions
+is authorized by this health behavior. Normal SIGTERM remains unchanged.
+
 ## Execute
 
 `POST /v1/execute` takes JSON. A read has exactly one target, either `chat_id` or `message_id`; IDs are scoped to the locally authorized account. No credentials or private stored message bodies are included in the request.

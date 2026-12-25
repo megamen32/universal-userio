@@ -247,6 +247,8 @@ fn assemble_consumer<I:opentele2_grammers::client::Invoker + Send + 'static>(inv
 }
 
 impl PreparedClient {
+    /// Retain the account/auth-key ownership fence across listener and actor teardown.
+    pub(crate) fn generation_fence(&self)->Arc<OwnershipGuard> { self.guard.clone() }
     #[cfg(feature="offline-fixture")]
     pub async fn offline_fixture_guarded(self, port:&str, token_file:&str, conversation:&str, mode:&str)->Result<(), &'static str> {
         use grammers_tl_types::{enums as e,types as t,Deserializable,Serializable};
@@ -479,6 +481,7 @@ pub struct RunningClient {
     pub(crate) requests: tokio::sync::mpsc::Sender<crate::lifecycle::Command>,
 }
 impl RunningClient {
+    pub(crate) fn actor_finished(&self)->bool { self.task.as_ref().is_some_and(|task|task.is_finished()) }
     pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
         crate::lifecycle::request_draft(&self.requests,db,user,account,chat,text,random).await
     }

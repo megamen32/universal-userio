@@ -200,7 +200,9 @@ fn main() {
     let locks=std::path::Path::new(&config.db).parent().unwrap();
     let guard=userio_telegram_grammers::native::OwnershipGuard::live(locks,&config.account,&[42u8;256]).unwrap();
     let runner=runtime.block_on(userio_telegram_grammers::lifecycle::launch_with_session(Synthetic(std::sync::atomic::AtomicBool::new(false)),123,guard,session)).unwrap();
+    let generation_fence=runner.generation_fence();
     let owner=userio_telegram_grammers::server::VerifiedOwner::Synthetic(runner);
     let server=tiny_http::Server::http("127.0.0.1:0").unwrap();
-    userio_telegram_grammers::server::serve_composed(server,config,&runtime,owner).unwrap();
+    let result=userio_telegram_grammers::server::serve_composed(server,config,&runtime,owner);
+    userio_telegram_grammers::server::finish_verified_runtime(result,runtime,generation_fence).unwrap();
 }
