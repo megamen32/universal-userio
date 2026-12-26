@@ -541,10 +541,8 @@ def _live_message(store: Any, uid: str, message_rowid: int, account_ref: str | N
         return None
     if expect_hash and body_hash(str(row['body'] or '')) != expect_hash:
         # The text changed after indexing: this ranking no longer describes it.
-        store._connection.execute(
-            "INSERT INTO search_vector_queue(message_rowid,operation,created_at) VALUES(?, 'upsert', ?)"
-            " ON CONFLICT(message_rowid) DO UPDATE SET operation='upsert',created_at=excluded.created_at",
-            (message_rowid, time.time()))
+        from .semantic_index import enqueue_refresh
+        enqueue_refresh(store, uid, message_rowid)
         store._connection.commit()
         return None
     if not _account_readable(store, uid, str(row['account_ref'] or '')):
@@ -613,16 +611,18 @@ def run_search_index(service: Any, payload: Mapping[str, Any] | None = None, *,
     uid = store._user(user_id)
     settings = semantic_index.resolve_settings(store, user_id=uid)
     if not settings.enabled or not settings.configured():
-        return {**semantic_index.status(store, user_id=uid), "ran": False,
+        return {**semantic_index.status(store, user_id=uid, settings=settings), "ran": False,
                 "reason": "not_configured", "text_only": True}
-    # A changed endpoint, collection or model invalidates only this owner's
-    # derived bookkeeping, so a switched configuration starts honestly instead of
-    # reporting an index that lives somewhere else.
-    switched = semantic_index.ensure_fingerprint(store, uid, settings)
+    # Check the exact collection and namespace before registering any cursor.
+    # A failed configuration cannot discard or advance a prior owner's state.
+    switched = {"changed": False}
     try:
-        semantic_index.ensure_collection(settings)
+        semantic_index.check_namespace(store, uid, settings)
+        collection = semantic_index.ensure_collection(settings)
+        switched = semantic_index.ensure_fingerprint(store, uid, settings,
+            fresh_collection_verified=collection.get("empty_verified") is True)
     except semantic_index.SemanticUnavailable as error:
-        return {**semantic_index.status(store, user_id=uid), "ran": False,
+        return {**semantic_index.status(store, user_id=uid, settings=settings), "ran": False,
                 "reason": error.reason, "text_only": True, "switched": switched}
     try:
         limit = max(1, min(int(payload.get("messages", 200)), semantic_index.MAX_CHUNK_ROWS))
@@ -636,8 +636,8 @@ def run_search_index(service: Any, payload: Mapping[str, Any] | None = None, *,
                                         deadline=max(deadline, time.monotonic() + 1.0),
                                         priority_conversation_ids=priority)
     store._connection.commit()
-    scoped = semantic_index.status(store, user_id=uid, conversation_ids=priority) if priority else {}
-    return {**semantic_index.status(store, user_id=uid),
+    scoped = semantic_index.status(store, user_id=uid, conversation_ids=priority, settings=settings) if priority else {}
+    return {**semantic_index.status(store, user_id=uid, settings=settings),
             "ran": True, "reason": "", "drained": drained, "step": step,
             "priority": scoped, "switched": switched, "budget_seconds": budget}
 
@@ -650,11 +650,17 @@ def search_coverage(store: Any, *, user_id: str | None = None,
     uid = store._user(user_id)
     settings = semantic_index.resolve_settings(store, user_id=uid, environment=environment)
     coverage = text_coverage(store, user_id=uid)
-    semantic = semantic_index.probe(settings) if settings.enabled else {
-        'available': False, 'reason': 'not_configured'}
-    vector = semantic_index.status(store, user_id=uid) if settings.enabled else {}
+    try:
+        if settings.enabled:
+            semantic_index.require_search_namespace(store, uid, settings)
+            semantic = semantic_index.probe(settings)
+        else:
+            semantic = {'available': False, 'reason': 'not_configured'}
+    except semantic_index.SemanticUnavailable as error:
+        semantic = {'available': False, 'reason': error.reason}
+    vector = semantic_index.status(store, user_id=uid, settings=settings) if settings.enabled else {}
     priority = store.user_search_settings_public(user_id=uid).get('priority_conversations') or []
-    scoped = semantic_index.status(store, user_id=uid, conversation_ids=priority) if priority else {}
+    scoped = semantic_index.status(store, user_id=uid, conversation_ids=priority, settings=settings) if priority else {}
     return {
         'text': coverage,
         'semantic': {**semantic,
