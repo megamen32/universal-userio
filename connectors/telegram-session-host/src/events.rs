@@ -18,11 +18,10 @@ impl App {
                 return Ok("connector");
             }
             let Ok(op) = self.lookup(&key) else { continue };
-            if matches!(op["state"].as_str(), Some("queued" | "running")) {
-                bail!("awaiting receipt");
-            }
             if op["state"] == "succeeded" {
-                let confirmed = id(&op["result"]["id"])?;
+                let Ok(confirmed) = id(&op["result"]["id"]) else {
+                    continue;
+                };
                 db.execute(
                     "UPDATE claims SET mid=? WHERE account=? AND draft=?",
                     params![confirmed, self.account, key],
@@ -56,10 +55,18 @@ impl App {
             return Ok(());
         }
         for (peer, last) in receipt["peers"].as_object().context("gap peers")? {
-            let mut before = 0;
-            let mut messages = Vec::new();
+            let key = params![self.account, cursor, peer];
+            // Marker zero freezes the lower bound across partial sink deliveries.
+            let (mut before, floor): (i64, i64) = {
+                let db = self.claims.lock().unwrap();
+                db.execute(
+                    "INSERT OR IGNORE INTO gap_pages VALUES(?,?,?,0,?)",
+                    params![self.account, cursor, peer, last.as_i64().context("last")?],
+                )?;
+                db.query_row("SELECT COALESCE(MIN(NULLIF(mid,0)),0),CAST(MAX(CASE WHEN mid=0 THEN body END) AS INTEGER) FROM gap_pages WHERE account=? AND cursor=? AND peer=?", key, |r| Ok((r.get(0)?,r.get(1)?)))?
+            };
             // Use only the host's native history operation, never infer missing ids.
-            loop {
+            while before >= 0 {
                 let page = match self.submit(
                     "get_messages",
                     json!({"entity":peer,"limit":100,"offset_id":before}),
@@ -71,27 +78,42 @@ impl App {
                     other => other?,
                 };
                 let rows = page.as_array().context("history")?;
-                if rows.is_empty() {
-                    break;
-                }
+                let mut db = self.claims.lock().unwrap();
+                let tx = db.transaction()?;
+                let mut complete = rows.is_empty();
                 for row in rows {
                     let mid = id(&row["id"])?;
                     ensure!(before == 0 || mid < before);
                     before = mid;
-                    if mid <= last.as_i64().context("last")? {
+                    if mid <= floor {
+                        complete = true;
                         break;
                     }
                     ensure!(row["peer_id"].as_i64().context("peer")?.to_string() == *peer);
-                    if row["service"] != true {
-                        messages.push(row.clone());
-                    }
+                    tx.execute(
+                        "INSERT INTO gap_pages VALUES(?,?,?,?,?)",
+                        params![self.account, cursor, peer, mid, row.to_string()],
+                    )?;
                 }
-                if before <= last.as_i64().context("last")? {
-                    break;
+                if complete {
+                    tx.execute("INSERT INTO gap_pages VALUES(?,?,?,-1,NULL)", key)?;
+                    before = -1;
                 }
+                tx.commit()?;
             }
-            for msg in messages.into_iter().rev() {
-                self.save(json!({"event_type":"new_message","cursor":cursor,"message":msg}))?;
+            loop {
+                let next: Option<(i64,String)> = self.claims.lock().unwrap().query_row(
+                    "SELECT mid,body FROM gap_pages WHERE account=? AND cursor=? AND peer=? AND mid>0 ORDER BY mid LIMIT 1",
+                    key, |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+                let Some((mid, body)) = next else { break };
+                let msg: V = serde_json::from_str(&body)?;
+                if msg["service"] != true {
+                    self.save(json!({"event_type":"new_message","cursor":cursor,"message":msg}))?;
+                }
+                self.claims.lock().unwrap().execute(
+                    "DELETE FROM gap_pages WHERE account=? AND cursor=? AND peer=? AND mid=?",
+                    params![self.account, cursor, peer, mid],
+                )?;
             }
         }
         Ok(())
@@ -110,6 +132,12 @@ impl App {
                 .json(&json!({"account_handle":handle,"cursor":cursor})))
         })?;
         ensure!(ack["acknowledged"] == true && ack["cursor"] == cursor);
+        if event["event_type"] == "gap_detected" {
+            self.claims.lock().unwrap().execute(
+                "DELETE FROM gap_pages WHERE account=? AND cursor=?",
+                params![self.account, cursor],
+            )?;
+        }
         Ok(())
     }
 

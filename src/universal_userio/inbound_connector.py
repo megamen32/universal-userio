@@ -68,7 +68,7 @@ def _superseded_native_delivery(prior, message, original_at):
     # An arrival time fallback cannot prove that a mismatching body is stale.
     edit = prior.get('edited_at')
     if (type(original_at) not in (int, float) or original_at <= 0
-            or prior['received_at'] != original_at or prior['direction'] != 'incoming'
+            or prior['received_at'] != original_at or prior['direction'] != message.direction
             or edit is None):
         return False
     return edit > max(original_at, message.edited_at or 0)
@@ -118,7 +118,7 @@ def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
         # A replay can carry a newer display name; the stored message remains immutable.
         message = replace(message, sender=prior['sender'])
         if _superseded_native_delivery(prior, message, payload['message'].get('received_at')):
-            # A newer version of this exact owned incoming message is durable.
+            # A newer version of this exact owned message is durable.
             # Acknowledge the queued older delivery without rewriting the edit,
             # attachments, read marks, workspace events or conversation state.
             return {'conversation_id': cid, 'accepted': False, 'draft': None,
@@ -161,7 +161,8 @@ def _event(service, entry, payload, now):
             raise ValueError('invalid event')
         peer = str(msg['peer_id'])
         direction = 'outgoing' if msg['outgoing'] else 'incoming'
-        envelope = dict(schema='universal.inbox.message.v1', source='telegram', sender=peer, peer_id=peer,
+        sender = peer if msg['outgoing'] else str(msg.get('sender_id') or peer)
+        envelope = dict(schema='universal.inbox.message.v1', source='telegram', sender=sender, peer_id=peer,
                         message_id=f"{account}|{peer}:{msg['id']}", body=msg['message'], direction=direction,
                         received_at=datetime.fromisoformat(msg['date']).timestamp(),
                         provider_reply_to=msg.get('reply_to_msg_id'), reconciliation=msg['outgoing'])

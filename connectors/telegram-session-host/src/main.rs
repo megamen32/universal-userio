@@ -166,7 +166,7 @@ impl App {
         .and_then(|op| self.settle(op))
     }
 
-    fn send(&self, key: &str, peer: &str, input: &V) -> Result<i64> {
+    fn send(&self, key: &str, peer: &str, input: &V, uncertain: &mut bool) -> Result<i64> {
         let db = self.claims.lock().unwrap();
         let digest = Sha256::digest(input.to_string());
         let binding = params![self.account, key, peer, &digest[..]];
@@ -181,6 +181,7 @@ impl App {
             Some(Some(mid)) => return Ok(mid),
             Some(None) => self.settle(self.lookup(key)?)?,
             None => {
+                *uncertain = false;
                 let mut args = json!({"entity":peer,"message":input["text"],"parse_mode":null});
                 let anchor = &input["reply_to"];
                 if !anchor.is_null() {
@@ -199,6 +200,7 @@ impl App {
                     "INSERT INTO claims(account,draft,peer,intent) VALUES(?,?,?,?)",
                     binding,
                 )?;
+                *uncertain = true;
                 self.submit("send_message", args, Some(key))
                     .or_else(|_| self.settle(self.lookup(key)?))?
             }
@@ -236,10 +238,12 @@ impl App {
         {
             return error("invalid_request");
         }
-        match self.send(key, peer, input) {
+        let mut uncertain = true;
+        match self.send(key, peer, input, &mut uncertain) {
             Ok(mid) => json!({"version":1,"request_id":rid,"ok":true,"effect":"accepted",
                 "result":{"status":"sent","peer_ref":peer,"message_ref":mid.to_string()}}),
-            Err(_) => error("unknown"),
+            Err(_) if uncertain => error("unknown"),
+            Err(_) => error("invalid_request"),
         }
     }
 
@@ -281,6 +285,7 @@ fn main() -> Result<()> {
     let server = Server::http(("127.0.0.1", var("PORT")?.parse::<u16>()?))
         .map_err(|_| anyhow::anyhow!("bind"))?;
     let db = Connection::open(var("CLAIMS")?)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS gap_pages(account TEXT,cursor TEXT,peer TEXT,mid INTEGER,body TEXT,PRIMARY KEY(account,cursor,peer,mid));")?;
     db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims(account TEXT,draft TEXT,peer TEXT,intent BLOB,mid INTEGER,PRIMARY KEY(account,draft));")?;
     let app = Arc::new(App {
         client: Client::builder()

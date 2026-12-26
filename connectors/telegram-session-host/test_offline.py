@@ -39,6 +39,13 @@ def test_passive(tmp_path):
     assert gap['peers'] == {'42': 9}
     assert store._connection.execute('select direction,provider_read from messages where direction="outgoing"').fetchone()[1]
     assert store._connection.execute('select count(*) from messages').fetchone()[0] == 2
+    save(dict(event_type='new_message', cursor='5', message=dict(message(11), peer_id=-77, sender_id=123)))
+    assert store._connection.execute('select sender from messages where message_id=?',
+                                     (ACCOUNT+'|-77:11',)).fetchone()[0] == '123'
+    with store._connection as db:
+        db.execute("update messages set body='edited', edited_at=received_at+10 where direction='outgoing'")
+    assert save(event)['accepted'] is False
+    assert db.execute("select body from messages where direction='outgoing'").fetchone()[0] == 'edited'
 
 
 def test_host(tmp_path):
@@ -46,7 +53,9 @@ def test_host(tmp_path):
               dict(cursor='2', event_type='new_message', message=message(7)),
               dict(cursor='3', event_type='message_read', peer_id=42, max_id=8, inbox=False, message_ids=[]),
               dict(cursor='4', event_type='gap_detected', gap_before=True, from_pts=2, to_pts=4),
-              None, dict(cursor='6', event_type='new_message', message=message(8, True))]
+              None, dict(cursor='6', event_type='new_message', message=message(8, True)),
+              dict(cursor='7', event_type='new_message', message=message(12, True)),
+              dict(cursor='8', event_type='new_message', message=message(13))]
     seen, sends, grants, reads = [], [], [], []
     started, early, saved, finish = [threading.Event() for _ in range(4)]
     ack = 0
@@ -61,6 +70,8 @@ def test_host(tmp_path):
             if self.path.endswith('/operations/send'):
                 return self.answer(dict(operation_id='send', state='succeeded', result=message(8, True)))
             if 'operations:by-key' in self.path:
+                if 'unknown' in self.path:
+                    return self.answer(dict(state='running'))
                 if 'lost' in self.path:
                     return self.answer(dict(operation=dict(state='succeeded', result=message(10, True))))
                 return self.answer(dict(state='unknown'))
@@ -71,7 +82,7 @@ def test_host(tmp_path):
                 return self.answer(dict(events=[], gap=True, cursor='5'))
             if ack == 5 and started.wait(.1):
                 early.set()
-            elif ack >= 5:
+            elif ack >= 5 and not (ack in (6, 7) and 'unknown' in sends):
                 time.sleep(.05)
                 return self.answer(dict(events=[], gap=False))
             self.answer(dict(events=[events[ack]], gap=False))
@@ -103,6 +114,12 @@ def test_host(tmp_path):
             assert self.path.endswith('/operations')
             if body['method'] == 'get_messages':
                 reads.append(body)
+                if ack == 3:
+                    offset = body['arguments']['offset_id']
+                    if len(reads) == 2:
+                        return self.answer(dict(state='failed'))
+                    return self.answer(dict(state='succeeded', result={0:[message(10)],
+                        10:[message(9), message(8)], 8:[]}[offset]))
                 return self.answer(dict(state='succeeded', result=[]))
             sends.append(body['operation_key'])
             if 'lost' in sends[-1]:
@@ -129,9 +146,10 @@ def test_host(tmp_path):
     def launch():
         return subprocess.Popen(['target/debug/telegram-session-host'], env=env)
 
-    def execute(key):
+    def execute(key, anchor=None):
         payload = dict(version=1, request_id=key+':1', account_ref=ACCOUNT, operation='reply',
                        input=dict(kind='draft', peer_ref='42', conversation_id='room', text='test', attachments=[]))
+        payload['input']['reply_to'] = anchor
         req = Request(f'http://127.0.0.1:{port}/v1/execute', json.dumps(payload).encode(),
                       {'Authorization':'Bearer CONNECTOR_TOKEN_FILE','Content-Type':'application/json'})
         return json.load(urlopen(req, timeout=6))
@@ -147,24 +165,26 @@ def test_host(tmp_path):
             if ack == 5:
                 break
             time.sleep(.05)
-        assert ack == 5 and len(reads) == 2
+        assert ack == 5 and [r['arguments']['offset_id'] for r in reads] == [0,10,10,8,0]
         assert {'grant_epoch': 1} in grants
         req = Request(f'http://127.0.0.1:{port}/v1/capabilities',
                       headers={'Authorization':'Bearer CONNECTOR_TOKEN_FILE'})
         assert json.load(urlopen(req, timeout=3)) == {'version':1, 'capabilities':['reply']}
-        assert [e['cursor'] for e in seen] == ['1','1','2','3','4','5']
+        assert [e['message']['id'] for e in seen if e['cursor']=='4' and 'message' in e] == [8,9,10]
         assert seen[2]['message']['id'] == seen[1]['message']['id']
         assert seen[3]['event_type'] == 'message_read'
+        assert execute('anchor', dict(message_ref='7', expected_text='wrong'))['error']['effect'] == 'none'
         assert execute('draft')['result']['message_ref'] == '8'
         assert execute('lost')['result']['message_ref'] == '10'
         for _ in range(2):
             assert execute('unknown')['error']['code'] == 'unknown'
         assert sends == ['draft','lost','unknown']
         for _ in range(60):
-            if ack == 6:
+            if ack == 8:
                 break
             time.sleep(.05)
-        assert ack == 6 and seen[-1]['origin'] == 'connector'
+        assert ack == 8 and seen[-3]['origin'] == 'connector'
+        assert seen[-2]['origin'] == 'unattributed' and seen[-1]['message']['id'] == 13
     finally:
         finish.set()
         proc.kill()
