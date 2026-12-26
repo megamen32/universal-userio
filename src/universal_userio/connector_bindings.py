@@ -38,6 +38,10 @@ def configure(self, store, max_user_id, max_client):
         'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
     }
     self.connector_registry = ConnectorRegistry.from_environment(factories)
+    from .vk_web import VKWeb
+    from .max_web import MaxWeb
+    self.connector_registry.draft_upload_factories = {'vk': VKWeb, 'max': MaxWeb}
+    self.draft_upload_factories = self.connector_registry.draft_upload_factories
     self.connector_registry.http_file_send_policies = {
         'dion': lambda user, ref, conversation: 'messenger',
         'telegram': lambda user, ref, conversation: 'messenger' if ref and any(
@@ -48,7 +52,17 @@ def configure(self, store, max_user_id, max_client):
     def max_messenger(user, ref):
         from .messenger_max import PersonalMaxMessengerProvider
         return PersonalMaxMessengerProvider(self, ref, user)
+
+    def telegram_messenger(user, ref, record, injected):
+        if injected is not None or not record['enabled'] or not str(record['credential_ref']).startswith('telegram-qr:'):
+            return injected
+        from .messenger_telegram_mirror import TelegramMirrorProvider
+        provider = TelegramMirrorProvider(self, ref, user)
+        provider.file_registry = ConnectorRegistry({(user, ref): [provider]})
+        return provider
+
     self.connector_registry.local_messenger_factories = {
+        'telegram': telegram_messenger,
         'max': lambda user, ref, record, injected: max_messenger(user, ref)
             if record['enabled'] and str(record['credential_ref']).startswith('connector:') else injected,
         'vk': lambda user, ref, record, injected: injected or VKMessengerProvider(self, ref, user)

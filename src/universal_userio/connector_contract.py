@@ -88,6 +88,7 @@ class ConnectorRegistry:
         self.local_history_factories = {}
         self.local_messenger_factories = {}
         self.http_file_send_policies = {}
+        self.draft_upload_factories = {}
 
     def http_file_send_mode(self, user_id, account_ref, conversation):
         if self.has_account(user_id, account_ref):
@@ -97,7 +98,10 @@ class ConnectorRegistry:
                 return 'messenger'
             if any(counts):
                 raise ConnectorError('unsupported_operation')
-            return None
+            if (conversation.get('source') in self.draft_upload_factories
+                    and sum('reply' in caps for _, caps in advertised) == 1):
+                return 'draft'
+            return 'disabled'
         policy = self.http_file_send_policies.get(conversation.get('source'))
         return policy(user_id, account_ref, conversation) if policy else None
 

@@ -1308,8 +1308,9 @@ class UserIOService:
             if not self.threaded_reply_supported(conv):
                 raise ContactStartError('reply_to_unsupported_for_route')
             anchor = self._reply_anchor(conv, user_id=user, reply_to=reply_to)
-        if upload_id and (not conv or conv['source'] not in {'vk','max'}):
-            raise ValueError('Вложения поддерживаются в личных VK и MAX')
+        upload_factory = self.draft_upload_factories.get(conv['source'])
+        if upload_id and not upload_factory:
+            raise ValueError('Канал не поддерживает вложения в черновиках')
         draft_id = "draft_web_" + hashlib.sha256(f"{user}:{request_id}".encode()).hexdigest()
         media_ids = []
         if media is not None:
@@ -1348,12 +1349,8 @@ class UserIOService:
                     raise ContactStartError('request_id_reused_with_different_reply_to')
             if draft.status == "sending":
                 raise DeliveryUnavailableError("Результат отправки уточняется. Не отправляйте это сообщение повторно.")
-            if conv and conv['source']=='vk':
-                from .vk_web import VKWeb
-                VKWeb(self,user).bind(draft,conv,upload_id)
-            if conv and conv['source']=='max' and upload_id:
-                from .max_web import MaxWeb
-                MaxWeb(self,user).bind(draft,conv,upload_id)
+            if upload_factory and (upload_id or conv['source'] == 'vk'):
+                upload_factory(self, user).bind(draft, conv, upload_id)
         if created and notify:
             self._notify_drafts_for_approval([draft], user_id=user)
         return draft

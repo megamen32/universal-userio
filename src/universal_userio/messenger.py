@@ -56,12 +56,6 @@ class Messenger:
         if registry is not None and registry.has_account(self.user, account_ref):
             from .connector_contract import MessengerConnector
             return MessengerConnector(registry, self.store, self.user, account_ref)
-        if (provider is None and account['provider']=='telegram' and account['enabled']
-                and str(account['credential_ref']).startswith('telegram-qr:')):
-            from .messenger_telegram_mirror import TelegramMirrorProvider
-            provider=TelegramMirrorProvider(self.service,account_ref,self.user)
-            from .connector_contract import ConnectorRegistry
-            provider.file_registry = ConnectorRegistry({(self.user, account_ref): [provider]})
         if registry is not None:
             provider=registry.select_local_messenger(self.user,account_ref,account,provider)
         if provider is not None and getattr(provider,'authorized_user',self.user)!=self.user:
@@ -198,6 +192,9 @@ class Messenger:
         web_upload_mode = None
         if registered or (registry and account['provider'] in registry.http_file_send_policies):
             web_upload_mode = 'messenger' if result['file']['allowed'] and result['file_upload']['allowed'] else 'disabled'
+            if (account['provider'] in registry.draft_upload_factories and result['reply']['allowed']
+                    and not {'file', 'file_upload'}.intersection(ops)):
+                web_upload_mode = None
         return {'schema':SCHEMA, 'account_ref':account_ref, 'channel':account['provider'],
                 'web_upload_mode':web_upload_mode,
                 'sender_id':getattr(provider, 'sender_id', ''),

@@ -118,6 +118,18 @@ def test_ambiguous_file_and_schedule_are_not_advertised(channel):
     assert not calls
 
 
+@pytest.mark.parametrize('source', ['max', 'vk'])
+def test_registered_draft_upload_stays_available(channel, source):
+    service, _, _ = channel
+    registry = service.connector_registry
+    key = service._store.default_user_id, 'custom'
+    class Draft:
+        def capabilities(self):
+            return ['reply']
+    registry.registrations[key] = [Draft()]
+    assert registry.http_file_send_mode(*key, {'source': source}) == 'draft'
+
+
 def test_local_dion_refresh_uses_account_connector(tmp_path, monkeypatch):
     from universal_userio import dion_chat
     from universal_userio.messenger import Messenger
