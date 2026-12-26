@@ -1,0 +1,134 @@
+"""Account operations of a Telegram account that has no v1 connector."""
+import time
+
+import pytest
+
+from universal_userio.contracts import ConversationPolicy, InboxMessage
+from universal_userio.mcp_surface import UserIOMcpSurface
+from universal_userio.personal_tokens import PersonalTokens
+from universal_userio.scoped_permissions import enforce
+from universal_userio.service import UserIOService
+from universal_userio.store import SQLiteUserIOStore
+
+ACCOUNT, PEER, KEY = 'telegram:1', '101', 'a' * 32
+
+
+class TelegramOutbox:
+    def contact_resolution_status(self, account_ref):
+        return {'resolvable': True, 'reason': ''}
+
+    def resolve_contact(self, identifier, *, account_ref):
+        return {'peer_id': PEER, 'name': 'Катя', 'username': identifier}
+
+    def send_reply(self, **kwargs):
+        return f"telegram-qr:account-5:77:{kwargs['draft_id']}"
+
+
+@pytest.fixture
+def world(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / 'state.sqlite3')
+    user = store.default_user_id
+    store.register_account(account_id=ACCOUNT, provider='telegram', display_name='Telegram', enabled=True,
+                           can_read=True, can_reply=True, credential_ref='telegram-qr:account-5', user_id=user)
+    service = UserIOService(store, object(), object(), telegram_outbox=TelegramOutbox())
+    surface = UserIOMcpSurface(store, service)
+
+    def read(operation, **args):
+        return surface.dispatch('userio.messenger.account_read',
+                                {'account_ref': ACCOUNT, 'operation': operation, **args})
+
+    def message(mid, body, *, direction='incoming', at=None):
+        store.ingest(InboxMessage('telegram', f'{ACCOUNT}|{PEER}:{mid}', PEER, body, at or time.time(),
+                                  peer_id=PEER, conversation_kind='direct', direction=direction),
+                     conversation_id='chat1', policy=ConversationPolicy('fixture'), account_ref=ACCOUNT, user_id=user)
+    return store, surface, read, message
+
+
+def test_flags_name_only_what_works(world):
+    flags = world[2]('flags')['flags']
+    assert {name for name, can in flags.items() if can} == {
+        'account_events', 'reconcile', 'history_page', 'profile', 'conversation',
+        'first_contact', 'read_receipts'}
+
+
+def test_feed_has_both_directions_and_reads_but_no_old_history(world):
+    store, _, read, message = world
+    message(1, 'до подписки')
+    first = read('account_events', after=0)['result']
+    assert first == {'head': 0, 'next_cursor': 0, 'events': [], 'gap': False}
+    message(2, 'привет')
+    message(3, 'ответ', direction='outgoing')
+    message(4, 'импорт', at=time.time() - 200000)
+    store.telegram_mirror_state(account_ref=ACCOUNT, peer_id=PEER, read_outbox_max_id=3,
+                               user_id=store.default_user_id)
+    page = read('account_events', after=0)['result']
+    assert [event['type'] for event in page['events']] == ['incoming', 'outgoing', 'read']
+    incoming, _, seen = page['events']
+    assert incoming['message']['text'] == 'привет' and incoming['message']['sender'] == 101
+    assert (incoming['message']['message_ref'], incoming['message']['peer_ref']) == ('2', PEER)
+    assert (seen['peer_ref'], seen['through']) == (PEER, '3')
+    assert page['next_cursor'] == page['head'] == 3
+    assert read('account_events', after=3)['result']['events'] == []
+    assert read('account_events', after=1, limit=1)['result']['next_cursor'] == 2
+    assert read('account_events', after=9)['result']['gap'] is True
+
+
+def test_long_absence_is_a_gap_not_a_silent_loss(world):
+    store, _, read, message = world
+    read('account_events', after=0)
+    message(2, 'раз')
+    message(3, 'два')
+    store._connection.execute('UPDATE account_feed SET at=0')
+    store._connection.commit()
+    assert read('account_events', after=1)['result'] == {
+        'head': 2, 'next_cursor': 2, 'events': [], 'gap': True}
+    message(4, 'три')
+    assert [e['message']['text'] for e in read('account_events', after=2)['result']['events']] == ['три']
+
+
+def test_history_is_newest_first_and_pages(world):
+    _, _, read, message = world
+    assert read('history_page', peer_ref='999')['result'] == {'messages': [], 'next_cursor': None}
+    for mid in (1, 2, 3):
+        message(mid, str(mid), at=1000 + mid)
+    page = read('history_page', peer_ref=PEER, limit=2)['result']
+    assert [m['text'] for m in page['messages']] == ['3', '2']
+    rest = read('history_page', peer_ref=PEER, limit=2, cursor=page['next_cursor'])['result']
+    assert [m['text'] for m in rest['messages']] == ['1'] and rest['next_cursor'] is None
+
+
+def test_first_contact_by_name_then_by_number_and_its_reconciliation(world):
+    store, surface, read, _ = world
+    assert read('conversation', peer_ref=PEER)['ok'] is False
+    profile = read('profile', peer_ref=PEER, identifier='katya')['result']['profile']
+    assert profile == {'id': 101, 'name': 'Катя', 'username': 'katya'}
+    chat = read('conversation', peer_ref=PEER)['result']['conversation_id']
+    assert read('reconcile', peer_ref=PEER, request_id=KEY)['result']['status'] == 'absent'
+    draft = surface.dispatch('userio.messages.prepare', {
+        'account_ref': ACCOUNT, 'conversation_id': chat, 'text': 'Здравствуйте', 'request_id': KEY})
+    assert draft['conversation_id'] == chat, draft
+    assert read('reconcile', peer_ref=PEER, request_id=KEY)['result']['status'] == 'absent'
+    with store._connection:
+        store._connection.execute("UPDATE drafts SET status='approved',outbox_receipt=? WHERE id=?",
+                                  (f"telegram-qr:account-5:77:{draft['draft_id']}", draft['draft_id']))
+    assert read('reconcile', peer_ref=PEER, request_id=KEY)['result'] == {
+        'status': 'sent', 'message_ref': '77', 'peer_ref': PEER}
+
+
+def test_scoped_token_needs_the_whole_account(world):
+    store = world[0]
+    user, tokens = store.default_user_id, PersonalTokens(store)
+
+    def principal(access, chats):
+        made = tokens.create(user, 'Fixture', scope='scoped_messenger',
+                             grants=[{'account_ref': ACCOUNT, 'access': access, 'chats': chats}])
+        return store.authenticate_token(made['token'])
+    args = {'account_ref': ACCOUNT, 'operation': 'account_events'}
+    enforce(store, principal('read_only', None), 'userio.messenger.account_read', args)
+    enforce(store, principal('read_write', None), 'userio.messenger.account_write', args)
+    with pytest.raises(PermissionError, match='read_only'):
+        enforce(store, principal('read_only', None), 'userio.messenger.account_write', args)
+    world[3](1, 'чат')
+    some = principal('read_write', [{'conversation_id': 'chat1', 'access': 'read_write'}])
+    with pytest.raises(PermissionError, match='account_scope_required'):
+        enforce(store, some, 'userio.messenger.account_read', args)

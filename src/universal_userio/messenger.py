@@ -1054,6 +1054,9 @@ def dispatch(store, service, principal, name, arguments):
     api = Messenger(store,service,principal)
     op = name.removeprefix('userio.messenger.')
     try:
+        if op in {'account_read','account_write'}:
+            from .account_operations import run
+            return run(api, op, **arguments)
         if principal.read_only and op not in {'capabilities','history','has_contacted','get','resolve','media','events'}:
             raise PermissionError('read_only_token')
         if op == 'capabilities': return {'ok':True,**api.capabilities(**arguments)}
