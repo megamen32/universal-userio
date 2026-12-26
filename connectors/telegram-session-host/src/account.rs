@@ -10,7 +10,7 @@ pub(super) fn capabilities(g: &V) -> Vec<&'static str> {
         caps.extend(["reply", "first_contact"]);
     }
     if rpc("get_entity") {
-        caps.push("profile");
+        caps.extend(["profile", "contact.resolve"]);
     }
     if rpc("search_chats") {
         caps.push("search_groups");
@@ -37,6 +37,10 @@ fn peer(v: &V) -> Result<String> {
     let n = v.as_str().context("peer")?.parse::<i64>()?;
     ensure!(n != 0);
     Ok(n.to_string())
+}
+/// Person ids no longer fit into 32 bits, message ids still do.
+fn id64(v: &V) -> Result<i64> {
+    v.as_i64().filter(|n| *n > 0).context("person")
 }
 fn mid(v: &V) -> Result<i64> {
     id(&json!(v.as_str().context("message")?.parse::<i64>()?))
@@ -108,6 +112,19 @@ impl App {
         }
         Ok(json!({"head":head,"next_cursor":next,"events":events,"gap":after>head}))
     }
+    /// An exact username of a person. Groups and channels are not contacts.
+    fn resolve(&self, x: &V) -> Result<V> {
+        let name = x["username"].as_str().context("username")?;
+        ensure!(name.len() <= 32 && name.bytes().any(|c| c.is_ascii_alphabetic()));
+        ensure!(name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
+        let e = self.submit("get_entity", json!({"entity":format!("@{name}")}), None)?;
+        ensure!(e["group"] != true && e["broadcast"] != true && e["title"].is_null());
+        let full = ["first_name", "last_name"].map(|k| e[k].as_str().unwrap_or_default());
+        let known = e["name"].as_str().map(String::from);
+        Ok(json!({"peer_id":id64(&e["id"])?.to_string(),
+            "name":known.unwrap_or_else(|| full.join(" ").trim().to_owned()),
+            "username":e["username"].as_str().unwrap_or(name)}))
+    }
     fn reconcile(&self, p: &str, key: &str) -> Result<V> {
         let db = self.claims.lock().unwrap();
         let known: Option<i64> = db.query_row(
@@ -178,6 +195,9 @@ impl App {
         }
         if op == "search_groups" {
             return Ok(json!({"groups":self.groups(x)?}));
+        }
+        if op == "contact.resolve" {
+            return self.resolve(x);
         }
         let p = peer(&x["peer_ref"])?;
         let key = || {

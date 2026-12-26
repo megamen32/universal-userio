@@ -102,8 +102,7 @@ def _events(api, account_ref, data):
         after = head if after is None else after
         rows = db.execute('SELECT * FROM account_feed WHERE user_id=? AND account_ref=? '
                           'AND seq>? ORDER BY seq LIMIT ?', (*scope, after, limit)).fetchall()
-    # Zero is a consumer that has never read this feed, so it has missed nothing.
-    if after > head or 0 < after < pruned:
+    if after > head or after < pruned:
         return {'head': head, 'next_cursor': head, 'events': [], 'gap': True}
     events = [event for event in (_event(api, account_ref, row) for row in rows) if event]
     return {'head': head, 'next_cursor': rows[-1]['seq'] if rows else after,
@@ -177,13 +176,19 @@ def _profile(api, account_ref, data):
         if conv is None:
             raise KeyError('conversation_not_found')
         return {'profile': {'id': int(peer), 'name': str(conv['sender']), 'username': None}}
+    found = remember(api, account_ref, peer, data['identifier'])
+    return {'profile': {'id': int(peer), 'name': found.display_name,
+                        'username': found.detail.get('username') or None}}
+
+
+def remember(api, account_ref, peer, identifier):
+    """Resolve a name and keep its chat. Nothing is sent."""
     starter = api.service.contact_starter
-    found = starter.resolve(user_id=api.user, account_ref=account_ref, identifier=data['identifier'])
+    found = starter.resolve(user_id=api.user, account_ref=account_ref, identifier=identifier)
     if found.peer_id != peer:
         raise ValueError('chat_mismatch')
     starter.conversation(found, user_id=api.user)
-    return {'profile': {'id': int(peer), 'name': found.display_name,
-                        'username': found.detail.get('username') or None}}
+    return found
 
 
 def _known(api, account_ref, peer):

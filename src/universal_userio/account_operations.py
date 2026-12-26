@@ -47,7 +47,9 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
         if operation == 'reconcile':
             data['request_id'] = 'draft_web_' + hashlib.sha256(f'{api.user}:{key}'.encode()).hexdigest()
     if registered and operation != 'conversation':
-        data.pop('identifier', None)
+        identifier = data.pop('identifier', None)
+        if operation == 'profile' and identifier:
+            stored_account.remember(api, account_ref, data['peer_ref'], identifier)
         result = registry.execute(api.user, account_ref, operation, data)
     else:
         result = stored_account.execute(api, account_ref, operation, data)

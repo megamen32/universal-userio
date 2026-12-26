@@ -233,6 +233,11 @@ def test_host(tmp_path):
         assert len(call('search_groups',query='Public')['result']['groups'])==1
         assert call('join_group',peer_ref='-1000000000022',query='Public',request_id='c')['result']['member']
         assert call('profile',peer_ref='42')['result']['profile']['id']==42
+        assert call('contact.resolve',username='katya')['result']=={'peer_id':'42','name':'','username':'katya'}
+        assert not call('contact.resolve',username='not a name')['ok']
+        assert read('conversation',peer_ref='42')['ok'] is False
+        assert read('profile',peer_ref='42',identifier='katya')['result']['profile']['id']==42
+        assert read('conversation',peer_ref='42')['result']['conversation_id']
         assert call('forward',peer_ref='42',original={'peer_ref':'43','message_ref':'7'},text='test',request_id='d')['result']['message_ref']=='25'
     finally:
         finish.set()
