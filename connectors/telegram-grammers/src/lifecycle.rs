@@ -64,9 +64,38 @@ mod incoming_handoff_tests {
             assert_eq!(message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
             assert_eq!(read_message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
         }
-        // Mutation admission remains cache-only; Never would panic on any network.
+        // Reaction admission remains cache-only; Never would panic on any network.
         let missing=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
         assert!(message_peer(None,&Never,&session,&missing).await.is_err());
+    }
+
+    /// Answers one page of dialogs that holds user 99 and counts the lookups.
+    struct Dialogs(std::sync::atomic::AtomicUsize);
+    impl Invoker for Dialogs {
+        async fn invoke<R:grammers_tl_types::RemoteCall+Sync>(&self,request:&R)->Result<R::Return,grammers_mtsender::InvocationError> {
+            use grammers_tl_types::{Deserializable,Identifiable,Serializable,functions as f};
+            assert_eq!(&request.to_bytes()[..4],&f::messages::GetDialogs::CONSTRUCTOR_ID.to_le_bytes());
+            self.0.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            let mut user=Vec::new();
+            0xb1b8cc83u32.serialize(&mut user); 1i32.serialize(&mut user); 0i32.serialize(&mut user);
+            99i64.serialize(&mut user); 456i64.serialize(&mut user);
+            let page=e::messages::Dialogs::Dialogs(t::messages::Dialogs {
+                dialogs:vec![],messages:vec![],chats:vec![],users:vec![e::User::from_bytes(&user).unwrap()] }).to_bytes();
+            Ok(R::Return::from_bytes(&page).unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn send_finds_a_first_writer_once_and_reports_a_stranger_as_not_submitted() {
+        use grammers_session::storages::MemorySession;
+        let (session,dialogs)=(MemorySession::default(),Dialogs(Default::default()));
+        let reference=|peer:&str| crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into()};
+        for _ in 0..2 {
+            let peer=send_peer(None,&dialogs,&session,&reference("99")).await.unwrap();
+            assert_eq!(peer.auth.hash(),456);
+        }
+        assert_eq!(dialogs.0.load(std::sync::atomic::Ordering::SeqCst),1);
+        assert_eq!(send_peer(None,&dialogs,&session,&reference("98")).await.err(),Some("not_submitted"));
     }
     #[tokio::test(start_paused = true)]
     async fn cold_read_recovery_leaves_margin_before_core_http_deadline() {
@@ -348,7 +377,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let peer=if reference.peer_id==expected.to_string() {
                         grammers_tl_types::enums::InputPeer::PeerSelf
                     } else {
-                        message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("unknown")?.as_ref(),&reference).await?.into()
+                        send_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&reference).await?.into()
                     };
                     crate::scheduled::execute(&invoker,library.as_ref(),peer,&config,input).await
                 }.await;
@@ -356,10 +385,11 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
             }
             Command::DraftStored(db,user,account,chat,text,random,reply) => {
                 let result=async {
-                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("forbidden") }
+                    // Every refusal before SendMessage is a known non-delivery.
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("not_submitted") }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
-                    let reference=config.scoped_conversation(&chat).map_err(|_| "unknown")?.ok_or("forbidden")?;
-                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("unknown")?.as_ref(),&reference).await.map_err(|_| "forbidden")?;
+                    let reference=config.scoped_conversation(&chat).map_err(|_| "not_submitted")?.ok_or("not_submitted")?;
+                    let peer=send_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&reference).await?;
                     let updates=invoker.invoke(&grammers_tl_types::functions::messages::SendMessage { no_webpage:true,silent:false,background:false,clear_draft:false,noforwards:false,update_stickersets_order:false,invert_media:false,allow_paid_floodskip:false,peer:peer.into(),reply_to:None,message:text,random_id:random,reply_markup:None,entities:None,schedule_date:None,schedule_repeat_period:None,send_as:None,quick_reply_shortcut:None,effect:None,allow_paid_stars:None,suggested_post:None,rich_message:None }).await.map_err(|_| "unknown")?;
                     let list=match updates {
                         grammers_tl_types::enums::Updates::UpdateShortSentMessage(v) if v.out && v.id>0 => return Ok(v.id.to_string()),
@@ -478,8 +508,23 @@ where F:std::future::Future<Output=Result<T,&'static str>> {
     tokio::time::timeout(STORED_READ_BUDGET,operation).await.map_err(|_| timeout_error)?
 }
 
-/// Only read operations may recover a verified stored direct peer. Mutation
-/// paths keep their original cache-based admission and never use this lookup.
+/// The peer of an approved send. Someone who wrote first can be missing from
+/// the session cache, so the exact stored user is looked up in this account's
+/// own dialogs and cached. Nothing has been sent when this fails.
+async fn send_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
+    use grammers_session::types::{PeerId,PeerInfo};
+    let peer=read_message_peer(library,invoker,session,reference).await.map_err(|_| "not_submitted")?;
+    if let Some(id)=peer.id.bare_id().filter(|id| PeerId::user(*id)==Some(peer.id)) {
+        if session.peer(peer.id).await.ok().flatten().and_then(|info| info.auth()).is_none() {
+            // A failed cache write only costs the next send another lookup.
+            let _=session.cache_peer(PeerInfo::User { id,auth:Some(peer.auth),bot:None,is_self:None }).await;
+        }
+    }
+    Ok(peer)
+}
+
+/// Recovers a verified stored direct peer from the account's own dialogs.
+/// Reactions keep the cache-only admission of [`message_peer`].
 async fn read_message_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
     let id=reference.peer_id.parse::<i64>().ok()
         .and_then(grammers_session::types::PeerId::from_bot_api_dialog_id).ok_or("scope forbidden")?;
