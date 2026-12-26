@@ -73,7 +73,7 @@ def test_host(tmp_path):
             if self.path.endswith('/operations/send'):
                 return self.answer(dict(operation_id='send', state='succeeded', result=message(8, True)))
             if 'operations:by-key' in self.path:
-                if forwarded in self.path:
+                if forwarded in self.path and forwarded in sends:
                     return self.answer(dict(operation=dict(state='succeeded', result=message(8, True))))
                 if 'unknown' in self.path:
                     return self.answer(dict(state='running'))
