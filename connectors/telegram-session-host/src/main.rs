@@ -116,6 +116,9 @@ impl App {
             if ok {
                 return Ok(body);
             }
+            if body["code"] == "invalid_arguments" {
+                bail!("invalid_arguments");
+            }
             ensure!(body["code"] == "stale_grant");
             g = self.refresh(Some(&g["account_handle"]))?;
         }

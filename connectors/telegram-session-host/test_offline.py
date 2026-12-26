@@ -4,6 +4,7 @@ import socket
 import subprocess
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 
@@ -57,6 +58,8 @@ def test_host(tmp_path):
             self.wfile.write(json.dumps(value).encode())
 
         def do_GET(self):
+            if self.path.endswith('/operations/send'):
+                return self.answer(dict(operation_id='send', state='succeeded', result=message(8, True)))
             if 'operations:by-key' in self.path:
                 if 'lost' in self.path:
                     return self.answer(dict(operation=dict(state='succeeded', result=message(10, True))))
@@ -76,10 +79,15 @@ def test_host(tmp_path):
         def do_POST(self):
             nonlocal ack
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            if self.path.endswith('/grants') or self.path.endswith('/renew'):
+            if self.path.endswith('/renew'):
+                assert body == {'grant_epoch': 1}
                 grants.append(body)
+                return self.answer(dict(expires_at='2099-01-01T00:00:00Z'))
+            if self.path.endswith('/grants'):
+                grants.append(body)
+                expiry = (datetime.now(timezone.utc) + timedelta(seconds=45)).isoformat()
                 return self.answer(dict(account_handle=f'g{len(grants)}', grant_epoch=1,
-                    expires_at='2099-01-01T00:00:00Z', event_cursor=str(ack),
+                    expires_at=expiry if len(grants) >= 2 else '2099-01-01T00:00:00Z', event_cursor=str(ack),
                     methods=['send_message', 'get_messages', 'events.subscribe'], capabilities=['rpc','events']))
             if self.path == '/v1/messages':
                 event = body['event']
@@ -104,7 +112,7 @@ def test_host(tmp_path):
             started.set()
             assert early.wait(3)
             time.sleep(.1)
-            self.answer(dict(state='succeeded', result=message(8, True)))
+            self.answer(dict(state='queued', operation_id='send'), 202)
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -140,6 +148,10 @@ def test_host(tmp_path):
                 break
             time.sleep(.05)
         assert ack == 5 and len(reads) == 2
+        assert {'grant_epoch': 1} in grants
+        req = Request(f'http://127.0.0.1:{port}/v1/capabilities',
+                      headers={'Authorization':'Bearer CONNECTOR_TOKEN_FILE'})
+        assert json.load(urlopen(req, timeout=3)) == {'version':1, 'capabilities':['reply']}
         assert [e['cursor'] for e in seen] == ['1','1','2','3','4','5']
         assert seen[2]['message']['id'] == seen[1]['message']['id']
         assert seen[3]['event_type'] == 'message_read'

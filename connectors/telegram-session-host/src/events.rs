@@ -60,11 +60,16 @@ impl App {
             let mut messages = Vec::new();
             // Use only the host's native history operation, never infer missing ids.
             loop {
-                let page = self.submit(
+                let page = match self.submit(
                     "get_messages",
                     json!({"entity":peer,"limit":100,"offset_id":before}),
                     None,
-                )?;
+                ) {
+                    // Older hosts accept only explicit ids. Keep the durable gap;
+                    // never guess ids or stall unrelated events on that version.
+                    Err(e) if e.to_string() == "invalid_arguments" && before == 0 => return Ok(()),
+                    other => other?,
+                };
                 let rows = page.as_array().context("history")?;
                 if rows.is_empty() {
                     break;
