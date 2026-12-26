@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 
-READ_TOOLS = {'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events'}
+READ_TOOLS = {'account_read', 'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events'}
 
 
 def validate_grants(store, user_id, grants):

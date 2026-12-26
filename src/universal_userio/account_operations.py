@@ -1,0 +1,45 @@
+"""MCP binding for account-wide v1 connector capabilities."""
+import hashlib
+
+READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile')
+WRITE = ('delete_own', 'join_group', 'forward')
+
+
+def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=False, **data):
+    api._allow(account_ref, 'read')
+    grants = api.principal.messenger_grants
+    grant = next((g for g in grants or () if g['account_ref'] == account_ref), None)
+    if grants is not None and (not grant or grant['chats'] is not None):
+        raise PermissionError('account_scope_required')
+    registry = getattr(api.service, 'connector_registry', None)
+    if not registry or not registry.has_account(api.user, account_ref):
+        raise ValueError('unsupported_operation')
+    writable = (not api.principal.read_only and (not grant or grant['access'] == 'read_write')
+                and 'reply' in api._account(account_ref)['capabilities']
+                and api.store.capability_enabled('send', user_id=api.user)
+                and api.store.send_enabled(user_id=api.user))
+    if tool == 'account_write':
+        if not writable or confirm is not True or operation not in WRITE:
+            raise PermissionError('write_not_allowed')
+    elif operation == 'flags':
+        routes = registry.advertised(api.user, account_ref)
+        flags = {name: sum(name in caps for _, caps in routes) == 1 and (name in READ or name == 'read_receipts' or writable)
+                 for name in (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts')}
+        return {'ok': True, 'flags': flags}
+    elif operation not in READ:
+        raise ValueError('unsupported_operation')
+    if conversation_id:
+        chat = api._conversation(account_ref, conversation_id)
+        if 'peer_ref' in data and data['peer_ref'] != str(chat['peer_id']):
+            raise ValueError('chat_mismatch')
+        data['peer_ref'] = str(chat['peer_id'])
+    if operation not in ('account_events', 'search_groups') and not data.get('peer_ref'):
+        raise ValueError('peer_required')
+    if operation in WRITE or operation == 'reconcile':
+        key = data.get('request_id')
+        if not isinstance(key, str) or not 16 <= len(key) <= 80 or not key.isascii() or not key.replace('_','a').replace('-','a').isalnum():
+            raise ValueError('request_id_required')
+        if operation == 'reconcile':
+            data['request_id'] = 'draft_web_' + hashlib.sha256(f'{api.user}:{key}'.encode()).hexdigest()
+    result = registry.execute(api.user, account_ref, operation, data)
+    return {'ok': True, 'result': result}

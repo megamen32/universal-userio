@@ -13,6 +13,7 @@ use std::{
 };
 use tiny_http::{Header, Method, Request, Response, Server};
 
+mod account;
 mod events;
 
 struct App {
@@ -220,6 +221,19 @@ impl App {
             json!({"version":1,"request_id":rid,"ok":false,
             "error":{"code":code,"effect":if code=="unknown" {"unknown"} else {"none"}}})
         };
+        if req["operation"] != "reply"
+            && req["version"] == 1
+            && req["account_ref"] == self.account
+            && rid.is_string()
+        {
+            let op = req["operation"].as_str().unwrap_or_default();
+            return match self.account_op(op, input) {
+                Ok(result) => {
+                    json!({"version":1,"request_id":rid,"ok":true,"effect":"accepted","result":result})
+                }
+                Err(_) => error("unknown"),
+            };
+        }
         if req["operation"] != "reply" || input["kind"] != "draft" {
             return error("unsupported_operation");
         }
@@ -258,7 +272,7 @@ impl App {
             match self.refresh(None) {
                 Ok(g) => (
                     200,
-                    json!({"version":1,"capabilities":if supports(&g,"rpc","send_message") {vec!["reply"]} else {vec![]}}),
+                    json!({"version":1,"capabilities":account::capabilities(&g)}),
                 ),
                 Err(_) => (503, V::Null),
             }
@@ -287,6 +301,8 @@ fn main() -> Result<()> {
     let db = Connection::open(var("CLAIMS")?)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS gap_pages(account TEXT,cursor TEXT,peer TEXT,mid INTEGER,body TEXT,PRIMARY KEY(account,cursor,peer,mid));")?;
     db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims(account TEXT,draft TEXT,peer TEXT,intent BLOB,mid INTEGER,PRIMARY KEY(account,draft));")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS feed(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,key TEXT,body TEXT,UNIQUE(account,key));
+        CREATE TABLE IF NOT EXISTS mutations(account TEXT,key TEXT,intent BLOB,PRIMARY KEY(account,key));")?;
     let app = Arc::new(App {
         client: Client::builder()
             .redirect(reqwest::redirect::Policy::none())

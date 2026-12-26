@@ -99,7 +99,7 @@ def test_host(tmp_path):
                 expiry = (datetime.now(timezone.utc) + timedelta(seconds=45)).isoformat()
                 return self.answer(dict(account_handle=f'g{len(grants)}', grant_epoch=1,
                     expires_at=expiry if len(grants) >= 2 else '2099-01-01T00:00:00Z', event_cursor=str(ack),
-                    methods=['send_message', 'get_messages', 'events.subscribe'], capabilities=['rpc','events']))
+                    methods=['send_message', 'get_messages', 'events.subscribe','join_channel','search_chats','get_entity','forward_messages','delete_messages'], capabilities=['rpc','events']))
             if self.path == '/v1/messages':
                 event = body['event']
                 seen.append(event)
@@ -112,6 +112,22 @@ def test_host(tmp_path):
                 ack = int(body['cursor'])
                 return self.answer(dict(cursor=str(ack), acknowledged=True))
             assert self.path.endswith('/operations')
+            method, args = body['method'], body['arguments']
+            if method in ('search_chats','join_channel','get_entity','forward_messages','delete_messages'):
+                if method in ('join_channel','delete_messages','forward_messages'):
+                    sends.append(method)
+                group = dict(group=True, id=22, title='Public', member='join_channel' in sends)
+                result = {'search_chats':[group,dict(group=False)], 'join_channel':{'accepted':True},
+                          'get_entity':dict(id=42), 'forward_messages':[message(25,True)],
+                          'delete_messages':{'affected':[]}}[method]
+                return self.answer(dict(state='succeeded', result=result))
+            if method == 'get_messages' and ack == 8:
+                if 'ids' in args:
+                    mid = args['ids'][0]
+                    result = [None] if 'delete_messages' in sends else [message(mid,mid==8)]
+                else:
+                    result = [] if args.get('offset_id') else [message(7)]
+                return self.answer(dict(state='succeeded',result=result))
             if body['method'] == 'get_messages':
                 reads.append(body)
                 if ack == 3:
@@ -169,7 +185,8 @@ def test_host(tmp_path):
         assert {'grant_epoch': 1} in grants
         req = Request(f'http://127.0.0.1:{port}/v1/capabilities',
                       headers={'Authorization':'Bearer CONNECTOR_TOKEN_FILE'})
-        assert json.load(urlopen(req, timeout=3)) == {'version':1, 'capabilities':['reply']}
+        caps = json.load(urlopen(req, timeout=3))['capabilities']
+        assert {'reply','first_contact','group_reply','forward','delete_own','read_receipts'} <= set(caps)
         assert [e['message']['id'] for e in seen if e['cursor']=='4' and 'message' in e] == [8,9,10]
         assert seen[2]['message']['id'] == seen[1]['message']['id']
         assert seen[3]['event_type'] == 'message_read'
@@ -185,6 +202,23 @@ def test_host(tmp_path):
             time.sleep(.05)
         assert ack == 8 and seen[-3]['origin'] == 'connector'
         assert seen[-2]['origin'] == 'unattributed' and seen[-1]['message']['id'] == 13
+        def call(op, **data):
+            payload = dict(version=1,request_id='test',account_ref=ACCOUNT,operation=op,input=data)
+            return json.load(urlopen(Request(f'http://127.0.0.1:{port}/v1/execute',json.dumps(payload).encode(),
+                {'Authorization':'Bearer CONNECTOR_TOKEN_FILE'}),timeout=5))
+        feed = call('account_events',after=0)['result']
+        assert [e['type'] for e in feed['events']] == ['incoming','read','gap','gap','outgoing','outgoing','incoming']
+        assert feed['events'][1]['through']=='8' and feed['events'][-2]['origin']=='unattributed'
+        assert call('reconcile',peer_ref='42',request_id='draft')['result']['message_ref']=='8'
+        assert not call('reconcile',peer_ref='43',request_id='draft')['ok']
+        assert not call('delete_own',peer_ref='42',message_ref='7',request_id='a')['ok']
+        assert call('delete_own',peer_ref='42',message_ref='8',request_id='b')['result']['deleted']
+        assert call('history_page',peer_ref='42')['result']['next_cursor']=='7'
+        assert not call('history_page',peer_ref='-1000000000022',cursor='7')['result']['messages']
+        assert len(call('search_groups',query='Public')['result']['groups'])==1
+        assert call('join_group',peer_ref='-1000000000022',query='Public',request_id='c')['result']['member']
+        assert call('profile',peer_ref='42')['result']['profile']['id']==42
+        assert call('forward',peer_ref='42',original={'peer_ref':'43','message_ref':'7'},text='test',request_id='d')['result']['message_ref']=='25'
     finally:
         finish.set()
         proc.kill()

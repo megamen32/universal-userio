@@ -392,7 +392,21 @@ TOOL_SPECS = (
 )
 
 
+_ACCOUNT_FIELDS = {
+    'account_ref': {'type':'string'}, 'peer_ref': {'type':'string'}, 'conversation_id': {'type':'string'},
+    'request_id': {'type':'string'}, 'query': {'type':'string'}, 'limit': {'type':'integer','minimum':1,'maximum':100},
+}
 MESSENGER_SPECS = (
+    ToolSpec('userio.messenger.account_read',
+        'Account-wide connector operations. Use peer_ref or conversation_id for chat reads. Persist next_cursor for account_events (after integer) or history_page (cursor string). Reconcile by original request_id.',
+        schema({**_ACCOUNT_FIELDS, 'operation':{'type':'string','enum':['flags','account_events','reconcile','history_page','search_groups','profile']},
+            'after':{'type':'integer','minimum':0},'cursor':{'type':'string'}},['account_ref','operation'])),
+    ToolSpec('userio.messenger.account_write',
+        'Confirm one mutation. Join with original search query, delete own message by message_ref, or forward original {peer_ref,message_ref} with text. Do not repeat unknown effects.',
+        schema({**_ACCOUNT_FIELDS,'operation':{'type':'string','enum':['join_group','delete_own','forward']},
+            'message_ref':{'type':'string'},'confirm':{'type':'boolean'},'text':{'type':'string'},
+            'original':schema({'peer_ref':{'type':'string'},'message_ref':{'type':'string'}},['peer_ref','message_ref'])},
+            ['account_ref','operation','request_id','confirm'])),
     ToolSpec('userio.messenger.has_contacted',
         'Check one direct contact conversation or strictly typed Telegram username for historical outgoing. Username requires refresh=true and account-wide read scope; provider username READ and local projection only, never phone import. Metadata only; no sends or read ACK. '
         'CONTACTED needs outgoing evidence; NOT_CONTACTED needs certified complete accessible scope; otherwise UNKNOWN. Other accounts/channels and deleted history are excluded.',
@@ -653,6 +667,8 @@ TOOL_CAPABILITIES = {
     'userio.calls.telegram.start':'send', 'userio.calls.telegram.get':'read', 'userio.calls.telegram.stop':'send',
     'userio.calls.matrix.start':'send', 'userio.calls.matrix.get':'read', 'userio.calls.matrix.stop':'send',
     'userio.messenger.upload': 'send',
+    'userio.messenger.account_read': 'read',
+    'userio.messenger.account_write': 'send',
     'userio.messenger.events': 'read',
     'userio.messenger.capabilities': 'read',
     'userio.messenger.history': 'read',

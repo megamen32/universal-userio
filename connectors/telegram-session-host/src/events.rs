@@ -34,9 +34,12 @@ impl App {
         Ok("unattributed")
     }
 
-    fn save(&self, mut event: V) -> Result<V> {
+    fn save(&self, mut event: V, live: bool) -> Result<V> {
         if event["message"]["outgoing"] == true {
             event["origin"] = json!(self.origin(&event["message"])?);
+        }
+        if live {
+            self.record(&event)?;
         }
         let receipt: V = self
             .client
@@ -108,7 +111,10 @@ impl App {
                 let Some((mid, body)) = next else { break };
                 let msg: V = serde_json::from_str(&body)?;
                 if msg["service"] != true {
-                    self.save(json!({"event_type":"new_message","cursor":cursor,"message":msg}))?;
+                    self.save(
+                        json!({"event_type":"new_message","cursor":cursor,"message":msg}),
+                        false,
+                    )?;
                 }
                 self.claims.lock().unwrap().execute(
                     "DELETE FROM gap_pages WHERE account=? AND cursor=? AND peer=? AND mid=?",
@@ -121,7 +127,7 @@ impl App {
 
     fn deliver(&self, event: &V) -> Result<()> {
         let cursor = event["cursor"].as_str().context("cursor")?;
-        let receipt = self.save(event.clone())?;
+        let receipt = self.save(event.clone(), true)?;
         if event["event_type"] == "gap_detected" {
             self.recover(&receipt, cursor)?;
         }

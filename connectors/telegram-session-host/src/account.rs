@@ -1,0 +1,263 @@
+use super::*;
+
+pub(super) fn capabilities(g: &V) -> Vec<&'static str> {
+    let rpc = |m| supports(g, "rpc", m);
+    let mut caps = vec!["reconcile"];
+    if supports(g, "events", "events.subscribe") {
+        caps.extend(["account_events", "read_receipts"]);
+    }
+    if rpc("send_message") {
+        caps.extend(["reply", "first_contact"]);
+    }
+    if rpc("get_entity") {
+        caps.push("profile");
+    }
+    if rpc("search_chats") {
+        caps.push("search_groups");
+        if rpc("join_channel") {
+            caps.push("join_group");
+        }
+    }
+    if rpc("get_messages") {
+        caps.push("history_page");
+        if rpc("send_message") {
+            caps.push("group_reply");
+        }
+        if rpc("delete_messages") {
+            caps.push("delete_own");
+        }
+        if rpc("forward_messages") && rpc("send_message") {
+            caps.push("forward");
+        }
+    }
+    caps
+}
+
+fn peer(v: &V) -> Result<String> {
+    let n = v.as_str().context("peer")?.parse::<i64>()?;
+    ensure!(n != 0);
+    Ok(n.to_string())
+}
+fn mid(v: &V) -> Result<i64> {
+    id(&json!(v.as_str().context("message")?.parse::<i64>()?))
+}
+fn limit(v: &V) -> Result<u64> {
+    let n = v
+        .get("limit")
+        .unwrap_or(&json!(50))
+        .as_u64()
+        .context("limit")?;
+    ensure!((1..=100).contains(&n));
+    Ok(n)
+}
+fn message(m: &V) -> Result<V> {
+    Ok(
+        json!({"message_ref":id(&m["id"])?.to_string(),"peer_ref":m["peer_id"].as_i64().context("peer")?.to_string(),
+        "text":m["message"],"outgoing":m["outgoing"],"sender":m["sender_id"],"date":m["date"],"service":m["service"]}),
+    )
+}
+impl App {
+    pub(super) fn record(&self, e: &V) -> Result<()> {
+        let cursor = e["cursor"].as_str().context("cursor")?;
+        let (key, body) = match e["event_type"].as_str() {
+            Some("new_message") => {
+                let m = message(&e["message"])?;
+                (
+                    format!("m:{}:{}", m["peer_ref"], m["message_ref"]),
+                    json!({"type":if m["outgoing"]==true {"outgoing"} else {"incoming"},"message":m,"origin":e["origin"]}),
+                )
+            }
+            Some("message_read") if e["inbox"] == false => (
+                format!("r:{cursor}"),
+                json!({"type":"read","peer_ref":e["peer_id"].as_i64().context("peer")?.to_string(),"through":id(&e["max_id"])?.to_string()}),
+            ),
+            Some("gap_detected") => (
+                format!("g:{cursor}"),
+                json!({"type":"gap","reason":e["reason"]}),
+            ),
+            _ => return Ok(()),
+        };
+        self.claims.lock().unwrap().execute(
+            "INSERT OR IGNORE INTO feed(account,key,body) VALUES(?,?,?)",
+            params![self.account, key, body.to_string()],
+        )?;
+        Ok(())
+    }
+    fn feed(&self, x: &V) -> Result<V> {
+        let db = self.claims.lock().unwrap();
+        let head: i64 = db.query_row(
+            "SELECT coalesce(max(seq),0) FROM feed WHERE account=?",
+            [&self.account],
+            |r| r.get(0),
+        )?;
+        let after = match x.get("after") {
+            None => head,
+            Some(n) => n.as_i64().context("cursor")?,
+        };
+        ensure!(after >= 0);
+        let mut stmt =
+            db.prepare("SELECT seq,body FROM feed WHERE account=? AND seq>? ORDER BY seq LIMIT ?")?;
+        let mut rows = stmt.query(params![self.account, after, limit(x)?])?;
+        let mut events = vec![];
+        let mut next = after.min(head);
+        while let Some(row) = rows.next()? {
+            next = row.get(0)?;
+            let mut event: V = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            event["cursor"] = json!(next);
+            events.push(event);
+        }
+        Ok(json!({"head":head,"next_cursor":next,"events":events,"gap":after>head}))
+    }
+    fn reconcile(&self, p: &str, key: &str) -> Result<V> {
+        let db = self.claims.lock().unwrap();
+        let known: Option<i64> = db.query_row(
+            "SELECT mid FROM claims WHERE account=? AND draft=? AND peer=?",
+            params![self.account, key, p],
+            |r| r.get(0),
+        )?;
+        let n = match known {
+            Some(n) => n,
+            None => {
+                let m = self.settle(self.lookup(key)?)?;
+                ensure!(m["peer_id"].as_i64() == Some(p.parse()?));
+                let n = id(&m["id"])?;
+                db.execute(
+                    "UPDATE claims SET mid=? WHERE account=? AND draft=?",
+                    params![n, self.account, key],
+                )?;
+                n
+            }
+        };
+        Ok(json!({"status":"sent","message_ref":n.to_string(),"peer_ref":p}))
+    }
+    fn groups(&self, x: &V) -> Result<Vec<V>> {
+        let q = x["query"].as_str().context("query")?.trim();
+        ensure!(!q.is_empty());
+        let list = self.submit("search_chats", json!({"query":q,"limit":limit(x)?}), None)?;
+        list.as_array()
+            .context("groups")?
+            .iter()
+            .filter(|v| v["group"] == true)
+            .map(|v| {
+                let n = v["id"].as_i64().context("id")?;
+                ensure!(n > 0);
+                let mut g = v.clone();
+                g["peer_ref"] = json!((-1_000_000_000_000i64)
+                    .checked_sub(n)
+                    .context("group")?
+                    .to_string());
+                Ok(g)
+            })
+            .collect()
+    }
+    fn mutate(&self, method: &str, args: V, key: &str) -> Result<V> {
+        let k = format!(
+            "uio_{}",
+            format!("{:x}", Sha256::digest(format!("{method}:{key}")))
+        );
+        let db = self.claims.lock().unwrap();
+        let digest = Sha256::digest(args.to_string());
+        let inserted = db.execute(
+            "INSERT OR IGNORE INTO mutations(account,key,intent) VALUES(?,?,?)",
+            params![self.account, k, &digest[..]],
+        )?;
+        if inserted == 0 {
+            db.query_row(
+                "SELECT 1 FROM mutations WHERE account=? AND key=? AND intent=?",
+                params![self.account, k, &digest[..]],
+                |_| Ok(()),
+            )?;
+            return self.settle(self.lookup(&k)?);
+        }
+        self.submit(method, args, Some(&k))
+    }
+    pub(super) fn account_op(&self, op: &str, x: &V) -> Result<V> {
+        ensure!(capabilities(&self.refresh(None)?).contains(&op));
+        if op == "account_events" {
+            return self.feed(x);
+        }
+        if op == "search_groups" {
+            return Ok(json!({"groups":self.groups(x)?}));
+        }
+        let p = peer(&x["peer_ref"])?;
+        let key = || {
+            x["request_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("request")
+        };
+        match op {
+            "reconcile" => self.reconcile(&p, key()?),
+            "profile" => Ok(json!({"profile":self.submit("get_entity",json!({"entity":p}),None)?})),
+            "history_page" => {
+                let offset = match x.get("cursor") {
+                    None => 0,
+                    Some(v) => mid(v)?,
+                };
+                let rows = self.submit(
+                    "get_messages",
+                    json!({"entity":p,"offset_id":offset,"limit":limit(x)?}),
+                    None,
+                )?;
+                let messages = rows
+                    .as_array()
+                    .context("page")?
+                    .iter()
+                    .map(message)
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(
+                    json!({"next_cursor":messages.last().map(|v|&v["message_ref"]),"messages":messages}),
+                )
+            }
+            "join_group" => {
+                let member = || -> Result<bool> {
+                    self.groups(x)?
+                        .iter()
+                        .find(|g| g["peer_ref"] == p)
+                        .and_then(|g| g["member"].as_bool())
+                        .context("membership")
+                };
+                if !member()? {
+                    self.mutate("join_channel", json!({"entity":p}), key()?)?;
+                }
+                Ok(json!({"member":member()?}))
+            }
+            "delete_own" => {
+                let n = mid(&x["message_ref"])?;
+                let read = || self.submit("get_messages", json!({"entity":p,"ids":[n]}), None);
+                let rows = read()?;
+                let m = &rows[0];
+                ensure!(m["id"] == n && m["peer_id"] == p.parse::<i64>()? && m["outgoing"] == true);
+                self.mutate(
+                    "delete_messages",
+                    json!({"entity":p,"message_ids":[n],"revoke":true}),
+                    key()?,
+                )?;
+                ensure!(read()? == json!([null]));
+                Ok(json!({"deleted":true}))
+            }
+            "forward" => {
+                let from = peer(&x["original"]["peer_ref"])?;
+                let n = mid(&x["original"]["message_ref"])?;
+                let text = x["text"].as_str().context("text")?;
+                ensure!(!text.trim().is_empty());
+                let request = key()?;
+                let sent = self.mutate(
+                    "forward_messages",
+                    json!({"entity":p,"from_peer":from,"messages":[n],"drop_author":false}),
+                    request,
+                )?;
+                let forwarded = id(&sent[0]["id"])?;
+                let note = self.mutate(
+                    "send_message",
+                    json!({"entity":p,"message":text,"reply_to":forwarded,"parse_mode":null}),
+                    request,
+                )?;
+                Ok(
+                    json!({"message_ref":forwarded.to_string(),"text_ref":id(&note["id"])?.to_string()}),
+                )
+            }
+            _ => bail!("unsupported"),
+        }
+    }
+}
