@@ -107,7 +107,12 @@ def test_the_control_route_must_be_the_private_voice_route(tmp_path):
         module.control_socket_path(path)
 
 
-def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tmp_path):
+@pytest.mark.parametrize("variant", [
+    "exact", "unanswered", "foreign", "missing_id", "malformed_type",
+    "malformed_turns", "zero_turns", "cleanup_unknown", "legacy", "missing_receipt",
+    "answer_exception", "pcm_unknown", "pcm_missing",
+])
+def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tmp_path, variant):
     module = load()
     root = tmp_path / "calls"
     sent = []
@@ -135,7 +140,34 @@ def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tm
 
     def answers(request):
         sent.append(request)
-        return {"type": "receipt", "state": "completed", "text": "Здравствуйте."}
+        exact = {"type": "receipt", "state": "answered", "text": "Synthetic greeting",
+                 "callId": request["call"]["engine_call_id"], "turns": 1,
+                 "cleanup_acknowledged": True, "local_speech_acknowledged": True}
+        if variant == "unanswered":
+            exact.update(state="unanswered", turns=0, text="")
+        elif variant == "foreign":
+            exact["callId"] = "foreign"
+        elif variant == "missing_id":
+            exact.pop("callId")
+        elif variant == "malformed_type":
+            exact["type"] = ["receipt"]
+        elif variant == "malformed_turns":
+            exact["turns"] = True
+        elif variant == "zero_turns":
+            exact["turns"] = 0
+        elif variant == "cleanup_unknown":
+            exact["cleanup_acknowledged"] = False
+        elif variant == "legacy":
+            exact.pop("cleanup_acknowledged")
+        elif variant == "pcm_unknown":
+            exact["local_speech_acknowledged"] = False
+        elif variant == "pcm_missing":
+            exact.pop("local_speech_acknowledged")
+        elif variant == "missing_receipt":
+            return None
+        elif variant == "answer_exception":
+            raise TimeoutError("synthetic missing receipt")
+        return exact
 
     class Vault:
         def load(self, credential_ref, *, user_id, provider):
@@ -147,13 +179,20 @@ def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tm
         call_root=root, reader_factory=lambda account, secret: Reader(account, secret),
         answers=answers, vault=Vault())
     worker._reader = lambda account, secret: Reader(account, secret)
-    assert worker.poll_once() == 1
+    assert worker.poll_once() == (1 if variant == "exact" else 0)
     assert len(sent) == 1
     assert sent[0]["call"]["caller"] == CALLER
     receipt_id = call(module).receipt_id("matrix:1")
-    assert module.load_receipt(root, receipt_id)["status"] == "sent"
+    stored = module.load_receipt(root, receipt_id)
+    assert stored["status"] == ("sent" if variant == "exact" else "unknown")
+    assert stored["answered"] is (variant == "exact")
     # A keepalive or a repeated sync must not answer the same call again.
     assert worker.poll_once() == 0
+    restarted = module.MatrixInboundCallWorker(
+        Service(), allowed_accounts=(OWN,), rtc_auth_url="https://rtc.example/sfu/get",
+        call_root=root, reader_factory=lambda account, secret: Reader(account, secret),
+        answers=answers, vault=Vault())
+    assert restarted.poll_once() == 0
     assert len(sent) == 1
 
 
@@ -292,7 +331,9 @@ def test_the_claim_is_written_before_the_external_answer(tmp_path):
         # The claim must already be on disk while the answer is running.
         receipt_id = call(module).receipt_id("matrix:1")
         seen.append(module.load_receipt(root, receipt_id))
-        return {"type": "receipt", "state": "completed", "text": "Здравствуйте."}
+        return {"type": "receipt", "state": "answered", "text": "Synthetic greeting",
+                "callId": request["call"]["engine_call_id"], "turns": 1,
+                "cleanup_acknowledged": True, "local_speech_acknowledged": True}
 
     worker = module.MatrixInboundCallWorker(
         Service(), allowed_accounts=(OWN,), rtc_auth_url="https://rtc.example/sfu/get",

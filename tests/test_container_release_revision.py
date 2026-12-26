@@ -807,3 +807,21 @@ def test_contact_sources_hash_only_for_revisions_with_registered_resolver(monkey
     prior = release.backend_recovery_hash_paths("history-pin", {})
     assert history in prior and contact not in prior and registry not in prior
     assert not {history, contact, registry}.intersection(release.backend_recovery_hash_paths("old-pin", {}))
+
+
+def test_provider_watchdog_source_hash_is_revision_bound(monkeypatch):
+    release = _load_release_module()
+    watchdog = "connectors/telegram-grammers/src/watchdog.rs"
+    history = "connectors/telegram-grammers/src/history_page.rs"
+    contact = "connectors/telegram-grammers/src/contact_resolve.rs"
+    assert watchdog in release.BACKEND_SOURCE_HASH_PATHS
+    assert release.backend_source_target(watchdog) == "/opt/userio-telegram-grammers/src/watchdog.rs"
+
+    def ls_tree(args):
+        assert "ls-tree" in args
+        return "\n".join([history, contact] + ([watchdog] if "watchdog-pin" in args else []))
+
+    monkeypatch.setattr(release, "output", ls_tree)
+    assert watchdog in release.backend_recovery_hash_paths("watchdog-pin", {})
+    assert watchdog not in release.backend_recovery_hash_paths("old-pin", {})
+    assert {history, contact} <= set(release.backend_recovery_hash_paths("old-pin", {}))

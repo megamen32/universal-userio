@@ -63,6 +63,8 @@ test('MAX and existing VK personal accounts allow files; unsupported accounts do
   assert.equal(supportsFileUpload('vk', 'vk:123'), true)
   assert.equal(supportsFileUpload('vk', 'vk:bot'), false)
   assert.equal(supportsFileUpload('telegram', 'telegram'), false)
+  assert.equal(supportsFileUpload('unseen', 'custom', 'messenger'), true)
+  assert.equal(supportsFileUpload('telegram', 'telegram:123', 'disabled'), false)
 })
 
 test('empty and over-limit uploads fail before reading bytes; exact 2 MiB succeeds', () => {

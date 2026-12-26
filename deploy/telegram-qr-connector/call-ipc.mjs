@@ -6,6 +6,7 @@
 
 const METHODS = new Set(['messages.getDhConfig', 'phone.requestCall',
   'phone.confirmCall', 'phone.sendSignalingData', 'phone.discardCall']);
+const DISCARD_RECEIPT = 'telegram-relay-discard-fenced-v1';
 
 function integer(value, minimum, maximum, label) {
   if (!Number.isInteger(value) || value < minimum || value > maximum) throw Error(`invalid ${label}`);
@@ -131,10 +132,15 @@ export async function createCallIPC({slots, Api, accountId, recipientId, admissi
   }
   const user = new Api.InputUser({userId: decimal(targetId), accessHash: decimal(providerLong(input.accessHash))});
   let attempted = false, closed = false, call = null, receiptReady = false, dhCache = null;
+  let answerObserved = false;
   let delivery = Promise.resolve(), delivering = 0;
   const early = [];
   const identity = {account_id: accountId, recipient_id: targetId, admission_id: admissionId};
   const boundCall = value => value.admin_id === callerId && value.participant_id === targetId;
+  const observeAnswer = value => {
+    if (call && value.id === call.id && boundCall(value)
+        && (value.type === 'phoneCallAccepted' || value.type === 'phoneCall')) answerObserved = true;
+  };
   const guardPeer = value => {
     if (!call || !receiptReady || !value || value.id !== call.id || value.access_hash !== call.access_hash) throw Error('call peer does not match its persisted receipt');
     return new Api.InputPhoneCall({id: decimal(call.id, {positive: true}), accessHash: decimal(call.access_hash)});
@@ -166,6 +172,7 @@ export async function createCallIPC({slots, Api, accountId, recipientId, admissi
     } else return false;
     if (!receiptReady) return queueEarly(value);
     if (value.id !== call.id) return false;
+    observeAnswer(value);
     return publish(value);
   }
   async function rpc(method, params = {}) {
@@ -190,9 +197,13 @@ export async function createCallIPC({slots, Api, accountId, recipientId, admissi
       const result = normalizeCall(Api, (await item.client.invoke(request)).phoneCall);
       if (!boundCall(result)) throw Error('provider receipt belongs to another call participant');
       call = result;
+      observeAnswer(result);
       await onReceipt({...identity, call: result});
+      const matchingEarly = early.splice(0).filter(update => update.id === call.id);
+      // Latch all already observed evidence before any asynchronous forwarding.
+      for (const update of matchingEarly) observeAnswer(update);
       receiptReady = true;
-      for (const update of early.splice(0)) if (update.id === call.id) await publish(update);
+      for (const update of matchingEarly) await publish(update);
       if (result.type === 'phoneCallAccepted') await publish(result);
       return result;
     }
@@ -203,11 +214,17 @@ export async function createCallIPC({slots, Api, accountId, recipientId, admissi
       const result = normalizeCall(Api, (await item.client.invoke(request)).phoneCall);
       if (result.type !== 'phoneCall' || result.id !== call.id || !boundCall(result)
           || result.key_fingerprint !== params.key_fingerprint) throw Error('provider confirmation does not match the call');
+      observeAnswer(result);
       return result;
     }
     if (method === 'phone.sendSignalingData') {
       return await item.client.invoke(new Api.phone.SendSignalingData({peer: guardPeer(params.peer), data: bytes(params.data)})) === true;
     }
+    const fenced = params.receipt_version !== undefined || params.receipt_request_id !== undefined;
+    if (fenced && (params.receipt_version !== DISCARD_RECEIPT
+        || typeof params.receipt_request_id !== 'string'
+        || !/^rpc-[0-9]{8,19}$/.test(params.receipt_request_id)
+        || params.reason !== 'missed')) throw Error('invalid discard receipt request');
     const request = new Api.phone.DiscardCall({peer: guardPeer(params.peer),
       duration: integer(params.duration, 0, 600, 'call duration'),
       connectionId: params.connection_id === '0' ? 0n : (() => { throw Error('invalid connection ID'); })(),
@@ -216,8 +233,25 @@ export async function createCallIPC({slots, Api, accountId, recipientId, admissi
         : params.reason === 'missed' ? new Api.PhoneCallDiscardReasonMissed()
         : (() => { throw Error('invalid discard reason'); })()});
     const result = await item.client.invoke(request);
-    for (const update of result?.updates ?? []) await forwardUpdate(update);
-    return true;
+    const returned = result?.updates ?? [];
+    let matches = 0, missed = false;
+    for (const update of returned) {
+      // A named terminal receipt comes only from the exact discard response.
+      // The independently forwarded update queue and generic truthy results
+      // are not terminal evidence.
+      if (fenced && Array.isArray(returned) && returned.length <= 64
+          && update instanceof Api.UpdatePhoneCall
+          && update.phoneCall instanceof Api.PhoneCallDiscarded
+          && providerLong(update.phoneCall.id, {positive: true}) === call.id) {
+        matches++;
+        missed = update.phoneCall.reason instanceof Api.PhoneCallDiscardReasonMissed;
+      }
+      await forwardUpdate(update);
+    }
+    if (!fenced) return true;
+    if (matches !== 1 || !missed || answerObserved) return null;
+    return {receipt_type: DISCARD_RECEIPT, ...identity, call_id: call.id,
+      request_id: params.receipt_request_id, discarded: true};
   }
   return {rpc, forwardUpdate, identity: Object.freeze({...identity}),
     async close() { closed = true; early.length = 0; await delivery; }};

@@ -1,7 +1,10 @@
 """Expose the existing private gateway archive through an owned call message."""
+from contextlib import nullcontext
 import json
+import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import uuid
 import wave
@@ -42,7 +45,86 @@ def recorded_track_bytes(call_id, track='caller', root=None):
         return 0
 
 
-def recording(conversation, message, root=None):
+def _unique_pairs(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError('duplicate receipt key')
+        value[key] = item
+    return value
+
+
+def _owned_archive_receipt(folder, conversation, message, user_id, call_id, binding):
+    """Legacy audio stays compatible; new push receipts are tenant-bound."""
+    path = folder / 'reserve-source.json'
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        # Reserve imports always carry a source receipt. A committed v1 DB
+        # binding also blocks native-looking aliases of this same UUID.
+        return binding is None and message.get('message_id') != 'agentcall-archive-' + call_id
+    if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= 8192:
+        return False
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 8192:
+            return False
+        raw = stream.read(8193)
+        if len(raw) != info.st_size:
+            return False
+        receipt = json.loads(raw, object_pairs_hook=_unique_pairs)
+    if (not isinstance(receipt, dict) or receipt.get('host') != 'server-44'
+            or not isinstance(receipt.get('fingerprint'), str)
+            or re.fullmatch(r'[0-9a-f]{64}', receipt['fingerprint']) is None):
+        return False
+    if set(receipt) == {'host', 'fingerprint'}:
+        # The existing SSH importer has this exact historical format. Do not
+        # reinterpret old imports or a malformed newer receipt as a new grant.
+        return binding is None
+    return (binding is not None
+            and all(receipt.get(key) == value for key, value in binding.items())
+            and set(receipt) == {'schema', 'host', 'user_id', 'account_ref', 'peer_ref',
+                             'call_id', 'fingerprint', 'bytes', 'published'}
+            and receipt['schema'] == 'phone-archive-v1' and receipt['published'] is True
+            and type(receipt['bytes']) is int and 0 <= receipt['bytes'] <= 512 * 1024**2
+            and isinstance(user_id, str) and bool(user_id) and receipt['user_id'] == user_id
+            and conversation.get('source') == 'phone'
+            and receipt['account_ref'] == conversation.get('account_ref')
+            and receipt['peer_ref'] == conversation.get('peer_id')
+            and receipt['call_id'] == call_id and message.get('message_id') == 'agentcall-archive-' + call_id
+            and message.get('direction') == 'system' and message.get('body') == 'Звонок завершён')
+
+
+def recording(conversation, message, root=None, *, user_id=None, store=None):
+    """Read only audio published for the authenticated tenant's owned message."""
+    from .agentcall_archive_ownership import lookup
+    try:
+        call_id = str(uuid.UUID(str(message['sender'])))
+        folder = (root or archive_for(conversation)) / call_id
+        # Serialize the DB claim check and filesystem validation with archive
+        # publication. An unclaimed legacy read cannot cross a new commit.
+        with store._lock if store is not None else nullcontext():
+            binding = lookup(store, call_id) if store is not None else None
+            if folder.is_symlink() or not _owned_archive_receipt(folder, conversation, message, user_id, call_id, binding):
+                return None
+            return _recording(conversation, message, root)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, sqlite3.Error):
+        return None
+
+
+def validate_completed_recording(conversation, message, root):
+    """Internal structural check for staged archive intake, not audio readback.
+
+    The receiver already validates its independent authorization and receipt.
+    This function never exposes transcript/track paths and must not serve a
+    caller's audio request before receipt publication.
+    """
+    result = _recording(conversation, message, root)
+    return bool(result and result['complete'])
+
+
+def _recording(conversation, message, root=None):
     if (conversation.get('source') not in {'phone','telegram'} and not str(conversation.get('source', '')).startswith('matrix:')
             or message.get('source') != conversation.get('source')
             or message.get('conversation_id') != conversation.get('id')):
@@ -103,11 +185,11 @@ def recording(conversation, message, root=None):
         return None
 
 
-def enrich(conversation):
+def enrich(conversation, *, user_id=None, store=None):
     if conversation and (conversation.get('source') in {'phone','telegram'} or str(conversation.get('source', '')).startswith('matrix:')):
         for message in conversation.get('messages', []):
             if message.get('direction') == 'system' and message.get('body', '').startswith('Звонок завершён'):
-                audio = recording(conversation, dict(message, conversation_id=conversation['id']))
+                audio = recording(conversation, dict(message, conversation_id=conversation['id']), user_id=user_id, store=store)
                 if audio:
                     message['call_audio'] = audio
     return conversation

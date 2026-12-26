@@ -174,9 +174,13 @@ def handler(
     )
     auto_account_cookie_name = "userio_visitor"
     auto_account_cookie_lifetime = 365 * 24 * 60 * 60
-    from .inbound_connector import registrations, authenticate, ingest
+    from .inbound_connector import registrations, authenticate, ingest, outbound_credential_in_use
     inbound_connectors = registrations(os.environ.get('USERIO_INBOUND_CONNECTORS', '[]'), token,
                                        service.connector_registry, service._store)
+    from .agentcall_archive_wire import (PATH as ARCHIVE_PATH, CONTENT_TYPE as ARCHIVE_CONTENT,
+                                         MAX_BODY as ARCHIVE_MAX_BODY, valid_registration)
+    from .agentcall_archive_push import ArchivePushReceiver, ArchiveConflict
+    archive_receiver = ArchivePushReceiver(service) if any(valid_registration(entry) for entry in inbound_connectors) else None
 
     class UserIOHandler(BaseHTTPRequestHandler):
         def _request_hostname(self) -> str:
@@ -478,9 +482,49 @@ def handler(
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
-            matches = authenticate(inbound_connectors, self.headers.get('Authorization', ''))
+            presented = self.headers.get('Authorization', '')
+            matches = authenticate(inbound_connectors, presented)
+            if path == ARCHIVE_PATH:
+                # Never fall through to generic owner/service/personal authorization.
+                self.close_connection = True
+                if archive_receiver is None:
+                    self._reply(404, {'error': 'not found'}); return
+                if (len(matches) != 1 or not valid_registration(matches[0])
+                        or len(self.headers.get_all('Authorization', [])) != 1
+                        or (token and (not token.isascii() or hmac.compare_digest(presented, 'Bearer ' + token)))):
+                    self._reply(403, {'error': 'archive_scope_denied'}); return
+                try:
+                    secret = presented.removeprefix('Bearer ')
+                    if (service._store.authenticate_token(secret) is not None
+                            or outbound_credential_in_use(secret, service.connector_registry)):
+                        self._reply(403, {'error': 'archive_scope_denied'}); return
+                except Exception:
+                    self._reply(503, {'error': 'archive_temporarily_unavailable'}); return
+                lengths = self.headers.get_all('Content-Length', [])
+                if (self.path != ARCHIVE_PATH or self.headers.get('Transfer-Encoding') is not None
+                        or len(lengths) != 1 or re.fullmatch(r'[1-9][0-9]{0,9}', lengths[0]) is None
+                        or self.headers.get_all('Content-Type', []) != [ARCHIVE_CONTENT]):
+                    self._reply(400, {'error': 'archive_wire_invalid'}); return
+                length = int(lengths[0])
+                if length > ARCHIVE_MAX_BODY:
+                    self._reply(413, {'error': 'archive_size_limit'}); return
+                try:
+                    self.connection.settimeout(10)
+                    duplicate = archive_receiver.accept(matches[0], self.rfile, length)
+                except PermissionError:
+                    self._reply(403, {'error': 'archive_scope_denied'}); return
+                except ArchiveConflict:
+                    self._reply(409, {'error': 'archive_collision'}); return
+                except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                    self._reply(400, {'error': 'archive_invalid'}); return
+                except Exception:
+                    # Do not log or reflect untrusted provider/recording data.
+                    self._reply(503, {'error': 'archive_temporarily_unavailable'}); return
+                self._reply(200 if duplicate else 202, {'ok': True, 'duplicate': duplicate},
+                            {'Cache-Control': 'no-store'})
+                return
             if matches:
-                if len(matches) != 1 or path != '/v1/messages':
+                if len(matches) != 1 or path != '/v1/messages' or valid_registration(matches[0]):
                     self._reply(403, {'error': 'inbound_scope_denied'}); return
                 try:
                     if not 0 < int(self.headers.get('Content-Length', '0')) <= 1_048_576:
@@ -813,7 +857,11 @@ def handler(
             principal = self._principal(allow_proxy=path != "/mcp")
             noticeplace_machine=False
             matrix_notice_token = os.environ.get('USERIO_MATRIX_NOTICE_TOKEN','')
-            if (principal is None and path in {'/v1/calls/matrix/noticeplace', '/v1/calls/telegram/noticeplace'} and matrix_notice_token
+            if (principal is None and path in {'/v1/calls/matrix/noticeplace', '/v1/calls/telegram/noticeplace',
+                                              '/v1/calls/matrix/noticeplace/fenced-v1',
+                                              '/v1/calls/matrix/noticeplace/fenced-v1/close',
+                                              '/v1/calls/telegram/noticeplace/fenced-v1',
+                                              '/v1/calls/telegram/noticeplace/fenced-v1/close'} and matrix_notice_token
                     and hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+matrix_notice_token)):
                 principal = service._store.owner()
                 noticeplace_machine=True
@@ -1322,6 +1370,20 @@ def handler(
                     record = calls_for(service).stop(path.split('/')[-2],user_id)
                     self._reply(200, {'ok':True,'call':record})
                     return
+                if path in {'/v1/calls/matrix/noticeplace/fenced-v1', '/v1/calls/matrix/noticeplace/fenced-v1/close',
+                            '/v1/calls/telegram/noticeplace/fenced-v1', '/v1/calls/telegram/noticeplace/fenced-v1/close'}:
+                    from .noticeplace_calls import noticeplace_close, noticeplace_fenced_call
+                    if not service._store.capability_enabled('send', user_id=user_id):
+                        self._reply(403, {'error':'send_capability_disabled'})
+                        return
+                    operation = noticeplace_close if path.endswith('/close') else noticeplace_fenced_call
+                    if path.split('/')[3] == 'matrix':
+                        self._reply(200, operation(service,user_id,self._json(),
+                                                   machine_authorized=noticeplace_machine))
+                    else:
+                        self._reply(200, operation(service,user_id,self._json(),channel='telegram',
+                                                   machine_authorized=noticeplace_machine))
+                    return
                 if path in {'/v1/calls/matrix/noticeplace', '/v1/calls/telegram/noticeplace'}:
                     from .noticeplace_calls import noticeplace_call
                     if not service._store.capability_enabled('send', user_id=user_id):
@@ -1619,12 +1681,14 @@ def handler(
                 if path.startswith('/v1/conversations/') and path.endswith('/uploads'):
                     if principal.service_account or not service._store.capability_enabled('send',user_id=user_id):
                         self._reply(403,{'error':'send_capability_disabled'});return
-                    from .vk_web import VKWeb
                     cid=unquote(path.removeprefix('/v1/conversations/').removesuffix('/uploads').strip('/'))
                     conv=service._store.conversation(cid,user_id=user_id)
                     if not conv:
                         self._reply(404,{'error':'conversation_not_found'});return
-                    if conv['source']=='telegram':
+                    mode = service.connector_registry.http_file_send_mode(user_id, str(conv.get('account_ref') or ''), conv)
+                    if mode == 'disabled':
+                        self._reply(403, {'error': 'file_upload_not_supported'}); return
+                    if mode == 'messenger':
                         from .messenger import Messenger
                         api=Messenger(service._store,service,principal)
                         caps=api.capabilities(str(conv.get('account_ref') or ''))
@@ -1652,11 +1716,9 @@ def handler(
                         self._reply(201,result);return
                     if int(self.headers.get('Content-Length','0'))>3*1024*1024:
                         self._reply(413,{'error':'Вложение должно быть не больше 2 МБ'});return
-                    if conv['source']=='max':
-                        from .max_web import MaxWeb
-                        self._reply(201,MaxWeb(service,user_id).stage(cid,self._json()));return
-                    if conv['source']=='vk':
-                        self._reply(201,VKWeb(service,user_id).stage(cid,self._json()));return
+                    factory = service.connector_registry.draft_upload_factories.get(conv['source'])
+                    if factory:
+                        self._reply(201, factory(service, user_id).stage(cid, self._json())); return
                     self._reply(403,{'error':'file_upload_not_supported'});return
                 if path.startswith("/v1/conversations/") and path.endswith("/send"):
                     if principal.service_account:
@@ -1671,10 +1733,11 @@ def handler(
                     if conv and conv['source']=='diagnostic':
                         self._reply(409,{'error':'diagnostic_chat_cannot_send'});return
                     upload_id=str(payload.get('upload_id') or '')
-                    if upload_id:
-                        conv=service._store.conversation(conversation_id,user_id=user_id)
-                        if conv and service.connector_registry.http_file_send_mode(
-                                user_id, str(conv.get('account_ref') or ''), conv) == 'messenger':
+                    if upload_id and conv:
+                        mode = service.connector_registry.http_file_send_mode(user_id, str(conv.get('account_ref') or ''), conv)
+                        if mode == 'disabled':
+                            self._reply(409, {'error': 'file_upload_not_supported'}); return
+                        if mode == 'messenger':
                             from .messenger import Messenger
                             api=Messenger(service._store,service,principal)
                             account_ref=str(conv.get('account_ref') or '')
@@ -2286,7 +2349,7 @@ def handler(
                 conversation_id, message_id, track = map(unquote, audio_route.groups())
                 conv = service._store.conversation(conversation_id, user_id=user_id)
                 message = service._store.message(message_id, source=conv['source'], user_id=user_id) if conv else None
-                if not conv or not message or not call_audio.recording(conv, message):
+                if not conv or not message or not call_audio.recording(conv, message, user_id=user_id, store=service._store):
                     self._reply(404, {'error': 'call recording not found'})
                     return
                 audio_path = call_audio.archive_for(conv) / message['sender'] / (track + '.wav')
@@ -2757,7 +2820,7 @@ def handler(
                     return
                 conv = service._store.conversation(conversation_id, user_id=user_id)
                 if conv:
-                    call_audio.enrich(dict(conv, messages=page.get('messages', [])))
+                    call_audio.enrich(dict(conv, messages=page.get('messages', [])), user_id=user_id, store=service._store)
                 self._reply(200, page)
                 return
             conversation_id = path.removeprefix("/v1/conversations/")
@@ -2967,7 +3030,7 @@ def handler(
                     message['can_edit']=bool(capability and conversation_supported
                         and message.get('direction')=='outgoing' and not message.get('attachments')
                         and str(message.get('body') or '').strip())
-            call_audio.enrich(record)
+            call_audio.enrich(record, user_id=user_id, store=service._store)
             self._reply(200 if record else 404, record or {"error": "conversation not found"})
 
         def do_DELETE(self) -> None:  # noqa: N802

@@ -162,3 +162,115 @@ test('actual installed GramJS constructor serialization remains network-free',
     for (const request of invoked) assert.ok(request.getBytes().length >= 4);
     await ipc.close();
   });
+
+// Opt-in result contract; actual protected root still needs verified passthrough.
+test('fenced discard ACK must name the exact matched provider call from its response', async () => {
+  const {ipc, events, invoked} = await setup({invoke: async request => {
+    if (request instanceof Api.phone.RequestCall) return {phoneCall: waiting(Api)};
+    assert.ok(request instanceof Api.phone.DiscardCall);
+    return {updates: [new Api.UpdatePhoneCall({phoneCall: new Api.PhoneCallDiscarded({
+      id: BigInt(callId), reason: new Api.PhoneCallDiscardReasonMissed()})})]};
+  }});
+  try {
+    await ipc.rpc('phone.requestCall', requestParams);
+    const result = await ipc.rpc('phone.discardCall', {peer: peerParams, duration: 0,
+      reason: 'missed', connection_id: '0', video: false,
+      receipt_version: 'telegram-relay-discard-fenced-v1',receipt_request_id:'rpc-00000002'});
+    assert.equal(invoked.length, 2);
+    assert.deepEqual(events, [{type:'phoneCallDiscarded', id:callId}]);
+    assert.deepEqual(result, {receipt_type:'telegram-relay-discard-fenced-v1',
+      admission_id:'protected-attempt', account_id:'telegram:111', recipient_id:'222',
+      call_id:callId, request_id:'rpc-00000002', discarded:true});
+  } finally { await ipc.close(); }
+});
+
+test('fenced discard cannot infer positive proof from foreign, absent or contradictory provider updates', async () => {
+  const discarded = (id,reason) => new Api.UpdatePhoneCall({phoneCall:new Api.PhoneCallDiscarded({id,reason})});
+  for (const response of [{updates:[discarded(12n,new Api.PhoneCallDiscardReasonMissed())]}, {},
+    {updates:[discarded(BigInt(callId),new Api.PhoneCallDiscardReasonMissed()),
+      discarded(BigInt(callId),new Api.PhoneCallDiscardReasonHangup())]}]) {
+    const {ipc, events, invoked} = await setup({invoke: async request => {
+      if (request instanceof Api.phone.RequestCall) return {phoneCall: waiting(Api)};
+      assert.ok(request instanceof Api.phone.DiscardCall);
+      return response;
+    }});
+    try {
+      await ipc.rpc('phone.requestCall', requestParams);
+      const outcome = await ipc.rpc('phone.discardCall', {peer:peerParams,duration:0,
+        reason:'missed',connection_id:'0',video:false,
+        receipt_version:'telegram-relay-discard-fenced-v1',receipt_request_id:'rpc-00000002'});
+      assert.equal(invoked.length, 2);
+      assert.ok(events.every(event => event.id===callId));
+      assert.notEqual(outcome?.discarded, true);
+    } finally { await ipc.close(); }
+  }
+});
+
+function acceptedUpdate(id=BigInt(callId)) {
+  return new Api.UpdatePhoneCall({phoneCall:new Api.PhoneCallAccepted({
+    ...waiting(Api),id,gB:Buffer.alloc(256,7)})});
+}
+function connectedCall(id=BigInt(callId)) {
+  return new Api.PhoneCall({...waiting(Api),id,gAOrB:Buffer.alloc(256,4),
+    keyFingerprint:-4n,connections:[],p2pAllowed:false});
+}
+function missedDiscard(withReason=true) {
+  return new Api.UpdatePhoneCall({phoneCall:new Api.PhoneCallDiscarded({
+    id:BigInt(callId),...(withReason?{reason:new Api.PhoneCallDiscardReasonMissed()}:{})})});
+}
+const fencedMissed = {peer:peerParams,duration:0,reason:'missed',connection_id:'0',video:false,
+  receipt_version:'telegram-relay-discard-fenced-v1',receipt_request_id:'rpc-00000004'};
+
+for (const mode of ['same-response-accepted','same-response-after-missed','same-response-connected',
+  'prior-accepted','prior-connected','early-accepted','request-accepted','direct-confirm','missing-reason']) {
+  test('fenced missed cannot prove unanswered after '+mode, async () => {
+    let ipc;
+    const fixture=await setup({invoke: async request => {
+      if (request instanceof Api.phone.RequestCall) {
+        if (mode==='early-accepted') await ipc.forwardUpdate(acceptedUpdate());
+        return {phoneCall:mode==='request-accepted'?acceptedUpdate().phoneCall:waiting(Api)};
+      }
+      if (request instanceof Api.phone.ConfirmCall) return {phoneCall:connectedCall()};
+      assert.ok(request instanceof Api.phone.DiscardCall);
+      const discarded=missedDiscard(mode!=='missing-reason');
+      if (mode==='same-response-accepted') return {updates:[acceptedUpdate(),discarded]};
+      if (mode==='same-response-after-missed') return {updates:[discarded,acceptedUpdate()]};
+      if (mode==='same-response-connected') return {updates:[new Api.UpdatePhoneCall({phoneCall:connectedCall()}),discarded]};
+      return {updates:[discarded]};
+    }});
+    ipc=fixture.ipc;
+    try {
+      await ipc.rpc('phone.requestCall',requestParams);
+      if (mode==='prior-accepted') assert.equal(await ipc.forwardUpdate(acceptedUpdate()),true);
+      if (mode==='prior-connected') assert.equal(await ipc.forwardUpdate(
+        new Api.UpdatePhoneCall({phoneCall:connectedCall()})),true);
+      if (mode==='direct-confirm') await ipc.rpc('phone.confirmCall',{peer:peerParams,
+        g_a:Buffer.alloc(256).toString('base64'),key_fingerprint:'-4',protocol});
+      const actual=await ipc.rpc('phone.discardCall',fencedMissed);
+      assert.equal(fixture.invoked.length,mode==='direct-confirm'?3:2);
+      assert.notEqual(actual?.discarded,true,'accepted or unproven call cannot authorize missed fallback');
+    } finally { await ipc.close(); }
+  });
+}
+
+test('unrelated accepted update does not poison the exact missed-call proof', async () => {
+  let ipc;
+  const fixture=await setup({invoke: async request => {
+    if (request instanceof Api.phone.RequestCall) {
+      await ipc.forwardUpdate(acceptedUpdate(12n));
+      return {phoneCall:waiting(Api)};
+    }
+    assert.ok(request instanceof Api.phone.DiscardCall);
+    return {updates:[acceptedUpdate(12n),missedDiscard()]};
+  }});
+  ipc=fixture.ipc;
+  try {
+    await ipc.rpc('phone.requestCall',requestParams);
+    assert.equal(await ipc.forwardUpdate(acceptedUpdate(12n)),false);
+    const actual=await ipc.rpc('phone.discardCall',fencedMissed);
+    assert.equal(actual?.discarded,true);
+    assert.equal(actual.call_id,callId);
+    assert.deepEqual(fixture.events,[{type:'phoneCallDiscarded',id:callId}]);
+    assert.equal(fixture.invoked.length,2);
+  } finally { await ipc.close(); }
+});

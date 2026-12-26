@@ -18,7 +18,11 @@ class Registry:
     def has_account(self, user, account):
         return (user, account) in self.registrations
 
-    def execute(self, user, account, operation, target, *, request_id):
+    def select(self, user, account, operation):
+        return self.registrations[user, account][0]
+
+    def execute(self, user, account, operation, target, *, request_id, connector):
+        assert connector is self.registrations[user, account][0]
         self.calls.append((user, account, operation, target, request_id))
         return {'status': 'sent', 'peer_ref': target['peer_ref'], 'message_ref': 'synthetic-message'}
 

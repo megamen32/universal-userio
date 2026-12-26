@@ -10,6 +10,30 @@ Both endpoints require `Authorization: Bearer <token>` from trusted configuratio
 {"version":1,"capabilities":["channels.read"]}
 ```
 
+The verified Telegram Rust connector internally observes provider state and its
+own identity, independently of advertised operation support. When the HTTP
+admission handler is idle, a native probe has a three-second total deadline.
+A healthy response resets the failure streak; one timeout or a busy actor
+does not trigger retirement. Three consecutive failures spanning at least
+120 seconds (with bounded growing probe pauses), confirmed identity mismatch,
+or actual actor completion cause a nonzero whole-process exit after the
+current handler has settled. The account/key ownership fence remains pinned
+until process death. The connector never starts another owner or resubmits
+a mutation with an unknown receipt. The deployment supervisor must restart
+a failed process only after its exit. Watchdog retirement and an explicitly
+failed verified-provider connection attempt close any listening socket and wait
+only for the remainder of a minimum 120-second process lifetime, with the
+ownership fence pinned. Pre-connection local configuration, session, ownership
+and listen-port refusals retain their immediate error semantics. This keeps self-failure starts below the existing five-starts in
+300 seconds storm guard without serving stale capabilities. After an explicit
+verification error the prebound listener is closed before a bounded three-second
+native cleanup; remaining runtime retirement retains the account/key fence.
+This is not a retry inside the failed process and does not bound or repeat
+startup verification itself.
+An explicit SIGTERM/INT interrupts the lifetime delay; external kills/restarts
+are outside this self-failure pacing guarantee. Normal SIGTERM remains unchanged.
+No external retry of unknown actions is authorized by this health behavior.
+
 ## Execute
 
 `POST /v1/execute` takes JSON. A read has exactly one target, either `chat_id` or `message_id`; IDs are scoped to the locally authorized account. No credentials or private stored message bodies are included in the request.
@@ -40,6 +64,40 @@ An approved draft uses the existing `reply` capability, separately from Messenge
 
 ## Registration
 
+### Passive Telegram event extension
+
+The separately registered account inbound bearer may POST to `/v1/messages` with
+`{"route_id":"telegram","account_id":"telegram:123","event":{...}}`.
+The existing `message` envelope stays incoming-only. Event `cursor` is a decimal
+string. HTTP 202 echoes `account_id` and `cursor` after storage; require both
+before acknowledging the upstream cursor. Replays are expected.
+
+* `new_message`: `message` includes numeric `peer_id`, positive `id`, ISO 8601
+  `date`, text `message` and boolean `outgoing`. Identity is account + peer + id.
+  For outgoing messages `origin` is `connector` on a matching send receipt or
+  `unattributed` otherwise. Neither means a human took over. Store as outgoing,
+  never as an incoming trigger. A history repair can share the gap cursor.
+* `message_read`: `inbox:false`, numeric `peer_id`, `max_id`. The monotonic
+  outbox watermark also applies to messages inserted later.
+* `gap_detected`: both retention and stream gaps leave an incomplete marker
+  in `telegram_passive_events`. The response adds `peers` mapping each known
+  peer to its latest stored native message id for history repair. Gaps are
+  account-wide; successful repair of known chats cannot prove completeness.
+
+For approved drafts `request_id` is `<draft id>:<generation>`. The session-host
+connector uses the draft id as operation key across generations.
+
+### Accounts without a connector
+
+`userio.messenger.account_read` answers `flags`, `account_events`, `history_page`,
+`reconcile`, `conversation` and `profile` for a Telegram account that has no
+registered connector from UserIO's own store (`stored_account.py`), with the same
+result shapes. The feed starts with the first read and keeps 14 days; a consumer
+that stayed away longer, or came back with a foreign cursor, gets `gap`. Imports
+of messages older than a day are not events. `reconcile` answers `absent` only
+when the original draft was never submitted. Searching, joining, forwarding and
+deleting need a connector and are reported as unsupported.
+
 The trusted server environment variable `USERIO_CONNECTORS_V1` is a JSON array, for example:
 
 ```json
@@ -49,7 +107,11 @@ For stored Matrix or WhatsApp reads without an additional process, the same trus
 ```json
 [{"user_id":"owner","account_ref":"matrix:account","adapter":"matrix"}]
 ```
-The allowed adapter names are `matrix`, `matrix-reply` and `whatsapp`. Each entry must have exactly one binding type: `adapter`, or both `url` and `token_file`. No adapter is registered by default; unknown names and mixed forms stop startup. The in-process reader uses the same discovery, v1 envelopes, account checks and conflict detection as an HTTP connector. It reads the existing local store and does not open a provider session.
+The built-in adapter names are the factory keys in `src/universal_userio/connector_bindings.py`. Each entry must have exactly one binding type: `adapter`, or both `url` and `token_file`. Unknown names and mixed forms stop startup. Explicit account registrations take precedence over local defaults. An HTTP connector for an existing owned account and conversation needs no provider factory in core.
+
+The web client reads `web_upload_mode` from account capabilities. `messenger` requires both `file_upload` and `file` and binds the upload to the original source message through approval. `disabled` hides the picker; `null` preserves the existing draft upload controls. For registered Messenger actions, opaque message IDs are bounded to 256 non-whitespace characters; provider-specific ID checks still apply on Telegram, VK, MAX, Dion and Gmail.
+
+`media_send` and `schedule` use the draft envelope with ordered UserIO upload IDs for staged media. These operations require access to the account-bound upload store. `schedule` adds `schedule_date` (Unix seconds) and expects `status: scheduled`. A connector without shared storage can use the Messenger file envelope with inline bytes. A missing or ambiguous draft operation fails before submission and releases the claim. An uncertain result after dispatch keeps the claim.
 Only the explicit `matrix-reply` binding advertises draft `reply` in addition to `channels.read`; existing `matrix` registrations remain read-only. Account send permission, user scope and approval still apply. Do not register both for the same account: overlapping reads fail closed. The binding uses the existing plain-text sender and rejects reply anchors, threads and attachments before submission rather than dropping them; encrypted rooms are also rejected by the sender. It does not expose edit, reactions, media or other Matrix provider capabilities. Encryption checks, account identity and Matrix transaction receipts remain those of the existing sender; an indeterminate outcome stays claimed for the existing read-only reconciliation path. Synthetic provider evidence covers matching transaction, sender, room and content, ambiguous matches and wrong scope; provider history that lacks a transaction ID cannot confirm delivery. No new Matrix provider session is created.
 
 This is operator-controlled service configuration, not user input. The token file is administrator-owned and read on each request. Each registration has its own token. Register only trusted endpoints, and use TLS where the network is not trusted. Unregistered accounts retain their existing local read path without network traffic. Registered reads require an existing locally owned conversation, enabled account read permission, UserIO read capability and applicable token/chat grant before discovery or dispatch. A configured connector must advertise the operation; conflicting eligible registrations, unauthorized targets and unsupported operations fail closed. For an in-process test or application registration, construct `HttpConnector(url, token=token)` or `HttpConnector(url, token_file=path)` and register it with `ConnectorRegistry({(user_id, account_ref): [connector]})`.
@@ -70,7 +132,7 @@ An explicit `dion-history` local registration exposes only the first page via th
 
 An explicit `vk-history` local registration exposes the existing personal-account VK refresh adapter; the account must be enabled, readable and bound to a personal connector credential. The existing opaque offset cursor remains bound to the account, peer and conversation, and pages remain capped at 99. This registration does not add mutation rights or change stored reads or unregistered behavior.
 
-Unregistered supported local MAX and personal VK accounts use their existing provider adapters through the same `history.refresh` selection and atomic passive page import. Explicit registrations always win; missing or denied capabilities never fall through to local clients. Unregistered Dion behavior is unchanged.
+Supported local MAX, personal VK and connector-backed Dion accounts use `history.refresh` and atomic passive page import. Dion returns a partial first page and rejects nonempty cursors. Explicit registrations always win; missing or denied capabilities never fall through to local clients.
 
 An already injected, account-bound `RelayMessengerProvider` also uses the local `history.refresh` binding when no explicit registration exists. Its adapter retains `omitted_count`, `partial` and the opaque continuation; omitted authors never become guessed projections. The optional nonnegative bounded `omitted_count` is accepted only for this trusted in-process binding, not arbitrary HTTP connector pages. Routing metadata is retained and the whole page, including attachments, commits atomically. This does not create a runtime Relay registration.
 

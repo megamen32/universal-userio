@@ -252,6 +252,8 @@ TOOL_CAPABILITIES = {
     "search": "read", "fetch": "read",
     "userio.messages.prepare": "send",
     'userio.messenger.capabilities': 'read',
+    'userio.messenger.account_read': 'read',
+    'userio.messenger.account_write': 'send',
     'userio.messenger.events': 'read',
     'userio.messenger.history': 'read',
     'userio.messenger.has_contacted': 'read',

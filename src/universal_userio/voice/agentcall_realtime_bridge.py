@@ -2916,6 +2916,12 @@ class CallController:
                 process.terminate()
                 try: await asyncio.wait_for(process.wait(), timeout=self.config.request_timeout+10)
                 except asyncio.TimeoutError: process.kill(); await process.wait()
+            # EOF asks the owned worker to stop; its terminal frame can
+            # still be buffered after process.wait. Keep the output relay
+            # alive for a bounded drain before cancelling or closing it.
+            if forward is not None and not forward.done():
+                try: await asyncio.wait_for(asyncio.shield(forward), timeout=5)
+                except Exception: pass  # The original cleanup below collects transport failures.
             for task in (forward, closed):
                 if task is not None and not task.done(): task.cancel()
             await asyncio.gather(*(t for t in (forward, closed) if t is not None), return_exceptions=True)

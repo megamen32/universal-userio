@@ -79,11 +79,11 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
                        or (expected_snapshot is not None and expected_snapshot.get('expected_attachments') != identities)):
         raise ValueError('draft_snapshot_conflict')
 
-    operation = 'schedule' if when is not None else 'media_send' if source=='telegram' and snapshot else 'reply'
+    operation = 'schedule' if when is not None else 'media_send' if store.draft_media_ids(draft.id, user_id=user_id) else 'reply'
     if operation != 'reply':
         if reply_to or len(draft.body) > (1024 if snapshot else 4096):
             raise ValueError('invalid_post_length_or_reply')
-        registry.select(user_id,account_ref,operation)
+    connector = registry.select(user_id, account_ref, operation)
 
     def send():
         current = store.draft_attachment_snapshot(draft.id, user_id=user_id)
@@ -104,7 +104,7 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
             except Exception:
                 raise DeliveryNotSubmittedError('connector claim could not be pinned') from None
         try:
-            result = registry.execute(user_id, account_ref, operation, target, request_id=request_id)
+            result = registry.execute(user_id, account_ref, operation, target, request_id=request_id, connector=connector)
         except ConnectorError as error:
             if getattr(error, 'effect', 'unknown') == 'none':
                 raise DeliveryNotSubmittedError('connector refused before submission') from None

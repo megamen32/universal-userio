@@ -161,6 +161,7 @@ mod incoming_handoff_tests {
 }
 
 pub enum Command {
+    WatchdogProbe(tokio::time::Instant,oneshot::Sender<crate::watchdog::Observation>),
     History(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Read(Scope,i32,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadStored(PathBuf,String,String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
@@ -208,6 +209,13 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
             result = async { consumer.as_mut().unwrap().await }, if consumer.is_some() => return result.map_err(|_| "consumer failed")?.and(Err("consumer stopped")),
         };
         match command {
+            Command::WatchdogProbe(deadline,reply) => {
+                // Never execute an expired/cancelled health request later.
+                if !reply.is_closed() && tokio::time::Instant::now() < deadline {
+                    let observation=crate::watchdog::probe(&invoker,expected,guard.matches(expected),deadline).await;
+                    let _=reply.send(observation);
+                }
+            }
             Command::History(scope,limit,reply) => {
                 let result = if guard.matches(expected) && scope.account_ref==format!("telegram:{expected}") {
                     provider::history(&invoker,&scope,&scope.account_ref,limit).await.map_err(|_| "read unavailable")
@@ -377,8 +385,11 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
     }
 }
 
-pub struct SyntheticRunner { requests:mpsc::Sender<Command> }
+pub struct SyntheticRunner { requests:mpsc::Sender<Command>, fence:Arc<OwnershipGuard> }
 impl SyntheticRunner {
+    pub fn generation_fence(&self)->Arc<OwnershipGuard> { self.fence.clone() }
+    pub(crate) fn actor_finished(&self)->bool { self.requests.is_closed() }
+    pub(crate) fn watchdog_requests(&self)->mpsc::Sender<Command> { self.requests.clone() }
     pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
         request_draft(&self.requests,db,user,account,chat,text,random).await
     }
@@ -498,15 +509,21 @@ async fn stored_peer<I:Invoker,S:grammers_session::Session>(library:Option<&gram
 }
 
 pub async fn launch<I:Invoker+Send+'static>(invoker:I, expected:i64, guard:OwnershipGuard)->Result<SyntheticRunner,&'static str> {
-    launch_inner(invoker,expected,guard,None::<Arc<grammers_session::storages::MemorySession>>).await
+    launch_inner(invoker,expected,Arc::new(guard),None::<Arc<grammers_session::storages::MemorySession>>).await
 }
 pub async fn launch_with_session<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, guard:OwnershipGuard,session:Arc<S>)->Result<SyntheticRunner,&'static str> {
-    launch_inner(invoker,expected,guard,Some(session)).await
+    launch_with_fence(invoker,expected,Arc::new(guard),session).await
 }
-async fn launch_inner<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, guard:OwnershipGuard,session:Option<Arc<S>>)->Result<SyntheticRunner,&'static str> {
+/// The synthetic executable can retain its generation even when initial
+/// verification fails, exactly like the native executable.
+pub async fn launch_with_fence<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I,expected:i64,fence:Arc<OwnershipGuard>,session:Arc<S>)->Result<SyntheticRunner,&'static str> {
+    launch_inner(invoker,expected,fence,Some(session)).await
+}
+async fn launch_inner<I:Invoker+Send+'static,S:grammers_session::Session+Send+Sync+'static>(invoker:I, expected:i64, fence:Arc<OwnershipGuard>,session:Option<Arc<S>>)->Result<SyntheticRunner,&'static str> {
     let (tx,rx)=mpsc::channel(8); let (ready,result)=oneshot::channel();
     let (_updates_tx, updates_rx) = mpsc::channel(1);
-    tokio::spawn(async move { let _=serve(invoker,expected,&guard,session,rx,ready,updates_rx,None,None).await; });
+    let actor_fence=fence.clone();
+    tokio::spawn(async move { let _=serve(invoker,expected,&actor_fence,session,rx,ready,updates_rx,None,None).await; });
     result.await.map_err(|_| "runner closed")??;
-    Ok(SyntheticRunner { requests:tx })
+    Ok(SyntheticRunner { requests:tx, fence })
 }

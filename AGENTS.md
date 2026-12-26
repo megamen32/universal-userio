@@ -59,3 +59,7 @@ regenerate the documentation site with the existing builder after guide edits.
 5. Не маркировать тест как боевой инцидент для обхода правила. Тестовые события должны идти в тестовые контакты/комнаты без эскалации на телефон. Настоящие нетестовые инциденты и явно заказанные владельцем реальные звонки сохраняют отдельную действующую политику; не отключать всю связь или чужие вызовы.
 6. Руководитель передаёт это правило каждому уже назначенному голосовому/уведомительному исполнителю и включает его в существующий TEST_ACCESS/план приёмки. Доказательство приёмки: тестовые Matrix-участники и квитанция; реальных телефонных наборов/уведомлений владельцу ноль.
 <!-- owner-rule:no-personal-phone-tests:2026-10-23:end -->
+
+## Owner requirements go to WISHES.md
+
+When you hear an owner requirement about this project, add it to [WISHES.md](WISHES.md) in the same turn and get the commit onto the default branch. Put your own proposals in the separate section of that file, with the author name. The repository is public: no secrets, addresses or personal details. The roadmap is built from this file.

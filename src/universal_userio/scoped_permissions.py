@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 
-READ_TOOLS = {'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events'}
+READ_TOOLS = {'account_read', 'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events'}
 
 
 def validate_grants(store, user_id, grants):
@@ -201,6 +201,14 @@ def enforce(store, principal, name, args):
             row = store._connection.execute('SELECT id FROM conversations WHERE user_id=? AND account_ref=? AND peer_id=?',
                 (principal.user_id,ref,str(args.get('peer_id','')))).fetchone()
         cid = row['id'] if row else '__unknown_chat__'
+    elif op in {'account_read', 'account_write'}:
+        # They reach every chat of the account, so a grant for some chats is not enough.
+        grant = next((g for g in principal.messenger_grants or () if g['account_ref'] == ref), None)
+        if grant is None or grant['chats'] is not None:
+            raise PermissionError('account_scope_required')
+        if op == 'account_write' and grant['access'] != 'read_write':
+            raise PermissionError('chat_read_only_token')
+        return
     access = grant_for(principal, ref, cid)
     if access is None:
         raise PermissionError('chat_or_account_outside_token_scope')
