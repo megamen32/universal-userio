@@ -132,3 +132,22 @@ def test_scoped_token_needs_the_whole_account(world):
     some = principal('read_write', [{'conversation_id': 'chat1', 'access': 'read_write'}])
     with pytest.raises(PermissionError, match='account_scope_required'):
         enforce(store, some, 'userio.messenger.account_read', args)
+
+
+def test_a_forward_is_reconciled_under_the_key_it_was_sent_with():
+    from types import SimpleNamespace
+
+    from universal_userio import account_operations
+    keys = []
+    registry = SimpleNamespace(
+        has_account=lambda *_: True,
+        execute=lambda _user, _account, operation, data: keys.append((operation, data['request_id'])) or {})
+    yes = SimpleNamespace(capability_enabled=lambda *_, **__: True, send_enabled=lambda **_: True)
+    api = SimpleNamespace(
+        user='owner', store=yes, service=SimpleNamespace(connector_registry=registry), _allow=lambda *_: None,
+        principal=SimpleNamespace(messenger_grants=None, read_only=False),
+        _account=lambda _ref: {'capabilities': ['reply']})
+    account_operations.run(api, 'account_write', ACCOUNT, 'forward', confirm=True, peer_ref=PEER, request_id=KEY,
+                           original={'peer_ref': '7', 'message_ref': '1'}, text='hi')
+    account_operations.run(api, 'account_read', ACCOUNT, 'reconcile', peer_ref=PEER, request_id=KEY)
+    assert [name for name, _ in keys] == ['forward', 'reconcile'] and keys[0][1] == keys[1][1]
