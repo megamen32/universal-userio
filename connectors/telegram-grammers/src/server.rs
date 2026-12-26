@@ -14,6 +14,16 @@ fn claim(tx:rusqlite::Transaction<'_>,user:&str,account:&str,key:&str,intent:&st
     Ok(None)
 }
 
+/// Forgets a claim whose message provably never reached Telegram, so that a
+/// later attempt can send it.
+fn release(db:&rusqlite::Connection,user:&str,account:&str,key:&str,intent:&str)->Result<(),rusqlite::Error> {
+    db.execute("DELETE FROM claims WHERE user=?1 AND account=?2 AND request=?3 AND intent=?4 AND receipt IS NULL",rusqlite::params![user,account,key,intent]).map(|_| ())
+}
+
+fn not_submitted(id:&str)->Value {
+    json!({"version":1,"request_id":id,"ok":false,"error":{"code":"not_found","effect":"none"}})
+}
+
 pub enum VerifiedOwner { Client(crate::native::RunningClient), Synthetic(crate::lifecycle::SyntheticRunner) }
 impl VerifiedOwner {
     fn actor_finished(&self)->bool {
@@ -109,6 +119,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         return match runtime.block_on(rx).unwrap_or(Err("unknown")) {
             Ok(result)=>json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":result}),
             Err("invalid_request")=>json!({"version":1,"request_id":id,"ok":false,"error":{"code":"invalid_request","effect":"none"}}),
+            Err("not_submitted")=>not_submitted(id),
             Err(code)=>error(code)
         }
     };
@@ -152,12 +163,18 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         let hash=crate::native::hash(key.as_bytes()); let random=i64::from_str_radix(&hash[..15],16).unwrap_or(1);
         let receipt=if op!="reply" {
             let response=post();
-            let Some(receipt)=response["result"]["message_ref"].as_str() else {return response};
+            let Some(receipt)=response["result"]["message_ref"].as_str() else {
+                if response["error"]["effect"]=="none" && release(&db,&config.user,&config.account,&key,&digest).is_err() { return error("unknown") }
+                return response
+            };
             Ok(receipt.to_owned())
         } else {match owner {
             VerifiedOwner::Client(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)),
             VerifiedOwner::Synthetic(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)),
         }};
+        if receipt==Err("not_submitted") {
+            return if release(&db,&config.user,&config.account,&key,&digest).is_ok() { not_submitted(id) } else { error("unknown") };
+        }
         let Ok(receipt)=receipt else { return error("unknown") };
         if db.execute("UPDATE claims SET receipt=?1 WHERE user=?2 AND account=?3 AND request=?4 AND intent=?5",rusqlite::params![receipt,config.user,config.account,key,digest]).ok()!=Some(1) { return error("unknown") }
         return success(receipt);
@@ -481,6 +498,18 @@ mod claim_tests {
             std::fs::write(std::env::var("CLAIM_TEST_EFFECT").unwrap(),b"one").unwrap();
             db.execute("UPDATE claims SET receipt='receipt' WHERE request='fresh'",[]).unwrap();
         } else { assert_eq!(result,Some(None)); }
+    }
+    #[test]
+    fn only_an_unanswered_claim_is_released() {
+        let mut db=rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE claims(user TEXT,account TEXT,request TEXT,intent TEXT,receipt TEXT,PRIMARY KEY(user,account,request));").unwrap();
+        let take=|db:&mut rusqlite::Connection| claim(db.transaction().unwrap(),"user","account","key","digest").unwrap();
+        assert_eq!(take(&mut db),None);
+        release(&db,"user","account","key","digest").unwrap();
+        assert_eq!(take(&mut db),None);
+        db.execute("UPDATE claims SET receipt='7'",[]).unwrap();
+        release(&db,"user","account","key","digest").unwrap();
+        assert_eq!(take(&mut db),Some(Some("7".into())));
     }
     #[test]
     fn independent_process_claim_contention() {

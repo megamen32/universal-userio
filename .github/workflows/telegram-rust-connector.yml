@@ -62,3 +62,24 @@ jobs:
           python tests/contact_resolve_mcp.py
           python tests/poll_public_mcp.py
           python tests/combined_download.py
+
+  # The release binary for a layer over the running image, built where the
+  # tests ran, so that nobody compiles it on a cluster node.
+  release-binary:
+    if: github.event_name != 'pull_request'
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build in the Debian release of the image
+        run: |
+          docker run --rm -v "$PWD/connectors/telegram-grammers:/build" -w /build rust:1.95-trixie sh -ec '
+            apt-get update -qq && apt-get install -qq -y --no-install-recommends clang libclang-dev cmake pkg-config >/dev/null
+            cargo build --release --locked --bin userio-telegram-grammers'
+          sha256sum connectors/telegram-grammers/target/release/userio-telegram-grammers
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: userio-telegram-grammers-${{ github.sha }}
+          path: connectors/telegram-grammers/target/release/userio-telegram-grammers
+          if-no-files-found: error
