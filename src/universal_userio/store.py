@@ -3500,6 +3500,11 @@ class SQLiteUserIOStore:
             raise KeyError("draft not found")
         return ReplyDraft(str(row["id"]), str(row["conversation_id"]), str(row["body"]), str(row["status"]), str(row["outbox_receipt"] or ""))
 
+    def draft_media_ids(self, draft_id: str, *, user_id: str):
+        with self._lock:
+            return json.loads(self._connection.execute(
+                'SELECT media_ids FROM drafts WHERE user_id=? AND id=?', (user_id, draft_id)).fetchone()[0])
+
     def draft_attachment_snapshot(self, draft_id: str, *, user_id: str):
         with self._lock:
             return self._draft_attachment_snapshot(draft_id, user_id=user_id)
@@ -3512,7 +3517,7 @@ class SQLiteUserIOStore:
         if not conversation:
             raise ValueError('draft_conversation_missing')
         result = []
-        ids = json.loads(self._connection.execute('SELECT media_ids FROM drafts WHERE user_id=? AND id=?', (user,draft_id)).fetchone()[0])
+        ids = self.draft_media_ids(draft_id, user_id=user)
         rows = [{'upload_id': uid} for uid in ids]
         for table in ('vk_web_files', 'max_web_files'):
             if self._table_exists(table):
@@ -3980,7 +3985,7 @@ class SQLiteUserIOStore:
             self._connection.execute(
                 """
                 UPDATE drafts SET status='approved',approved_at=?,outbox_receipt=?,
-                    sending_at=NULL,delivery_state='delivered',delivery_next_check_at=NULL
+                    sending_at=NULL,delivery_state=CASE WHEN schedule_date IS NULL THEN 'delivered' ELSE 'scheduled' END,delivery_next_check_at=NULL
                 WHERE user_id=? AND id=?
                 """,
                 (time.time(), receipt, user_id, draft_id),

@@ -1681,12 +1681,14 @@ def handler(
                 if path.startswith('/v1/conversations/') and path.endswith('/uploads'):
                     if principal.service_account or not service._store.capability_enabled('send',user_id=user_id):
                         self._reply(403,{'error':'send_capability_disabled'});return
-                    from .vk_web import VKWeb
                     cid=unquote(path.removeprefix('/v1/conversations/').removesuffix('/uploads').strip('/'))
                     conv=service._store.conversation(cid,user_id=user_id)
                     if not conv:
                         self._reply(404,{'error':'conversation_not_found'});return
-                    if conv['source']=='telegram':
+                    mode = service.connector_registry.http_file_send_mode(user_id, str(conv.get('account_ref') or ''), conv)
+                    if mode == 'disabled':
+                        self._reply(403, {'error': 'file_upload_not_supported'}); return
+                    if mode == 'messenger':
                         from .messenger import Messenger
                         api=Messenger(service._store,service,principal)
                         caps=api.capabilities(str(conv.get('account_ref') or ''))
@@ -1714,11 +1716,9 @@ def handler(
                         self._reply(201,result);return
                     if int(self.headers.get('Content-Length','0'))>3*1024*1024:
                         self._reply(413,{'error':'Вложение должно быть не больше 2 МБ'});return
-                    if conv['source']=='max':
-                        from .max_web import MaxWeb
-                        self._reply(201,MaxWeb(service,user_id).stage(cid,self._json()));return
-                    if conv['source']=='vk':
-                        self._reply(201,VKWeb(service,user_id).stage(cid,self._json()));return
+                    factory = service.connector_registry.draft_upload_factories.get(conv['source'])
+                    if factory:
+                        self._reply(201, factory(service, user_id).stage(cid, self._json())); return
                     self._reply(403,{'error':'file_upload_not_supported'});return
                 if path.startswith("/v1/conversations/") and path.endswith("/send"):
                     if principal.service_account:
@@ -1733,10 +1733,11 @@ def handler(
                     if conv and conv['source']=='diagnostic':
                         self._reply(409,{'error':'diagnostic_chat_cannot_send'});return
                     upload_id=str(payload.get('upload_id') or '')
-                    if upload_id:
-                        conv=service._store.conversation(conversation_id,user_id=user_id)
-                        if conv and service.connector_registry.http_file_send_mode(
-                                user_id, str(conv.get('account_ref') or ''), conv) == 'messenger':
+                    if upload_id and conv:
+                        mode = service.connector_registry.http_file_send_mode(user_id, str(conv.get('account_ref') or ''), conv)
+                        if mode == 'disabled':
+                            self._reply(409, {'error': 'file_upload_not_supported'}); return
+                        if mode == 'messenger':
                             from .messenger import Messenger
                             api=Messenger(service._store,service,principal)
                             account_ref=str(conv.get('account_ref') or '')

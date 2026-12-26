@@ -710,15 +710,6 @@ def poll_dion(service: Any, account: Mapping[str, Any]) -> None:
     )
 
 
-def prepare_dion_reply(service: Any, conversation: Mapping[str, Any], draft: Any, *, user_id: str):
-    account_id = str(conversation.get("account_ref") or "")
-    peer_id = str(conversation.get("peer_id") or "")
-    if not account_id.startswith("dion:") or not peer_id:
-        raise DionChatRejected("DION conversation is not addressable")
-    client, _ = _client(service, user_id, account_id)
-    return lambda: client.send_text(peer_id, draft.body, request_id=draft.id)
-
-
 def reconcile_dion_receipt(
     service: Any, conversation: Mapping[str, Any], receipt: str, *, user_id: str,
 ) -> None:

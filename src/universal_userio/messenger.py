@@ -56,12 +56,6 @@ class Messenger:
         if registry is not None and registry.has_account(self.user, account_ref):
             from .connector_contract import MessengerConnector
             return MessengerConnector(registry, self.store, self.user, account_ref)
-        if (provider is None and account['provider']=='telegram' and account['enabled']
-                and str(account['credential_ref']).startswith('telegram-qr:')):
-            from .messenger_telegram_mirror import TelegramMirrorProvider
-            provider=TelegramMirrorProvider(self.service,account_ref,self.user)
-            from .connector_contract import ConnectorRegistry
-            provider.file_registry = ConnectorRegistry({(self.user, account_ref): [provider]})
         if registry is not None:
             provider=registry.select_local_messenger(self.user,account_ref,account,provider)
         if provider is not None and getattr(provider,'authorized_user',self.user)!=self.user:
@@ -162,14 +156,13 @@ class Messenger:
                 result[name]['removal_supported'] = supported and self._reaction_removal_supported(account_ref, provider)
             if name=='typing' and supported:
                 result[name]['stop_mode']=getattr(provider,'typing_stop_mode','provider_command')
-        if registry is not None and registry.has_account(self.user,account_ref):
-            from .connector_contract import ConnectorError
-            try:
-                advertised = set().union(*(caps for _,caps in registry.advertised(self.user,account_ref)))
-            except ConnectorError:
-                advertised = set()
+        registered = registry is not None and registry.has_account(self.user,account_ref)
+        live_history = 'history.refresh' in ops if registered else 'history' in ops
+        if not registered and not live_history and registry is not None:
+            live_history = registry.select_local_history(self.store, self.user, account_ref) is not None
+        if registered:
             for operation in ('schedule','scheduled_list','scheduled_edit','scheduled_cancel','media_send'):
-                if operation in advertised:
+                if operation in ops:
                     allowed = (account['enabled'] and not self.principal.read_only and 'reply' in account['capabilities']
                                and self.store.send_enabled(user_id=self.user) and self.store.capability_enabled('send',user_id=self.user)
                                and (operation not in ('scheduled_list','scheduled_edit','scheduled_cancel')
@@ -196,9 +189,16 @@ class Messenger:
         storage_upload_limit=self._storage_upload_limit()
         effective_upload_limit=(min(provider_upload_limit,storage_upload_limit)
             if type(provider_upload_limit) is int else None)
+        web_upload_mode = None
+        if registered or (registry and account['provider'] in registry.http_file_send_policies):
+            web_upload_mode = 'messenger' if result['file']['allowed'] and result['file_upload']['allowed'] else 'disabled'
+            if (account['provider'] in registry.draft_upload_factories and result['reply']['allowed']
+                    and not {'file', 'file_upload'}.intersection(ops)):
+                web_upload_mode = None
         return {'schema':SCHEMA, 'account_ref':account_ref, 'channel':account['provider'],
+                'web_upload_mode':web_upload_mode,
                 'sender_id':getattr(provider, 'sender_id', ''),
-                'history_mode':'provider' if (('history.refresh' if registry is not None and registry.has_account(self.user, account_ref) else 'history') in ops) and not authentication_required else 'stored',
+                'history_mode':'provider' if live_history and not authentication_required else 'stored',
                 'provider_status':'authentication_required' if authentication_required else 'configured' if provider is not None else 'unconfigured',
                 'credential_scope':('scoped_messenger' if self.principal.messenger_grants is not None
                                     else 'messenger_actions' if self.principal.messenger_accounts is not None
@@ -1005,6 +1005,9 @@ class Messenger:
                 raise RuntimeError('provider_receipt_identity_conflict')
             mid = result.get('provider_message_id')
             valid_id = isinstance(mid,str) and bool(re.fullmatch(r'[1-9][0-9]*',mid))
+            from .connector_contract import MessengerConnector
+            if isinstance(provider, MessengerConnector) and e['channel'] not in {'telegram', 'max', 'vk'}:
+                valid_id = isinstance(mid, str) and bool(re.fullmatch(r'[^\s\x00-\x1f\x7f]{1,256}', mid))
             if e['channel']=='dion':
                 valid_id = isinstance(mid,str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{1,160}',mid))
             if e['channel']=='gmail':

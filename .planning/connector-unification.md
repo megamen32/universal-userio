@@ -4,7 +4,18 @@ Living plan, 2026-12-15. Owner-approved direction; all steps pending unless
 marked otherwise. Authority for product boundaries, account ownership and
 contact policy: [communications architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md).
 No deployment or production account operation is authorized by this plan.
-## Integrated evidence and remaining core routes
+## 2026-12-26: account routing and web uploads
+
+The registered draft path selects one connector before submission. Built-in
+bindings and receipt mirrors live in `connector_bindings.py`. Dion uses its
+reply connector and a partial first-page history adapter. Local WhatsApp,
+Telegram and generic outboxes execute through the registry with the original
+attempt identity. `tests/test_connector_unified_routes.py` exercises an unseen
+provider through HTTP file upload, send, media, schedule, replay and refusal.
+The web picker follows the account's capabilities and retains the source ID.
+These checks use isolated accounts. Production rollout is tracked separately.
+
+## Historical evidence and remaining core routes
 Inventory baseline: feature tip `d8b34f23` (descendant of `cb722611`). This is
 branch evidence, not a claim that these changes are on main, installed, or live.
 The cited results use offline synthetic fixtures, not real provider proof.
