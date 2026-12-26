@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import socket
@@ -58,6 +59,7 @@ def test_host(tmp_path):
               dict(cursor='8', event_type='new_message', message=message(13)),
               dict(cursor='9', event_type='message_read', peer_id=42, max_id=13, inbox=True, message_ids=[])]
     seen, sends, grants, reads = [], [], [], []
+    forwarded = 'uio_' + hashlib.sha256(b'send_message:d').hexdigest()
     started, early, saved, finish = [threading.Event() for _ in range(4)]
     ack = 0
 
@@ -71,6 +73,8 @@ def test_host(tmp_path):
             if self.path.endswith('/operations/send'):
                 return self.answer(dict(operation_id='send', state='succeeded', result=message(8, True)))
             if 'operations:by-key' in self.path:
+                if forwarded in self.path:
+                    return self.answer(dict(operation=dict(state='succeeded', result=message(8, True))))
                 if 'unknown' in self.path:
                     return self.answer(dict(state='running'))
                 if 'lost' in self.path:
@@ -239,6 +243,9 @@ def test_host(tmp_path):
         assert read('profile',peer_ref='42',identifier='katya')['result']['profile']['id']==42
         assert read('conversation',peer_ref='42')['result']['conversation_id']
         assert call('forward',peer_ref='42',original={'peer_ref':'43','message_ref':'7'},text='test',request_id='d')['result']['message_ref']=='25'
+        assert call('reconcile',peer_ref='42',request_id='d')['result']['message_ref']=='8'
+        assert not call('reconcile',peer_ref='43',request_id='d')['ok']
+        assert not call('reconcile',peer_ref='42',request_id='never')['ok']
     finally:
         finish.set()
         proc.kill()

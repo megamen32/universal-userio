@@ -60,6 +60,9 @@ fn message(m: &V) -> Result<V> {
         "text":m["message"],"outgoing":m["outgoing"],"sender":m["sender_id"],"date":m["date"],"service":m["service"]}),
     )
 }
+fn mutation(method: &str, key: &str) -> String {
+    format!("uio_{:x}", Sha256::digest(format!("{method}:{key}")))
+}
 impl App {
     pub(super) fn record(&self, e: &V) -> Result<()> {
         let cursor = e["cursor"].as_str().context("cursor")?;
@@ -127,15 +130,22 @@ impl App {
     }
     fn reconcile(&self, p: &str, key: &str) -> Result<V> {
         let db = self.claims.lock().unwrap();
-        let known: Option<i64> = db.query_row(
-            "SELECT mid FROM claims WHERE account=? AND draft=? AND peer=?",
-            params![self.account, key, p],
-            |r| r.get(0),
-        )?;
+        let known: Option<Option<i64>> = db
+            .query_row(
+                "SELECT mid FROM claims WHERE account=? AND draft=? AND peer=?",
+                params![self.account, key, p],
+                |r| r.get(0),
+            )
+            .optional()?;
         let n = match known {
-            Some(n) => n,
-            None => {
-                let m = self.settle(self.lookup(key)?)?;
+            Some(Some(n)) => n,
+            other => {
+                // The text of a forward goes out last, so finding it confirms both parts.
+                let sent = match other {
+                    Some(_) => key.to_owned(),
+                    None => mutation("send_message", key),
+                };
+                let m = self.settle(self.lookup(&sent)?)?;
                 ensure!(m["peer_id"].as_i64() == Some(p.parse()?));
                 let n = id(&m["id"])?;
                 db.execute(
@@ -168,10 +178,7 @@ impl App {
             .collect()
     }
     fn mutate(&self, method: &str, args: V, key: &str) -> Result<V> {
-        let k = format!(
-            "uio_{}",
-            format!("{:x}", Sha256::digest(format!("{method}:{key}")))
-        );
+        let k = mutation(method, key);
         let db = self.claims.lock().unwrap();
         let digest = Sha256::digest(args.to_string());
         let inserted = db.execute(

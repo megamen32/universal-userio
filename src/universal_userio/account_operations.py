@@ -44,7 +44,7 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
         key = data.get('request_id')
         if not isinstance(key, str) or not 16 <= len(key) <= 80 or not key.isascii() or not key.replace('_','a').replace('-','a').isalnum():
             raise ValueError('request_id_required')
-        if operation == 'reconcile':
+        if operation in ('reconcile', 'forward'):
             data['request_id'] = 'draft_web_' + hashlib.sha256(f'{api.user}:{key}'.encode()).hexdigest()
     if registered and operation != 'conversation':
         identifier = data.pop('identifier', None)
