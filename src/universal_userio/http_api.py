@@ -1686,7 +1686,8 @@ def handler(
                     conv=service._store.conversation(cid,user_id=user_id)
                     if not conv:
                         self._reply(404,{'error':'conversation_not_found'});return
-                    if conv['source']=='telegram':
+                    if service.connector_registry.http_file_send_mode(
+                            user_id, str(conv.get('account_ref') or ''), conv) == 'messenger':
                         from .messenger import Messenger
                         api=Messenger(service._store,service,principal)
                         caps=api.capabilities(str(conv.get('account_ref') or ''))

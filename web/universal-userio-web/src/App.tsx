@@ -32,7 +32,7 @@ type Conversation = { id: string; source: string; sender: string; identity_id?: 
 type Message = { source: string; message_id: string; sender: string; sender_name?: string; body: string; direction?: "incoming" | "outgoing" | "system"; can_edit?: boolean; received_at: number; edited_at?: number; attachments?: unknown[]; seen_at?: number; provider_read?: boolean | number | null; attachment_url?: string; outbox_receipt?: string; call_audio?: CallRecording }
 type Draft = { id: string; body: string; status: string; outbox_receipt?: string; created_at?: number; context_status?: "unknown" | "current" | "stale"; delivery_state?: string; delivery_reason?: string; delivery_last_checked_at?: number | null; delivery_next_check_at?: number | null; delivery_attempts?: number; delivery_history?: { checked_at: number; automatic: boolean; previous_status: string; new_status: string; resolution: string; reason: string }[]; reply_to?: { source: string; message_id: string; body: string; received_at: number } | null }
 type UserCapabilities = { read: boolean; subscribe: boolean; download: boolean; send: boolean }
-type MessengerUploadCapabilities = { upload_limits?: { max_bytes: number | null } }
+type MessengerUploadCapabilities = { account_ref: string; web_upload_mode?: 'messenger' | 'disabled' | null; upload_limits?: { max_bytes: number | null } }
 type SecretaryTriage = { event_seq: number; status: string; request_id: string; triage?: { decision?: string; importance?: number; urgency?: string; confidence?: number; reason_ru?: string; action_summary?: string; action_required?: boolean } }
 type SecretaryDeep = { job_id: string; event_seq: number; status: "accepted" | "running" | "completed" | "failed"; session_id?: string; session_url?: string; result?: string; error?: string }
 type Secretary = { conversation: { id: string; event_seq?: number; message_id?: string; source: string; account_ref: string; peer_id: string }; triage: SecretaryTriage | null; summary: string; deep: SecretaryDeep | null; owner_messages_after_current?: {message_id: string; received_at: number}[] }
@@ -263,9 +263,9 @@ export function App() {
   const [selectedChatAccountRefs, setSelectedChatAccountRefs] = useState<string[]>([])
   const [selectedChatAccountIds, setSelectedChatAccountIds] = useState<Record<string, string>>({})
   const [draft, setDraft] = useState("")
-  const [selectedUpload,setSelectedUpload] = useState<{upload_id:string;filename:string;size:number;previewUrl?:string}|null>(null)
+  const [selectedUpload,setSelectedUpload] = useState<{upload_id:string;filename:string;size:number;previewUrl?:string;source_message_id?:string}|null>(null)
   const [uploadBusy,setUploadBusy] = useState(false)
-  const [telegramUploadLimit,setTelegramUploadLimit] = useState<number|null>(null)
+  const [uploadCaps,setUploadCaps] = useState<MessengerUploadCapabilities|null>(null)
   const filePicker=useRef<HTMLInputElement>(null)
   useEffect(()=>{setSelectedUpload(null)},[selectedChat])
   useEffect(() => () => { if (selectedUpload?.previewUrl) URL.revokeObjectURL(selectedUpload.previewUrl) }, [selectedUpload])
@@ -402,21 +402,23 @@ export function App() {
   const canDownload = userCapabilities.download
   const canVkRich = !!conversation && conversation.source === "vk" && /^vk:\d+$/.test(conversation.account_ref || "") && canReply
   const canReact = !!conversation && ["telegram", "max", "vk"].includes(conversation.source) && canReply
-  const latestTelegramSourceId = conversation?.source === "telegram" ? conversation.messages[conversation.messages.length - 1]?.message_id || "" : ""
-  const canAttach = !!conversation && supportsFileUpload(conversation.source, conversation.account_ref || '') && canReply
-    && (conversation.source !== "telegram" || !!latestTelegramSourceId)
-  const uploadLimit = conversation?.source === "telegram" ? telegramUploadLimit : MAX_UPLOAD_BYTES
+  const uploadMode = uploadCaps?.account_ref === conversation?.account_ref ? uploadCaps?.web_upload_mode : null
+  const boundUpload = uploadMode === 'messenger' || (!uploadMode && conversation?.source === 'telegram')
+  const uploadSourceId = boundUpload ? conversation?.messages.at(-1)?.message_id : undefined
+  const canAttach = !!conversation && supportsFileUpload(conversation.source, conversation.account_ref || '', uploadMode) && canReply
+    && (!boundUpload || !!uploadSourceId)
+  const uploadLimit = boundUpload ? uploadCaps?.upload_limits?.max_bytes ?? null : MAX_UPLOAD_BYTES
   const uploadLimitLabel = uploadLimit === null ? "по лимиту аккаунта" : `до ${humanSize(uploadLimit)}`
   useEffect(() => {
-    const accountRef = conversation?.source === "telegram" ? conversation.account_ref || "" : ""
-    if (!accountRef) { setTelegramUploadLimit(null); return }
+    const accountRef = conversation?.account_ref
+    setUploadCaps(null)
+    if (!accountRef || !canReply) return
     let current = true
-    setTelegramUploadLimit(null)
     api<MessengerUploadCapabilities>(`/v1/messenger/capabilities?account_ref=${encodeURIComponent(accountRef)}`)
-      .then(data => { if (current) setTelegramUploadLimit(data.upload_limits?.max_bytes ?? null) })
-      .catch(() => { if (current) setTelegramUploadLimit(null) })
+      .then(data => { if (current && data.account_ref === accountRef) setUploadCaps(data) })
+      .catch(() => { if (current) setUploadCaps(null) })
     return () => { current = false }
-  }, [conversation?.id, conversation?.account_ref, conversation?.source])
+  }, [conversation?.account_ref, canReply])
   const activeChannel = selectedChannel !== "all" ? providerForSource(selectedChannel) : account ? providerForSource(account.provider) : undefined
   const platforms = useMemo(() => Array.from(new Set(["gmail", "telegram", "vk", "whatsapp", ...accounts.map((item) => providerForSource(item.provider)), ...chats.map((item) => providerForSource(item.source))].map(source => source === "telemost" ? "yandex" : source))).sort((a, b) => {
     const order = ["telegram", "whatsapp", "gmail", "max", "vk", "matrix", "sms", "phone", "yandex", "chatgpt"]
@@ -927,13 +929,13 @@ export function App() {
       const uploadPath=`/v1/conversations/${cid}/uploads`
       const requestId=crypto.randomUUID()
       let uploaded:{upload_id:string;filename:string}
-      if(conversation.source==='telegram'){
+      if(uploadSourceId){
         uploaded=await api<{upload_id:string;filename:string}>(uploadPath,{method:'POST',headers:{
-          'Content-Type':file.type||'application/octet-stream',
+          'Content-Type':'application/octet-stream',
           'X-UserIO-Mime-Type':file.type||'application/octet-stream',
           'X-UserIO-Filename':encodeURIComponent(file.name),
           'X-UserIO-Request-Id':requestId,
-          'X-UserIO-Source-Message-Id':encodeURIComponent(latestTelegramSourceId),
+          'X-UserIO-Source-Message-Id':encodeURIComponent(uploadSourceId),
         },body:file})
       }else{
         const data=new Uint8Array(await file.arrayBuffer())
@@ -941,7 +943,7 @@ export function App() {
         let raw='';for(let i=0;i<data.length;i+=8192)raw+=String.fromCharCode(...data.subarray(i,i+8192))
         uploaded=await api<{upload_id:string;filename:string}>(uploadPath,{method:'POST',body:JSON.stringify({filename:file.name,mime_type:file.type||'application/octet-stream',sha256:sha,data_base64:btoa(raw),request_id:requestId})})
       }
-      if(activeConversation.current===cid)setSelectedUpload({...uploaded,size:file.size,...(file.type.startsWith('image/') ? {previewUrl:URL.createObjectURL(file)} : {})})
+      if(activeConversation.current===cid)setSelectedUpload({...uploaded,source_message_id:uploadSourceId,size:file.size,...(file.type.startsWith('image/') ? {previewUrl:URL.createObjectURL(file)} : {})})
     } catch(error){
       const reason = (error as Error).message
       notify(/upload_expired|upload_staging_limit/.test(reason)
@@ -959,7 +961,7 @@ export function App() {
     sendInFlight.current = true
     setSendBusy(true)
     try {
-      await api(`/v1/conversations/${id}/send`, { method: "POST", body: JSON.stringify({ body: text, request_id: sendIntent.current.id, upload_id:selectedUpload?.upload_id, ...(conversation.source==='telegram'?{source_message_id:latestTelegramSourceId}:{}) }) })
+      await api(`/v1/conversations/${id}/send`, { method: "POST", body: JSON.stringify({ body: text, request_id: sendIntent.current.id, upload_id:selectedUpload?.upload_id, source_message_id:selectedUpload?.source_message_id }) })
       if (activeConversation.current === id) {
         setDraft(current => current.trim() === text ? "" : current)
         setSelectedUpload(null)

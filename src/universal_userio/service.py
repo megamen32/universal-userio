@@ -13,7 +13,6 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from functools import partial
 
 from .contact_keys import is_email_source, mail_address, peer_conversation_key
 from .contact_start import ContactStartError
@@ -83,71 +82,8 @@ class UserIOService:
         task_contact_provider_resolvers: dict[str, object] | None = None,
     ) -> None:
         self._store = store
-        from .connector_contract import ConnectorRegistry
-        from .adapters import MatrixChannelAdapter, WhatsAppChannelAdapter, MaxChannelAdapter
-        from .stored_connector import StoredConnector
-        from .matrix_connector import MatrixStoredConnector
-        from .whatsapp_connector import WhatsAppReplyConnector
-        from .max_connector import MaxReplyConnector
-        from .dion_history_connector import DionHistoryConnector
-        from .vk_history_connector import VKHistoryConnector
-        from .vk_reply_connector import VKReplyConnector
-        from .yandex_reply_connector import YandexReplyConnector
-        from .gmail_reply_connector import GmailReplyConnector
-        from .chatgpt_reply_connector import ChatGPTReplyConnector
-        from .sms_reply_connector import SMSReplyConnector
-        from .dion_reply_connector import DionReplyConnector
-        factories = {
-            'matrix': lambda user, account: StoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
-            'matrix-reply': lambda user, account: MatrixStoredConnector(store, self, user, account, 'matrix', MatrixChannelAdapter),
-            'whatsapp': lambda user, account: StoredConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
-            'whatsapp-reply': lambda user, account: WhatsAppReplyConnector(store, self, user, account, 'whatsapp', WhatsAppChannelAdapter),
-            'max-reply': lambda user, account: MaxReplyConnector(store, self, user, account, 'max', MaxChannelAdapter),
-            'dion-history': lambda user, account: DionHistoryConnector(store, self, user, account),
-            'vk-history': lambda user, account: VKHistoryConnector(store, self, user, account),
-            'vk-reply': lambda user, account: VKReplyConnector(store, self, user, account),
-            'yandex-reply': lambda user, account: YandexReplyConnector(store, self, user, account),
-            'gmail-reply': lambda user, account: GmailReplyConnector(store, self, user, account),
-            'chatgpt-reply': lambda user, account: ChatGPTReplyConnector(store, self, user, account),
-            'sms-reply': lambda user, account: SMSReplyConnector(store, self, user, account),
-            'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
-        }
-        self.connector_registry = ConnectorRegistry.from_environment(factories)
-        self.connector_registry.http_file_send_policies = {
-            'telegram': lambda user, ref, conversation: 'messenger' if ref and any(
-                a['id'] == ref and a['provider'] == 'telegram' for a in store.accounts(user_id=user)) else None,
-        }
-        from .messenger_vk import VKMessengerProvider
-        from .messenger_dion import DionMessengerProvider
-        def max_messenger(user, ref):
-            from .messenger_max import PersonalMaxMessengerProvider
-            return PersonalMaxMessengerProvider(self, ref, user)
-        self.connector_registry.local_messenger_factories = {
-            'max': lambda user, ref, record, injected: max_messenger(user, ref)
-                if record['enabled'] and str(record['credential_ref']).startswith('connector:') else injected,
-            'vk': lambda user, ref, record, injected: injected or VKMessengerProvider(self, ref, user)
-                if ref.startswith('vk:') and record['enabled'] and str(record['credential_ref']).startswith('connector:') else injected,
-            'dion': lambda user, ref, record, injected: injected or DionMessengerProvider(self, ref, user)
-                if record['enabled'] and str(record['credential_ref']).startswith('connector:') else injected,
-        }
-        self.connector_registry.local_history_factories = {
-            'max': lambda user, account, record: factories['max-reply'](user, account)
-                if (str(record.get('credential_ref') or '').startswith('connector:')
-                    or account == 'max' and user == max_user_id and max_client is not None) else None,
-            'vk': lambda user, account, record: factories['vk-history'](user, account)
-                if account.startswith('vk:') and str(record.get('credential_ref') or '').startswith('connector:') else None,
-            'telegram': lambda user, account, record: self._relay_history_binding(user, account),
-        }
-        from .http_media_adapters import LocalMedia, RAW, METADATA
-        self.connector_registry.local_media_factories = {
-            name: (lambda user, account, name=name: LocalMedia(self, user, RAW[name], METADATA[name],
-                metadata_without_attachments=name == 'telegram', registered_metadata=name != 'telegram'))
-            for name in RAW
-        }
-        self.connector_draft_defaults = {'max': factories['max-reply'], 'matrix': factories['matrix-reply'],
-                                         'vk': factories['vk-reply'], 'yandex': factories['yandex-reply'],
-                                         'gmail': factories['gmail-reply'], 'chatgpt': factories['chatgpt-reply'],
-                                         'sms': factories['sms-reply']}
+        from .connector_bindings import configure
+        configure(self, store, max_user_id, max_client)
         self._generator = generator
         self._outbox = outbox
         self._user_generators: dict[str, object] = {}
@@ -1377,8 +1313,12 @@ class UserIOService:
         draft_id = "draft_web_" + hashlib.sha256(f"{user}:{request_id}".encode()).hexdigest()
         media_ids = []
         if media is not None:
-            if conv['source']!='telegram' or reply_to or not isinstance(media,list) or not 1<=len(media)<=10:
-                raise ValueError('telegram_media_required')
+            if upload_id or reply_to or not isinstance(media,list) or not 1<=len(media)<=10:
+                raise ValueError('invalid_media')
+            ref = str(conv.get('account_ref') or '')
+            if not self.connector_registry.has_account(user, ref):
+                raise ValueError('connector_unavailable')
+            self.connector_registry.select(user, ref, 'media_send')
             from .messenger_uploads import MessengerUploads
             uploads = MessengerUploads(self._store,user)
             binding = {k:conv[k] for k in ('id','account_ref','peer_id')}
@@ -1397,7 +1337,7 @@ class UserIOService:
                 else:
                     self._persist_reply_draft(draft, user_id=user, reply_anchor=anchor)
                 created = True
-            if conv['source']=='telegram' and [m['upload_id'] for _,m,_ in self._store.draft_attachment_snapshot(draft_id,user_id=user)] != media_ids:
+            if self._store.draft_media_ids(draft_id, user_id=user) != media_ids:
                 raise ValueError('draft_media_conflict')
             if draft.body != text or draft.conversation_id != conversation_id:
                 raise ValueError("Этот запрос уже относится к другому сообщению")
@@ -1732,66 +1672,8 @@ class UserIOService:
             approved = self._store.draft(draft_id, user_id=user_id)
         else:
             approved = self._store.approve(draft_id, receipt, user_id=user_id)
-        # Persist acceptance first. A read-side outage must not invalidate a
-        # real receipt or cause another outbound write. MAX's listener can be
-        # delayed, so hydrate this exact sent message before the web refresh.
-        conversation = self._store.conversation(approved.conversation_id, user_id=user_id)
-        if conversation and conversation['source']=='yandex':
-            try:
-                from .yandex.web import YandexWeb
-                YandexWeb(self,user_id).archive_receipt(conversation,receipt)
-            except Exception as error:
-                _LOG.warning('Accepted Yandex receipt mirror is pending: %s',type(error).__name__)
-        if conversation and conversation['source']=='vk' and str(conversation.get('account_ref') or '').startswith('vk:'):
-            try:
-                from .account_connections import reconcile_vk_receipt
-                reconcile_vk_receipt(self,conversation,receipt,user_id=user_id)
-            except Exception as error:
-                _LOG.warning('Accepted VK receipt mirror is pending: %s',type(error).__name__)
-        if conversation and conversation['source']=='dion' and str(conversation.get('account_ref') or '').startswith('dion:'):
-            try:
-                from .dion_chat import reconcile_dion_receipt
-                reconcile_dion_receipt(self,conversation,receipt,user_id=user_id)
-            except Exception as error:
-                _LOG.warning('Accepted DION receipt mirror is pending: %s',type(error).__name__)
-        if conversation and (str(conversation["source"]) == "gmail"
-                             or str(conversation["source"]).startswith("gmail:")):
-            try:
-                # The letter the mail transport accepted belongs in its own
-                # chat. Without this mirror the conversation shows nothing,
-                # so the owner cannot see what was sent.
-                from .delivery_receipt import read_receipt
-                message_id = str(read_receipt(receipt).get("message_id") or "")
-                if message_id:
-                    peer = str(conversation.get("peer_id") or conversation.get("sender") or "")
-                    self.receive(InboxMessage(source=str(conversation["source"]),
-                        message_id=message_id, sender=peer, body=approved.body,
-                        received_at=time.time(), direction="outgoing",
-                        reconciliation=True, peer_id=peer, conversation_kind="direct"),
-                        route_id=str(conversation["route_id"]), user_id=user_id,
-                        account_ref=str(conversation.get("account_ref") or ""))
-            except Exception as error:
-                _LOG.warning('Accepted Gmail receipt mirror is pending: %s',type(error).__name__)
-        if conversation and conversation["source"] == "max":
-            try:
-                from .max_ingress import message_envelope, _own_id
-                from .adapters import inbox_message_from_envelope
-                client=self.max_client_for(conversation,user_id)
-                peer = str(conversation.get("peer_id") or conversation["sender"])
-                row = client.get_message(chat_id=peer, message_id=receipt)
-                if str(row.get("id")) != str(receipt) or str(row.get("sender")) != _own_id(client):
-                    raise ValueError("MAX receipt read did not match the sent message")
-                envelope = message_envelope(row, chat_id=peer, own_id=_own_id(client),
-                    kind=str(conversation.get("conversation_kind") or "direct"),
-                    reconciliation=True, title=str(conversation.get("display_name") or ""))
-                if envelope is not None:
-                    if str(conversation.get('account_ref') or '').startswith('max:'):
-                        envelope['message_id']=str(conversation['account_ref'])+'|'+peer+':'+str(row['id'])
-                    self.receive(inbox_message_from_envelope(envelope, received_at=float(envelope["received_at"])),
-                        route_id=str(conversation["route_id"]), user_id=user_id,
-                        account_ref=str(conversation.get("account_ref") or "max"))
-            except Exception as error:
-                _LOG.warning("Accepted MAX receipt mirror is pending: %s", type(error).__name__)
+        from .connector_bindings import mirror_receipt
+        mirror_receipt(self, approved, receipt, user_id)
         return approved
 
     def reconcile_draft_delivery(self, draft_id: str, *, user_id: str | None = None,
@@ -2120,111 +2002,8 @@ class UserIOService:
             if scheduled or self._store.draft_attachment_snapshot(draft.id, user_id=user_id):
                 raise DeliveryUnavailableError('Учебная отправка поддерживает только текст без расписания')
             return self.demo_outbox.prepare(conversation, draft, user_id=user_id, store=self._store)
-        if scheduled and source!='telegram':
-            raise ValueError('schedule_unsupported')
         connector_send = prepare_connector_draft(self, draft, conversation, user_id, expected_snapshot)
         if connector_send is not None:
             return connector_send
-        if scheduled or (source=='telegram' and self._store.draft_attachment_snapshot(draft.id,user_id=user_id)):
-            raise ValueError('connector_unavailable')
-        if source == 'matrix' or source.startswith('matrix:'):
-            raise DeliveryUnavailableError('Matrix connected account is unavailable')
-        if source=='yandex':
-            raise DeliveryUnavailableError('Yandex connected account is unavailable')
-        if source=='vk' and str(conversation.get('account_ref') or '').startswith('vk:'):
-            raise DeliveryUnavailableError('VK connected account is unavailable')
-        if source=='dion' and str(conversation.get('account_ref') or '').startswith('dion:'):
-            from .dion_chat import prepare_dion_reply
-            return prepare_dion_reply(self,conversation,draft,user_id=user_id)
-        if source == "gmail" or source.startswith("gmail:"):
-            raise DeliveryUnavailableError("Gmail account is not configured or does not match source")
-        elif str(conversation["source"]).startswith("chatgpt"):
-            raise DeliveryUnavailableError("ChatGPT connected account is unavailable")
-        elif conversation["source"] == "sms":
-            raise DeliveryUnavailableError('SMS account is unavailable')
-        elif conversation["source"] == "telegram" and self.telegram_outbox is not None:
-            messages = list(conversation["messages"])
-            chat_id = str(conversation.get("peer_id") or "")
-            account_ref = str(conversation.get("account_ref") or "")
-            # The store pins each personal Telegram account to its own
-            # connector slot. Send it along so the connector routes by exact
-            # identity and can name the real reason for an offline account.
-            slot = ""
-            if account_ref:
-                account = next((item for item in self._store.accounts(user_id=user_id)
-                                if str(item["id"]) == account_ref), None)
-                ref = str((account or {}).get("credential_ref") or "")
-                if ref.startswith("telegram-qr:"):
-                    slot = ref.partition(":")[2]
-            prepare = getattr(self.telegram_outbox, "prepare_reply", None)
-            anchor = self._store.draft_reply_anchor(draft.id, user_id=user_id)
-            if callable(prepare):
-                scoped = getattr(self.telegram_outbox, "source_bound_pair", None)
-                if callable(scoped) and scoped(account_ref, chat_id):
-                    if not anchor:
-                        # The relay route is a source-bound reply route: it can
-                        # only deliver an approved source-bound reply. A plain
-                        # message must never be bound to the latest message.
-                        raise DeliveryUnavailableError(
-                            "This route sends source-bound replies only; prepare an explicit reply anchor",
-                            code="relay_requires_reply_anchor")
-                elif anchor:
-                    # The bridge hands every other pair to a path that cannot
-                    # carry the anchor, so it must fail loudly instead of
-                    # sending the message without it.
-                    raise DeliveryUnavailableError(
-                        "This delivery route cannot carry the approved reply anchor",
-                        code="reply_anchor_unsupported")
-                send = prepare(chat=str(conversation["sender"]), chat_id=chat_id,
-                    body=draft.body, draft_id=draft.id, user_id=user_id,
-                    conversation_id=draft.conversation_id, slot=slot,
-                    account_ref=account_ref)
-            else:
-                send_kwargs = {
-                    'chat': str(conversation["sender"]), 'chat_id': chat_id,
-                    'body': draft.body, 'draft_id': draft.id,
-                    'account_ref': account_ref, 'slot': slot,
-                }
-                if anchor:
-                    if not _outbox_reply_capable(self.telegram_outbox):
-                        raise DeliveryUnavailableError(
-                            "This delivery route cannot carry the approved reply anchor",
-                            code="reply_anchor_unsupported")
-                    send_kwargs['reply_to'] = {
-                        'message_id': str(anchor.get('provider_message_id') or ''),
-                        'expected_text': str(anchor.get('expected_text') or ''),
-                        'thread_id': str(anchor.get('thread_id') or ''),
-                    }
-                send = partial(self.telegram_outbox.send_reply, **send_kwargs)
-            from .connector_contract import ConnectorRegistry, ConnectorError
-            from .telegram_approved_connector import TelegramApprovedConnector
-            key = account_ref or 'telegram'
-            local = ConnectorRegistry({(user_id, key): [TelegramApprovedConnector(send)]})
-            connector = local.select(user_id, key, 'reply')
-            def send():
-                target = {'kind': 'draft', 'conversation_id': draft.conversation_id,
-                          'peer_ref': chat_id, 'text': draft.body, 'reply_to': None, 'attachments': []}
-                try:
-                    return self.connector_registry.execute(user_id, key, 'reply', target,
-                        request_id=draft.id, connector=connector)['message_ref']
-                except ConnectorError as error:
-                    if error.effect == 'none':
-                        raise DeliveryNotSubmittedError('connector refused before submission') from None
-                    raise
-        elif conversation["source"] == "whatsapp" and self.whatsapp_outbox is not None:
-            account_ref=str(conversation.get('account_ref') or '')
-            personal=':account-' in account_ref
-            if personal and not any(a['id']==account_ref and a['enabled'] and 'reply' in a['capabilities']
-                    and str(a['credential_ref']).startswith('whatsapp-qr:') for a in self._store.accounts(user_id=user_id)):
-                raise DeliveryUnavailableError('Ваш аккаунт WhatsApp недоступен для отправки')
-            send = partial(self.whatsapp_outbox.send,
-                chat_id=str(conversation.get('peer_id') or conversation["sender"]), text=draft.body,
-                **({'user_id':user_id,'account_ref':account_ref,
-                    'attempt_id':draft.id} if personal else {})
-            )
-        else:
-            send = partial(self._outbox.send_reply,
-                route_id=str(conversation["route_id"]), conversation_id=draft.conversation_id,
-                draft_id=draft.id, body=draft.body,
-            )
-        return send
+        from .local_draft_connector import prepare_local
+        return prepare_local(self, conversation, draft, user_id, scheduled)

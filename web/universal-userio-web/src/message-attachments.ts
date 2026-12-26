@@ -38,8 +38,9 @@ export const attachmentMediaPath = (conversationId: string, messageId: string, i
 
 export const uploadValidationError = (size: number, maxBytes: number | null = MAX_UPLOAD_BYTES) => size <= 0
   ? 'Файл пустой. Выберите другой файл.'
-  : maxBytes !== null && size > maxBytes ? 'Файл превышает лимит этого аккаунта или хранилища.' : ''
+  : maxBytes !== null && size > maxBytes ? (maxBytes === MAX_UPLOAD_BYTES ? 'Файл превышает лимит 2 МБ.' : 'Файл превышает лимит этого аккаунта или хранилища.') : ''
 
-export const supportsFileUpload = (source: string, accountRef: string) =>
+export const supportsFileUpload = (source: string, accountRef: string, mode?: 'messenger' | 'disabled' | null) =>
+  mode ? mode === 'messenger' :
   (source === 'telegram' && /^telegram:[1-9]\d*$/.test(accountRef)) ||
   (source === 'max' && /^max(?::.*)?$/.test(accountRef)) || (source === 'vk' && /^vk:\d+$/.test(accountRef))

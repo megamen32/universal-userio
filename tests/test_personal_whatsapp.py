@@ -22,7 +22,11 @@ def test_personal_group_send_is_account_bound_not_author_addressed(tmp_path):
         'incoming',1000,peer_id='group@g.us',conversation_kind='group',reconciliation=True),
         route_id='whatsapp-reply',user_id=user.user_id,account_ref=ref)
     draft=service.prepare_manual_message(cid,body='new reply',request_id='fixture-personal-wa-send-0001',user_id=user.user_id,notify=False)
-    result=service.approve(draft.id,user_id=user.user_id)
+    from unittest.mock import patch
+    registry = service.connector_registry
+    with patch.object(registry, 'execute', wraps=registry.execute) as execute:
+        result=service.approve(draft.id,user_id=user.user_id)
+    assert execute.call_args.args[:3] == (user.user_id, ref, 'reply')
     assert result.receipt=='accepted-fixture-id'
     assert sender.calls==[dict(chat_id='group@g.us',text='new reply',user_id=user.user_id,account_ref=ref,attempt_id=draft.id)]
     assert store.conversations(source='whatsapp',user_id=store.default_user_id)==[]

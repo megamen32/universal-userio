@@ -90,6 +90,14 @@ class ConnectorRegistry:
         self.http_file_send_policies = {}
 
     def http_file_send_mode(self, user_id, account_ref, conversation):
+        if self.has_account(user_id, account_ref):
+            advertised = self.advertised(user_id, account_ref)
+            counts = [sum(op in caps for _, caps in advertised) for op in ('file_upload', 'file')]
+            if counts == [1, 1]:
+                return 'messenger'
+            if any(counts):
+                raise ConnectorError('unsupported_operation')
+            return None
         policy = self.http_file_send_policies.get(conversation.get('source'))
         return policy(user_id, account_ref, conversation) if policy else None
 
@@ -237,7 +245,9 @@ class MessengerConnector:
     def operations(self):
         from .messenger import OPERATIONS
         advertised = [caps for _, caps in self.registry.advertised(self.authorized_user, self.account_ref)]
-        return {name for name in (*OPERATIONS, 'history.refresh') if sum(name in caps for caps in advertised) == 1}
+        return {name for name in (*OPERATIONS, 'history.refresh', 'media_send', 'schedule',
+                                  'scheduled_list', 'scheduled_edit', 'scheduled_cancel')
+                if sum(name in caps for caps in advertised) == 1}
 
     def execute(self, envelope):
         payload = dict(envelope)
