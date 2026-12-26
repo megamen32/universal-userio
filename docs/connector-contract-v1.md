@@ -87,6 +87,17 @@ before acknowledging the upstream cursor. Replays are expected.
 For approved drafts `request_id` is `<draft id>:<generation>`. The session-host
 connector uses the draft id as operation key across generations.
 
+### Accounts without a connector
+
+`userio.messenger.account_read` answers `flags`, `account_events`, `history_page`,
+`reconcile`, `conversation` and `profile` for a Telegram account that has no
+registered connector from UserIO's own store (`stored_account.py`), with the same
+result shapes. The feed starts with the first read and keeps 14 days; a consumer
+that stayed away longer, or came back with a foreign cursor, gets `gap`. Imports
+of messages older than a day are not events. `reconcile` answers `absent` only
+when the original draft was never submitted. Searching, joining, forwarding and
+deleting need a connector and are reported as unsupported.
+
 The trusted server environment variable `USERIO_CONNECTORS_V1` is a JSON array, for example:
 
 ```json

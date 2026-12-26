@@ -127,9 +127,14 @@ impl App {
 
     fn deliver(&self, event: &V) -> Result<()> {
         let cursor = event["cursor"].as_str().context("cursor")?;
-        let receipt = self.save(event.clone(), true)?;
-        if event["event_type"] == "gap_detected" {
-            self.recover(&receipt, cursor)?;
+        // Our own reading of a chat is not news for the sink, which refuses it.
+        // It still has to be acknowledged, or it would hold back everything after it.
+        let own_read = event["event_type"] == "message_read" && event["inbox"] == true;
+        if !own_read {
+            let receipt = self.save(event.clone(), true)?;
+            if event["event_type"] == "gap_detected" {
+                self.recover(&receipt, cursor)?;
+            }
         }
         let ack = self.cloud(|_, handle| {
             Ok(self

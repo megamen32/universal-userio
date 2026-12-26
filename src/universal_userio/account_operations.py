@@ -1,8 +1,11 @@
 """MCP binding for account-wide v1 connector capabilities."""
 import hashlib
 
-READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile')
+from . import stored_account
+
+READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation')
 WRITE = ('delete_own', 'join_group', 'forward')
+FLAGS = (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts')
 
 
 def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=False, **data):
@@ -12,8 +15,7 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
     if grants is not None and (not grant or grant['chats'] is not None):
         raise PermissionError('account_scope_required')
     registry = getattr(api.service, 'connector_registry', None)
-    if not registry or not registry.has_account(api.user, account_ref):
-        raise ValueError('unsupported_operation')
+    registered = bool(registry and registry.has_account(api.user, account_ref))
     writable = (not api.principal.read_only and (not grant or grant['access'] == 'read_write')
                 and 'reply' in api._account(account_ref)['capabilities']
                 and api.store.capability_enabled('send', user_id=api.user)
@@ -22,9 +24,12 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
         if not writable or confirm is not True or operation not in WRITE:
             raise PermissionError('write_not_allowed')
     elif operation == 'flags':
+        if not registered:
+            can = stored_account.offered(api, account_ref)
+            return {'ok': True, 'flags': {name: can.get(name, False) for name in FLAGS}}
         routes = registry.advertised(api.user, account_ref)
         flags = {name: sum(name in caps for _, caps in routes) == 1 and (name in READ or name == 'read_receipts' or writable)
-                 for name in (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts')}
+                 for name in FLAGS}
         return {'ok': True, 'flags': flags}
     elif operation not in READ:
         raise ValueError('unsupported_operation')
@@ -41,5 +46,9 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
             raise ValueError('request_id_required')
         if operation == 'reconcile':
             data['request_id'] = 'draft_web_' + hashlib.sha256(f'{api.user}:{key}'.encode()).hexdigest()
-    result = registry.execute(api.user, account_ref, operation, data)
+    if registered and operation != 'conversation':
+        data.pop('identifier', None)
+        result = registry.execute(api.user, account_ref, operation, data)
+    else:
+        result = stored_account.execute(api, account_ref, operation, data)
     return {'ok': True, 'result': result}

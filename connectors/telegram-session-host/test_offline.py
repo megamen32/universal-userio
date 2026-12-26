@@ -55,7 +55,8 @@ def test_host(tmp_path):
               dict(cursor='4', event_type='gap_detected', gap_before=True, from_pts=2, to_pts=4),
               None, dict(cursor='6', event_type='new_message', message=message(8, True)),
               dict(cursor='7', event_type='new_message', message=message(12, True)),
-              dict(cursor='8', event_type='new_message', message=message(13))]
+              dict(cursor='8', event_type='new_message', message=message(13)),
+              dict(cursor='9', event_type='message_read', peer_id=42, max_id=13, inbox=True, message_ids=[])]
     seen, sends, grants, reads = [], [], [], []
     started, early, saved, finish = [threading.Event() for _ in range(4)]
     ack = 0
@@ -82,7 +83,7 @@ def test_host(tmp_path):
                 return self.answer(dict(events=[], gap=True, cursor='5'))
             if ack == 5 and started.wait(.1):
                 early.set()
-            elif ack >= 5 and not (ack in (6, 7) and 'unknown' in sends):
+            elif ack >= 5 and not (ack in (6, 7, 8) and 'unknown' in sends):
                 time.sleep(.05)
                 return self.answer(dict(events=[], gap=False))
             self.answer(dict(events=[events[ack]], gap=False))
@@ -108,7 +109,8 @@ def test_host(tmp_path):
                     finish.wait(5)
                 return self.answer(dict(account_id=ACCOUNT, cursor=event['cursor'], peers={'42': 7}), 202)
             if self.path.endswith('/ack'):
-                assert seen[-1]['cursor'] == body['cursor']
+                # Our own reading is acknowledged without troubling the sink.
+                assert seen[-1]['cursor'] == body['cursor'] or body['cursor'] == '9'
                 ack = int(body['cursor'])
                 return self.answer(dict(cursor=str(ack), acknowledged=True))
             assert self.path.endswith('/operations')
@@ -121,7 +123,7 @@ def test_host(tmp_path):
                           'get_entity':dict(id=42), 'forward_messages':[message(25,True)],
                           'delete_messages':{'affected':[]}}[method]
                 return self.answer(dict(state='succeeded', result=result))
-            if method == 'get_messages' and ack == 8:
+            if method == 'get_messages' and ack >= 8:
                 if 'ids' in args:
                     mid = args['ids'][0]
                     result = [None] if 'delete_messages' in sends else [message(mid,mid==8)]
@@ -197,10 +199,10 @@ def test_host(tmp_path):
             assert execute('unknown')['error']['code'] == 'unknown'
         assert sends == ['draft','lost','unknown']
         for _ in range(60):
-            if ack == 8:
+            if ack == 9:
                 break
             time.sleep(.05)
-        assert ack == 8 and seen[-3]['origin'] == 'connector'
+        assert ack == 9 and seen[-3]['origin'] == 'connector'
         assert seen[-2]['origin'] == 'unattributed' and seen[-1]['message']['id'] == 13
         def call(op, **data):
             payload = dict(version=1,request_id='test',account_ref=ACCOUNT,operation=op,input=data)

@@ -398,9 +398,9 @@ _ACCOUNT_FIELDS = {
 }
 MESSENGER_SPECS = (
     ToolSpec('userio.messenger.account_read',
-        'Account-wide connector operations. Use peer_ref or conversation_id for chat reads. Persist next_cursor for account_events (after integer) or history_page (cursor string). Reconcile by original request_id.',
-        schema({**_ACCOUNT_FIELDS, 'operation':{'type':'string','enum':['flags','account_events','reconcile','history_page','search_groups','profile']},
-            'after':{'type':'integer','minimum':0},'cursor':{'type':'string'}},['account_ref','operation'])),
+        'Account-wide connector operations. Use peer_ref or conversation_id for chat reads. Persist next_cursor for account_events (after integer) or history_page (cursor string). Reconcile by original request_id: sent, absent (provably not submitted) or unknown. conversation names the known chat of a peer_ref.',
+        schema({**_ACCOUNT_FIELDS, 'operation':{'type':'string','enum':['flags','account_events','reconcile','history_page','search_groups','profile','conversation']},
+            'identifier': {'type':'string'}, 'after':{'type':'integer','minimum':0},'cursor':{'type':'string'}},['account_ref','operation'])),
     ToolSpec('userio.messenger.account_write',
         'Confirm one mutation. Join with original search query, delete own message by message_ref, or forward original {peer_ref,message_ref} with text. Do not repeat unknown effects.',
         schema({**_ACCOUNT_FIELDS,'operation':{'type':'string','enum':['join_group','delete_own','forward']},
