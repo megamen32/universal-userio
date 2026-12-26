@@ -1,0 +1,316 @@
+use anyhow::{bail, ensure, Context, Result};
+use chrono::{DateTime, Utc};
+use reqwest::blocking::{Client, RequestBuilder};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value as V};
+use sha2::{Digest, Sha256};
+use std::{
+    env::var,
+    fs,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+mod events;
+
+struct App {
+    client: Client,
+    host: String,
+    host_token: String,
+    host_account: String,
+    account: String,
+    sink: String,
+    inbound: String,
+    auth: String,
+    grant: Mutex<V>,
+    claims: Mutex<Connection>,
+}
+
+fn secret(name: &str) -> Result<String> {
+    let value = fs::read_to_string(var(name)?)?.trim().to_owned();
+    ensure!(!value.is_empty());
+    Ok(value)
+}
+
+fn supports(g: &V, capability: &str, method: &str) -> bool {
+    [("capabilities", capability), ("methods", method)]
+        .iter()
+        .all(|&(field, name)| {
+            g[field]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item == name))
+        })
+}
+
+fn id(v: &V) -> Result<i64> {
+    v.as_i64()
+        .filter(|n| (1..=i32::MAX as i64).contains(n))
+        .context("message id")
+}
+
+impl App {
+    fn refresh(&self, stale: Option<&V>) -> Result<V> {
+        let mut g = self.grant.lock().unwrap();
+        let expires = |v: &V| -> Result<i64> {
+            Ok(
+                DateTime::parse_from_rfc3339(v["expires_at"].as_str().context("expires")?)?
+                    .timestamp(),
+            )
+        };
+        let now = Utc::now().timestamp();
+        if !g.is_null() && stale != Some(&g["account_handle"]) && expires(&g)? > now {
+            if expires(&g)? - now > 60 {
+                return Ok(g.clone());
+            }
+            let url = format!(
+                "{}/grants/{}/renew",
+                self.host,
+                g["account_handle"].as_str().unwrap()
+            );
+            let res = self
+                .client
+                .post(url)
+                .bearer_auth(&self.host_token)
+                .json(&json!({"grant_epoch":g["grant_epoch"]}))
+                .send()?;
+            let ok = res.status().is_success();
+            let renewed: V = res.json()?;
+            if ok {
+                ensure!(expires(&renewed)? > now);
+                if renewed["methods"].is_array() {
+                    *g = renewed;
+                } else {
+                    g["expires_at"] = renewed["expires_at"].clone();
+                }
+                return Ok(g.clone());
+            }
+            ensure!(renewed["code"] == "stale_grant");
+        }
+        *g = V::Null;
+        let next: V = self
+            .client
+            .post(format!("{}/grants", self.host))
+            .bearer_auth(&self.host_token)
+            .json(&json!({"account_id":self.host_account}))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        ensure!(
+            next["account_handle"].is_string()
+                && next["grant_epoch"].is_u64()
+                && expires(&next)? > now
+        );
+        *g = next.clone();
+        Ok(next)
+    }
+
+    fn cloud(&self, build: impl Fn(&V, &str) -> Result<RequestBuilder>) -> Result<V> {
+        let mut g = self.refresh(None)?;
+        for _ in 0..2 {
+            let handle = g["account_handle"].as_str().context("handle")?;
+            let response = build(&g, handle)?.bearer_auth(&self.host_token).send()?;
+            let ok = response.status().is_success();
+            let body: V = response.json()?;
+            if ok {
+                return Ok(body);
+            }
+            ensure!(body["code"] == "stale_grant");
+            g = self.refresh(Some(&g["account_handle"]))?;
+        }
+        bail!("stale grant")
+    }
+
+    fn lookup(&self, key: &str) -> Result<V> {
+        let raw = self.cloud(|_, handle| {
+            Ok(self
+                .client
+                .get(format!("{}/operations:by-key", self.host))
+                .query(&[("account", handle), ("key", key)]))
+        })?;
+        Ok(raw.get("operation").cloned().unwrap_or(raw))
+    }
+
+    fn settle(&self, mut op: V) -> Result<V> {
+        for _ in 0..40 {
+            match op["state"].as_str() {
+                Some("succeeded") if !op["result"].is_null() => return Ok(op["result"].take()),
+                Some("queued" | "running" | "succeeded") => (),
+                _ => bail!("unconfirmed"),
+            }
+            let oid = op["operation_id"].as_str().context("operation")?;
+            thread::sleep(Duration::from_millis(100));
+            op =
+                self.cloud(|_, _| Ok(self.client.get(format!("{}/operations/{oid}", self.host))))?;
+        }
+        bail!("pending")
+    }
+
+    fn submit(&self, method: &str, args: V, key: Option<&str>) -> Result<V> {
+        self.cloud(|g, handle| {
+            ensure!(supports(g, "rpc", method));
+            let mut body = json!({"account_handle":handle,"grant_epoch":g["grant_epoch"],
+                "method":method,"arguments":args});
+            if let Some(k) = key {
+                body["operation_key"] = json!(k);
+            }
+            Ok(self
+                .client
+                .post(format!("{}/operations", self.host))
+                .json(&body))
+        })
+        .and_then(|op| self.settle(op))
+    }
+
+    fn send(&self, key: &str, peer: &str, input: &V) -> Result<i64> {
+        let db = self.claims.lock().unwrap();
+        let digest = Sha256::digest(input.to_string());
+        let binding = params![self.account, key, peer, &digest[..]];
+        let existing: Option<Option<i64>> = db
+            .query_row(
+                "SELECT mid FROM claims WHERE account=? AND draft=? AND peer=? AND intent=?",
+                binding,
+                |row| row.get(0),
+            )
+            .optional()?;
+        let result = match existing {
+            Some(Some(mid)) => return Ok(mid),
+            Some(None) => self.settle(self.lookup(key)?)?,
+            None => {
+                let mut args = json!({"entity":peer,"message":input["text"],"parse_mode":null});
+                let anchor = &input["reply_to"];
+                if !anchor.is_null() {
+                    let mid: i32 = anchor["message_ref"].as_str().context("ref")?.parse()?;
+                    ensure!(
+                        mid > 0
+                            && anchor["thread_ref"].is_null()
+                            && anchor["expected_text"].is_string()
+                    );
+                    let rows =
+                        self.submit("get_messages", json!({"entity":peer,"ids":[mid]}), None)?;
+                    ensure!(rows[0]["id"] == mid && rows[0]["message"] == anchor["expected_text"]);
+                    args["reply_to"] = json!(mid);
+                }
+                db.execute(
+                    "INSERT INTO claims(account,draft,peer,intent) VALUES(?,?,?,?)",
+                    binding,
+                )?;
+                self.submit("send_message", args, Some(key))
+                    .or_else(|_| self.settle(self.lookup(key)?))?
+            }
+        };
+        let mid = id(&result["id"])?;
+        db.execute(
+            "UPDATE claims SET mid=? WHERE account=? AND draft=?",
+            params![mid, self.account, key],
+        )?;
+        Ok(mid)
+    }
+
+    fn execute(&self, req: V) -> V {
+        let rid = &req["request_id"];
+        let input = &req["input"];
+        let error = |code: &str| {
+            json!({"version":1,"request_id":rid,"ok":false,
+            "error":{"code":code,"effect":if code=="unknown" {"unknown"} else {"none"}}})
+        };
+        if req["operation"] != "reply" || input["kind"] != "draft" {
+            return error("unsupported_operation");
+        }
+        let Some((key, generation)) = rid.as_str().and_then(|s| s.rsplit_once(':')) else {
+            return error("invalid_request");
+        };
+        let peer = input["peer_ref"].as_str().unwrap_or_default();
+        if req["version"] != 1
+            || req["account_ref"] != self.account
+            || key.is_empty()
+            || generation.parse::<u64>().is_err()
+            || peer.parse::<i64>().unwrap_or(0) == 0
+            || input["attachments"] != json!([])
+            || !input["conversation_id"].is_string()
+            || !input["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+        {
+            return error("invalid_request");
+        }
+        match self.send(key, peer, input) {
+            Ok(mid) => json!({"version":1,"request_id":rid,"ok":true,"effect":"accepted",
+                "result":{"status":"sent","peer_ref":peer,"message_ref":mid.to_string()}}),
+            Err(_) => error("unknown"),
+        }
+    }
+
+    fn handle(&self, mut req: Request) {
+        let (status, body) = if !req
+            .headers()
+            .iter()
+            .any(|h| h.field.equiv("Authorization") && h.value.as_str() == self.auth)
+        {
+            (401, V::Null)
+        } else if req.method() == &Method::Get && req.url() == "/v1/capabilities" {
+            match self.refresh(None) {
+                Ok(g) => (
+                    200,
+                    json!({"version":1,"capabilities":if supports(&g,"rpc","send_message") {vec!["reply"]} else {vec![]}}),
+                ),
+                Err(_) => (503, V::Null),
+            }
+        } else if req.method() == &Method::Post
+            && req.url() == "/v1/execute"
+            && req.body_length().is_some_and(|n| n <= 1048576)
+        {
+            (
+                200,
+                self.execute(serde_json::from_reader(req.as_reader()).unwrap_or_default()),
+            )
+        } else {
+            (404, V::Null)
+        };
+        let _ = req.respond(
+            Response::from_string(body.to_string())
+                .with_status_code(status as u16)
+                .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
+        );
+    }
+}
+
+fn main() -> Result<()> {
+    let server = Server::http(("127.0.0.1", var("PORT")?.parse::<u16>()?))
+        .map_err(|_| anyhow::anyhow!("bind"))?;
+    let db = Connection::open(var("CLAIMS")?)?;
+    db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims(account TEXT,draft TEXT,peer TEXT,intent BLOB,mid INTEGER,PRIMARY KEY(account,draft));")?;
+    let app = Arc::new(App {
+        client: Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(36))
+            .build()?,
+        host: format!("{}/v1/cloud", var("HOST_URL")?.trim_end_matches('/')),
+        host_token: secret("HOST_TOKEN_FILE")?,
+        host_account: var("HOST_ACCOUNT")?,
+        account: var("ACCOUNT_REF")?,
+        sink: format!("{}/v1/messages", var("USERIO_URL")?.trim_end_matches('/')),
+        inbound: secret("INBOUND_TOKEN_FILE")?,
+        auth: format!("Bearer {}", secret("CONNECTOR_TOKEN_FILE")?),
+        grant: Mutex::new(V::Null),
+        claims: Mutex::new(db),
+    });
+    app.refresh(None)?;
+    let renewal = app.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(10));
+        if renewal.refresh(None).is_err() {
+            eprintln!("grant renewal unavailable");
+        }
+    });
+    let stream = app.clone();
+    thread::spawn(move || loop {
+        if stream.poll().is_err() {
+            eprintln!("stream paused; cursor retained");
+            thread::sleep(Duration::from_secs(1));
+        }
+    });
+    for req in server.incoming_requests() {
+        app.handle(req);
+    }
+    Ok(())
+}

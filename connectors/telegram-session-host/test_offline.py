@@ -1,0 +1,161 @@
+import json
+import os
+import socket
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, urlopen
+
+from universal_userio.inbound_connector import ingest
+from universal_userio.service import UserIOService
+from universal_userio.store import SQLiteUserIOStore
+
+ACCOUNT = 'telegram:123'
+
+
+def message(mid, outgoing=False):
+    return dict(type='message', id=mid, date='2026-12-26T02:00:00Z', message='test',
+                peer_id=42, sender_id=None if outgoing else 42, outgoing=outgoing, media=None)
+
+
+def test_passive(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / 'test.db')
+    store.register_account(account_id=ACCOUNT, provider='telegram', display_name='test',
+                           can_read=True, can_reply=True, credential_ref='fixture')
+    service = UserIOService(store, None, None)
+    entry = dict(user_id=store.owner().user_id, account_ref=ACCOUNT)
+
+    def save(event):
+        return ingest(service, entry, dict(account_id=ACCOUNT, route_id='telegram', event=event), time.time())
+
+    save(dict(event_type='message_read', cursor='1', peer_id=42, max_id=8, inbox=False))
+    event = dict(event_type='new_message', cursor='2', message=message(8, True), origin='connector')
+    assert save(event)['cursor'] == '2'
+    save(event)
+    save(dict(event_type='new_message', cursor='3', message=message(9)))
+    gap = save(dict(event_type='gap_detected', cursor='4'))
+    assert gap['peers'] == {'42': 9}
+    assert store._connection.execute('select direction,provider_read from messages where direction="outgoing"').fetchone()[1]
+    assert store._connection.execute('select count(*) from messages').fetchone()[0] == 2
+
+
+def test_host(tmp_path):
+    events = [dict(cursor='1', event_type='new_message', message=message(7)),
+              dict(cursor='2', event_type='new_message', message=message(7)),
+              dict(cursor='3', event_type='message_read', peer_id=42, max_id=8, inbox=False, message_ids=[]),
+              dict(cursor='4', event_type='gap_detected', gap_before=True, from_pts=2, to_pts=4),
+              None, dict(cursor='6', event_type='new_message', message=message(8, True))]
+    seen, sends, grants, reads = [], [], [], []
+    started, early, saved, finish = [threading.Event() for _ in range(4)]
+    ack = 0
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self, value, status=200):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps(value).encode())
+
+        def do_GET(self):
+            if 'operations:by-key' in self.path:
+                if 'lost' in self.path:
+                    return self.answer(dict(operation=dict(state='succeeded', result=message(10, True))))
+                return self.answer(dict(state='unknown'))
+            assert 'events?' in self.path and 'timeout=30' in self.path and 'limit=500' in self.path
+            if len(grants) == 1:
+                return self.answer(dict(code='stale_grant'), 403)
+            if ack == 4:
+                return self.answer(dict(events=[], gap=True, cursor='5'))
+            if ack == 5 and started.wait(.1):
+                early.set()
+            elif ack >= 5:
+                time.sleep(.05)
+                return self.answer(dict(events=[], gap=False))
+            self.answer(dict(events=[events[ack]], gap=False))
+
+        def do_POST(self):
+            nonlocal ack
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path.endswith('/grants') or self.path.endswith('/renew'):
+                grants.append(body)
+                return self.answer(dict(account_handle=f'g{len(grants)}', grant_epoch=1,
+                    expires_at='2099-01-01T00:00:00Z', event_cursor=str(ack),
+                    methods=['send_message', 'get_messages', 'events.subscribe'], capabilities=['rpc','events']))
+            if self.path == '/v1/messages':
+                event = body['event']
+                seen.append(event)
+                if len(seen) == 1:
+                    saved.set()
+                    finish.wait(5)
+                return self.answer(dict(account_id=ACCOUNT, cursor=event['cursor'], peers={'42': 7}), 202)
+            if self.path.endswith('/ack'):
+                assert seen[-1]['cursor'] == body['cursor']
+                ack = int(body['cursor'])
+                return self.answer(dict(cursor=str(ack), acknowledged=True))
+            assert self.path.endswith('/operations')
+            if body['method'] == 'get_messages':
+                reads.append(body)
+                return self.answer(dict(state='succeeded', result=[]))
+            sends.append(body['operation_key'])
+            if 'lost' in sends[-1]:
+                return self.connection.close()
+            if 'unknown' in sends[-1]:
+                return self.answer(dict(state='unknown'))
+            started.set()
+            assert early.wait(3)
+            time.sleep(.1)
+            self.answer(dict(state='succeeded', result=message(8, True)))
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    base = f'http://127.0.0.1:{server.server_port}'
+    env = dict(os.environ, HOST_URL=base, HOST_ACCOUNT='fixture', ACCOUNT_REF=ACCOUNT,
+               USERIO_URL=base, PORT=str(port), CLAIMS=str(tmp_path/'claims'))
+    for name in ('HOST_TOKEN_FILE','CONNECTOR_TOKEN_FILE','INBOUND_TOKEN_FILE'):
+        env[name] = str(tmp_path/name)
+        (tmp_path/name).write_text(name)
+
+    def launch():
+        return subprocess.Popen(['target/debug/telegram-session-host'], env=env)
+
+    def execute(key):
+        payload = dict(version=1, request_id=key+':1', account_ref=ACCOUNT, operation='reply',
+                       input=dict(kind='draft', peer_ref='42', conversation_id='room', text='test', attachments=[]))
+        req = Request(f'http://127.0.0.1:{port}/v1/execute', json.dumps(payload).encode(),
+                      {'Authorization':'Bearer CONNECTOR_TOKEN_FILE','Content-Type':'application/json'})
+        return json.load(urlopen(req, timeout=6))
+
+    proc = launch()
+    try:
+        assert saved.wait(6) and ack == 0
+        proc.kill()
+        proc.wait()
+        finish.set()
+        proc = launch()
+        for _ in range(100):
+            if ack == 5:
+                break
+            time.sleep(.05)
+        assert ack == 5 and len(reads) == 2
+        assert [e['cursor'] for e in seen] == ['1','1','2','3','4','5']
+        assert seen[2]['message']['id'] == seen[1]['message']['id']
+        assert seen[3]['event_type'] == 'message_read'
+        assert execute('draft')['result']['message_ref'] == '8'
+        assert execute('lost')['result']['message_ref'] == '10'
+        for _ in range(2):
+            assert execute('unknown')['error']['code'] == 'unknown'
+        assert sends == ['draft','lost','unknown']
+        for _ in range(60):
+            if ack == 6:
+                break
+            time.sleep(.05)
+        assert ack == 6 and seen[-1]['origin'] == 'connector'
+    finally:
+        finish.set()
+        proc.kill()
+        proc.wait()
+        server.shutdown()
+        server.server_close()

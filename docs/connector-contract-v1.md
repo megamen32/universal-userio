@@ -64,6 +64,29 @@ An approved draft uses the existing `reply` capability, separately from Messenge
 
 ## Registration
 
+### Passive Telegram event extension
+
+The separately registered account inbound bearer may POST to `/v1/messages` with
+`{"route_id":"telegram","account_id":"telegram:123","event":{...}}`.
+The existing `message` envelope stays incoming-only. Event `cursor` is a decimal
+string. HTTP 202 echoes `account_id` and `cursor` after storage; require both
+before acknowledging the upstream cursor. Replays are expected.
+
+* `new_message`: `message` includes numeric `peer_id`, positive `id`, ISO 8601
+  `date`, text `message` and boolean `outgoing`. Identity is account + peer + id.
+  For outgoing messages `origin` is `connector` on a matching send receipt or
+  `unattributed` otherwise. Neither means a human took over. Store as outgoing,
+  never as an incoming trigger. A history repair can share the gap cursor.
+* `message_read`: `inbox:false`, numeric `peer_id`, `max_id`. The monotonic
+  outbox watermark also applies to messages inserted later.
+* `gap_detected`: both retention and stream gaps leave an incomplete marker
+  in `telegram_passive_events`. The response adds `peers` mapping each known
+  peer to its latest stored native message id for history repair. Gaps are
+  account-wide; successful repair of known chats cannot prove completeness.
+
+For approved drafts `request_id` is `<draft id>:<generation>`. The session-host
+connector uses the draft id as operation key across generations.
+
 The trusted server environment variable `USERIO_CONNECTORS_V1` is a JSON array, for example:
 
 ```json

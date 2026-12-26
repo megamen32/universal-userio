@@ -78,15 +78,17 @@ def ingest(service, entry, payload, now):
     # Serialize the replay-version check and passive receipt with live-history
     # ingestion; otherwise a refresh may edit the row between check and receive.
     with service._store._lock:
+        if isinstance(payload, dict) and set(payload) == {'route_id', 'account_id', 'event'}:
+            return _event(service, entry, payload, now)
         return _ingest_locked(service, entry, payload, now)
 
 
-def _ingest_locked(service, entry, payload, now):
+def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
     if not isinstance(payload, dict) or set(payload) != {'route_id', 'account_id', 'message'}:
         raise PermissionError('inbound_scope_denied')
     message = inbox_message_from_envelope(payload['message'], received_at=now)
     user, account = entry['user_id'], entry['account_ref']
-    if (payload['account_id'] != account or message.source != 'telegram' or message.direction != 'incoming'
+    if (payload['account_id'] != account or message.source != 'telegram' or message.direction != direction
             or not re.fullmatch(r'-?[0-9]+', message.peer_id)
             or not re.fullmatch(re.escape(account + '|' + message.peer_id + ':') + r'[1-9][0-9]*', message.message_id)):
         raise PermissionError('inbound_scope_denied')
@@ -111,6 +113,8 @@ def _ingest_locked(service, entry, payload, now):
         if legacy and legacy['conversation_id'] == cid:
             prior = legacy
     if prior and cid and prior['conversation_id'] == cid:
+        if prior['direction'] != direction:
+            raise PermissionError('inbound_scope_denied')
         # A replay can carry a newer display name; the stored message remains immutable.
         message = replace(message, sender=prior['sender'])
         if _superseded_native_delivery(prior, message, payload['message'].get('received_at')):
@@ -125,8 +129,64 @@ def _ingest_locked(service, entry, payload, now):
     if not stored and prior and prior['conversation_id'] == conversation_id:
         stored = service._store.message(prior['message_id'], source=message.source, user_id=user)
     if (not stored or stored['conversation_id'] != conversation_id or (cid and conversation_id != cid)
-            or stored['direction'] != 'incoming' or stored['body'] != message.body
+            or stored['direction'] != direction or stored['body'] != message.body
             or stored['sender'] != message.sender):
         raise PermissionError('inbound_scope_denied')
     return {'conversation_id': conversation_id, 'accepted': accepted, 'draft': None,
             'account_id': account, 'message_id': message.message_id}
+
+
+def _event(service, entry, payload, now):
+    from datetime import datetime
+    store = service._store
+    user, account = entry['user_id'], entry['account_ref']
+    event = payload['event']
+    if (payload['account_id'] != account or payload['route_id'] != 'telegram'
+            or not isinstance(event, dict) or not isinstance(event.get('cursor'), str)
+            or not re.fullmatch(r'[0-9]{1,20}', event['cursor'])
+            or not store.route_allowed(user_id=user, source='telegram', route_id='telegram')
+            or not any(a['id'] == account and a['provider'] == 'telegram' and a['enabled']
+                       and 'read' in a['capabilities'] for a in store.accounts(user_id=user))):
+        raise PermissionError('inbound_scope_denied')
+    kind, cursor = event['event_type'], event['cursor']
+    result = {'account_id': account, 'cursor': cursor}
+    db = store._connection
+    if kind == 'message_read' and event.get('inbox') is False:
+        store.telegram_mirror_state(user_id=user, account_ref=account, peer_id=str(event['peer_id']),
+                                    read_outbox_max_id=event['max_id'])
+        return result
+    if kind == 'new_message':
+        msg = event['message']
+        if not isinstance(msg, dict) or type(msg['outgoing']) is not bool:
+            raise ValueError('invalid event')
+        peer = str(msg['peer_id'])
+        direction = 'outgoing' if msg['outgoing'] else 'incoming'
+        envelope = dict(schema='universal.inbox.message.v1', source='telegram', sender=peer, peer_id=peer,
+                        message_id=f"{account}|{peer}:{msg['id']}", body=msg['message'], direction=direction,
+                        received_at=datetime.fromisoformat(msg['date']).timestamp(),
+                        provider_reply_to=msg.get('reply_to_msg_id'), reconciliation=msg['outgoing'])
+        result.update(_ingest_locked(service, entry, dict(route_id='telegram', account_id=account,
+                                     message=envelope), now, direction=direction))
+        if not msg['outgoing']:
+            return result
+        origin = event['origin']
+        if origin not in ('connector', 'unattributed'):
+            raise ValueError('invalid origin')
+        key = envelope['message_id']
+    elif kind == 'gap_detected':
+        key, origin = cursor, 'incomplete'
+        result['peers'] = dict(db.execute('''SELECT c.peer_id, MAX(CAST(substr(m.message_id,
+            length(rtrim(m.message_id,'0123456789'))+1) AS INTEGER)) FROM conversations c
+            JOIN messages m ON c.id=m.conversation_id AND m.user_id=c.user_id
+            WHERE c.user_id=? AND c.account_ref=? AND c.source='telegram' AND c.route_id='telegram'
+            GROUP BY c.peer_id''', (user, account)))
+    else:
+        raise ValueError('unsupported event')
+    with db:
+        db.execute('''CREATE TABLE IF NOT EXISTS telegram_passive_events(
+            user_id TEXT, account_ref TEXT, kind TEXT, event_key TEXT, origin TEXT, received_at REAL,
+            PRIMARY KEY(user_id, account_ref, kind, event_key))''')
+        db.execute('''INSERT INTO telegram_passive_events VALUES(?,?,?,?,?,?)
+            ON CONFLICT DO UPDATE SET origin=excluded.origin WHERE excluded.origin='connector' ''',
+                   (user, account, kind, key, origin, now))
+    return result
