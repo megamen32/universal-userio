@@ -1,8 +1,10 @@
 """Account operations of a Telegram account that has no v1 connector."""
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from universal_userio.connector_contract import ConnectorRegistry
 from universal_userio.contracts import ConversationPolicy, InboxMessage
 from universal_userio.mcp_surface import UserIOMcpSurface
 from universal_userio.personal_tokens import PersonalTokens
@@ -108,11 +110,26 @@ def test_first_contact_by_name_then_by_number_and_its_reconciliation(world):
         'account_ref': ACCOUNT, 'conversation_id': chat, 'text': 'Здравствуйте', 'request_id': KEY})
     assert draft['conversation_id'] == chat, draft
     assert read('reconcile', peer_ref=PEER, request_id=KEY)['result']['status'] == 'absent'
-    with store._connection:
-        store._connection.execute("UPDATE drafts SET status='approved',outbox_receipt=? WHERE id=?",
-                                  (f"telegram-qr:account-5:77:{draft['draft_id']}", draft['draft_id']))
-    assert read('reconcile', peer_ref=PEER, request_id=KEY)['result'] == {
-        'status': 'sent', 'message_ref': '77', 'peer_ref': PEER}
+    for receipt in (f"telegram-qr:account-5:77:{draft['draft_id']}", f'telegram-history:{ACCOUNT}|{PEER}:77'):
+        with store._connection:
+            store._connection.execute("UPDATE drafts SET status='approved',outbox_receipt=? WHERE id=?",
+                                      (receipt, draft['draft_id']))
+        assert read('reconcile', peer_ref=PEER, request_id=KEY)['result'] == {
+            'status': 'sent', 'message_ref': '77', 'peer_ref': PEER}
+
+
+def test_a_connector_that_only_sends_leaves_the_rest_to_the_store(world):
+    store, surface, read, message = world
+    sender = SimpleNamespace(capabilities=lambda: ['reply', 'contact.resolve', 'download'])
+    surface._service.connector_registry = ConnectorRegistry({(store.default_user_id, ACCOUNT): [sender]})
+    flags = read('flags')['flags']
+    assert all(flags[name] for name in ('account_events', 'reconcile', 'history_page', 'profile', 'first_contact'))
+    assert not any(flags[name] for name in ('search_groups', 'join_group', 'forward', 'delete_own'))
+    read('account_events', after=0)
+    message(2, 'привет')
+    assert [e['type'] for e in read('account_events', after=0)['result']['events']] == ['incoming']
+    sender.capabilities = lambda: ['account_events']
+    assert {name for name, can in read('flags')['flags'].items() if can} == {'account_events'}
 
 
 def test_scoped_token_needs_the_whole_account(world):
@@ -135,12 +152,10 @@ def test_scoped_token_needs_the_whole_account(world):
 
 
 def test_a_forward_is_reconciled_under_the_key_it_was_sent_with():
-    from types import SimpleNamespace
-
     from universal_userio import account_operations
     keys = []
     registry = SimpleNamespace(
-        has_account=lambda *_: True,
+        has_account=lambda *_: True, advertised=lambda *_: [(None, {'forward', 'reconcile'})],
         execute=lambda _user, _account, operation, data: keys.append((operation, data['request_id'])) or {})
     yes = SimpleNamespace(capability_enabled=lambda *_, **__: True, send_enabled=lambda **_: True)
     api = SimpleNamespace(

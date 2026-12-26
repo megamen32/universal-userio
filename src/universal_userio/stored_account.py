@@ -1,4 +1,4 @@
-"""Account operations of an account that has no v1 connector.
+"""Account operations of an account that has no v1 connector for them.
 
 Everything here is answered from UserIO's own store and its existing contact
 resolution, so an account behaves the same way for a consumer before and after
@@ -15,7 +15,8 @@ FRESH_SECONDS = 86400
 #: How long a consumer may stay away before it has to repair from history.
 KEEP_SECONDS = 14 * 86400
 
-_RECEIPT = re.compile(r'telegram-qr:[^:]*:([1-9][0-9]*):')
+#: The second form comes from a delivery that was confirmed by reading the chat back.
+_RECEIPT = re.compile(r'(?:telegram-qr:[^:]*:([1-9][0-9]*):|telegram-history:.*:([1-9][0-9]*)$)')
 
 _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS account_feeds (
@@ -156,7 +157,7 @@ def _reconcile(api, account_ref, data):
         draft = api.store.draft(draft.id, user_id=api.user)
     receipt = _RECEIPT.match(draft.receipt)
     if draft.status == 'approved' and receipt:
-        return {'status': 'sent', 'message_ref': receipt[1], 'peer_ref': data['peer_ref']}
+        return {'status': 'sent', 'message_ref': receipt[1] or receipt[2], 'peer_ref': data['peer_ref']}
     status = 'absent' if draft.status == 'proposed' else 'unknown'
     return {'status': status, 'peer_ref': data['peer_ref']}
 
