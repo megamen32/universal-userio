@@ -206,7 +206,20 @@ def test_host(tmp_path):
             payload = dict(version=1,request_id='test',account_ref=ACCOUNT,operation=op,input=data)
             return json.load(urlopen(Request(f'http://127.0.0.1:{port}/v1/execute',json.dumps(payload).encode(),
                 {'Authorization':'Bearer CONNECTOR_TOKEN_FILE'}),timeout=5))
-        feed = call('account_events',after=0)['result']
+        from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+        from universal_userio.mcp_surface import UserIOMcpSurface
+        store = SQLiteUserIOStore(tmp_path / 'mcp.db')
+        store.register_account(account_id=ACCOUNT, provider='telegram', display_name='test',
+                               can_read=True, can_reply=True, credential_ref='fixture')
+        service = UserIOService(store, None, None)
+        connector = HttpConnector(f'http://127.0.0.1:{port}',token='CONNECTOR_TOKEN_FILE')
+        service.connector_registry = ConnectorRegistry({(store.owner().user_id,ACCOUNT):[connector]})
+        surface = UserIOMcpSurface(store,service)
+        def read(operation, **data):
+            return surface.dispatch('userio.messenger.account_read',dict(account_ref=ACCOUNT,operation=operation,**data))
+        assert read('flags')['flags']['read_receipts']
+        assert not read('delete_own',peer_ref='42',message_ref='8')['ok']
+        feed = read('account_events',after=0)['result']
         assert [e['type'] for e in feed['events']] == ['incoming','read','gap','gap','outgoing','outgoing','incoming']
         assert feed['events'][1]['through']=='8' and feed['events'][-2]['origin']=='unattributed'
         assert call('reconcile',peer_ref='42',request_id='draft')['result']['message_ref']=='8'
