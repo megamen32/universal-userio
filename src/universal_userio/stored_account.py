@@ -15,8 +15,8 @@ FRESH_SECONDS = 86400
 #: How long a consumer may stay away before it has to repair from history.
 KEEP_SECONDS = 14 * 86400
 
-#: The second form comes from a delivery that was confirmed by reading the chat back.
-_RECEIPT = re.compile(r'(?:telegram-qr:[^:]*:([1-9][0-9]*):|telegram-history:.*:([1-9][0-9]*)$)')
+# Connectors may store just the provider message ID; history adds a prefix.
+_RECEIPT = re.compile(r'(?:telegram-qr:[^:]*:([1-9][0-9]*):|(?:telegram-history:.*:)?([1-9][0-9]*)\Z)')
 
 _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS account_feeds (
