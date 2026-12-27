@@ -221,6 +221,7 @@ def test_the_journal_keeps_words_and_hides_secrets(tmp_path, monkeypatch):
 
 
 def test_a_refusal_is_an_answer_to_the_model_and_not_the_end_of_the_turn(tmp_path, monkeypatch):
+    pytest.importorskip("mcp.types")
     import asyncio
     from types import SimpleNamespace as Box
     from universal_userio.voice import agentcall_fast_agent_voice_hooks as hooks
