@@ -57,15 +57,21 @@ def call(bridge, act, **options):
                 closed.set()
                 writer.close()
 
-        server = await asyncio.start_server(serve, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
+        async def requested(reader, writer):
+            await reader.readuntil(b"\n\n")
+            writer.write(f"SET VARIABLE DOT_CALL {CALL}\n".encode())
+            assert (await reader.readline()).startswith(b"200 result=1")
+
+        servers = [await asyncio.start_server(side, "127.0.0.1", 0) for side in (requested, serve)]
+        ports = [server.sockets[0].getsockname()[1] for server in servers]
         caller = Caller()
         acting = asyncio.create_task(act(caller))
         outcome = await asyncio.wait_for(
-            dot.talk_to_dot(caller.reader, caller, ("127.0.0.1", port, CALL.bytes), **options), 5)
+            dot.talk_to_dot(caller.reader, caller, ("127.0.0.1", *ports), **options), 5)
         acting.cancel()
         await asyncio.wait_for(closed.wait(), 2)  # the dot is always told that the call is over
-        server.close()
+        for server in servers:
+            server.close()
         return outcome, caller
     return asyncio.run(run())
 
@@ -104,11 +110,19 @@ def test_the_assistant_takes_over_when_the_dot_leaves():
     assert call(leaves, talks)[0] == "dot_left"
 
 
-def test_nobody_at_the_address_is_the_assistant_at_once():
+@pytest.mark.parametrize("there", [False, True])
+def test_no_bridge_or_no_dot_is_the_assistant_at_once(there):
     async def run():
-        caller = Caller()
-        return await dot.talk_to_dot(caller.reader, caller, ("127.0.0.1", 1, CALL.bytes))
-    assert asyncio.run(asyncio.wait_for(run(), 3)) == "no_answer"
+        caller, port = Caller(), 1
+
+        async def absent(reader, writer):
+            await reader.readuntil(b"\n\n")
+            writer.close()
+        if there:
+            server = await asyncio.start_server(absent, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+        return await asyncio.wait_for(dot.talk_to_dot(caller.reader, caller, ("127.0.0.1", port, 1)), 3)
+    assert asyncio.run(run()) == "no_answer"
 
 
 @pytest.mark.parametrize("low, high", [(941, 1336), (941, 1209)])
@@ -143,12 +157,11 @@ def test_a_call_dropped_at_once_and_repeated_is_for_the_assistant(monkeypatch):
 
 
 def test_the_switch_is_read_for_every_call(tmp_path, monkeypatch):
-    switch = tmp_path / "first"
-    monkeypatch.setenv("AGENTCALL_FIRST_ANSWER_FILE", str(switch))
-    monkeypatch.setenv("AGENTCALL_DOT_ADDRESS", "192.0.2.1:9092")
-    monkeypatch.setenv("AGENTCALL_DOT_CALL_ID", str(CALL))
+    switch = tmp_path / "incoming-dot"
+    monkeypatch.setenv("AGENTCALL_DOT_SWITCH", str(switch))
+    monkeypatch.setenv("AGENTCALL_DOT_BRIDGE", "192.0.2.1:9092:9096")
     assert dot.dot_address() is None
-    switch.write_text("dot\n")
-    assert dot.dot_address() == ("192.0.2.1", 9092, CALL.bytes)
-    switch.write_text("assistant\n")
+    switch.write_text("on\n")
+    assert dot.dot_address() == ("192.0.2.1", 9092, 9096)
+    switch.write_text("off\n")
     assert dot.dot_address() is None

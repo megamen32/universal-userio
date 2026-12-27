@@ -1,8 +1,8 @@
 """The owner's own call goes to his ChatGPT dot first; the assistant takes it when the dot does not.
 
-The dot lives in a browser on another server, behind a bridge that speaks AudioSocket like
-Asterisk does: it takes the UUID, stays silent until the dot picks up, then carries sound.
-Closing the connection hangs up the dot, whatever it was doing.
+The dot lives in a browser on another server, behind a bridge (dot-phone) made for Asterisk.
+It is asked over FastAGI to start the call and answers with a call id once the dot has picked
+up; the sound then goes over AudioSocket. Closing the connection hangs up the dot.
 """
 import asyncio
 import audioop
@@ -21,14 +21,14 @@ ASSISTANT_KEYS = "0*"
 _last_dot_call = (0.0, 0.0)  # when it ended, how long it lasted
 
 
-def dot_address() -> tuple[str, int, bytes] | None:
-    """Where the dot answers, or None when the owner's calls go straight to the assistant."""
-    switch = Path(os.environ.get("AGENTCALL_FIRST_ANSWER_FILE", "/var/lib/agentcall/phone-line/state/first"))
+def dot_address() -> tuple[str, int, int] | None:
+    """Host, request port and sound port of the dot; None when the owner's calls go straight to the assistant."""
+    switch = Path(os.environ.get("AGENTCALL_DOT_SWITCH", "/var/lib/agentcall/phone-line/state/incoming-dot"))
     try:
-        if switch.read_text().strip() != "dot":
+        if switch.read_text().strip() != "on":
             return None
-        host, _, port = os.environ["AGENTCALL_DOT_ADDRESS"].rpartition(":")
-        return host, int(port), uuid.UUID(os.environ["AGENTCALL_DOT_CALL_ID"]).bytes
+        host, request, sound = os.environ["AGENTCALL_DOT_BRIDGE"].split(":")
+        return host, int(request), int(sound)
     except (OSError, KeyError, ValueError):
         return None
 
@@ -55,12 +55,29 @@ async def _read(reader) -> tuple[int, bytes]:
     return head[0], await reader.readexactly(struct.unpack("!H", head[1:])[0])
 
 
+async def ask_for_dot(host: str, port: int) -> bytes:
+    """The id of a call that the dot has picked up. The bridge just closes when there is no dot."""
+    reader, writer = await asyncio.open_connection(host, port)
+    try:
+        writer.write(b"agi_network: yes\nagi_request: agi://bridge/dot\n\n")
+        words = (await reader.readuntil(b"\n")).split()
+        if words[:3] != [b"SET", b"VARIABLE", b"DOT_CALL"] or len(words) != 4:
+            raise ConnectionError("the bridge did not name a call")
+        writer.write(b"200 result=1\n")
+        await writer.drain()
+        return uuid.UUID(words[3].decode()).bytes
+    except ValueError as error:
+        raise ConnectionError("the bridge did not name a call") from error
+    finally:
+        writer.close()
+
+
 async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER_SECONDS) -> str:
     """Join the caller with the dot. Returns 'hung_up', or why the assistant takes over:
     'no_answer', 'key' or 'dot_left'."""
     global _last_dot_call
     from agentcall_voice_access import ToneDetector
-    host, port, call_id = address
+    host, request_port, sound_port = address
     keys = ToneDetector(blocks=4)  # longer than any vowel keeps two pure tones
     started, answered = time.monotonic(), asyncio.Event()
     dot_writer, tasks, stopping = None, [], False
@@ -68,7 +85,8 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
 
     async def connect():
         nonlocal dot_writer, picked_up, spoken
-        dot_reader, dot_writer = await asyncio.open_connection(host, port)
+        call_id = await ask_for_dot(host, request_port)
+        dot_reader, dot_writer = await asyncio.open_connection(host, sound_port)
         dot_writer.write(frame(CALL_ID, call_id))
         while True:
             kind, body = await _read(dot_reader)
