@@ -4237,6 +4237,7 @@ async def handle_call(
     warm_tasks = []
     loading = []  # recognition being loaded; a hangup does not wait for it
     hold_task = None
+    phone_keys = None
     access = code_entry = None  # what the owner may do on this call, and the keypad for the code
     termination_reason = 'audio_socket_closed'
     host_answered_incoming = False
@@ -4286,6 +4287,10 @@ async def handle_call(
             loading.append(asyncio.create_task(load_recognition()))  # also while the dot is being asked
         else:
             recognition_ready.set()
+        if call_mode in OWNER_MODES and answer_gate is None and not qa:
+            from agentcall_phone_keys import PhoneKeys
+            phone_keys = PhoneKeys()
+            phone_keys.start(config.fast_agent_home)
         if call_mode == 'incoming' and host_answered_incoming and not qa:
             from agentcall_dot import dot_address, talk_to_dot, wants_assistant
             address = dot_address()
@@ -4294,7 +4299,7 @@ async def handle_call(
             elif address is not None:
                 # ChatGPT keeps its own record of a talk with the dot, so none is made here.
                 asked = time.monotonic()
-                outcome = await talk_to_dot(reader, writer, address)
+                outcome = await talk_to_dot(reader, writer, address, phone=phone_keys)
                 _log(f'call={call_id} dot outcome={outcome}')
                 if outcome == 'hung_up':
                     termination_reason = 'caller_hung_up'
@@ -4376,6 +4381,8 @@ async def handle_call(
             keypad = answer_gate is None
             fast_agent.access = access = CallAccess.create(load_policy(), keypad=keypad)
             code_entry = CodeEntry() if keypad else None
+            if phone_keys is not None and keypad:
+                phone_keys.on_key = code_entry.event
         if prepared is not None and not guest and (os.environ.get('EXMANAGER_VOICE_URL')
                 or Path(os.environ.get('EXMANAGER_VOICE_CONFIG_FILE', '/etc/agentcall-secretary-voice.json')).is_file()):
             from agentcall_secretary_voice import brain_for_call
@@ -4698,6 +4705,7 @@ async def handle_call(
                 except Exception as error:_log(f'call worker cleanup failed={type(error).__name__}')
         if hold_task is not None:hold_task.cancel()
         for task in loading:task.cancel()
+        if phone_keys is not None:phone_keys.close()
         if warm_tasks:await asyncio.gather(*warm_tasks,return_exceptions=True)
         _log(f"call={call_id} session ended")
         ended_fields = {'reason':termination_reason}

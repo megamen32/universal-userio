@@ -280,6 +280,7 @@ class CodeEntry:
         self.digits = ""
         self.finished = False
         self.last_at = 0.0
+        self.by_event = False  # the phone itself reports the keys: the same key heard as a tone is not counted twice
         self.detector = ToneDetector()
 
     def begin(self) -> None:
@@ -288,6 +289,14 @@ class CodeEntry:
 
     def hear(self, pcm: bytes) -> None:
         for key in self.detector.feed(pcm):
+            if not self.by_event:
+                self.press(key)
+
+    def event(self, key: str) -> None:
+        """A key reported by the phone, not heard."""
+        if self.active:
+            if not self.by_event:
+                self.by_event, self.digits = True, ""  # a tone of this very key may have come first
             self.press(key)
 
     def press(self, key: str) -> None:
