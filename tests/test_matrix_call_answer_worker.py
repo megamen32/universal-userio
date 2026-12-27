@@ -455,6 +455,10 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
     """A failure after the membership is published must not leave it behind."""
     import types
 
+    fixture_caller = "@matrix-owner:matrix.example"
+    fixture_callee = "@matrix-dot:matrix.example"
+    fixture_owner = "11111111-2222-3333-4444-555555555555"
+
     worker = load("matrix_call_answer_worker", "universal_userio.voice.matrix_call_answer_worker")
     bridge = load("agentcall_realtime_bridge", "universal_userio.voice.agentcall_realtime_bridge")
 
@@ -482,8 +486,8 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         monkeypatch.delenv(key, raising=False)
     if variant in {"dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript"}:
         monkeypatch.setenv("AGENTCALL_MATRIX_DOT_ENABLED", "1")
-        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_OWNER_MXID", CALLER if variant != "dot_wrong_caller" else QA_CALLER)
-        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_CALLEE_MXID", "@aiadmin:chat.bezrabotnyi.com" if variant != "dot_wrong_callee" else "@other:matrix.example")
+        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_OWNER_MXID", fixture_caller if variant != "dot_wrong_caller" else "@other-caller:matrix.example")
+        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_CALLEE_MXID", fixture_callee if variant != "dot_wrong_callee" else "@other:matrix.example")
     frames = []
     class Source:
         async def capture_frame(self, frame):
@@ -548,9 +552,9 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         if path.endswith("/_matrix/client/v3/devices"):
             return {"devices": [{"device_id": "DEV"}]}
         if path.endswith("/state"):
-            joined = [{"type": "m.room.member", "state_key": "@aiadmin:chat.bezrabotnyi.com",
+            joined = [{"type": "m.room.member", "state_key": fixture_callee,
                      "content": {"membership": "join"}},
-                    {"type": "m.room.member", "state_key": CALLER,
+                    {"type": "m.room.member", "state_key": fixture_caller,
                      "content": {"membership": "join"}}]
             if variant == "third_member":
                 joined.append({"type": "m.room.member", "state_key": "@third:matrix.example", "content": {"membership": "join"}})
@@ -611,11 +615,11 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
     monkeypatch.setattr(worker, "load_wait_prompts", lambda: [])
 
     request = {
-        "call": {"room_id": "!room:chat.bezrabotnyi.com", "caller": CALLER,
+        "call": {"room_id": "!room:matrix.example", "caller": fixture_caller,
                  "focus": {"type": "livekit", "livekit_service_url": "https://rtc.example/sfu/get"},
                  "expires_ms": 240000, "max_seconds": 120},
         "account": {"id": "matrix:1", "homeserver": "https://matrix.example",
-                    "access_token": "t", "matrix_user_id": "@aiadmin:chat.bezrabotnyi.com"},
+                    "access_token": "t", "matrix_user_id": fixture_callee},
         "identity": {"device_id": "DEV"},
         "rtc_auth_url": "https://rtc.example/sfu/get",
     }
@@ -629,16 +633,16 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
             with pytest.raises(PermissionError):
                 await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
                                                    broker=Broker(), writer=None,
-                                                   identities={"matrix:" + CALLER: OWNER})
+                                                   identities={"matrix:" + fixture_caller: fixture_owner})
         elif variant == "setup_failure":
             with pytest.raises(RuntimeError):
                 await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
                                                    broker=Broker(), writer=None,
-                                                   identities={"matrix:" + CALLER: OWNER})
+                                                   identities={"matrix:" + fixture_caller: fixture_owner})
         else:
             result = await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
                                                       broker=Broker(), writer=None,
-                                                      identities={"matrix:" + CALLER: OWNER})
+                                                      identities={"matrix:" + fixture_caller: fixture_owner})
             cleanup_ok = variant not in {"cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error"}
             media_ok = variant in {"exact", "cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee"}
             assert result["cleanup_acknowledged"] is cleanup_ok
