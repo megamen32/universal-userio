@@ -25,7 +25,8 @@ pub(crate) fn username(input: &Value) -> Result<String, &'static str> {
     Ok(name.to_owned())
 }
 
-const LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
+// Reserve two seconds of the five-second HTTP deadline for queueing and transport.
+const LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub(crate) async fn resolve<I: Invoker, S: Session>(
     invoker: &I,
@@ -123,6 +124,6 @@ mod tests {
         assert_eq!(resolve(&slow,&session,"synthetic_peer").await,Err("unavailable"));
         assert!(slow.started.load(Ordering::SeqCst));
         assert!(!slow.finished.load(Ordering::SeqCst),"lookup outlived the core deadline margin");
-        assert!(start.elapsed()<=Duration::from_secs(4));
+        assert!(start.elapsed() + Duration::from_secs(2) <= Duration::from_secs(5));
     }
 }

@@ -149,8 +149,8 @@ impl App {
                 ensure!(m["peer_id"].as_i64() == Some(p.parse()?));
                 let n = id(&m["id"])?;
                 db.execute(
-                    "UPDATE claims SET mid=? WHERE account=? AND draft=?",
-                    params![n, self.account, key],
+                    "UPDATE claims SET mid=? WHERE account=? AND draft=? AND peer=?",
+                    params![n, self.account, key, p],
                 )?;
                 n
             }

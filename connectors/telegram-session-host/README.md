@@ -22,6 +22,9 @@ Rust HTTP contract documents native `get_messages` pages (`limit`, `offset_id`);
 only gap repair uses these pages for known peers. No Telegram fallback. A gap
 cannot establish history for unknown chats. No media download is attempted.
 
+`deploy/k3s.yaml` runs the connector next to the host when UserIO is on another
+node. The release binary is an artifact of the CI run on `main`.
+
 Offline CI: build with `cargo build`, then run `python -m pytest -q test_offline.py`
 with UserIO installed. Only synthetic loopback servers and temporary stores are used.
 

@@ -15,7 +15,10 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
     if grants is not None and (not grant or grant['chats'] is not None):
         raise PermissionError('account_scope_required')
     registry = getattr(api.service, 'connector_registry', None)
-    registered = bool(registry and registry.has_account(api.user, account_ref))
+    routes = (registry.advertised(api.user, account_ref)
+              if registry and registry.has_account(api.user, account_ref) else [])
+    # A connector may offer only sending or files; the store still answers for its account.
+    registered = any(not caps.isdisjoint((*READ, *WRITE)) for _, caps in routes)
     writable = (not api.principal.read_only and (not grant or grant['access'] == 'read_write')
                 and 'reply' in api._account(account_ref)['capabilities']
                 and api.store.capability_enabled('send', user_id=api.user)
@@ -27,7 +30,6 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
         if not registered:
             can = stored_account.offered(api, account_ref)
             return {'ok': True, 'flags': {name: can.get(name, False) for name in FLAGS}}
-        routes = registry.advertised(api.user, account_ref)
         flags = {name: sum(name in caps for _, caps in routes) == 1 and (name in READ or name == 'read_receipts' or writable)
                  for name in FLAGS}
         return {'ok': True, 'flags': flags}
