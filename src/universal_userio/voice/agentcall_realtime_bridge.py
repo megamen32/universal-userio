@@ -2339,6 +2339,8 @@ class PreparedCall:
     # Server-owned provenance, never read from agent_context/control request body.
     # Host gateway-incoming executes Answer before connecting this prepared UUID.
     host_answered_incoming: bool = False
+    # Only trusted host preparation may opt this individual call into the Dot.
+    dot_eligible: bool = False
 
 
 class CallController:
@@ -3098,7 +3100,7 @@ class CallController:
             'Владелец сам позвонил личному помощнику. Выясни его задачу, не предполагай цель звонка.' if owner else '',
             sanitize_agent_context({'call_mode':'incoming' if owner else 'incoming_guest'}), time.time(), wait_prompts,
             account_ref=account_ref, peer_ref=peer_ref,
-            peer_label=peer_label, host_answered_incoming=True,
+            peer_label=peer_label, host_answered_incoming=True, dot_eligible=owner,
         )
         _log(f"incoming prepared call={call_id} mode={'owner' if owner else 'guest'}")
         return {'ok':True, 'call_id':call_id}
@@ -4286,7 +4288,7 @@ async def handle_call(
             loading.append(asyncio.create_task(load_recognition()))  # also while the dot is being asked
         else:
             recognition_ready.set()
-        if call_mode == 'incoming' and host_answered_incoming and not qa:
+        if call_mode == 'incoming' and host_answered_incoming and not qa and prepared.dot_eligible:
             from agentcall_dot import dot_address, talk_to_dot, wants_assistant
             address = dot_address()
             if address is not None and wants_assistant():

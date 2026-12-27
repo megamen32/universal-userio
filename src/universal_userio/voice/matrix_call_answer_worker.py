@@ -297,6 +297,11 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
 
     room_path = "/_matrix/client/v3/rooms/" + urllib.parse.quote(room_id, safe="")
     state = _request(server, token, "GET", room_path + "/state")
+    joined = {str(event.get("state_key")) for event in state
+              if event.get("type") == "m.room.member"
+              and (event.get("content") or {}).get("membership") == "join"}
+    if not own_user_id or own_user_id == caller or joined != {own_user_id, caller}:
+        raise PermissionError("Matrix call room is not the exact caller-callee pair")
     # Match the outgoing transport: joining without authenticated MatrixRTC
     # media keys would publish clear media into an encrypted room. Keep this
     # closed until the account's Matrix crypto session can supply those keys.
@@ -305,11 +310,6 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         from universal_userio.matrix_rtc_crypto import MediaEncryption
         crypto = MediaEncryption(request, control_reader, writer)
         device = await crypto.prepare()
-    joined = {str(event.get("state_key")) for event in state
-              if event.get("type") == "m.room.member"
-              and (event.get("content") or {}).get("membership") == "join"}
-    if own_user_id not in joined or caller not in joined:
-        raise PermissionError("Matrix call room does not hold caller and callee")
     focus = dict(call.get("focus") or {})
     if not focus.get("livekit_service_url"):
         raise ValueError("Matrix call has no LiveKit focus")
@@ -407,6 +407,9 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             time.time(), load_wait_prompts(),
             account_ref=str(account.get("id") or ""), peer_ref=room_id, peer_label=caller,
             host_answered_incoming=True,
+            dot_eligible=(os.getenv("AGENTCALL_MATRIX_DOT_ENABLED") == "1"
+                          and caller == os.getenv("AGENTCALL_MATRIX_DOT_OWNER_MXID")
+                          and own_user_id == os.getenv("AGENTCALL_MATRIX_DOT_CALLEE_MXID")),
         )
         audio_reader.feed_data(pack_audiosocket_frame(UUID_KIND, uuid.UUID(engine_call_id).bytes))
         # The call id is the first frame of the reader; only now may the incoming

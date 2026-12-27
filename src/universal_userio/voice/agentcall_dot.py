@@ -14,7 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
-AUDIO, HANGUP, CALL_ID = 0x10, 0x00, 0x01
+AUDIO, MATRIX_AUDIO, HANGUP, CALL_ID = 0x10, 0x16, 0x00, 0x01
 ANSWER_SECONDS = 15
 SHORT_CALL, CALL_AGAIN = 20, 60  # a call to the dot dropped this early and repeated this soon is for the assistant
 ASSISTANT_KEYS = "0*"
@@ -72,10 +72,46 @@ async def ask_for_dot(host: str, port: int) -> bytes:
         writer.close()
 
 
+class _CallerPCM:
+    """Adapt the exact 48 kHz Matrix media format to Dot's 8 kHz mono wire."""
+    def __init__(self, sample_rate):
+        if sample_rate not in (8000, 48000):
+            raise ValueError("unsupported Dot caller PCM rate")
+        self.rate = sample_rate
+        self.kind = MATRIX_AUDIO if sample_rate == 48000 else AUDIO
+        self.down = self.up = None
+
+    def to_dot(self, kind, body):
+        if kind != self.kind:
+            return None
+        if self.rate == 8000:
+            return body
+        if len(body) != 1920:
+            return None
+        converted, self.down = audioop.ratecv(body, 2, 1, self.rate, 8000, self.down)
+        return converted
+
+    def to_caller(self, body):
+        if self.rate == 8000:
+            return frame(AUDIO, body)
+        if len(body) != 320:
+            return None
+        if self.up is None:
+            # Seed one preceding sample so a 20 ms 8 kHz frame yields exactly
+            # 20 ms at 48 kHz, including the first frame; keep state thereafter.
+            _, self.up = audioop.ratecv(body[:2], 2, 1, 8000, self.rate, None)
+        converted, self.up = audioop.ratecv(body, 2, 1, 8000, self.rate, self.up)
+        return frame(self.kind, converted)
+
+
 async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER_SECONDS) -> str:
     """Join the caller with the dot. Returns 'hung_up', or why the assistant takes over:
     'no_answer', 'key' or 'dot_left'."""
     global _last_dot_call
+    try:
+        pcm = _CallerPCM(getattr(writer, 'sample_rate', 8000))
+    except ValueError:
+        return 'no_answer'
     from agentcall_voice_access import ToneDetector
     host, request_port, sound_port = address
     keys = ToneDetector(blocks=4)  # longer than any vowel keeps two pure tones
@@ -94,11 +130,14 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
             if kind == HANGUP:
                 return
             if kind == AUDIO:
+                payload = pcm.to_caller(body)
+                if payload is None:
+                    continue
                 if not answered.is_set():
                     picked_up = time.monotonic() - started
                     answered.set()
                 spoken += audioop.rms(body, 2) > 200
-                writer.write(frame(AUDIO, body))
+                writer.write(payload)
                 await writer.drain()
 
     async def dot_side():
@@ -117,7 +156,8 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
                     return "hung_up"
                 if stopping:
                     return ""  # after a whole frame: the assistant reads on from the next one
-                if kind != AUDIO:
+                body = pcm.to_dot(kind, body)
+                if not body:
                     continue
                 if any(key in ASSISTANT_KEYS for key in keys.feed(body)):
                     return "key"
@@ -137,7 +177,7 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
             if index * 0.02 >= answer_seconds:
                 return "no_answer"
             try:
-                writer.write(frame(AUDIO, ringing(index)))
+                writer.write(pcm.to_caller(ringing(index)))
                 await writer.drain()
             except OSError:
                 return "hung_up"

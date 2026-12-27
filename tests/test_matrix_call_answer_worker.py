@@ -450,7 +450,7 @@ def test_the_transport_receipt_follows_the_broker_contract():
 @pytest.mark.parametrize("variant", ["setup_failure", "exact", "cleanup_put_error",
                                      "cleanup_no_event_id", "disconnect_error", "source_close_error",
     "no_pcm", "silent_pcm", "capture_error", "capture_error_after_pcm", "fatal_event", "stopped_before_frame",
-    "foreign_event", "missing_event_id", "pcm_before_event", "no_ended", "recoverable_stt"])
+    "foreign_event", "missing_event_id", "pcm_before_event", "no_ended", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript"])
 def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, variant):
     """A failure after the membership is published must not leave it behind."""
     import types
@@ -478,6 +478,12 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         def on(self, event):
             return lambda function: function
 
+    for key in ("AGENTCALL_MATRIX_DOT_ENABLED", "AGENTCALL_MATRIX_DOT_OWNER_MXID", "AGENTCALL_MATRIX_DOT_CALLEE_MXID"):
+        monkeypatch.delenv(key, raising=False)
+    if variant in {"dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript"}:
+        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_ENABLED", "1")
+        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_OWNER_MXID", CALLER if variant != "dot_wrong_caller" else QA_CALLER)
+        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_CALLEE_MXID", "@aiadmin:chat.bezrabotnyi.com" if variant != "dot_wrong_callee" else "@other:matrix.example")
     frames = []
     class Source:
         async def capture_frame(self, frame):
@@ -542,10 +548,13 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         if path.endswith("/_matrix/client/v3/devices"):
             return {"devices": [{"device_id": "DEV"}]}
         if path.endswith("/state"):
-            return [{"type": "m.room.member", "state_key": "@aiadmin:chat.bezrabotnyi.com",
+            joined = [{"type": "m.room.member", "state_key": "@aiadmin:chat.bezrabotnyi.com",
                      "content": {"membership": "join"}},
                     {"type": "m.room.member", "state_key": CALLER,
                      "content": {"membership": "join"}}]
+            if variant == "third_member":
+                joined.append({"type": "m.room.member", "state_key": "@third:matrix.example", "content": {"membership": "join"}})
+            return joined
         if path.endswith("/sfu/get"):
             return {"url": "wss://rtc.example", "jwt": "jwt"}
         if method == "PUT" and payload == {}:
@@ -560,6 +569,12 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
             pass
     async def fake_handle(reader, writer, broker, config, prepared):
         call_id = next(iter(prepared))
+        assert prepared[call_id].dot_eligible is (variant in {"dot_owner", "dot_pcm_without_transcript"})
+        if variant == "dot_pcm_without_transcript":
+            writer.write(bridge.pack_audiosocket_frame(0x16, bytes([1, 2]) * 960))
+            await writer.drain()
+            await broker.emit(bridge.safe_event("ended", call_id))
+            return
         event_id = "foreign" if variant == "foreign_event" else call_id
         event = bridge.safe_event("transcript_final", event_id, speaker="agent", text="Synthetic greeting")
         if variant == "missing_event_id":
@@ -605,8 +620,17 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         "rtc_auth_url": "https://rtc.example/sfu/get",
     }
 
+    if variant == "exact":
+        # An ordinary control request cannot opt itself into the owner's Dot.
+        request["call"]["dot_eligible"] = True
+
     async def check():
-        if variant == "setup_failure":
+        if variant == "third_member":
+            with pytest.raises(PermissionError):
+                await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
+                                                   broker=Broker(), writer=None,
+                                                   identities={"matrix:" + CALLER: OWNER})
+        elif variant == "setup_failure":
             with pytest.raises(RuntimeError):
                 await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
                                                    broker=Broker(), writer=None,
@@ -616,7 +640,7 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
                                                       broker=Broker(), writer=None,
                                                       identities={"matrix:" + CALLER: OWNER})
             cleanup_ok = variant not in {"cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error"}
-            media_ok = variant in {"exact", "cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error", "recoverable_stt"}
+            media_ok = variant in {"exact", "cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee"}
             assert result["cleanup_acknowledged"] is cleanup_ok
             assert result["local_speech_acknowledged"] is media_ok
             assert (result["state"] == "answered") is media_ok
@@ -624,6 +648,10 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
                 assert not frames
 
     asyncio.run(check())
+    if variant == "third_member":
+        assert all(method == "GET" for method, _, _ in requests)
+        assert not rooms and not frames
+        return
     # The published membership is cleared and the room is disconnected.
     published = [item for item in requests
                  if item[0] == "PUT" and isinstance(item[2], dict) and item[2]]

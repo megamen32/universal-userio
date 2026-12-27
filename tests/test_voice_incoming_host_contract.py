@@ -9,7 +9,7 @@ import test_voice_engine_fast_agent as fixtures
 
 
 class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
-    async def scenario(self, mode, *, explicit=False, host_prepared=True):
+    async def scenario(self, mode, *, explicit=False, host_prepared=True, dot_eligible=False):
         fixture=fixtures.CallPeerSnapshotTests();fixture.setUp()
         for action,args,kwargs in fixture._cleanups:self.addCleanup(action,*args,**kwargs)
         fixture._cleanups.clear()
@@ -18,7 +18,7 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
         cli_hangup=AsyncMock(side_effect=FileNotFoundError('/usr/sbin/asterisk')) if host_prepared else AsyncMock()
         answer=AsyncMock(return_value=True);hangup=AsyncMock();closed=[]
         async def incoming_handle(reader,writer,broker,config,prepared,**kwargs):
-            prepared={k:replace(v,agent_context={'call_mode':mode},host_answered_incoming=host_prepared) for k,v in prepared.items()}
+            prepared={k:replace(v,agent_context={'call_mode':mode},host_answered_incoming=host_prepared, dot_eligible=dot_eligible) for k,v in prepared.items()}
             class Writer:
                 def close(self):closed.append(True);writer.close()
                 async def wait_closed(self):await writer.wait_closed()
@@ -36,6 +36,17 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Сервис работает.',[e.get('text') for e in events])
         self.assertEqual(events[-1]['event'],'ended');self.assertTrue(closed)
         cli_answer.assert_not_awaited();cli_hangup.assert_not_awaited()
+
+    async def test_owner_route_requires_host_owned_opt_in_and_preserves_fallback(self):
+        import sys, types
+        for eligible, repeat, expected in ((False, False, 0), (True, False, 1), (True, True, 0)):
+            talk = AsyncMock(return_value="no_answer")
+            dot = types.SimpleNamespace(dot_address=lambda: ("fixture", 1, 2),
+                                        talk_to_dot=talk, wants_assistant=lambda: repeat)
+            with patch.dict(sys.modules, {"agentcall_dot": dot}):
+                events, *_ = await self.scenario("incoming", dot_eligible=eligible)
+            self.assertEqual(talk.await_count, expected)
+            self.assertEqual(events[-1]["event"], "ended")
 
     async def test_incoming_guest_also_avoids_container_cli(self):
         events,cli_answer,cli_hangup,_,_,closed=await self.scenario('incoming_guest')
@@ -93,6 +104,7 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
                     receipt=controller.prepare_incoming(caller)
                     prepared=controller.prepared_calls[receipt['call_id']]
                     self.assertEqual(prepared.agent_context['call_mode'],mode)
+                    self.assertIs(prepared.dot_eligible, mode == 'incoming')
                     self.assertTrue(prepared.greeting_pcm);self.assertTrue(prepared.host_answered_incoming)
 
 from test_voice_engine_fast_agent import isolate_voice_engine

@@ -28,20 +28,23 @@ def tone(low, high, frames):
 class Caller:
     """What Asterisk is for the voice service."""
 
-    def __init__(self):
+    def __init__(self, sample_rate=8000):
         self.reader, self.heard = asyncio.StreamReader(), []
+        self.sample_rate = sample_rate
+        self.kinds = []
 
     def says(self, body):
-        self.reader.feed_data(dot.frame(dot.AUDIO, body))
+        self.reader.feed_data(dot.frame(0x16 if self.sample_rate == 48000 else dot.AUDIO, body))
 
     def write(self, data):
         self.heard.append(data[3:])
+        self.kinds.append(data[0])
 
     async def drain(self):
         await asyncio.sleep(0)
 
 
-def call(bridge, act, **options):
+def call(bridge, act, *, sample_rate=8000, **options):
     """Run one call against a bridge that behaves like dot-phone."""
     async def run():
         closed = asyncio.Event()
@@ -64,7 +67,7 @@ def call(bridge, act, **options):
 
         servers = [await asyncio.start_server(side, "127.0.0.1", 0) for side in (requested, serve)]
         ports = [server.sockets[0].getsockname()[1] for server in servers]
-        caller = Caller()
+        caller = Caller(sample_rate)
         acting = asyncio.create_task(act(caller))
         outcome = await asyncio.wait_for(
             dot.talk_to_dot(caller.reader, caller, ("127.0.0.1", *ports), **options), 5)
@@ -165,3 +168,38 @@ def test_the_switch_is_read_for_every_call(tmp_path, monkeypatch):
     assert dot.dot_address() == ("192.0.2.1", 9092, 9096)
     switch.write_text("off\n")
     assert dot.dot_address() is None
+
+def test_matrix_audio_uses_48k_frames_in_both_directions():
+    incoming = struct.pack("<960h", *(int(6000 * math.sin(2 * math.pi * 300 * i / 48000)) for i in range(960)))
+    received = []
+    async def bridge(reader, writer):
+        while True:
+            kind, body = await dot._read(reader)
+            assert kind == dot.AUDIO and len(body) == 320
+            received.append(body)
+            writer.write(dot.frame(dot.AUDIO, SPEECH))
+            await writer.drain()
+    async def act(caller):
+        for _ in range(12):
+            caller.says(incoming)
+            await asyncio.sleep(0.01)
+        caller.reader.feed_data(dot.frame(dot.HANGUP))
+    outcome, caller = call(bridge, act, sample_rate=48000)
+    assert outcome == "hung_up" and received and any(received[0])
+    assert caller.kinds and set(caller.kinds) == {0x16}
+    assert all(len(frame) == 1920 for frame in caller.heard)
+    assert any(any(frame) for frame in caller.heard)
+
+
+def test_matrix_no_answer_keeps_fallback_and_valid_ringing():
+    async def silent(reader, writer):
+        await reader.read()
+    async def act(caller):
+        while True:
+            caller.says(bytes(1920))
+            await asyncio.sleep(0.01)
+    outcome, caller = call(silent, act, sample_rate=48000, answer_seconds=0.08)
+    assert outcome == "no_answer"
+    assert caller.kinds and set(caller.kinds) == {0x16}
+    assert all(len(frame) == 1920 for frame in caller.heard)
+    assert any(caller.heard[0])
