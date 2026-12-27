@@ -1,0 +1,154 @@
+import asyncio
+import math
+import struct
+import uuid
+
+import pytest
+
+from universal_userio.voice import agentcall_dot as dot
+from universal_userio.voice import agentcall_voice_access as access
+
+CALL = uuid.UUID("11111111-2222-3333-4444-555555555555")
+SPEECH = struct.pack("<160h", *(int(6000 * math.sin(2 * math.pi * 300 * i / 8000)) for i in range(160)))
+
+
+@pytest.fixture(autouse=True)
+def modules(monkeypatch):
+    monkeypatch.setitem(__import__("sys").modules, "agentcall_voice_access", access)
+    monkeypatch.setattr(dot, "_last_dot_call", (0.0, 0.0))
+
+
+def tone(low, high, frames):
+    samples = [int(6000 * (math.sin(2 * math.pi * low * i / 8000) + math.sin(2 * math.pi * high * i / 8000)))
+               for i in range(160 * frames)]
+    raw = struct.pack(f"<{len(samples)}h", *samples)
+    return [raw[i:i + 320] for i in range(0, len(raw), 320)]
+
+
+class Caller:
+    """What Asterisk is for the voice service."""
+
+    def __init__(self):
+        self.reader, self.heard = asyncio.StreamReader(), []
+
+    def says(self, body):
+        self.reader.feed_data(dot.frame(dot.AUDIO, body))
+
+    def write(self, data):
+        self.heard.append(data[3:])
+
+    async def drain(self):
+        await asyncio.sleep(0)
+
+
+def call(bridge, act, **options):
+    """Run one call against a bridge that behaves like dot-phone."""
+    async def run():
+        closed = asyncio.Event()
+
+        async def serve(reader, writer):
+            kind, body = await dot._read(reader)
+            assert (kind, body) == (dot.CALL_ID, CALL.bytes)
+            try:
+                await bridge(reader, writer)
+            except (OSError, asyncio.IncompleteReadError):
+                pass
+            finally:
+                closed.set()
+                writer.close()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        caller = Caller()
+        acting = asyncio.create_task(act(caller))
+        outcome = await asyncio.wait_for(
+            dot.talk_to_dot(caller.reader, caller, ("127.0.0.1", port, CALL.bytes), **options), 5)
+        acting.cancel()
+        await asyncio.wait_for(closed.wait(), 2)  # the dot is always told that the call is over
+        server.close()
+        return outcome, caller
+    return asyncio.run(run())
+
+
+async def echo(reader, writer):
+    while True:
+        kind, body = await dot._read(reader)
+        writer.write(dot.frame(kind, body))
+
+
+async def talks(caller, *, frames=1000):
+    for _ in range(frames):
+        caller.says(SPEECH)
+        await asyncio.sleep(0.005)
+
+
+def test_sound_goes_both_ways_until_he_hangs_up():
+    async def act(caller):
+        await talks(caller, frames=20)
+        caller.reader.feed_data(dot.frame(dot.HANGUP))
+    outcome, caller = call(echo, act)
+    assert outcome == "hung_up" and SPEECH in caller.heard
+
+
+def test_he_hears_ringing_and_then_the_assistant_when_the_dot_is_silent():
+    async def silent(reader, writer):
+        await reader.read()
+    outcome, caller = call(silent, talks, answer_seconds=0.2)
+    assert outcome == "no_answer" and caller.heard[0] == dot.ringing(0) and any(caller.heard[0])
+
+
+def test_the_assistant_takes_over_when_the_dot_leaves():
+    async def leaves(reader, writer):
+        writer.write(dot.frame(dot.AUDIO, SPEECH))
+        await writer.drain()
+    assert call(leaves, talks)[0] == "dot_left"
+
+
+def test_nobody_at_the_address_is_the_assistant_at_once():
+    async def run():
+        caller = Caller()
+        return await dot.talk_to_dot(caller.reader, caller, ("127.0.0.1", 1, CALL.bytes))
+    assert asyncio.run(asyncio.wait_for(run(), 3)) == "no_answer"
+
+
+@pytest.mark.parametrize("low, high", [(941, 1336), (941, 1209)])
+def test_zero_or_star_calls_the_assistant_and_the_stream_stays_whole(low, high):
+    async def act(caller):
+        await talks(caller, frames=5)
+        for body in tone(low, high, 6):
+            caller.says(body)
+        await talks(caller)
+
+    outcome, caller = call(echo, act)
+    assert outcome == "key"
+    rest = bytes(caller.reader._buffer)
+    assert not rest or rest[0] == dot.AUDIO and rest[1:3] == b"\x01\x40"
+
+
+def test_another_key_stays_with_the_dot():
+    async def act(caller):
+        for body in tone(697, 1209, 8):
+            caller.says(body)
+        await talks(caller, frames=5)
+        caller.reader.feed_data(dot.frame(dot.HANGUP))
+    assert call(echo, act)[0] == "hung_up"
+
+
+def test_a_call_dropped_at_once_and_repeated_is_for_the_assistant(monkeypatch):
+    assert not dot.wants_assistant(100)
+    monkeypatch.setattr(dot, "_last_dot_call", (100.0, 5.0))
+    assert dot.wants_assistant(130) and not dot.wants_assistant(200)
+    monkeypatch.setattr(dot, "_last_dot_call", (100.0, 300.0))
+    assert not dot.wants_assistant(130)
+
+
+def test_the_switch_is_read_for_every_call(tmp_path, monkeypatch):
+    switch = tmp_path / "first"
+    monkeypatch.setenv("AGENTCALL_FIRST_ANSWER_FILE", str(switch))
+    monkeypatch.setenv("AGENTCALL_DOT_ADDRESS", "192.0.2.1:9092")
+    monkeypatch.setenv("AGENTCALL_DOT_CALL_ID", str(CALL))
+    assert dot.dot_address() is None
+    switch.write_text("dot\n")
+    assert dot.dot_address() == ("192.0.2.1", 9092, CALL.bytes)
+    switch.write_text("assistant\n")
+    assert dot.dot_address() is None

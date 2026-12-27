@@ -304,13 +304,14 @@ class CodeEntry:
 
 
 class ToneDetector:
-    """Keypad tones inside 8 kHz speech: two pure tones, one from each group, held for 40 ms."""
+    """Keypad tones inside 8 kHz speech: two pure tones, one from each group, held for 40 ms or longer."""
 
     ROWS, COLUMNS = (697, 770, 852, 941), (1209, 1336, 1477, 1633)
     KEYS = ("123A", "456B", "789C", "*0#D")
     SIZE = 160
 
-    def __init__(self):
+    def __init__(self, *, blocks: int = 2):
+        self.blocks = blocks
         self.pending = b""
         self.current, self.held, self.gap, self.told = None, 0, 0, False
         self.factors = [2 * math.cos(2 * math.pi * f / 8000) for f in self.ROWS + self.COLUMNS]
@@ -323,7 +324,7 @@ class ToneDetector:
             key = self._key(struct.unpack(f"<{self.SIZE}h", block))
             if key and key == self.current:
                 self.held, self.gap = self.held + 1, 0
-                if self.held >= 2 and not self.told:
+                if self.held >= self.blocks and not self.told:
                     self.told = True
                     found.append(key)
             elif key:

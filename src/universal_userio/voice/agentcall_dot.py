@@ -1,0 +1,134 @@
+"""The owner's own call goes to his ChatGPT dot first; the assistant takes it when the dot does not.
+
+The dot lives in a browser on another server, behind a bridge that speaks AudioSocket like
+Asterisk does: it takes the UUID, stays silent until the dot picks up, then carries sound.
+Closing the connection hangs up the dot, whatever it was doing.
+"""
+import asyncio
+import math
+import os
+import struct
+import time
+import uuid
+from pathlib import Path
+
+AUDIO, HANGUP, CALL_ID = 0x10, 0x00, 0x01
+ANSWER_SECONDS = 15
+SHORT_CALL, CALL_AGAIN = 20, 60  # a call to the dot dropped this early and repeated this soon is for the assistant
+ASSISTANT_KEYS = "0*"
+_last_dot_call = (0.0, 0.0)  # when it ended, how long it lasted
+
+
+def dot_address() -> tuple[str, int, bytes] | None:
+    """Where the dot answers, or None when the owner's calls go straight to the assistant."""
+    switch = Path(os.environ.get("AGENTCALL_FIRST_ANSWER_FILE", "/var/lib/agentcall/phone-line/state/first"))
+    try:
+        if switch.read_text().strip() != "dot":
+            return None
+        host, _, port = os.environ["AGENTCALL_DOT_ADDRESS"].rpartition(":")
+        return host, int(port), uuid.UUID(os.environ["AGENTCALL_DOT_CALL_ID"]).bytes
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def wants_assistant(now: float | None = None) -> bool:
+    """He hung up on the dot at once and dialed again."""
+    ended, lasted = _last_dot_call
+    return bool(ended) and lasted < SHORT_CALL and (time.monotonic() if now is None else now) - ended < CALL_AGAIN
+
+
+def ringing(index: int) -> bytes:
+    """20 ms of the usual ringing tone: 425 Hz, one second of every four."""
+    if index % 200 >= 50:
+        return bytes(320)
+    return struct.pack("<160h", *(int(5000 * math.sin(2 * math.pi * 425 * (index * 160 + i) / 8000)) for i in range(160)))
+
+
+def frame(kind: int, body: bytes = b"") -> bytes:
+    return bytes((kind,)) + struct.pack("!H", len(body)) + body
+
+
+async def _read(reader) -> tuple[int, bytes]:
+    head = await reader.readexactly(3)
+    return head[0], await reader.readexactly(struct.unpack("!H", head[1:])[0])
+
+
+async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER_SECONDS) -> str:
+    """Join the caller with the dot. Returns 'hung_up', or why the assistant takes over:
+    'no_answer', 'key' or 'dot_left'."""
+    global _last_dot_call
+    from agentcall_voice_access import ToneDetector
+    host, port, call_id = address
+    keys = ToneDetector(blocks=4)  # longer than any vowel keeps two pure tones
+    started, answered = time.monotonic(), asyncio.Event()
+    dot_writer, tasks, stopping = None, [], False
+
+    async def connect():
+        nonlocal dot_writer
+        dot_reader, dot_writer = await asyncio.open_connection(host, port)
+        dot_writer.write(frame(CALL_ID, call_id))
+        while True:
+            kind, body = await _read(dot_reader)
+            if kind == HANGUP:
+                return
+            if kind == AUDIO:
+                answered.set()
+                writer.write(frame(AUDIO, body))
+                await writer.drain()
+
+    async def dot_side():
+        try:
+            await connect()
+        except (OSError, asyncio.IncompleteReadError):
+            pass
+        return "dot_left" if answered.is_set() else "no_answer"
+
+    async def caller_side():
+        try:
+            while True:
+                kind, body = await _read(reader)
+                if kind == HANGUP:
+                    return "hung_up"
+                if stopping:
+                    return ""  # after a whole frame: the assistant reads on from the next one
+                if kind != AUDIO:
+                    continue
+                if any(key in ASSISTANT_KEYS for key in keys.feed(body)):
+                    return "key"
+                if dot_writer is not None and not dot_writer.is_closing():
+                    try:
+                        dot_writer.write(frame(AUDIO, body))
+                        await dot_writer.drain()
+                    except OSError:
+                        pass  # the other task says what happened to the dot
+        except (OSError, asyncio.IncompleteReadError):
+            return "hung_up"
+
+    async def ring():
+        index = 0
+        while not answered.is_set():
+            if index * 0.02 >= answer_seconds:
+                return "no_answer"
+            try:
+                writer.write(frame(AUDIO, ringing(index)))
+                await writer.drain()
+            except OSError:
+                return "hung_up"
+            index += 1
+            await asyncio.sleep(max(0, started + index * 0.02 - time.monotonic()))
+        await asyncio.Event().wait()
+
+    try:
+        tasks = [asyncio.create_task(side()) for side in (caller_side, dot_side, ring)]
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        return next(task for task in tasks if task in done).result()
+    finally:
+        stopping = True
+        if tasks:
+            await asyncio.wait(tasks[:1], timeout=1)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if dot_writer is not None:
+            dot_writer.close()
+        _last_dot_call = (time.monotonic(), time.monotonic() - started)

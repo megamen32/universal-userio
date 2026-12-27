@@ -4192,6 +4192,7 @@ async def handle_call(
     access = code_entry = None  # what the owner may do on this call, and the keypad for the code
     termination_reason = 'audio_socket_closed'
     host_answered_incoming = False
+    opening = ''  # said instead of the greeting when the owner's dot did not take the call
     peer_fields: dict[str, str] = {}
     try:
         kind, payload = first_frame if first_frame is not None else await read_audiosocket_frame(reader)
@@ -4224,6 +4225,20 @@ async def handle_call(
                                   and call_mode in {'incoming', 'incoming_guest'})
         if call_mode == 'qa_incoming':
             _log(f"session call={call_id} qa_admission={qa_admission['reason']}")
+        if call_mode == 'incoming' and host_answered_incoming and not qa:
+            from agentcall_dot import dot_address, talk_to_dot, wants_assistant
+            address = dot_address()
+            if address is not None and wants_assistant():
+                _log(f'call={call_id} dialed again at once: the assistant answers')
+            elif address is not None:
+                # ChatGPT keeps its own record of a talk with the dot, so none is made here.
+                outcome = await talk_to_dot(reader, writer, address)
+                _log(f'call={call_id} dot outcome={outcome}')
+                if outcome == 'hung_up':
+                    termination_reason = 'caller_hung_up'
+                    return
+                opening = {'no_answer': 'Гоша не берёт трубку, вместо него я.',
+                           'dot_left': 'Гоша отключился, дальше я.'}.get(outcome, '')
         def recording_failed():
             nonlocal recording_failure_reported
             if recording is None or not recording.failure or recording_failure_reported:return
@@ -4343,7 +4358,9 @@ async def handle_call(
             prepared.wait_prompts if prepared is not None and prepared.wait_prompts
             else load_wait_prompts()
         )
-        if prepared is not None:
+        if opening:
+            greeting_pcm, greeting_text = await speech._synthesize_with_fallback(opening), opening
+        elif prepared is not None:
             greeting_pcm = prepared.greeting_pcm
             greeting_text = prepared.greeting_text
         elif config.greeting_wav and Path(config.greeting_wav).exists():
