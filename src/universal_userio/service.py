@@ -1604,18 +1604,20 @@ class UserIOService:
 
     def approve(self, draft_id: str, *, user_id: str | None = None,
                 schedule_date=None,
+                retry_worker: str | None = None,
                 expected_snapshot: dict[str, object] | None = None) -> ReplyDraft:
         resolved_user_id = self._store._user(user_id)
         if not self._store.send_enabled(user_id=resolved_user_id):
             raise DeliveryUnavailableError("outbound delivery is disabled by user policy")
         current_draft = self._store.draft(draft_id, user_id=resolved_user_id)
-        if current_draft.status in {"sending", "delivery_unknown"}:
+        if not retry_worker and current_draft.status in {"sending", "delivery_unknown"}:
             raise DeliveryUnavailableError(
                 "Результат отправки неизвестен. Повтор заблокирован.",
                 code="delivery_outcome_unknown")
         try:
             draft = self._store.claim_draft_send(
                 draft_id, user_id=resolved_user_id, expected_snapshot=expected_snapshot, schedule_date=schedule_date,
+                retry_worker=retry_worker,
             )
         except ValueError:
             if self._store.draft(draft_id, user_id=resolved_user_id).status in {"sending", "delivery_unknown"}:
@@ -1722,7 +1724,7 @@ class UserIOService:
                                       "retry_after_seconds": retry_after}}
         current = self._store.draft_delivery_state(draft_id, user_id=resolved_user_id)
         unresolved = str(result.get("resolution")) == "unknown"
-        next_check = automatic_next_check_at if automatic and unresolved else None
+        next_check = automatic_next_check_at if automatic and (unresolved or result.get('resolution') == 'retry_ready') else None
         retry_after = result.get("retry_after_seconds")
         if automatic and unresolved and retry_after is not None:
             next_check = max(float(next_check or 0.0),
@@ -1777,10 +1779,11 @@ class UserIOService:
 
         The connector journal binds an attempt to a provider ID or an explicit
         refusal. When inconclusive, fresh account-scoped provider history may
-        confirm the exact outgoing payload. History absence never permits retry.
+        confirm the exact outgoing payload or prove absence to the leased worker.
 
         The result is one of:
         ``delivered``   - the provider message id is known, the draft is approved
+        ``retry_ready`` - the worker may atomically claim one text retry
         ``not_submitted`` - the connector provably never submitted it, the
                             claim is released and the exact retry is possible
         ``unknown``     - the outcome is still undecided; the claim is kept and
@@ -1937,6 +1940,7 @@ class UserIOService:
             result = self._resolve_by_provider_history(
                 draft, conversation=conversation, account_ref=account_ref, peer_id=peer_id,
                 outbox=reader, resolved_user_id=resolved_user_id,
+                pending=state == 'pending',
                 connector_available_since=connector_available_since,
                 expected_generation=expected_generation,
                 expected_lease_owner=expected_lease_owner)
@@ -1971,6 +1975,7 @@ class UserIOService:
     def _resolve_by_provider_history(self, draft: ReplyDraft, *, conversation: dict,
                                      account_ref: str, peer_id: str, outbox: Any,
                                      resolved_user_id: str,
+                                     pending: bool = False,
                                      connector_available_since: float = 0.0,
                                      expected_generation: int,
                                      expected_lease_owner: str | None) -> dict[str, object]:
@@ -1978,7 +1983,7 @@ class UserIOService:
         from .telegram_delivery_history import resolve_history
         return resolve_history(
             self._store, draft, conversation=conversation, account_ref=account_ref,
-            peer_id=peer_id, reader=outbox, user_id=resolved_user_id,
+            peer_id=peer_id, reader=outbox, user_id=resolved_user_id, pending=pending,
             expected_generation=expected_generation, expected_lease_owner=expected_lease_owner)
 
     def _prepare_claimed_draft(self, draft: ReplyDraft, *, user_id: str, expected_snapshot=None):

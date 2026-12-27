@@ -4,11 +4,15 @@ on:
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_messenger_relay.py'
+      - 'tests/test_telegram_*delivery*.py'
+      - 'tests/test_telegram_auto_retry_http.py'
       - '.github/workflows/relay-history-binding.yml'
   pull_request:
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_messenger_relay.py'
+      - 'tests/test_telegram_*delivery*.py'
+      - 'tests/test_telegram_auto_retry_http.py'
       - '.github/workflows/relay-history-binding.yml'
 permissions:
   contents: read
@@ -22,4 +26,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install '.[test,max,fast-agent]'
+      - run: python -m pytest -q tests/test_telegram_auto_retry_http.py tests/test_telegram_history_delivery.py tests/test_telegram_delivery_reconciliation.py
       - run: python -m pytest -q tests/test_messenger_relay.py tests/test_connector_live_history_external.py tests/test_messenger_max.py tests/test_vk_history_connector.py tests/test_dion_history_connector.py tests/test_store_write_hotspots_sol.py tests/test_scoped_permissions.py
