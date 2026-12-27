@@ -3570,7 +3570,7 @@ class SQLiteUserIOStore:
                     raise ValueError('schedule_conflict')
                 return draft
             if retry_worker:
-                from .telegram_delivery_history import RETRY_GRACE_SECONDS, RETRY_HORIZON_SECONDS
+                from .telegram_delivery_history import RETRY_GRACE_SECONDS, retry_horizon
                 now = time.time()
                 proof = self._connection.execute("""
                     SELECT d.delivery_evidence_json,c.account_ref,c.peer_id FROM drafts d
@@ -3584,7 +3584,7 @@ class SQLiteUserIOStore:
                           AND s.conversation_id=d.conversation_id AND s.id<>d.id AND s.body=d.body
                           AND (s.status IN ('sending','delivery_unknown') OR
                               (s.status='approved' AND s.approved_at>=d.sending_at)))
-                    """, (user_id, draft_id, retry_worker, now, now-RETRY_HORIZON_SECONDS,
+                    """, (user_id, draft_id, retry_worker, now, now-retry_horizon(draft_id),
                           now-RETRY_GRACE_SECONDS)).fetchone()
                 history = json.loads(proof['delivery_evidence_json'])['history'] if proof else {}
                 if (not proof or schedule_date is not None or not self.send_enabled(user_id=user_id)

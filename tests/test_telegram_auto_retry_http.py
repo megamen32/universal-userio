@@ -13,6 +13,18 @@ from universal_userio.store import SQLiteUserIOStore
 
 
 def test_retry_through_mcp_and_http(tmp_path):
+    run_client_retry(tmp_path, 'success')
+
+
+def test_client_retry_deadline(tmp_path):
+    run_client_retry(tmp_path, 'expired')
+
+
+def test_client_retry_deadline_rechecked_inside_claim(tmp_path):
+    run_client_retry(tmp_path, 'expired_at_claim')
+
+
+def run_client_retry(tmp_path, case):
     calls = []
     account = 'telegram:123'
     peer = '456'
@@ -38,7 +50,7 @@ def test_retry_through_mcp_and_http(tmp_path):
             if request['operation'] == 'channels.read':
                 result = {'chat': {'peer_id': peer, 'messages': []}}
             else:
-                result = {'status': 'sent', 'peer_ref': peer, 'message_ref': 'synthetic:502'}
+                result = {'status': 'sent', 'peer_ref': peer, 'message_ref': '502'}
             self.respond({'version': 1, 'request_id': request['request_id'], 'ok': True, 'result': result})
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
@@ -64,12 +76,28 @@ def test_retry_through_mcp_and_http(tmp_path):
             check = mcp.dispatch('userio.draft.reconcile_delivery', {**args, 'provider_history': True})
             assert check['ok'] and not check['retry_allowed']
             assert store.draft(draft).status == 'sending'
-            with store._connection:
-                store._connection.execute('UPDATE drafts SET sending_at=?,delivery_next_check_at=0 WHERE id=?',
-                                          (time.time()-180, draft))
+            def set_age(age):
+                with store._connection:
+                    store._connection.execute('UPDATE drafts SET sending_at=?,delivery_next_check_at=0 WHERE id=?',
+                                              (time.time()-age, draft))
+            set_age(901 if case == 'expired' else 180)
+            if case == 'expired_at_claim':
+                approve = service.approve
+                def late_claim(*args, **kwargs):
+                    set_age(901)
+                    return approve(*args, **kwargs)
+                service.approve = late_claim
             worker = TelegramDeliveryReconciliationWorker(service)
             assert worker.run_once() == 1
-            assert store.draft(draft).receipt == 'synthetic:502'
+            if case != 'success':
+                assert [x['operation'] for x in calls].count('reply') == 1
+                assert store.draft_delivery_state(draft)['generation'] == 1
+                return
+            assert store.draft(draft).receipt == '502'
+            check = mcp.dispatch('userio.messenger.account_read', {
+                'account_ref': account, 'operation': 'reconcile', 'peer_ref': peer,
+                'request_id': 'synthetic-automatic-retry'})
+            assert check['result'] == {'status': 'sent', 'peer_ref': peer, 'message_ref': '502'}, check
             assert worker.run_once() == 0
             assert mcp.dispatch('userio.messages.send', args)['sent']
             assert [x['operation'] for x in calls] == ['reply', 'channels.read', 'channels.read', 'reply']

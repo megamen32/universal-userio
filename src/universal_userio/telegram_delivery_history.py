@@ -12,6 +12,11 @@ RETRY_HORIZON_SECONDS = 6 * 3600
 RETRY_GRACE_SECONDS = 120
 
 
+def retry_horizon(draft_id: str) -> int:
+    # Clients can take over recovery after 920s; leave room for the last request.
+    return 900 if draft_id.startswith('draft_web_') else RETRY_HORIZON_SECONDS
+
+
 def connector_history_page(chat: dict, account_ref: str, peer_id: str) -> dict:
     """Shape one account-scoped connector chat read into native history evidence.
 
@@ -141,7 +146,7 @@ def resolve_history(store, draft, *, conversation, account_ref, peer_id, reader,
         return unknown('no_exact_match')
     if pending:
         return unknown('submission_pending')
-    if time.time() - start > RETRY_HORIZON_SECONDS:
+    if time.time() - float(claim['sending_at'] or start) > retry_horizon(draft.id):
         # A claim from days ago is a historical intent, not a fresh attempt:
         # it must never be resent automatically.
         return unknown('stale_claim_not_retried')
