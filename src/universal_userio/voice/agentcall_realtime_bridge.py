@@ -618,7 +618,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                     'context':str(context),'python_path':environment.get('PYTHONPATH',''),
                     'access':str(self.access.path) if self.access is not None else '',
                     'provider_chain':self.config.fast_agent_provider_chain_enabled},
-                    env=environment,cwd=self.config.fast_agent_home,timeout=15)
+                    env=environment,cwd=self.config.fast_agent_home,timeout=30)
                 self._worker_route=signature
                 _log(f'fast-agent worker_ready elapsed={time.monotonic()-started:.3f}s')
                 return self._worker
@@ -629,7 +629,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
     def prewarm(self):
         if self.runner is not subprocess.run or not self.available:return
         try:self._ensure_worker(self._provider_route())
-        except Exception as error:_log(f'fast-agent prewarm unavailable={type(error).__name__}')
+        except Exception as error:_log(f'fast-agent prewarm unavailable={type(error).__name__}: {str(error)[:240]}')
 
     def _dispose_worker(self):
         if self._worker is not None:
@@ -1115,7 +1115,10 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 _log('fast-agent first_factual_status source=fresh_noticeplace')
             if on_phrase is not None and self.runner is subprocess.run:
                 from agentcall_fast_agent_worker import TurnProcess
-                worker=self._ensure_worker((model,base_url,api_key))
+                try:worker=self._ensure_worker((model,base_url,api_key))
+                except Exception as error:  # nothing was asked of it yet, so a second start repeats no action
+                    _log(f'fast-agent worker start failed={type(error).__name__}: {redact(str(error))[:240]}')
+                    worker=self._ensure_worker((model,base_url,api_key))
                 # Only one serial turn uses this call-owned context. The MCP
                 # refresh validates immutable caller/session binding per tool.
                 self._worker_context.write_text(context_path.read_text())
@@ -1134,8 +1137,9 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 result = self.runner(command, capture_output=True, text=True,
                     timeout=self.config.fast_agent_timeout + 5, env=environment,
                     cwd=self.config.fast_agent_home)
-        except Exception:
+        except Exception as error:
             # Never re-enter a tool turn after timeout/unknown completion.
+            _log(f'fast-agent turn failed={type(error).__name__}: {redact(str(error))[:240]}')
             raise RuntimeError('Fast Agent turn interrupted; no action replay attempted') from None
         finally:
             # Keep tool receipts in this call, even when rendering the answer
@@ -4774,6 +4778,9 @@ async def run(host: str, port: int, socket_path: Path, control_socket_path: Path
     socket_path.parent.mkdir(parents=True, exist_ok=True)
     socket_path.unlink(missing_ok=True)
     event_server = await asyncio.start_unix_server(broker.accept, path=str(socket_path))
+    if config.fast_agent_enabled:
+        from agentcall_fast_agent_worker import read_from_disk
+        threading.Thread(target=read_from_disk, args=(config.fast_agent_python,), daemon=True).start()
     os.chmod(socket_path, 0o660)
     os.chown(socket_path, -1, grp.getgrnam(config.control_group).gr_gid)
     prepared_calls: dict[str, PreparedCall] = {}

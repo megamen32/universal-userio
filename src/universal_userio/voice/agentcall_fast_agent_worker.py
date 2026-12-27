@@ -68,7 +68,7 @@ class VoiceWorker:
             self.send(boot)
             ready = self.receive(timeout)
             if ready.get('event') != 'ready':
-                raise RuntimeError('FastAgent SDK worker failed initialization')
+                raise RuntimeError('FastAgent SDK worker failed initialization: '+str(ready.get('reason') or 'no reason'))
         except BaseException:
             self.close()
             raise
@@ -157,6 +157,12 @@ VOICE_TOOLS = {
                     'deliver_message', 'deliver_receipt', 'session_create', 'session_resume', 'session_stop',
                     'discover_projects'],
 }
+
+
+def read_from_disk(python):
+    """The first start after a container restart reads the SDK from a slow disk, up to half a minute."""
+    subprocess.run([python, str(Path(__file__).resolve()), '--imports'], timeout=300,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 async def serve(wire):
@@ -268,6 +274,10 @@ if __name__ == '__main__':
     os.umask(0o077)
     wire = sys.stdout
     sys.stdout = sys.stderr  # SDK console cannot corrupt the private IPC channel.
+    if sys.argv[1:] == ['--imports']:
+        import fast_agent.core.fastagent, mcp.server, yaml  # noqa: E401,F401  read from a cold disk once, before any call
+        sys.exit()
     try:asyncio.run(serve(wire))
-    except BaseException:
-        wire.write('{"event":"closed"}\n');wire.flush()
+    except BaseException as failure:
+        while isinstance(failure, BaseExceptionGroup):failure=failure.exceptions[0]
+        wire.write(json.dumps({'event':'closed','reason':f'{type(failure).__name__}: {str(failure)[:200]}'})+'\n');wire.flush()
