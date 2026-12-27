@@ -33,7 +33,7 @@ ORDINARY = frozenset("""
 [ awk basename cat cd column comm cp curl cut date df diff dig dirname du echo env false file find free git
 grep egrep fgrep head host hostname id ifconfig iostat ip jobs journalctl jq ls lsblk lscpu lsof md5sum mkdir
 mpstat mv nl nproc nslookup nvidia-smi pgrep ping printf ps pwd readlink realpath rg sensors seq sha256sum sleep
-sort ss stat systemctl tail test touch tr tree true type uname uniq uptime vmstat w wc whereis which who whoami
+sed sort ss stat systemctl tail test touch tr tree true type uname uniq uptime vmstat w wc whereis which who whoami
 docker timeout nohup nice time xargs omniroute-k3s opencode codex claude gh make cargo npm pnpm pytest uv
 """.split())
 WRAPPERS = frozenset("env nice nohup time timeout xargs".split())
@@ -54,7 +54,6 @@ DESTROYS = re.compile(
     r"| branch \s+ -D | stash \s+ (?:drop|clear) ) | \s -delete \b | \b revoke \b | \b bcachefs \s+ device \b"
     r"| --rmi\b | \b rsync \b .* --delete")
 ROOTS = re.compile(r"(?i)\b(?:sudo|su|doas|pkexec|runuser|setpriv|nsenter|chroot|visudo|run_as_user|k3s|kubectl|crictl)\b")
-WRITES_AWAY = re.compile(r">{1,2}\s*(?!&|\s*/dev/null|\s*/tmp/)[^\s&|;]")
 SPOKEN_DANGER = re.compile(
     r"(?i)\b(?:удал\w*|сотр\w*|стер\w*|стир\w*|уничтож\w*|отформат\w*|перезагруз\w*|выключ\w* сервер|отзов\w*|отозв\w*|"
     r"оплат\w*|перевед\w* деньг\w*|отправ\w* (?:письм|сообщен|ответ)\w*|напиш\w* (?:ему|ей|им|клиент)\w*)")
@@ -76,19 +75,48 @@ def agrees(utterance: str) -> bool:
     return bool(YES.search(text)) and not NO.search(text) and len(text) <= 80
 
 
+def _command_parts(text: str) -> list[list[str]] | None:
+    """Words of every program in the line; None when the line cannot be vouched for."""
+    if "`" in text or "$(" in text:
+        # Runs inside double quotes too, so quotes must not hide it.
+        text = re.sub(r"\$\(|[`)]", "\n", text).replace('"', " ")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";|&()<>\n")
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, "#"
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    parts, target = [[]], False
+    for token in tokens:
+        if target:
+            if not re.fullmatch(r"\d|/dev/null|/tmp/[^\s$]+", token) or "/../" in token:
+                return None
+            target = False
+        elif token and not token.strip(";|&()<>\n"):
+            if ">" in token:
+                if token not in (">", ">>", ">&", "&>"):
+                    return None
+                if parts[-1] and parts[-1][-1] in ("1", "2"):
+                    parts[-1].pop()
+                target = True
+            elif token != "<":
+                parts.append([])
+        else:
+            parts[-1].append(token)
+    return None if target else parts
+
+
 def classify_command(command: str) -> str:
     """ROOT unless every program in the command line is known to be ordinary."""
     text = str(command or "")
     if DESTROYS.search(text):
         return IRREVERSIBLE
-    if ROOTS.search(text) or WRITES_AWAY.search(text) or "<<" in text:
+    if ROOTS.search(text) or "<<" in text or "<(" in text or ">(" in text:
         return ROOT
-    text = re.sub(r"\d?>{1,2}\s*(?:&\d|/dev/null|/tmp/\S+)", " ", text)
-    for part in re.split(r"\$\(|<\(|[;\n|&`()]+", text):
-        try:
-            words = shlex.split(part, comments=True)
-        except ValueError:
-            return ROOT
+    parts = _command_parts(text)
+    if parts is None:
+        return ROOT
+    for words in parts:
         while words:
             while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0], re.DOTALL):
                 words = words[1:]
@@ -110,7 +138,10 @@ def classify_command(command: str) -> str:
             if program == "curl" and re.search(r"\s(?:-X|--request|-d|--data\S*|-F|--form\S*|-T|--upload-file|-K|--config|--json)",
                                                " " + " ".join(words)):
                 return ROOT
-            if program in ("awk", "make", "cargo", "npm", "pnpm", "uv") and "system(" in part:
+            if program == "sed" and not (words[:1] == ["-n"] and len(words) > 1 and re.fullmatch(r"[\d,$]+p", words[1])
+                                         and not any(word.startswith("-") for word in words[2:])):
+                return ROOT
+            if program == "awk" and re.search(r"system|getline|(?<!\|)\|(?!\|)|>\s*(?![\d$=\s])", " ".join(words)):
                 return ROOT
             break
     return PLAIN
@@ -125,16 +156,10 @@ def classify(tool: str, arguments: dict | None) -> str:
     body = json.dumps(arguments, ensure_ascii=False)
     if arguments.get("run_as_user") not in (None, ""):
         return IRREVERSIBLE if DESTROYS.search(body) else ROOT
-    if name == "exec":
-        call = arguments.get("call")
-        if arguments.get("code") or not isinstance(call, dict):
-            return IRREVERSIBLE if DESTROYS.search(body) else ROOT  # free code: nobody can vouch for it
-        return classify(str(call.get("tool") or ""), call.get("args"))
     command = next((arguments[key] for key in ("command", "cmd", "script") if isinstance(arguments.get(key), str)), None)
     if command is not None:
         return classify_command(command)
-    if name in ("access_clients", "access_profiles", "settings_set", "settings_rollback", "approve_pending_server",
-                "instruction_sets", "secret_request", "secret_status", "config_set"):
+    if name == "config_set":
         return ROOT
     if name in ("deliver_message", "session_create", "session_create_cloud", "session_resume", "workflow_run"):
         # An agent has root itself, so a task that asks for it is judged by its words.

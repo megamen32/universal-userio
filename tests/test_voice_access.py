@@ -44,6 +44,16 @@ bridge = load("agentcall_realtime_bridge")
     ("find / -name x -exec touch {} ;", "root"),
     ("curl -X POST http://127.0.0.1/api", "root"),
     ("env FOO=1 sudo id", "root"),
+    ("find ~ -iname '*x*' 2>/dev/null | head; ls | grep -E 'past|herd'", "plain"),
+    ("df -h | awk '$5 > 80 {print $6}'", "plain"),
+    ("sed -n '1,40p' /var/log/syslog", "plain"),
+    ("sed -i s/a/b/ x", "root"),
+    ("awk 'BEGIN {system(\"id\")}'", "root"),
+    ("awk '{print > \"/etc/x\"}' y", "root"),
+    ("echo \"$(python3 x.py)\"", "root"),
+    ("ls > /srv/list", "root"),
+    ("ls >/tmp/../etc/x", "root"),
+    ("ls\npython3 x.py", "root"),
     ("rm -rf /srv/data", "irreversible"),
     ("sudo reboot", "irreversible"),
     ("git push --force origin main", "irreversible"),
@@ -64,11 +74,6 @@ def test_only_known_commands_are_ordinary(command, kind):
     ("NoticePlace__send_message", {"message": "итог"}, "plain"),
     ("NoticePlace__noticeplace", {"action": "set_mute"}, "plain"),
     ("NoticePlace__run_and_notify", {"command": "sudo id"}, "root"),
-    ("GptAdmin__exec", {"code": "return 1"}, "root"),
-    ("GptAdmin__exec", {"call": {"target": "x", "tool": "messages.list", "args": {}}}, "read"),
-    ("GptAdmin__exec", {"call": {"target": "x", "tool": "messages.send", "args": {}}}, "irreversible"),
-    ("GptAdmin__exec", {"call": {"target": "x", "tool": "shell_exec", "args": {"cmd": "id", "run_as_user": "root"}}}, "root"),
-    ("GptAdmin__exec", {"call": {"target": "hub", "tool": "access_clients", "args": {"action": "list"}}}, "root"),
     ("Unknown__does_something", {}, "root"),
 ])
 def test_an_unknown_tool_counts_as_root(tool, arguments, kind):
@@ -213,3 +218,24 @@ def test_the_journal_keeps_words_and_hides_secrets(tmp_path, monkeypatch):
     line = json.loads((tmp_path / "journal.jsonl").read_text())
     assert line["heard"] == "перезапусти сайт" and "abcdef123" not in line["arguments"]
     assert (tmp_path / "journal.jsonl").stat().st_mode & 0o077 == 0
+
+
+def test_a_refusal_is_an_answer_to_the_model_and_not_the_end_of_the_turn(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace as Box
+    from universal_userio.voice import agentcall_fast_agent_voice_hooks as hooks
+    monkeypatch.setitem(__import__("sys").modules, "agentcall_voice_access", access)
+    monkeypatch.setattr(access, "journal", lambda **_: None)
+    state = call(tmp_path)
+    (tmp_path / "turn.json").write_text('{"turn_id": "t", "current_utterance": "перезапусти"}')
+    monkeypatch.setenv("AGENTCALL_ACCESS_STATE", str(state.path))
+    monkeypatch.setenv("AGENTCALL_TURN_CONTEXT", str(tmp_path / "turn.json"))
+    agent = Box()
+    request = Box(tool_calls={"1": Box(params=Box(name=SUDO[0], arguments=SUDO[1]))})
+    with pytest.raises(PermissionError):
+        asyncio.run(hooks.before_tool_call(Box(agent=agent, message=request)))
+    answer = Box(channels={"error": ["Tool hook failed"]}, content=["Tool hook failed"],
+                 tool_results={"1": Box(content=["Tool hook failed"], is_error=True)})
+    asyncio.run(hooks.after_tool_call(Box(agent=agent, message=answer)))
+    assert not answer.channels and not answer.content
+    assert answer.tool_results["1"].content[0].text.startswith("Не выполнено: нужен код")

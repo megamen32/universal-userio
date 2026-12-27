@@ -77,7 +77,8 @@ async def before_tool_call(ctx):
         if refusal:
             refusals.append(refusal)
     if refusals:
-        # The SDK gives this text to the model instead of running any call of the batch.
+        # No call of the batch runs; after_tool_call hands the reason to the model.
+        ctx.agent.agentcall_refusal = refusals[0]
         raise PermissionError(refusals[0])
 
 
@@ -85,11 +86,20 @@ async def after_tool_call(ctx):
     access = _access()
     if access is None:
         return
+    refusal = ctx.agent.__dict__.pop('agentcall_refusal', None)
+    if refusal:
+        # The SDK would end the turn and read its own error aloud. Our reason is an
+        # ordinary answer to the call: the model says it in its own words.
+        from mcp.types import TextContent
+        ctx.message.channels, ctx.message.content = None, []
+        for result in (ctx.message.tool_results or {}).values():
+            result.content = [TextContent(type='text', text=refusal)]
+        return
     from agentcall_voice_access import journal
     turn = _turn()
     for call_id, result in (getattr(ctx.message, 'tool_results', None) or {}).items():
         text = ' '.join(getattr(item, 'text', '') or '' for item in result.content or [])
-        journal(turn=turn.get('turn_id'), call=call_id, outcome='error' if result.isError else 'done', result=text)
+        journal(turn=turn.get('turn_id'), call=call_id, outcome='error' if getattr(result, 'is_error', None) else 'done', result=text)
         running = re.search(r'"running_command"\s*:\s*"([\w.:-]+)"', text)
         if running:
             access.add_job({'id': running.group(1), 'heard': turn.get('current_utterance', '')[:200]})

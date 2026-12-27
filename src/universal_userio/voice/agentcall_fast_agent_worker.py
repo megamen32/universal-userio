@@ -148,7 +148,7 @@ def server_environments(servers, python_path):
 
 def voice_servers(context, servers):
     if context.get('call_mode') in ('qa_scoped','recipient_bound'):return ['agentcall']
-    return ['AgentHerder','agentcall']+[name for name in ('NoticePlace','GptAdmin') if name in servers]
+    return ['AgentHerder','agentcall']+[name for name in ('NoticePlace',) if name in servers]
 
 
 # The voice model is quick and small: it sees the tools a call needs, not all two hundred.
@@ -156,7 +156,6 @@ VOICE_TOOLS = {
     'AgentHerder': ['session_list', 'search_sessions', 'session_status', 'session_last_assistant', 'session_messages',
                     'deliver_message', 'deliver_receipt', 'session_create', 'session_resume', 'session_stop',
                     'discover_projects'],
-    'GptAdmin': ['discover', 'search', 'schema', 'ro', 'exec', 'job'],
 }
 
 
