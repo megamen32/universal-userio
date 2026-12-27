@@ -81,6 +81,7 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
     keys = ToneDetector(blocks=4)  # longer than any vowel keeps two pure tones
     started, answered = time.monotonic(), asyncio.Event()
     dot_writer, tasks, stopping = None, [], False
+    sent = started  # the bridge takes thirty seconds without a frame for a dead line
     picked_up, spoken = None, 0  # for the log: seconds until the answer, frames with sound in them
 
     async def connect():
@@ -108,6 +109,7 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
         return "dot_left" if answered.is_set() else "no_answer"
 
     async def caller_side():
+        nonlocal sent
         try:
             while True:
                 kind, body = await _read(reader)
@@ -121,6 +123,7 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
                     return "key"
                 if dot_writer is not None and not dot_writer.is_closing():
                     try:
+                        sent = time.monotonic()
                         dot_writer.write(frame(AUDIO, body))
                         await dot_writer.drain()
                     except OSError:
@@ -140,7 +143,10 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
                 return "hung_up"
             index += 1
             await asyncio.sleep(max(0, started + index * 0.02 - time.monotonic()))
-        await asyncio.Event().wait()
+        while True:
+            await asyncio.sleep(1)
+            if time.monotonic() - sent > 1 and not dot_writer.is_closing():
+                dot_writer.write(frame(AUDIO, bytes(320)))
 
     try:
         tasks = [asyncio.create_task(side()) for side in (caller_side, dot_side, ring)]

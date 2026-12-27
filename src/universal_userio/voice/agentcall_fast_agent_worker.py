@@ -46,9 +46,7 @@ def status_agent_instruction():
 
 class VoiceWorker:
     def __init__(self, python, boot, *, env, cwd, timeout=15):
-        self.process = subprocess.Popen([python, str(Path(__file__).resolve())],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, env=env, cwd=cwd)
+        self.process = take_worker([python, str(Path(__file__).resolve())], env, cwd)
         self.responses = queue.Queue(maxsize=2)
         self.closed = False
         def read():
@@ -160,19 +158,34 @@ VOICE_TOOLS = {
 }
 
 
-def keep_in_memory(python, *, every=900):
-    """What a call starts is read from a slow disk after a container restart, or when memory was needed elsewhere.
+SPARE = {}  # one worker that has read the SDK and waits for a call
+SPARE_LOCK = threading.Lock()
 
-    Cold, the SDK takes up to half a minute and ffmpeg over 8 seconds, so both run once in a while between calls."""
+
+def start_worker(command, env, cwd):
+    return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, env=env, cwd=cwd)
+
+
+def take_worker(command, env, cwd):
+    with SPARE_LOCK:
+        spare = SPARE.pop('process', None)
+    if spare is None or spare.poll() is not None or SPARE.get('for') != (command, env, cwd):
+        if spare is not None:
+            spare.kill()
+            spare.wait()
+        return start_worker(command, env, cwd)
+    return spare
+
+
+def keep_in_memory(python, env, cwd, *, every=300):
+    """Keep one worker started: reading the SDK from a busy disk takes up to a minute, a caller hears silence."""
+    command = [python, str(Path(__file__).resolve())]
     while True:
-        for command in ([python, str(Path(__file__).resolve()), '--imports'],
-                        ['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 's16le', '-ar', '8000', '-ac', '1',
-                         '-i', '/dev/null', '-af', 'atempo=1.2', '-f', 's16le', '/dev/null', '-y']):
-            try:
-                subprocess.run(command, timeout=300, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
-            except (OSError, subprocess.SubprocessError):
-                pass
+        with SPARE_LOCK:
+            spare = SPARE.get('process')
+            if spare is None or spare.poll() is not None:
+                SPARE.update({'for': (command, env, cwd), 'process': start_worker(command, env, cwd)})
         time.sleep(every)
 
 
@@ -287,9 +300,6 @@ if __name__ == '__main__':
     os.umask(0o077)
     wire = sys.stdout
     sys.stdout = sys.stderr  # SDK console cannot corrupt the private IPC channel.
-    if sys.argv[1:] == ['--imports']:
-        import fast_agent.core.fastagent, mcp.server, yaml  # noqa: E401,F401  read from a cold disk once, before any call
-        sys.exit()
     try:asyncio.run(serve(wire))
     except BaseException as failure:
         while isinstance(failure, BaseExceptionGroup):failure=failure.exceptions[0]

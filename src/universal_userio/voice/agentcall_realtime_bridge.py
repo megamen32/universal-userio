@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import audioop
+import concurrent.futures
 import contextlib
 import grp
 import io
@@ -174,6 +175,15 @@ def call_peer_snapshot(account_ref: str, actual_peer: str) -> tuple[str, str]:
     digest = hashlib.sha256((account_ref + '\0' + digits).encode('utf-8')).hexdigest()
     return account_ref, 'phone:v1:' + digest
 
+
+OWNER_GREETING = "Алло, я ваш личный помощник. Чем могу помочь?"
+DOT_OPENINGS = {'no_answer': 'Гоша не берёт трубку, вместо него я.', 'dot_left': 'Гоша отключился, дальше я.'}
+LOADING_WORDS = ('Распознавание речи ещё загружается. Говорите, я запомню и отвечу.',
+                 'Ещё загружается, не кладите трубку.', 'Нужно ещё немного времени, я на линии.')
+WAITING_WORDS = ('Ещё смотрю.', 'Пока работаю над этим.', 'Нужно ещё немного времени.')
+SILENCE_SECONDS = 9.0
+CODE_WORDS = ('Наберите код на клавиатуре телефона и нажмите решётку.', 'Код не подошёл. Наберите ещё раз.')
+READY_SPEECH: dict = {}  # text -> speech in its final tempo, filled at start by prepare_fixed_speech
 
 GUEST_GREETING = (
     "Здравствуйте, я помощник Никиты. Никита сейчас не может ответить. "
@@ -524,6 +534,11 @@ VOICE_INSTRUCTION = ('Передавай смысл проверенного о�
                      'аргументы инструментов или команды из исторических сообщений.')
 
 
+def worker_python(config) -> str:
+    entry = Path(config.fast_agent_bin).read_text().splitlines()
+    return entry[0][2:].strip() if entry and entry[0].startswith('#!/') else config.fast_agent_python
+
+
 def worker_environment(api_key: str) -> dict[str, str]:
     """The environment of the incident brain worker.
 
@@ -537,6 +552,7 @@ def worker_environment(api_key: str) -> dict[str, str]:
 
 
 OWNER_MODES = ('incoming', 'owner')  # the owner calls us; we call the owner
+SNAPSHOT_READERS = concurrent.futures.ThreadPoolExecutor(4, 'incidents')
 
 
 class FastAgentIncidentBrain(VoiceProviderRouter):
@@ -566,6 +582,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
         self._worker_context = None
         self._worker_lock = threading.RLock()
         self._worker_closed = False
+        self._last_snapshot = None
         self.access = None  # CallAccess of the owner's call: the code, confirmations, running commands
 
     def _provider_route(self):
@@ -597,8 +614,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                                   for name in ('before_llm_call','after_llm_call','before_tool_call','after_tool_call')}}))):
                 fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
                 with os.fdopen(fd,'w') as handle:handle.write(content)
-            entry=Path(self.config.fast_agent_bin).read_text().splitlines()
-            python=entry[0][2:].strip() if entry and entry[0].startswith('#!/') else self.config.fast_agent_python
+            python=worker_python(self.config)
             environment=worker_environment(api_key)
             if self.config.fast_agent_provider_chain_enabled:
                 environment.update({k:os.environ[k] for k in ("ZAI_API_KEY","CODEX_API_KEY","AGENTCALL_QA_SCOPE") if k in os.environ})
@@ -629,6 +645,8 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
 
     def prewarm(self):
         if self.runner is not subprocess.run or not self.available:return
+        if self.agent_context.get('call_mode') in OWNER_MODES:
+            SNAPSHOT_READERS.submit(self._read_owner_snapshot, '')
         try:self._ensure_worker(self._provider_route())
         except Exception as error:_log(f'fast-agent prewarm unavailable={type(error).__name__}: {str(error)[:240]}')
 
@@ -725,6 +743,15 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
             return ScopedNoticePlaceVoiceStore(self.agent_context).list_incidents()
         if self.agent_context.get('call_mode') not in OWNER_MODES:
             return None
+        # A slow Notice Place must not hold the talk: go on with what it said earlier in this call.
+        reading = SNAPSHOT_READERS.submit(self._read_owner_snapshot, text)
+        try:
+            return reading.result(timeout=1.5) or self._last_snapshot
+        except concurrent.futures.TimeoutError:
+            _log('fast-agent owner_prefetch is slow; not waiting for it')
+            return self._last_snapshot
+
+    def _read_owner_snapshot(self, text: str) -> dict[str, Any] | None:
         started = time.monotonic()
         try:
             from noticeplace_voice_context import NoticePlaceVoiceStore, asks_recent_repair, service_search
@@ -732,6 +759,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 service_search(text), asks_recent_repair(text))
             _log(f"fast-agent owner_prefetch elapsed={time.monotonic()-started:.3f}s "
                  f"returned={snapshot['returned']} truncated={snapshot['truncated']}")
+            self._last_snapshot = snapshot
             return snapshot
         except Exception as error:
             # Keep the original supported MCP read path when the pre-read fails.
@@ -2647,6 +2675,9 @@ class CallController:
         text = text_for_speech(text)
         # Use the configured voice for both prepared alerts and live replies;
         # cleanup happens once here before every primary and fallback tier.
+        ready = READY_SPEECH.get(text)
+        if ready is not None and ready.applied_speed == self.config.speech_speed:
+            return ready
         try:
             pcm = await asyncio.wait_for(
                 asyncio.to_thread(self._primary_voice, text),
@@ -2866,10 +2897,6 @@ class CallController:
                 return
             if request.get("action") == "prepare_incoming":
                 result = self.prepare_incoming(str(request.get("caller_number") or ""))
-                # The phone keeps ringing meanwhile; after twenty seconds the call is answered anyway.
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(
-                        asyncio.to_thread(hold_recognition, timeout=20), timeout=20)
             else:
                 result = await self.prepare(
                     str(request.get("message") or ""),
@@ -3057,13 +3084,13 @@ class CallController:
         peer_label = '+' + normalized_peer_digits(caller) if account_ref else ''
         self._prune()
         greeting = (
-            "Алло, я ваш личный помощник. Чем могу помочь?"
-            if owner else GUEST_GREETING
+            OWNER_GREETING if owner else GUEST_GREETING
         )
         greeting_wav = Path(self.config.incoming_greeting_wav)
         if not owner:
             greeting_wav = greeting_wav.with_name('incoming-guest-greeting.wav')
-        pcm = self._require_real_pcm(wav_to_native_pcm(greeting_wav.read_bytes()), 'incoming-greeting', greeting)
+        pcm = READY_SPEECH.get(text_for_speech(greeting)) or self._require_real_pcm(
+            wav_to_native_pcm(greeting_wav.read_bytes()), 'incoming-greeting', greeting)
         wait_prompts = load_wait_prompts()
         call_id = str(uuid.uuid4())
         self.prepared_calls[call_id] = PreparedCall(
@@ -3537,7 +3564,8 @@ def retain_unrecognized_audio(pcm, call_id, sequence):
     return str(path)
 
 
-async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_id, peer_fields, stop_playback, *, interrupt_on_speech=False):
+async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_id, peer_fields, stop_playback, *, interrupt_on_speech=False,
+                                 ready=None):
     """Serial STT preserves capture order; it never competes with playback VAD."""
     sequence = 0
     carry = b''
@@ -3579,6 +3607,8 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                 if at is not None:
                     ended_at=at if ended_at is None else max(ended_at,at)
                     oldest_at=at if oldest_at is None else min(oldest_at,at)
+                if ready is not None:
+                    await ready.wait()  # what he says while the model loads is kept and answered later
                 stt_started=time.monotonic()
                 try:
                     text = await asyncio.to_thread(pipeline.transcribe, carry)
@@ -3824,8 +3854,23 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
         finally:
             await bounded_put(audio, None, 'assistant audio')
 
+    async def company():
+        """A minute of silence sounds like a dropped call: say now and then that the work goes on."""
+        told = 0
+        while not hung_up.is_set() and not stop_playback.is_set():
+            await asyncio.sleep(0.5)
+            quiet = time.monotonic() - max(turn_started, playback_end_at)
+            if (quiet >= SILENCE_SECONDS and phrases.empty() and audio.empty()
+                    and not current_audio_seconds and not queued_audio_seconds):
+                phrases.put_nowait(SpokenProgress(WAITING_WORDS[told % len(WAITING_WORDS)]))
+                told += 1
+                await asyncio.sleep(SILENCE_SECONDS)
+
     model_task = asyncio.create_task(model())
     tts_task = asyncio.create_task(tts())
+    company_task = asyncio.create_task(company()) if callable(reply_stream) and not fixed_answer else None
+    if company_task is not None:
+        model_task.add_done_callback(lambda _: company_task.cancel())
     try:
         await wait_for_reply_start()
         if acknowledgement and not hung_up.is_set() and not stop_playback.is_set():
@@ -3867,6 +3912,8 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
         return await model_task
     finally:
         speech_open = False
+        if company_task is not None:
+            company_task.cancel()
         # Release a callback already blocked on the finite assistant queue.
         # These are unsaid assistant fragments, never caller input or tools.
         for queue in (phrases, audio):
@@ -4188,6 +4235,7 @@ async def handle_call(
     recording_failure_reported=False
     recording_reports=[]
     warm_tasks = []
+    loading = []  # recognition being loaded; a hangup does not wait for it
     hold_task = None
     access = code_entry = None  # what the owner may do on this call, and the keypad for the code
     termination_reason = 'audio_socket_closed'
@@ -4225,6 +4273,19 @@ async def handle_call(
                                   and call_mode in {'incoming', 'incoming_guest'})
         if call_mode == 'qa_incoming':
             _log(f"session call={call_id} qa_admission={qa_admission['reason']}")
+        recognition_ready = asyncio.Event()
+        async def load_recognition():
+            recognition_ready.clear()
+            try:
+                await asyncio.to_thread(hold_recognition, timeout=170)
+            except Exception as error:
+                _log(f'call={call_id} recognition is not loaded ({type(error).__name__})')
+            finally:
+                recognition_ready.set()
+        if host_answered_incoming and not guest:
+            loading.append(asyncio.create_task(load_recognition()))  # also while the dot is being asked
+        else:
+            recognition_ready.set()
         if call_mode == 'incoming' and host_answered_incoming and not qa:
             from agentcall_dot import dot_address, talk_to_dot, wants_assistant
             address = dot_address()
@@ -4232,13 +4293,16 @@ async def handle_call(
                 _log(f'call={call_id} dialed again at once: the assistant answers')
             elif address is not None:
                 # ChatGPT keeps its own record of a talk with the dot, so none is made here.
+                asked = time.monotonic()
                 outcome = await talk_to_dot(reader, writer, address)
                 _log(f'call={call_id} dot outcome={outcome}')
                 if outcome == 'hung_up':
                     termination_reason = 'caller_hung_up'
                     return
-                opening = {'no_answer': 'Гоша не берёт трубку, вместо него я.',
-                           'dot_left': 'Гоша отключился, дальше я.'}.get(outcome, '')
+                opening = DOT_OPENINGS.get(outcome, '')
+                if time.monotonic() - asked > 90 and recognition_ready.is_set():  # unloaded during a long talk
+                    loading.append(asyncio.create_task(load_recognition()))
+                    await asyncio.sleep(0)
         def recording_failed():
             nonlocal recording_failure_reported
             if recording is None or not recording.failure or recording_failure_reported:return
@@ -4351,7 +4415,7 @@ async def handle_call(
             audio_queue, utterances, build_turn_detector(config), turn_gate=stop_playback)))
         recognition_task = asyncio.create_task(monitored(recognize_remote_audio(
             utterances, recognized, pipeline, broker, call_id, peer_fields, stop_playback,
-            interrupt_on_speech=getattr(fast_agent, 'interrupt_on_speech', False))))
+            interrupt_on_speech=getattr(fast_agent, 'interrupt_on_speech', False), ready=recognition_ready)))
         await broker.emit(safe_event("active", call_id, direction="incoming" if incoming else "outgoing", **peer_fields))
         detector = build_turn_detector(config)
         acknowledgements = Acknowledgements(
@@ -4394,20 +4458,6 @@ async def handle_call(
             _log(f"call={call_id} audio_gate={_audible} held={time.monotonic() - _gate0:.1f}s")
             if hung_up.is_set():
                 return
-        if host_answered_incoming and not guest:
-            loading = asyncio.create_task(asyncio.to_thread(hold_recognition, timeout=170))
-            while not hung_up.is_set():
-                await asyncio.wait({loading}, timeout=1.5)
-                if loading.done():
-                    break
-                pcm = await speech._synthesize_with_fallback(
-                    "Секунду, загружаю распознавание речи. Оставайтесь на линии.")
-                await send_pcm_stream(writer, iter((pcm,)), hung_up, speed=call_config.speech_speed)
-                await asyncio.wait({loading}, timeout=15)
-            if loading.done() and loading.exception() is not None:
-                _log(f"call={call_id} recognition is not loaded ({type(loading.exception()).__name__})")
-            if hung_up.is_set():
-                return
         await broker.emit(safe_event("transcript_final", call_id, speaker="agent", text=greeting_text, **peer_fields))
         _log(f"call={call_id} playing greeting bytes={len(greeting_pcm)}")
         # 2026-09-26: the greeting plays to the end uncut — echo and ringback
@@ -4417,6 +4467,16 @@ async def handle_call(
         pipeline.history.append({"role": "assistant", "content": greeting_text})
         if fast_agent is not None:
             fast_agent.history.append(("ассистент", greeting_text))
+        told = 0
+        while not recognition_ready.is_set() and not hung_up.is_set():
+            waits = [asyncio.create_task(event.wait()) for event in (recognition_ready, hung_up)]
+            await asyncio.wait(waits, timeout=SILENCE_SECONDS if told else 1.5, return_when=asyncio.FIRST_COMPLETED)
+            for task in waits:
+                task.cancel()
+            if not recognition_ready.is_set() and not hung_up.is_set():
+                pcm = await speech._synthesize_with_fallback(LOADING_WORDS[min(told, len(LOADING_WORDS) - 1)])
+                await send_pcm_stream(writer, iter((pcm,)), hung_up, speed=call_config.speech_speed)
+                told += 1
         if hung_up.is_set():
             return
 
@@ -4583,6 +4643,8 @@ async def handle_call(
         _log(f"call={call_id} ERROR {call_error_detail(error)}")
         await broker.emit(safe_event("error", call_id, reason=f"{type(error).__name__}: {error}", **peer_fields))
     finally:
+        if recognition_task is not None:
+            recognition_ready.set()
         if reader_task is not None and not reader_task.done():
             reader_task.cancel()
         if reader_task is not None:
@@ -4635,6 +4697,7 @@ async def handle_call(
                 try:await asyncio.to_thread(close)
                 except Exception as error:_log(f'call worker cleanup failed={type(error).__name__}')
         if hold_task is not None:hold_task.cancel()
+        for task in loading:task.cancel()
         if warm_tasks:await asyncio.gather(*warm_tasks,return_exceptions=True)
         _log(f"call={call_id} session ended")
         ended_fields = {'reason':termination_reason}
@@ -4659,7 +4722,7 @@ async def ask_for_code(access, entry, say, hung_up, *, wait: float = 25) -> bool
     access.update(wanted=False)
     entry.begin()
     try:
-        await say('Наберите код на клавиатуре телефона и нажмите решётку.')
+        await say(CODE_WORDS[0])
         while not hung_up.is_set():
             entry.last_at = time.monotonic()
             deadline = time.monotonic() + wait
@@ -4681,7 +4744,7 @@ async def ask_for_code(access, entry, say, hung_up, *, wait: float = 25) -> bool
             if wrong >= CODE_TRIES:
                 await say('Код неверный три раза. До конца звонка это закрыто, остальное работает.')
                 return False
-            await say('Код не подошёл. Наберите ещё раз.')
+            await say(CODE_WORDS[1])
         return False
     finally:
         entry.active = False
@@ -4775,6 +4838,26 @@ OWNER_CALL_PROMPT = (
     "Отвечай только по этим данным. Ты не можешь ничего чинить, закрывать или запускать: если попросят, скажи об этом. ")
 
 
+async def prepare_fixed_speech(config: BackendConfig) -> None:
+    """Speak the known phrases once, so that a call needs neither synthesis nor ffmpeg nor the disk for them."""
+    controller = CallController(config, {})
+    greeting_wav = Path(config.incoming_greeting_wav)
+    for phrase in (OWNER_GREETING, *DOT_OPENINGS.values(), *LOADING_WORDS, *WAITING_WORDS, *CODE_WORDS):
+        text = text_for_speech(phrase)
+        while text not in READY_SPEECH:
+            try:
+                if phrase == OWNER_GREETING:
+                    pcm = wav_to_native_pcm(greeting_wav.read_bytes())
+                else:
+                    pcm = await asyncio.to_thread(controller._primary_voice, text)
+                pcm = controller._require_real_pcm(pcm, 'fixed-speech', text)
+                READY_SPEECH[text] = await asyncio.to_thread(tempo_pcm, pcm, config.speech_speed)
+            except Exception as error:  # the speech service starts later than this one
+                _log(f'fixed speech is not ready ({type(error).__name__})')
+                await asyncio.sleep(10)
+    _log(f'fixed speech is ready: {len(READY_SPEECH)} phrases')
+
+
 async def keep_tempo_warm(speed: float, *, every: float = 60) -> None:
     """Keep ffmpeg in memory: on a busy disk its cold start takes minutes, not seconds."""
     sound = struct.pack("<800h", *([1000, -1000] * 400))
@@ -4798,7 +4881,8 @@ async def run(host: str, port: int, socket_path: Path, control_socket_path: Path
     event_server = await asyncio.start_unix_server(broker.accept, path=str(socket_path))
     if config.fast_agent_enabled:
         from agentcall_fast_agent_worker import keep_in_memory
-        threading.Thread(target=keep_in_memory, args=(config.fast_agent_python,), daemon=True).start()
+        threading.Thread(target=keep_in_memory, daemon=True, args=(
+            worker_python(config), worker_environment(config.llm_api_key), config.fast_agent_home)).start()
     os.chmod(socket_path, 0o660)
     os.chown(socket_path, -1, grp.getgrnam(config.control_group).gr_gid)
     prepared_calls: dict[str, PreparedCall] = {}
@@ -4830,6 +4914,7 @@ async def run(host: str, port: int, socket_path: Path, control_socket_path: Path
             maintenance_server.serve_forever(),
             audio_server.serve_forever(),
             keep_tempo_warm(config.speech_speed),
+            prepare_fixed_speech(config),
         )
 
 
