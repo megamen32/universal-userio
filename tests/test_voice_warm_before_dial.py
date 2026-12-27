@@ -93,3 +93,21 @@ def test_the_incident_is_still_spoken_when_recognition_never_loads(monkeypatch, 
         raise OSError("502")
 
     assert "dial" in run(monkeypatch, transcribe=transcribe, limit=limit)
+
+
+def test_a_cold_ffmpeg_does_not_stop_the_warm_loop(monkeypatch):
+    calls = []
+
+    def tempo(_pcm, _speed):
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired("ffmpeg", 8)
+
+    async def scenario():
+        task = asyncio.create_task(bridge.keep_tempo_warm(1.2, every=0))
+        while len(calls) < 3:
+            await asyncio.sleep(0.01)
+        task.cancel()
+
+    monkeypatch.setattr(bridge, "tempo_pcm", tempo)
+    asyncio.run(asyncio.wait_for(scenario(), 5))
