@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import audioop
+import contextlib
 import grp
 import io
 import http.client
@@ -2343,6 +2344,7 @@ class CallController:
         *,
         synthesize=None,
         generate_opening=None,
+        transcribe=None,
         originate=None,
         audio_port: int = 9092,
         event_broker: EventBroker | None = None,
@@ -2352,6 +2354,7 @@ class CallController:
         self.synthesize = synthesize or LocalSpeechPipeline(config).synthesize
         self.primary_voice_slot = threading.BoundedSemaphore(1)
         self.generate_opening = generate_opening or LocalSpeechPipeline(config).opening
+        self.transcribe = transcribe or LocalSpeechPipeline(config).transcribe
         self.originate = originate or self._originate
         self.audio_port = audio_port
         self.event_broker = event_broker or EventBroker(Path('/run/agentcall/gatewayd.sock'))
@@ -2706,6 +2709,33 @@ class CallController:
         pcm = await asyncio.to_thread(self._synthesize_shim, text)
         return self._require_real_pcm(pcm, "espeak-fallback", text)
 
+    def _render_greeting(self, pcm: bytes) -> bytes:
+        """Give the greeting its final tempo before dialing.
+
+        The first ffmpeg start after an idle day can take longer than its limit.
+        In a call that means silence, so a cold start has to happen here.
+        """
+        for attempt in range(3):
+            try:
+                return tempo_pcm(pcm, self.config.speech_speed)
+            except subprocess.TimeoutExpired:
+                _log(f"greeting tempo timed out attempt={attempt + 1}")
+        raise RuntimeError("greeting audio could not be prepared")
+
+    def _warm_recognition(self, pcm: bytes, deadline: float) -> bool:
+        """Load the recognition model with our own greeting and wait until it answers."""
+        while True:
+            try:
+                if self.transcribe(pcm):
+                    return True
+                reason = "empty"
+            except Exception as error:
+                reason = type(error).__name__
+            if time.monotonic() + 2 >= deadline:
+                _log(f"recognition not ready before dialing ({reason})")
+                return False
+            time.sleep(2)
+
     async def prepare(
         self,
         message: str,
@@ -2769,7 +2799,19 @@ class CallController:
         _log(f"prepare ok: msg_pcm={len(pcm)} attn_pcm={len(attention_pcm)}")
         rate=getattr(pcm,'sample_rate',8000);applied=getattr(pcm,'applied_speed',None)
         gap = b"\x00\x00" * round(.4*rate/(applied or 1))
-        greeting_pcm = SpeechPCM(gap.join([pcm] * repeat),rate,applied)
+        greeting_pcm = await asyncio.to_thread(
+            self._render_greeting, SpeechPCM(gap.join([pcm] * repeat),rate,applied))
+        # Dial only when the caller can be heard. After the limit the call still
+        # goes out: the spoken incident matters more than the conversation.
+        started = time.monotonic()
+        limit = float(os.environ.get("AGENTCALL_STT_WARM_SECONDS", "120"))
+        ready = False
+        if limit > 0:
+            with contextlib.suppress(asyncio.TimeoutError):
+                ready = await asyncio.wait_for(
+                    asyncio.to_thread(self._warm_recognition, greeting_pcm, started + limit), timeout=limit)
+        _log(f"before dialing: greeting={len(greeting_pcm)} recognition_ready={ready} "
+             f"waited={time.monotonic() - started:.1f}s")
         call_id = str(uuid.uuid4())
         self.prepared_calls[call_id] = PreparedCall(
             greeting_text=message,
