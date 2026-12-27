@@ -5,8 +5,12 @@ The CLI still owns its tool loop, admission, history and result export.
 """
 import json
 import os
+import re
+import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
 
 
 def emit(record):
@@ -46,3 +50,46 @@ async def after_llm_call(ctx):
     # Stop reason/tool payload are not speech. Only the text tail of a normal
     # assistant completion is flushed; tool turns are discarded.
     emit({'event': 'end', 'final': ctx.is_turn_complete and not bool(ctx.message.tool_calls)})
+
+
+def _access():
+    from agentcall_voice_access import CallAccess
+    path = os.environ.get('AGENTCALL_ACCESS_STATE', '')
+    return CallAccess(Path(path)) if path else None
+
+
+def _turn():
+    return json.loads(Path(os.environ['AGENTCALL_TURN_CONTEXT']).read_text())
+
+
+async def before_tool_call(ctx):
+    """Every action of the voice passes here, before any server hears of it."""
+    access = _access()
+    if access is None:
+        return
+    from agentcall_voice_access import READ, journal
+    turn, refusals = _turn(), []
+    for call in (ctx.message.tool_calls or {}).values():
+        kind, refusal = access.check(call.params.name, call.params.arguments, turn.get('current_utterance', ''))
+        if kind != READ or refusal:
+            journal(turn=turn.get('turn_id'), heard=turn.get('current_utterance'), tool=call.params.name,
+                    arguments=call.params.arguments or {}, kind=kind, outcome='refused' if refusal else 'started')
+        if refusal:
+            refusals.append(refusal)
+    if refusals:
+        # The SDK gives this text to the model instead of running any call of the batch.
+        raise PermissionError(refusals[0])
+
+
+async def after_tool_call(ctx):
+    access = _access()
+    if access is None:
+        return
+    from agentcall_voice_access import journal
+    turn = _turn()
+    for call_id, result in (getattr(ctx.message, 'tool_results', None) or {}).items():
+        text = ' '.join(getattr(item, 'text', '') or '' for item in result.content or [])
+        journal(turn=turn.get('turn_id'), call=call_id, outcome='error' if result.isError else 'done', result=text)
+        running = re.search(r'"running_command"\s*:\s*"([\w.:-]+)"', text)
+        if running:
+            access.add_job({'id': running.group(1), 'heard': turn.get('current_utterance', '')[:200]})

@@ -148,7 +148,16 @@ def server_environments(servers, python_path):
 
 def voice_servers(context, servers):
     if context.get('call_mode') in ('qa_scoped','recipient_bound'):return ['agentcall']
-    return ['AgentHerder','agentcall']+(['NoticePlace'] if 'NoticePlace' in servers else [])
+    return ['AgentHerder','agentcall']+[name for name in ('NoticePlace','GptAdmin') if name in servers]
+
+
+# The voice model is quick and small: it sees the tools a call needs, not all two hundred.
+VOICE_TOOLS = {
+    'AgentHerder': ['session_list', 'search_sessions', 'session_status', 'session_last_assistant', 'session_messages',
+                    'deliver_message', 'deliver_receipt', 'session_create', 'session_resume', 'session_stop',
+                    'discover_projects'],
+    'GptAdmin': ['discover', 'search', 'schema', 'ro', 'exec', 'job'],
+}
 
 
 async def serve(wire):
@@ -159,6 +168,8 @@ async def serve(wire):
     import yaml
     boot = json.loads(await asyncio.to_thread(sys.stdin.readline, 65537))
     config = private_path(boot['config'])
+    os.environ['AGENTCALL_TURN_CONTEXT'] = boot['context']
+    os.environ['AGENTCALL_ACCESS_STATE'] = boot.get('access', '')
     card = private_path(boot['card'])
     settings=yaml.safe_load(config.read_text()) or {}
     settings['llm_retries']=0
@@ -187,9 +198,10 @@ async def serve(wire):
     full=json.loads(card.read_text());full['model']=boot['model']
     full['instruction']=compose_voice_instruction(full.get('instruction'))
     full['servers']=selected
+    full['tools']={name:tools for name,tools in VOICE_TOOLS.items() if name in selected}
     card.write_text(json.dumps(full,ensure_ascii=False))
     status=card.with_name(card.stem+'-status.yaml')
-    status.write_text(json.dumps(dict(full,name='voice_status',default=False,servers=[],
+    status.write_text(json.dumps(dict(full,name='voice_status',default=False,servers=[],tools={},
         instruction=status_agent_instruction()),
         ensure_ascii=False))
     os.chmod(status,0o600)
