@@ -110,7 +110,7 @@ def test_first_contact_by_name_then_by_number_and_its_reconciliation(world):
         'account_ref': ACCOUNT, 'conversation_id': chat, 'text': 'Здравствуйте', 'request_id': KEY})
     assert draft['conversation_id'] == chat, draft
     assert read('reconcile', peer_ref=PEER, request_id=KEY)['result']['status'] == 'absent'
-    for receipt in (f"telegram-qr:account-5:77:{draft['draft_id']}", f'telegram-history:{ACCOUNT}|{PEER}:77'):
+    for receipt in (f"telegram-qr:account-5:77:{draft['draft_id']}", f'telegram-history:{ACCOUNT}|{PEER}:77', '77'):
         with store._connection:
             store._connection.execute("UPDATE drafts SET status='approved',outbox_receipt=? WHERE id=?",
                                       (receipt, draft['draft_id']))
