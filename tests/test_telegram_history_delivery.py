@@ -189,14 +189,16 @@ def test_identical_body_competing_drafts_both_adopt_the_same_message(tmp_path):
     assert result['receipt'] == 'telegram-history:telegram:540308572|-1003724214344:501'
 
 
-def test_complete_scan_absence_releases_the_claim_for_retry(tmp_path):
+def test_manual_scan_keeps_the_claim_for_the_worker(tmp_path):
     service, draft_id, outbox = scenario(tmp_path, body='другой текст')
+    with service._store._connection as db:
+        db.execute('UPDATE drafts SET sending_at=? WHERE id=?', (time.time()-180, draft_id))
     result = service.reconcile_draft_delivery(draft_id, provider_history=True)
-    assert result['resolution'] == 'not_submitted', result
-    assert result['retry_allowed'] is True
+    assert result['reason'] == 'provider_history_awaiting_worker_readback', result
+    assert result['retry_allowed'] is False
     state = service._store.draft_delivery_state(draft_id)
-    assert state['status'] == 'proposed'
-    assert state['delivery_state'] == 'not_submitted'
+    assert state['status'] == 'sending'
+    assert state['next_check_at'] == 0
 
 
 def test_stale_claim_is_never_released_for_retry(tmp_path):
@@ -237,7 +239,7 @@ def test_connector_history_page_shapes_registry_chat_read():
 def test_history_requires_exact_scoped_outgoing_payload(tmp_path, change):
     """Exact-payload discipline: candidates failing predicates stay uncertain;
     a complete scan with no exact-text candidate proves non-submission."""
-    complete_scan_absence = change in {'wrong_text', 'old', 'future', 'stale_local_only'}
+    complete_scan_absence = change in {'wrong_text', 'old', 'stale_local_only'}
     service, draft_id, outbox = scenario(
         tmp_path, direction='incoming' if change == 'incoming' else 'outgoing',
         body='другой ответ' if change == 'wrong_text' else None,
@@ -266,26 +268,61 @@ def test_history_requires_exact_scoped_outgoing_payload(tmp_path, change):
     TelegramDeliveryReconciliationWorker(service).run_once()
     state = service._store.draft_delivery_state(draft_id)
     if complete_scan_absence:
-        assert state['status'] == 'proposed'
-        assert state['delivery_state'] == 'not_submitted'
-        return
+        assert state['reason'] == 'provider_history_wait_for_original'
     assert state['status'] in ('sending', 'delivery_unknown')
     assert not state['receipt']
     assert state['next_check_at'] is not None
     assert len(outbox.sent) == 1
 
 
-def test_history_no_match_releases_and_explicit_retry_resends_once(tmp_path):
+def test_history_no_match_automatically_retries_once(tmp_path):
     service, draft_id, outbox = scenario(tmp_path, body='не совпало')
-    TelegramDeliveryReconciliationWorker(service).run_once()
-    state = service._store.draft_delivery_state(draft_id)
-    assert state['status'] == 'proposed'
-    assert state['evidence']['history']['reason'] == 'no_exact_match'
-    # The explicit retry: the same draft is re-approved; the unknown journal
-    # outcome leaves the new claim durably uncertain, but the resend happened.
-    with pytest.raises(RuntimeError):
-        service.approve(draft_id)
+    worker = TelegramDeliveryReconciliationWorker(service)
+    for _ in range(2):
+        service._store._connection.execute('UPDATE drafts SET sending_at=? WHERE id=?', (time.time()-180, draft_id))
+        _make_due(service, draft_id)
+        worker.run_once()
     assert len(outbox.sent) == 2
+    assert outbox.sent[0] == outbox.sent[1]
+    assert service._store.draft_delivery_state(draft_id)['generation'] == 2
+
+
+@pytest.mark.parametrize('case', ['success', 'pending', 'disabled', 'malformed', 'sibling', 'partial', 'edited', 'lease'])
+def test_automatic_retry_requires_unambiguous_absence(tmp_path, case):
+    service, draft_id, outbox = scenario(tmp_path, body='other', state='pending' if case=='pending' else 'absent')
+    store = service._store
+    store._connection.execute('UPDATE drafts SET sending_at=? WHERE id=?', (time.time()-180, draft_id))
+    if case == 'sibling':
+        store._connection.execute("INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at) SELECT user_id,'twin',conversation_id,body,status,created_at FROM drafts WHERE id=?", (draft_id,))
+    store._connection.commit()
+    if case == 'disabled':
+        store.send_enabled = lambda **kwargs: False
+    if case == 'malformed':
+        outbox.page.pop('has_more')
+    if case == 'partial':
+        outbox.page.update(has_more=True, oldest_id=0)
+    if case == 'edited':
+        with store._connection as db:
+            db.execute('UPDATE messages SET edited_at=?', (time.time(),))
+    if case == 'lease':
+        approve = service.approve
+        def expire(*args, **kwargs):
+            with store._connection as db:
+                db.execute('UPDATE draft_delivery_reconciliation_leases SET lease_until=0')
+            return approve(*args, **kwargs)
+        service.approve = expire
+    def accept(**kwargs):
+        outbox.sent.append(kwargs)
+        return 'telegram-test:502'
+    outbox.send_reply = accept
+    worker = TelegramDeliveryReconciliationWorker(service)
+    worker.run_once()
+    assert len(outbox.sent) == (2 if case == 'success' else 1)
+    if case == 'success':
+        assert store.draft(draft_id).receipt == 'telegram-test:502'
+        assert worker.run_once() == 0
+        assert service.approve(draft_id).replayed
+        assert len(outbox.sent) == 2
 
 
 def test_history_paginates_with_saved_cursor_instead_of_repeating_latest_page(tmp_path):
@@ -359,8 +396,8 @@ def test_stale_cached_text_is_never_accepted_instead_of_fresh_provider_payload(t
     outbox.reconcile_history = actual_provider_text_changed
     TelegramDeliveryReconciliationWorker(service).run_once()
     state = service._store.draft_delivery_state(draft_id)
-    assert state['status'] == 'proposed'
-    assert state['delivery_state'] == 'not_submitted'
+    assert state['status'] == 'sending'
+    assert state['reason'] == 'provider_history_wait_for_original'
     assert len(outbox.sent) == 1
 
 def test_mtproto_recovered_source_bound_reply_preserves_exact_anchor(tmp_path):

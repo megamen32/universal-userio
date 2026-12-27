@@ -9,6 +9,7 @@ import time
 # A fresh attempt may be retried when the provider proves it never arrived.
 # Older claims are historical intents and are never resent automatically.
 RETRY_HORIZON_SECONDS = 6 * 3600
+RETRY_GRACE_SECONDS = 120
 
 
 def connector_history_page(chat: dict, account_ref: str, peer_id: str) -> dict:
@@ -18,17 +19,17 @@ def connector_history_page(chat: dict, account_ref: str, peer_id: str) -> dict:
     stale retained mirror never becomes the delivery authority.
     """
     messages = chat.get('messages') if isinstance(chat, dict) else None
-    if not isinstance(messages, list):
-        return {'account_id': account_ref, 'peer_id': peer_id, 'message_ids': [],
-                'oldest_id': 0, 'has_more': False, 'message_evidence': []}
+    if (not isinstance(messages, list) or str(chat.get('peer_id')) != peer_id
+            or chat.get('account_ref', account_ref) != account_ref):
+        return {}
     ids: list[int] = []
     records: list[dict] = []
     for message in messages:
-        if not isinstance(message, dict):
-            continue
-        native = str(message.get('message_id') or '').rpartition(':')[2]
-        if not native.isdigit() or not 0 < int(native) <= 2147483647:
-            continue
+        if not isinstance(message, dict) or not isinstance(message.get('body'), str):
+            return {}
+        prefix, _, native = str(message.get('message_id') or '').rpartition(':')
+        if prefix != f'{account_ref}|{peer_id}' or not native.isdigit() or not 0 < int(native) <= 2147483647:
+            return {}
         ids.append(int(native))
         body = message.get('body')
         records.append({'message_id': int(native), 'date': float(message.get('received_at') or 0),
@@ -45,7 +46,7 @@ def connector_history_page(chat: dict, account_ref: str, peer_id: str) -> dict:
 
 
 def resolve_history(store, draft, *, conversation, account_ref, peer_id, reader,
-                    user_id, expected_generation, expected_lease_owner):
+                    user_id, expected_generation, expected_lease_owner, pending=False):
     claim = store.draft_delivery_state(draft.id, user_id=user_id)
     # Telegram dates have whole-second precision; the local claim has fractions.
     start = math.floor(float(claim.get('sending_at') or claim.get('created_at') or 0))
@@ -97,8 +98,9 @@ def resolve_history(store, draft, *, conversation, account_ref, peer_id, reader,
         # A retained mirror may have an old body, so it is never the authority.
         mid = f'{account_ref}|{peer_id}:{native_id}'
         timestamp = float(message.get('date') or 0)
-        if not math.isfinite(timestamp):
-            continue
+        if (not math.isfinite(timestamp) or timestamp <= 0 or
+                len(str(message.get('body_sha256') or '')) != 64):
+            return unknown('invalid_payload_fingerprint')
         dates.append(timestamp)
         if (message.get('body_sha256') == expected_hash and start <= timestamp <= end):
             text_candidates += 1
@@ -128,17 +130,35 @@ def resolve_history(store, draft, *, conversation, account_ref, peer_id, reader,
             and (not before_id or oldest < before_id) and dates and min(dates) > start):
         evidence['cursor_before_id'] = oldest
         return unknown('scan_incomplete')
-    # The owner-directed policy: a complete fresh native scan without any
-    # exact-text candidate proves non-submission, so the same draft is released
-    # for an explicit retry instead of resting uncertain forever. An in-window
-    # candidate that fails the strict payload predicates stays uncertain.
+    if page.get('has_more') is not False and not (
+            page.get('has_more') is True and dates and min(dates) < start):
+        return unknown('scan_incomplete')
     evidence['reason'] = 'no_exact_match'
-    if text_candidates:
+    if text_candidates or any(
+            m.get('outgoing') is True and timestamp >= start - 5 and
+            (m.get('edited') is not False or m.get('body_sha256') == expected_hash)
+            for m, timestamp in zip(records, dates)):
         return unknown('no_exact_match')
+    if pending:
+        return unknown('submission_pending')
     if time.time() - start > RETRY_HORIZON_SECONDS:
         # A claim from days ago is a historical intent, not a fresh attempt:
         # it must never be resent automatically.
         return unknown('stale_claim_not_retried')
+    if not claim['sending_at'] or time.time() - claim['sending_at'] < RETRY_GRACE_SECONDS:
+        return unknown('wait_for_original')
+    if (not draft.body or store.draft_media_ids(draft.id, user_id=user_id)
+            or store.draft_reply_anchor(draft.id, user_id=user_id)
+            or store.draft_attachment_snapshot(draft.id, user_id=user_id)):
+        return unknown('unsupported_retry_payload')
+    if expected_generation == 1:
+        if not expected_lease_owner:
+            return unknown('awaiting_worker_readback')
+        # Keep the draft immutable until the worker atomically claims attempt two.
+        evidence.update(body_sha256=expected_hash, conversation_id=draft.conversation_id)
+        return {'resolution': 'retry_ready', 'draft_id': draft.id, 'status': claim['status'],
+                'reason': 'provider_history_absent', 'retry_allowed': False,
+                'evidence': {'history': evidence}}
     released = store.release_reconciled_delivery(
         draft.id, user_id=user_id, expected_generation=expected_generation,
         reason='provider_history_absent', expected_lease_owner=expected_lease_owner)

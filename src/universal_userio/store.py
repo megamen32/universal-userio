@@ -3552,6 +3552,7 @@ class SQLiteUserIOStore:
 
     def claim_draft_send(self, draft_id: str, *, user_id: str,
                          schedule_date=None,
+                         retry_worker: str | None = None,
                          expected_snapshot: dict[str, object] | None = None) -> ReplyDraft:
         # Commit the sending claim before provider IO. Other connections and
         # processes see an immutable draft, not merely an in-process mutex.
@@ -3568,7 +3569,33 @@ class SQLiteUserIOStore:
                 if self._connection.execute('SELECT schedule_date FROM drafts WHERE user_id=? AND id=?', (user_id,draft_id)).fetchone()[0] != schedule_date:
                     raise ValueError('schedule_conflict')
                 return draft
-            if draft.status != "proposed":
+            if retry_worker:
+                from .telegram_delivery_history import RETRY_GRACE_SECONDS, RETRY_HORIZON_SECONDS
+                now = time.time()
+                proof = self._connection.execute("""
+                    SELECT d.delivery_evidence_json,c.account_ref,c.peer_id FROM drafts d
+                    JOIN conversations c ON c.user_id=d.user_id AND c.id=d.conversation_id
+                    JOIN draft_delivery_reconciliation_leases l ON l.user_id=d.user_id AND l.draft_id=d.id
+                    WHERE d.user_id=? AND d.id=? AND l.worker_id=? AND l.lease_until>?
+                      AND c.source='telegram' AND d.status IN ('sending','delivery_unknown')
+                      AND d.delivery_attempt_generation=1 AND d.schedule_date IS NULL AND d.media_ids='[]'
+                      AND d.delivery_reason='provider_history_absent' AND d.sending_at BETWEEN ? AND ?
+                      AND NOT EXISTS (SELECT 1 FROM drafts s WHERE s.user_id=d.user_id
+                          AND s.conversation_id=d.conversation_id AND s.id<>d.id AND s.body=d.body
+                          AND (s.status IN ('sending','delivery_unknown') OR
+                              (s.status='approved' AND s.approved_at>=d.sending_at)))
+                    """, (user_id, draft_id, retry_worker, now, now-RETRY_HORIZON_SECONDS,
+                          now-RETRY_GRACE_SECONDS)).fetchone()
+                history = json.loads(proof['delivery_evidence_json'])['history'] if proof else {}
+                if (not proof or schedule_date is not None or not self.send_enabled(user_id=user_id)
+                        or history.get('account_ref') != proof['account_ref']
+                        or history.get('peer_id') != proof['peer_id']
+                        or history.get('conversation_id') != draft.conversation_id
+                        or history.get('body_sha256') != hashlib.sha256(draft.body.encode()).hexdigest()
+                        or self.draft_reply_anchor(draft_id, user_id=user_id)
+                        or self.draft_attachment_snapshot(draft_id, user_id=user_id)):
+                    raise ValueError('automatic_retry_conflict')
+            elif draft.status != "proposed":
                 raise ValueError("draft is not approvable")
             # An exact question-level claim owns this original incoming
             # message. The legacy draft route must not bypass the server send

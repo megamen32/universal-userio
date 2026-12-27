@@ -1,4 +1,4 @@
-"""Bounded read-only reconciliation for already claimed Telegram sends."""
+"""Reconcile claimed sends and retry a proven missing Telegram text once."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ RETRY_DELAYS_SECONDS = (30.0, 120.0, 600.0, 1800.0, 7200.0)
 
 
 class TelegramDeliveryReconciliationWorker:
-    """Read connector receipts for persisted sending drafts; never calls send."""
+    """Only a leased first attempt with fresh absence evidence can be retried."""
 
     def __init__(self, service, *, interval_seconds: float = 5.0,
                  clock: Callable[[], float] = time.time):
@@ -74,11 +74,13 @@ class TelegramDeliveryReconciliationWorker:
                     expected_generation=int(item["delivery_attempt_generation"]),
                     expected_lease_owner=self.worker_id,
                 )
+                checked += 1
+                if result.get('resolution') == 'retry_ready' and self.store.send_enabled(user_id=user_id):
+                    self.service.approve(draft_id, user_id=user_id, retry_worker=self.worker_id)
                 _LOG.info(
                     "Checked Telegram delivery attempt draft=%s resolution=%s state=%s",
                     draft_id, result.get("resolution"), result.get("status"),
                 )
-                checked += 1
             except Exception:
                 _LOG.exception("Telegram delivery check failed for an owned draft")
             finally:
