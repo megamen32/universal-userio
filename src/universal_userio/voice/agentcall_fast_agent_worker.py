@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 
 VOICE_LANGUAGE_POLICY = (
@@ -159,10 +160,20 @@ VOICE_TOOLS = {
 }
 
 
-def read_from_disk(python):
-    """The first start after a container restart reads the SDK from a slow disk, up to half a minute."""
-    subprocess.run([python, str(Path(__file__).resolve()), '--imports'], timeout=300,
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def keep_in_memory(python, *, every=900):
+    """What a call starts is read from a slow disk after a container restart, or when memory was needed elsewhere.
+
+    Cold, the SDK takes up to half a minute and ffmpeg over 8 seconds, so both run once in a while between calls."""
+    while True:
+        for command in ([python, str(Path(__file__).resolve()), '--imports'],
+                        ['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 's16le', '-ar', '8000', '-ac', '1',
+                         '-i', '/dev/null', '-af', 'atempo=1.2', '-f', 's16le', '/dev/null', '-y']):
+            try:
+                subprocess.run(command, timeout=300, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        time.sleep(every)
 
 
 async def serve(wire):

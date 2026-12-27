@@ -4780,8 +4780,8 @@ async def run(host: str, port: int, socket_path: Path, control_socket_path: Path
     socket_path.unlink(missing_ok=True)
     event_server = await asyncio.start_unix_server(broker.accept, path=str(socket_path))
     if config.fast_agent_enabled:
-        from agentcall_fast_agent_worker import read_from_disk
-        threading.Thread(target=read_from_disk, args=(config.fast_agent_python,), daemon=True).start()
+        from agentcall_fast_agent_worker import keep_in_memory
+        threading.Thread(target=keep_in_memory, args=(config.fast_agent_python,), daemon=True).start()
     os.chmod(socket_path, 0o660)
     os.chown(socket_path, -1, grp.getgrnam(config.control_group).gr_gid)
     prepared_calls: dict[str, PreparedCall] = {}
