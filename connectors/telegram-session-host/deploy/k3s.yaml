@@ -5,6 +5,8 @@
 #
 # Replace NODE, IMAGE, RELAY_IMAGE, HOST_ACCOUNT_ID and ACCOUNT_REF_VALUE.
 # Secret telegram-session-host: host.token, connector.token, inbound.token.
+# The UserIO installation must provide ConfigMap userio-scripts with fwd.py
+# in this namespace before either relay starts.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: telegram-session-host, namespace: userio}
