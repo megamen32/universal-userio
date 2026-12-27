@@ -573,6 +573,7 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
             pass
     async def fake_handle(reader, writer, broker, config, prepared):
         call_id = next(iter(prepared))
+        assert prepared[call_id].matrix_inbound_transport is True
         assert prepared[call_id].dot_eligible is (variant in {"dot_owner", "dot_pcm_without_transcript"})
         if variant == "dot_pcm_without_transcript":
             writer.write(bridge.pack_audiosocket_frame(0x16, bytes([1, 2]) * 960))

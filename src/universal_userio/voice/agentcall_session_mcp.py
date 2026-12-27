@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from universal_userio.voice.agentcall_gptadmin import gptadmin_exec
 from universal_userio.voice.secretary_chat_projection import secretary_message_text
 
 
@@ -557,33 +558,6 @@ def build_incoming_server(context: dict[str, str], store=None, userio_chats=None
 
 
 COMMAND_HOSTS = {'100': 'shell:server-100', '88': 'shell:server-88-full', '44': 'shell:server-44'}
-
-
-def gptadmin_exec(code: str, *, timeout: float = 25) -> Any:
-    """Run one snippet through the same GPT Admin hub the owner's other agents use."""
-    url, token = os.environ.get('GPTADMIN_MCP_URL', ''), os.environ.get('GPTADMIN_MCP_TOKEN', '')
-    if not url or not token:
-        raise RuntimeError('GPT Admin is not connected to this call')
-    body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-            'params': {'name': 'exec', 'arguments': {'code': code, 'timeout_ms': int(timeout * 1000) - 3000}}}
-    request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={
-        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
-        'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-06-18'})
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            text = response.read().decode()
-    except urllib.error.HTTPError as error:
-        raise RuntimeError(f'GPT Admin HTTP {error.code}') from None
-    if text.lstrip().startswith(('event:', 'data:')):
-        text = [line[5:] for line in text.splitlines() if line.startswith('data:')][-1]
-    answer = json.loads(text)
-    if answer.get('error'):
-        raise RuntimeError('GPT Admin: ' + _bounded_text(answer['error'].get('message'), 300))
-    result = answer['result']
-    data = result.get('structuredContent') or json.loads(result['content'][0]['text'])
-    if result.get('isError') or data.get('status') == 'failed':
-        raise RuntimeError('GPT Admin: ' + _bounded_text((data.get('error') or {}).get('message') or data, 300))
-    return data.get('result')
 
 
 def command_answer(raw: Any, waiting: dict[str, str]) -> dict[str, Any]:

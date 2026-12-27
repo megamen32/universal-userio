@@ -104,9 +104,9 @@ class _CallerPCM:
         return frame(self.kind, converted)
 
 
-async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER_SECONDS) -> str:
+async def talk_to_dot(reader, writer, address, *, phone=None, answer_seconds: float = ANSWER_SECONDS) -> str:
     """Join the caller with the dot. Returns 'hung_up', or why the assistant takes over:
-    'no_answer', 'key' or 'dot_left'."""
+    'no_answer', 'key' or 'dot_left'. `phone` reports keys that never become a sound (PhoneKeys)."""
     global _last_dot_call
     try:
         pcm = _CallerPCM(getattr(writer, 'sample_rate', 8000))
@@ -171,6 +171,14 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
         except (OSError, asyncio.IncompleteReadError):
             return "hung_up"
 
+    pressed = asyncio.Event()
+    if phone is not None:
+        phone.on_key = lambda key: pressed.set() if key in ASSISTANT_KEYS else None
+
+    async def key_side():
+        await pressed.wait()
+        return "key"
+
     async def ring():
         index = 0
         while not answered.is_set():
@@ -189,7 +197,7 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
                 dot_writer.write(frame(AUDIO, bytes(320)))
 
     try:
-        tasks = [asyncio.create_task(side()) for side in (caller_side, dot_side, ring)]
+        tasks = [asyncio.create_task(side()) for side in (caller_side, dot_side, key_side, ring)]
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         return next(task for task in tasks if task in done).result()
     finally:

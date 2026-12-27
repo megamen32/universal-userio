@@ -407,6 +407,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             time.time(), load_wait_prompts(),
             account_ref=str(account.get("id") or ""), peer_ref=room_id, peer_label=caller,
             host_answered_incoming=True,
+            matrix_inbound_transport=True,
             dot_eligible=(os.getenv("AGENTCALL_MATRIX_DOT_ENABLED") == "1"
                           and caller == os.getenv("AGENTCALL_MATRIX_DOT_OWNER_MXID")
                           and own_user_id == os.getenv("AGENTCALL_MATRIX_DOT_CALLEE_MXID")),
