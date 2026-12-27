@@ -190,6 +190,8 @@ async def serve(wire):
     server_environments(servers, boot.get('python_path') or '')
     context = json.loads(private_path(boot['context']).read_text())
     selected = voice_servers(context, servers)
+    if boot.get('own_server_only'):  # Agent Herder or Notice Place did not answer: commands and incidents still work
+        selected = ['agentcall']
     if context.get('call_mode') == 'qa_scoped':
         from noticeplace_voice_context import qa_incident_scope, qa_scope_environment
         qa_incident_scope(context)

@@ -575,7 +575,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
         if not key:raise PermissionError("Native incident provider binding unavailable: ZAI_API_KEY")
         return ("generic.glm-5.3-flash", "https://api.z.ai/api/coding/paas/v4", key)
 
-    def _ensure_worker(self, route):
+    def _ensure_worker(self, route, *, own_server_only=False):
         from agentcall_fast_agent_worker import VoiceWorker
         model, base_url, api_key = route
         signature = (model, base_url, hashlib.sha256(api_key.encode()).hexdigest(),self.config.llm_reasoning_effort)
@@ -617,6 +617,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                     'mcp_python':self.config.fast_agent_python,'mcp_script':self.config.fast_agent_mcp_script,
                     'context':str(context),'python_path':environment.get('PYTHONPATH',''),
                     'access':str(self.access.path) if self.access is not None else '',
+                    'own_server_only':own_server_only,
                     'provider_chain':self.config.fast_agent_provider_chain_enabled},
                     env=environment,cwd=self.config.fast_agent_home,timeout=30)
                 self._worker_route=signature
@@ -1118,7 +1119,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 try:worker=self._ensure_worker((model,base_url,api_key))
                 except Exception as error:  # nothing was asked of it yet, so a second start repeats no action
                     _log(f'fast-agent worker start failed={type(error).__name__}: {redact(str(error))[:240]}')
-                    worker=self._ensure_worker((model,base_url,api_key))
+                    worker=self._ensure_worker((model,base_url,api_key),own_server_only=True)
                 # Only one serial turn uses this call-owned context. The MCP
                 # refresh validates immutable caller/session binding per tool.
                 self._worker_context.write_text(context_path.read_text())
