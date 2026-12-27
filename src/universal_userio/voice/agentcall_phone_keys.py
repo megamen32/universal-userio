@@ -11,6 +11,7 @@ import os
 import random
 import re
 import shlex
+import socket
 import sys
 import time
 from pathlib import Path
@@ -55,6 +56,7 @@ class PhoneKeys:
         for _ in range(5):  # a link that broke in the middle of a call is made again
             if not await self._once(address, target, home):
                 return
+            _log("phone keys link broke, connecting again")
             await asyncio.sleep(1)
 
     async def _once(self, address: str, target: str, home: str) -> bool:
@@ -80,12 +82,18 @@ class PhoneKeys:
                 if time.monotonic() - started > 25:
                     raise
                 await asyncio.sleep(0.3)
+        link = writer.get_extra_info("socket")  # a phone that vanished is noticed in half a minute
+        link.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for option, value in ((socket.TCP_KEEPIDLE, 10), (socket.TCP_KEEPINTVL, 5), (socket.TCP_KEEPCNT, 4)):
+            link.setsockopt(socket.IPPROTO_TCP, option, value)
         _log(f"phone keys connected after={time.monotonic() - started:.1f}s")
         try:
             while line := await reader.readline():
                 event = EVENT.match(line)
                 if event and int(event[1]) < len(KEYS):
                     self.on_key(KEYS[int(event[1])])
+        except OSError:
+            pass
         finally:
             writer.close()
 

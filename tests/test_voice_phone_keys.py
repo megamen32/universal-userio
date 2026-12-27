@@ -86,3 +86,34 @@ def test_the_code_is_counted_once_from_events_and_tones():
             entry.hear(part)
         entry.event(key)
     assert entry.digits == "13" and entry.finished
+
+
+def test_a_broken_link_is_made_again(tmp_path, monkeypatch, capsys):
+    (tmp_path / "fastagent.config.yaml").write_text(json.dumps({"mcp": {"servers": {"agentcall": {"env": {}}}}}))
+    monkeypatch.setenv("AGENTCALL_PHONE_KEYS", "127.0.0.1 shell:phone")
+    monkeypatch.setattr(phone_keys, "gptadmin_exec", lambda code, keys: None)
+    monkeypatch.setattr(phone_keys.random, "randint", lambda *_: 39772)
+
+    async def scenario():
+        calls, keys = [], []
+
+        async def phone(reader, writer):
+            calls.append(1)
+            if len(calls) == 1:
+                writer.close()
+                return
+            writer.write(b"DTMF Event: 0 Volume: 0 Duration: 50 Endbit: 1\n")
+            await reader.read()
+
+        server = await asyncio.start_server(phone, "127.0.0.1", 39772)
+        listener = phone_keys.PhoneKeys(keys.append)
+        listener.start(str(tmp_path))
+        while not keys:
+            await asyncio.sleep(0.02)
+        listener.close()
+        await asyncio.sleep(0.1)
+        server.close()
+        return len(calls), keys
+
+    assert asyncio.run(asyncio.wait_for(scenario(), 10)) == (2, ["0"])
+    assert "link broke" in capsys.readouterr().err
