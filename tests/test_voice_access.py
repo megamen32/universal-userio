@@ -240,3 +240,17 @@ def test_a_refusal_is_an_answer_to_the_model_and_not_the_end_of_the_turn(tmp_pat
     asyncio.run(hooks.after_tool_call(Box(agent=agent, message=answer)))
     assert not answer.channels and not answer.content
     assert answer.tool_results["1"].content[0].text.startswith("Не выполнено: нужен код")
+
+
+def test_the_tail_of_the_pound_key_does_not_end_the_next_try():
+    entry = access.CodeEntry()
+    entry.begin()
+    for key in "1357#":
+        entry.press(key)
+    assert entry.ready()
+    entry.begin()
+    entry.press("#")
+    assert not entry.ready()
+    for key in "2468#":
+        entry.press(key)
+    assert entry.ready() and entry.digits == "2468"

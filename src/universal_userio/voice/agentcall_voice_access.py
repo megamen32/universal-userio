@@ -293,7 +293,7 @@ class CodeEntry:
     def press(self, key: str) -> None:
         self.last_at = time.monotonic()
         if key == "#":
-            self.finished = True
+            self.finished = bool(self.digits)  # the tail of the last # must not end the next try
         elif key == "*":
             self.digits = ""
         elif key.isdigit() and len(self.digits) < 12:
