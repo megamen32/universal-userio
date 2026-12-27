@@ -5,9 +5,11 @@ Asterisk does: it takes the UUID, stays silent until the dot picks up, then carr
 Closing the connection hangs up the dot, whatever it was doing.
 """
 import asyncio
+import audioop
 import math
 import os
 import struct
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -62,9 +64,10 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
     keys = ToneDetector(blocks=4)  # longer than any vowel keeps two pure tones
     started, answered = time.monotonic(), asyncio.Event()
     dot_writer, tasks, stopping = None, [], False
+    picked_up, spoken = None, 0  # for the log: seconds until the answer, frames with sound in them
 
     async def connect():
-        nonlocal dot_writer
+        nonlocal dot_writer, picked_up, spoken
         dot_reader, dot_writer = await asyncio.open_connection(host, port)
         dot_writer.write(frame(CALL_ID, call_id))
         while True:
@@ -72,7 +75,10 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
             if kind == HANGUP:
                 return
             if kind == AUDIO:
-                answered.set()
+                if not answered.is_set():
+                    picked_up = time.monotonic() - started
+                    answered.set()
+                spoken += audioop.rms(body, 2) > 200
                 writer.write(frame(AUDIO, body))
                 await writer.drain()
 
@@ -132,3 +138,5 @@ async def talk_to_dot(reader, writer, address, *, answer_seconds: float = ANSWER
         if dot_writer is not None:
             dot_writer.close()
         _last_dot_call = (time.monotonic(), time.monotonic() - started)
+        print(f"[agentcall] dot picked_up={'no' if picked_up is None else f'{picked_up:.1f}s'} spoke={spoken / 50:.1f}s "
+              f"lasted={_last_dot_call[1]:.1f}s", file=sys.stderr, flush=True)
