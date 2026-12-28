@@ -388,6 +388,7 @@ pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut
                 continue;
             }
         };
+        crate::scheduled_receipts::record_batch(binding.owner,&binding.account,&batch)?;
         for update in batch {
             let Some(mut payload) = map_update(&binding.account, None, &update) else { continue };
             if let Some(label) = payload["message"]["peer_id"].as_str().and_then(|peer| stream.label(peer)) {

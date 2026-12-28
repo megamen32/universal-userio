@@ -390,7 +390,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     } else {
                         send_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&reference).await?.into()
                     };
-                    crate::scheduled::execute(&invoker,library.as_ref(),peer,&config,input).await
+                    crate::scheduled::execute(&invoker,library.as_ref(),peer,&config,guard,input).await
                 }.await;
                 let _=reply.send(result);
             }
