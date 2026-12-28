@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import test_voice_answer_first as fixtures
 
@@ -139,3 +140,29 @@ def test_slow_ffmpeg_never_ends_a_call_and_the_next_one_waits_ready(monkeypatch)
     monkeypatch.setattr(bridge, "tempo_pcm", slow)
     kept = bridge.live_tempo(pcm, 1.2, 8000)
     assert kept.sample_rate == 8000 and abs(len(kept) - 1600) <= 4
+
+
+def test_the_first_model_that_answers_is_enough():
+    replies = iter([OSError("502"), "", "проверка"])
+
+    def transcribe(_pcm):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    async def scenario():
+        with patch.object(bridge.asyncio, "sleep", new=AsyncMock()):
+            await asyncio.wait_for(bridge.recognition_answers(transcribe, VOICE), 2)
+    asyncio.run(scenario())
+    assert next(replies, None) is None
+
+
+def test_dialing_does_not_wait_for_the_large_model(monkeypatch):
+    released = threading.Event()
+    monkeypatch.setattr(bridge, "hold_recognition", lambda **_: released.wait(5))
+    controller = bridge.CallController(bridge.BackendConfig.from_environment(), {}, transcribe=lambda _pcm: "проверка")
+    started = time.monotonic()
+    assert controller._warm_recognition(VOICE, started + 5)
+    assert time.monotonic() - started < 1
+    released.set()

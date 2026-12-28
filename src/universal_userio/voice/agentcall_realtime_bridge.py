@@ -2774,10 +2774,10 @@ class CallController:
         raise RuntimeError("greeting audio could not be prepared")
 
     def _warm_recognition(self, pcm: bytes, deadline: float) -> bool:
-        """Load the recognition model with our own greeting and wait until it answers."""
+        """Wait until our own greeting is recognized. A small model may do it while the large one loads."""
+        threading.Thread(target=hold_quietly, args=(max(1.0, deadline - time.monotonic()),), daemon=True).start()
         while True:
             try:
-                hold_recognition(timeout=max(1.0, deadline - time.monotonic()))
                 if self.transcribe(pcm):
                     return True
                 reason = "empty"
@@ -4322,11 +4322,18 @@ async def handle_call(
         recognition_ready = asyncio.Event()
         async def load_recognition():
             recognition_ready.clear()
+            started = time.monotonic()
+            waits = [asyncio.create_task(asyncio.to_thread(hold_quietly, 170))]
+            if sample := READY_SPEECH.get(text_for_speech(OWNER_GREETING)):
+                waits.append(asyncio.create_task(recognition_answers(LocalSpeechPipeline(call_config).transcribe, sample)))
             try:
-                await asyncio.to_thread(hold_recognition, timeout=170)
-            except Exception as error:
-                _log(f'call={call_id} recognition is not loaded ({type(error).__name__})')
+                done, others = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                if waits[0] in done and not waits[0].result() and others:
+                    await asyncio.wait(others, timeout=max(0, 170 - (time.monotonic() - started)))
+                _log(f'call={call_id} recognition answers after={time.monotonic() - started:.1f}s')
             finally:
+                for wait in waits:
+                    wait.cancel()
                 recognition_ready.set()
         if host_answered_incoming and not guest:
             loading.append(asyncio.create_task(load_recognition()))  # also while the dot is being asked
@@ -4524,7 +4531,7 @@ async def handle_call(
         told = 0
         while not recognition_ready.is_set() and not hung_up.is_set():
             waits = [asyncio.create_task(event.wait()) for event in (recognition_ready, hung_up)]
-            await asyncio.wait(waits, timeout=SILENCE_SECONDS if told else 1.5, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait(waits, timeout=(1.5, SILENCE_SECONDS, SILENCE_SECONDS, 30)[min(told, 3)], return_when=asyncio.FIRST_COMPLETED)
             for task in waits:
                 task.cancel()
             if not recognition_ready.is_set() and not hung_up.is_set():
@@ -4855,6 +4862,26 @@ def hold_recognition(*, seconds: int = 120, timeout: float = 30,
     if url:
         _request(url, data=json.dumps({"models": models, "hold_seconds": seconds}).encode(),
                  headers={"Content-Type": "application/json"}, timeout=timeout)
+
+
+def hold_quietly(timeout: float) -> bool:
+    try:
+        hold_recognition(timeout=timeout)
+        return True
+    except Exception as error:
+        _log(f"recognition is not loaded ({type(error).__name__})")
+        return False
+
+
+async def recognition_answers(transcribe, sample: bytes) -> None:
+    """Return once known speech is recognized by whatever model is ready: the large one, or a small one meanwhile."""
+    while True:
+        try:
+            if await asyncio.to_thread(transcribe, sample):
+                return
+        except Exception:
+            pass
+        await asyncio.sleep(2)
 
 
 async def keep_recognition_loaded(*, every: float = 60) -> None:
