@@ -66,12 +66,67 @@ def test_stored_mail_source_history_and_exact_rfc_reply(tmp_path):
 
 
 def test_unknown_mail_is_not_replayed(tmp_path):
-    _,_,api,cid,calls=setup_mail(tmp_path,fail=True)
+    import json
+    from universal_userio.delivery_receipt import read_receipt
+
+    store,service,api,cid,calls=setup_mail(tmp_path,fail=True)
     action=api.propose('gmail-care',cid,'question@example.test','reply',{'text':'Ответ'},'mail-unknown-20261013')
-    with pytest.raises(RuntimeError,match='delivery did not complete'):api.approve(action['id'],action['hash'],True)
-    assert api.get(action['id'])['status']=='sending'
-    with pytest.raises(ValueError,match='delivery_uncertain'):api.approve(action['id'],action['hash'],True)
-    assert len(calls)==1
+
+    def assert_pending(outcome):
+        assert outcome['id']==action['id']
+        assert outcome['status']=='sending' and outcome['reconciliation']=='pending'
+        assert outcome['receipt'] is None and outcome['pending_receipt'] is None
+        assert sum(argv[-2:]==['message','send'] for argv,_ in calls)==1
+        assert not any('add' in argv for argv,_ in calls)
+
+    # The first SMTP command lost its ACK; even a read timeout does not turn
+    # ignorance into rejection. Reapproval only requests readback of that ID.
+    assert_pending(api.approve(action['id'],action['hash'],True))
+    assert_pending(api.get(action['id']))
+    assert_pending(api.approve(action['id'],action['hash'],True))
+    original=next(raw for argv,raw in calls if argv[-2:]==['message','send'])
+    mode='absent'
+
+    def read_only_sent(argv, **kwargs):
+        calls.append((list(argv),kwargs.get('input')))
+        assert not ('send' in argv or 'add' in argv)
+        assert argv[argv.index('--account')+1]=='care'
+        if argv[-3:]==['mailbox','list','--json']:
+            return SimpleNamespace(returncode=0,stdout=json.dumps([{'name':'[Gmail]/Sent Mail'}]),stderr='')
+        if 'envelope' in argv and 'search' in argv:
+            ids=[] if mode=='absent' else [{'id':'123'},{'id':'124'}] if mode=='duplicate' else [{'id':'123'}]
+            return SimpleNamespace(returncode=0,stdout=json.dumps(ids),stderr='')
+        assert 'message' in argv and 'read' in argv and '--raw' in argv
+        raw=original
+        if mode=='wrong_header':
+            wrong=message_from_string(original)
+            wrong.replace_header('In-Reply-To','<different@example.test>')
+            raw=wrong.as_string()
+        return SimpleNamespace(returncode=0,stdout=raw,stderr='')
+
+    service.gmail_outbox._runner=read_only_sent
+    # A fresh API object sees the durable pending action, not a new draft.
+    api=Messenger(store,service,store.owner())
+    assert_pending(api.action_status(action['id']))
+    mode='wrong_header'
+    assert_pending(api.action_status(action['id']))
+    mode='duplicate'
+    assert_pending(api.action_status(action['id']))
+    mode='exact'
+    recovered=api.action_status(action['id'])
+    assert recovered['status']=='accepted' and recovered['reconciliation']=='verified'
+    receipt=recovered['receipt']
+    assert receipt['provider_message_id']==message_from_string(original)['Message-ID'].strip('<>')
+    assert receipt['account_ref']=='gmail-care' and receipt['peer_id']=='owner@example.test'
+    assert receipt['delivery_status']=='smtp_accepted'
+    assert read_receipt(receipt['receipt'])['delivery_confirmed'] is False
+    assert receipt['sent_copy']['saved']=='true'
+    before=len(calls)
+    assert api.approve(action['id'],action['hash'],True)['receipt']==receipt
+    assert api.action_status(action['id'])['receipt']==receipt
+    assert len(calls)==before
+    assert sum(argv[-2:]==['message','send'] for argv,_ in calls)==1
+    assert not any('add' in argv for argv,_ in calls)
 
 
 def test_new_only_mail_events_survive_alias_binding(tmp_path):
