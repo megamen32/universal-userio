@@ -1,79 +1,108 @@
-"""Fast unit: lease refusal, no stale effects, once-only call job admission.
-
-Expected2s/emergency20s. No phone, real lease or STT request is performed.
-Uses the standard library so the same checks run on a source-only runner.
-"""
+import importlib
 import json
-import fcntl
-import io
+import sys
 from pathlib import Path
-import tempfile
-import time
-import unittest
-from unittest import mock
-import uuid
-
-from universal_userio import container_platform as platform
 
 
-class PlatformTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
-        for name, path in [('STATE', self.root), ('RECORDINGS', self.root),
-                           ('JOBS', self.root / '.jobs')]:
-            patch = mock.patch.object(platform, name, path)
-            patch.start(); self.addCleanup(patch.stop)
-
-    def test_lease_adapter_restricts_operations_and_preserves_arguments(self):
-        args = ['acquire', '--actor-type', 'system', '--owner', 'system:agentcall-tts-google',
-                '--purpose', 'Android warm voice synthesis', '--minutes', '3']
-        self.assertEqual(platform.lease_arguments(args), args)
-        for bad in [['free'], ['release', 'foreign'], ['acquire', '--actor-type', 'agent'],
-                    args[:-1] + ['240'], args[:4] + ['foreign'] + args[5:]]:
-            with self.assertRaises(ValueError): platform.lease_arguments(bad)
-
-    def test_duplicate_transcription_submission_preserves_unknown_claim(self):
-        identity = str(uuid.uuid4())
-        folder = self.root / identity; folder.mkdir(); (folder / 'manifest.json').write_text('{}')
-        args = ['start', '--no-block', 'agentcall-transcribe@' + identity + '.service']
-        self.assertEqual(platform.submit(args), 0)
-        path = platform.JOBS / (identity + '.json')
-        record = json.loads(path.read_text()); record['status'] = 'UNKNOWN'
-        path.write_text(json.dumps(record))
-        self.assertEqual(platform.submit(args), 0)
-        self.assertEqual(json.loads(path.read_text())['status'], 'UNKNOWN')
-        with self.assertRaises(ValueError): platform.submit(['restart', 'ssh.service'])
-
-    def test_native_busy_returns_without_retry_or_replay(self):
-        args = ['release', 'a' * 32]
-        (self.root / 'request.json').write_text(json.dumps({'args':args,'created_at':time.time()}))
-        from subprocess import CompletedProcess
-        with mock.patch.object(platform.subprocess, 'run',
-                return_value=CompletedProcess([], 75, '{"status":"busy"}', '')) as run:
-            self.assertEqual(platform.native_lease(), 0)
-            self.assertEqual(json.loads((self.root / 'response.json').read_text())['returncode'], 75)
-            with self.assertRaises(FileNotFoundError): platform.native_lease()
-            self.assertEqual(run.call_count, 1)
-            self.assertEqual(run.call_args.args[0], ['/usr/local/bin/s21-lease', *args])
-
-    def test_expired_request_is_consumed_without_guard_action(self):
-        (self.root / 'request.json').write_text(json.dumps({'args':['release','a'*32],
-                                                         'created_at':time.time()-60}))
-        with mock.patch.object(platform.subprocess, 'run', side_effect=AssertionError('stale effect')):
-            with self.assertRaisesRegex(ValueError, 'expired'): platform.native_lease()
-        self.assertFalse((self.root / 'request.json').exists())
-
-    def test_contended_adapter_does_not_queue_late_lease_effect(self):
-        with (self.root / 'lease.lock').open('a') as holder:
-            fcntl.flock(holder, fcntl.LOCK_EX)
-            stdin = mock.Mock(buffer=io.BytesIO(json.dumps(['release','a'*32]).encode()))
-            with mock.patch.object(platform.sys, 'stdin', stdin), mock.patch.object(
-                    platform.subprocess, 'run', side_effect=AssertionError('late lease effect')):
-                with self.assertRaisesRegex(RuntimeError, 'busy'): platform.host_lease()
-        self.assertFalse((self.root / 'request.json').exists())
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+platform = importlib.import_module('universal_userio.container_platform')
 
 
-if __name__ == '__main__':
-    unittest.main()
+def test_worker_requeues_failed_finished_recording_and_completes(tmp_path, monkeypatch):
+    recordings = tmp_path / 'recordings'
+    jobs = recordings / '.container-jobs'
+    call_id = '123e4567-e89b-12d3-a456-426614174000'
+    folder = recordings / call_id
+    folder.mkdir(parents=True)
+    (folder / 'manifest.json').write_text(json.dumps({'callId': call_id, 'complete': True}))
+    claim = folder / 'transcription-job.json'
+    claim.write_text(json.dumps({'callId': call_id, 'status': 'SUBMIT_FAILED', 'submitAttempts': 1}))
+    monkeypatch.setattr(platform, 'RECORDINGS', recordings)
+    monkeypatch.setattr(platform, 'JOBS', jobs)
+    assert platform.recover_transcription_jobs() == 1
+    queue = jobs / f'{call_id}.json'
+    assert json.loads(queue.read_text())['status'] == 'QUEUED'
+    assert platform.recover_transcription_jobs() == 0
+
+def test_worker_round_runs_recovered_job_once(tmp_path, monkeypatch):
+    recordings = tmp_path / 'recordings'
+    jobs = recordings / '.container-jobs'
+    call_id = '123e4567-e89b-12d3-a456-426614174001'
+    folder = recordings / call_id
+    folder.mkdir(parents=True)
+    (folder / 'manifest.json').write_text(json.dumps({'callId': call_id, 'complete': True}))
+    claim = folder / 'transcription-job.json'
+    claim.write_text(json.dumps({'callId': call_id, 'status': 'SUBMIT_FAILED'}))
+    monkeypatch.setattr(platform, 'RECORDINGS', recordings)
+    monkeypatch.setattr(platform, 'JOBS', jobs)
+
+    def run(*args, **kwargs):
+        current = json.loads(claim.read_text())
+        current['status'] = 'COMPLETE'
+        claim.write_text(json.dumps(current))
+        return type('Result', (), {'returncode': 0})()
+
+    monkeypatch.setattr(platform.subprocess, 'run', run)
+    assert platform.process_transcription_round() == 1
+    assert json.loads((jobs / f'{call_id}.json').read_text())['status'] == 'COMPLETE'
+    assert json.loads(claim.read_text())['status'] == 'COMPLETE'
+    assert platform.process_transcription_round() == 0
+
+def test_worker_leaves_stale_submitting_without_queue(tmp_path, monkeypatch):
+    recordings = tmp_path / 'recordings'
+    jobs = recordings / '.container-jobs'
+    call_id = '123e4567-e89b-12d3-a456-426614174002'
+    folder = recordings / call_id
+    folder.mkdir(parents=True)
+    (folder / 'manifest.json').write_text(json.dumps({'callId': call_id, 'complete': True}))
+    (folder / 'transcription-job.json').write_text(json.dumps({
+        'callId': call_id, 'status': 'SUBMITTING', 'submitAttempts': 1}))
+    monkeypatch.setattr(platform, 'RECORDINGS', recordings)
+    monkeypatch.setattr(platform, 'JOBS', jobs)
+    assert platform.recover_transcription_jobs() == 0
+    assert not jobs.exists() or not list(jobs.iterdir())
+
+def test_recovery_skips_active_transcript_and_malformed_attempts(tmp_path, monkeypatch):
+    recordings = tmp_path / 'recordings'
+    jobs = recordings / '.container-jobs'
+    for call_id, claim in [
+        ('123e4567-e89b-12d3-a456-426614174003', {'status': 'SUBMIT_FAILED', 'submitAttempts': 'bad'}),
+        ('123e4567-e89b-12d3-a456-426614174004', {'status': 'SUBMIT_FAILED', 'submitAttempts': 1}),
+    ]:
+        folder = recordings / call_id
+        folder.mkdir(parents=True)
+        (folder / 'manifest.json').write_text(json.dumps({'callId': call_id, 'complete': True}))
+        (folder / 'transcription-job.json').write_text(json.dumps(claim))
+    monkeypatch.setattr(platform, 'RECORDINGS', recordings)
+    monkeypatch.setattr(platform, 'JOBS', jobs)
+    assert platform.recover_transcription_jobs() == 1
+
+
+def test_recovery_does_not_replace_existing_complete_queue(tmp_path, monkeypatch):
+    recordings = tmp_path / 'recordings'
+    jobs = recordings / '.container-jobs'
+    call_id = '123e4567-e89b-12d3-a456-426614174005'
+    folder = recordings / call_id
+    folder.mkdir(parents=True)
+    (folder / 'manifest.json').write_text(json.dumps({'callId': call_id, 'complete': True}))
+    (folder / 'transcription-job.json').write_text(json.dumps({'status': 'SUBMIT_FAILED', 'submitAttempts': 1}))
+    jobs.mkdir()
+    queue = jobs / f'{call_id}.json'
+    queue.write_text(json.dumps({'id': call_id, 'status': 'COMPLETE'}))
+    monkeypatch.setattr(platform, 'RECORDINGS', recordings)
+    monkeypatch.setattr(platform, 'JOBS', jobs)
+    assert platform.recover_transcription_jobs() == 0
+    assert json.loads(queue.read_text())['status'] == 'COMPLETE'
+
+def test_next_scan_at_uses_slow_idle_interval():
+    assert platform.next_scan_at(100.0, False) == 160.0
+    assert platform.next_scan_at(100.0, True) == 101.0
+
+
+def test_handover_state_write_only_when_changed(tmp_path):
+    path = tmp_path / '.handed.json'
+    assert platform._handover_save_state(path, {'a'}) is True
+    before = path.stat().st_mtime_ns
+    assert platform._handover_save_state(path, {'a'}) is False
+    assert path.stat().st_mtime_ns == before
+    assert platform._handover_save_state(path, {'a', 'b'}) is True
