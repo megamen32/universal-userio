@@ -165,6 +165,9 @@ def _cache_channel(source: object) -> str:
 class SQLiteUserIOStore:
     def __init__(self, path: str | Path) -> None:
         self._path = str(Path(path).expanduser().resolve())
+        # REMOVE_AFTER 2027-03-21: retire the legacy embedded Python connection/schema owner;
+        # use the single Rust-owned repository/migration boundary with identical data and auth contracts.
+        # Keep a thin compatibility facade if needed, never two active database writers or data deletion.
         self._connection = sqlite3.connect(
             path,
             check_same_thread=False,
@@ -3994,6 +3997,8 @@ class SQLiteUserIOStore:
             events.append(event)
         return events
 
+    # REMOVE_AFTER 2027-02-07: remove the legacy unversioned draft receipt commit (accepts proposed);
+    # every accepted write must use its original generation/claim CAS and typed receipt evidence.
     def approve(self, draft_id: str, receipt: str, *, user_id: str | None = None) -> ReplyDraft:
         user_id = self._user(user_id)
         with self._lock, self._connection:

@@ -312,6 +312,8 @@ class UserIOService:
             message, conversation_id=conversation_id, policy=policy, user_id=user_id,
             conversation_key=conversation_key, account_ref=account_ref, passive=passive,
         )
+        # REMOVE_AFTER 2027-03-31: retire process-local post-ingress listener dispatch;
+        # enqueue a durable post-commit effect with the same accepted/nonpassive/provenance/account gates.
         if (not passive and accepted and message.direction == "incoming" and not message.reconciliation
                 and not self._store.account_ai_disabled(account_ref, user_id=user_id)):
             for listener in tuple(self._inbound_listeners):

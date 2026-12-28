@@ -1576,6 +1576,8 @@ def handler(
                             raise ValueError("invalid contact peer")
                     from .search import save_profile
                     updated = 0
+                    # REMOVE_AFTER 2027-02-21: remove HTTP handler's direct profile SQL/projection loop;
+                    # call one owned bulk-profile repository command preserving the authenticated account fence.
                     with service._store._lock, service._store._connection:
                         for profile in profiles:
                             rows = service._store._connection.execute(

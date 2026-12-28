@@ -588,6 +588,8 @@ class UserIOMcpSurface:
             }]
         }
 
+    # REMOVE_AFTER 2027-01-31: retire the duplicate stdio operation-dispatch body, not its auth gate;
+    # all transports must call one typed command dispatcher with unchanged principal/scope and errors.
     def dispatch(
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:

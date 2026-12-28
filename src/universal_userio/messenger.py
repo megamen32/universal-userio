@@ -493,6 +493,9 @@ class Messenger:
                 'head':head, 'next_cursor':events[-1]['seq'] if more else max(head, after or 0),
                 'has_more':more, 'initialized':after is None, 'provider_read_acknowledged':False}
 
+    # REMOVE_AFTER 2027-03-07: retire action journal DDL and direct transaction ownership in Messenger;
+    # the shared versioned mutation repository must own intent, CAS, receipt and readback leases.
+    # Keep approval/source checks at the command boundary and provider effects outside SQL transactions.
     def _init_actions(self):
         # Operation journal, not a second policy/credential system. The same
         # authenticated UserIO principal and account permissions govern it.

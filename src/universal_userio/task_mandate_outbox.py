@@ -219,6 +219,9 @@ class TaskMandateOutbox:
         if not draft_id:
             raise TaskMandateError("invalid_draft_id")
 
+    # REMOVE_AFTER 2027-02-14: retire direct draft claim/admit/release SQL in TaskMandateOutbox;
+    # call the shared transactional delivery-command repository with the mandate authority proof.
+    # Preserve the source/qualification/approval guards and atomic single-admission invariant.
     def _release_claimed(self, user_id: str, draft_id: str) -> None:
         self.store._connection.execute(
             "UPDATE drafts SET status='proposed',sending_at=NULL,delivery_state='not_submitted' "
