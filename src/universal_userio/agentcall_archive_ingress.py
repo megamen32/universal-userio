@@ -58,7 +58,7 @@ def metadata(call_id):
         or not isinstance(transcript.get('tracks'),dict)):
         return None
     fingerprint = hashlib.sha256(json.dumps(stats,sort_keys=True).encode()).hexdigest()
-    return dict(call_id=call_id, recording_host=manifest.get('recordingHost', 'server-44'), fingerprint=fingerprint, bytes=sum(x[0] for x in stats.values()),
+    return dict(call_id=call_id, recording_host=manifest.get('recordingHost'), fingerprint=fingerprint, bytes=sum(x[0] for x in stats.values()),
                 manifest=manifest, manifest_sha256=hashlib.sha256((folder/'manifest.json').read_bytes()).hexdigest(),
                 transcript_sha256=hashlib.sha256((folder/'transcript.json').read_bytes()).hexdigest())
 if REQUEST['operation'] == 'list':
@@ -193,14 +193,15 @@ class LocalArchives:
                 or transcript.get('callId') != call_id
                 or not isinstance(transcript.get('tracks'), dict)):
             return None
-        return dict(call_id=call_id, recording_host=manifest.get('recordingHost', 'server-44'),
+        return dict(call_id=call_id, recording_host=manifest.get('recordingHost'),
                     fingerprint=hashlib.sha256(json.dumps(stats, sort_keys=True).encode()).hexdigest(),
                     bytes=sum(item[0] for item in stats.values()), manifest=manifest,
                     manifest_sha256=hashlib.sha256((folder / 'manifest.json').read_bytes()).hexdigest(),
                     transcript_sha256=hashlib.sha256((folder / 'transcript.json').read_bytes()).hexdigest())
 
     def list(self):
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not self.root.is_dir():
+            raise OSError('configured archive source directory unavailable')
         result = []
         for index, entry in enumerate(self.root.iterdir()):
             if index >= 4096:
@@ -281,8 +282,9 @@ class ArchiveIngress:
         self.archive.mkdir(parents=True, exist_ok=True, mode=0o700)
         for item in self.source.list():
             call_id = str(uuid.UUID(item['call_id']))
-            if item.get('recording_host', 'server-44') != self.recording_host:
-                raise ValueError('archive recording host mismatch')
+            source_host = item.get('recording_host')
+            if source_host is not None and source_host != self.recording_host:
+                continue
             message = archive_message(item, self.account_ref)
             previous = calls.get(call_id, {})
             if previous.get('fingerprint') == item['fingerprint'] and previous.get('published'):

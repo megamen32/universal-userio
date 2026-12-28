@@ -81,7 +81,7 @@ def _owned_archive_receipt(folder, conversation, message, user_id, call_id, bind
         if len(raw) != info.st_size:
             return False
         receipt = json.loads(raw, object_pairs_hook=_unique_pairs)
-    if (not isinstance(receipt, dict) or receipt.get('host') != recording_host()
+    if (not isinstance(receipt, dict) or receipt.get('host') not in {recording_host(), 'server-44'}
             or not isinstance(receipt.get('fingerprint'), str)
             or re.fullmatch(r'[0-9a-f]{64}', receipt['fingerprint']) is None):
         return False

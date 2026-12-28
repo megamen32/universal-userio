@@ -121,6 +121,28 @@ def test_local_archive_source_imports_completed_call_once(tmp_path):
     assert (local / CALL / 'manifest.json').is_file()
 
 
+def test_missing_recording_host_uses_configured_server88(tmp_path, monkeypatch):
+    local = _copy_fixture_to_local(tmp_path)
+    monkeypatch.setenv('USERIO_ARCHIVE_RECORDING_HOST', 'server-88')
+    publisher = type('Publisher', (), {'messages': [], 'publish': lambda self, message: self.messages.append(message)})()
+    ingress = ArchiveIngress(LocalArchives(local), publisher, archive=tmp_path/'archive', state=tmp_path/'state.json',
+                             recording_host='server-88', min_free_bytes=0)
+    assert ingress.sync_once() == 1
+
+
+def test_wrong_recording_host_skips_call_and_continues(tmp_path, monkeypatch):
+    source, item, _ = fixture_source(tmp_path)
+    monkeypatch.setenv('USERIO_ARCHIVE_RECORDING_HOST', 'server-88')
+    class Mixed:
+        def list(self):
+            return [{**item, 'recording_host': 'server-44'}, item]
+        def copy(self, value, destination): source.copy(value, destination)
+    publisher = type('Publisher', (), {'messages': [], 'publish': lambda self, message: self.messages.append(message)})()
+    ingress = ArchiveIngress(Mixed(), publisher, archive=tmp_path/'archive', state=tmp_path/'state.json',
+                             recording_host='server-88', min_free_bytes=0)
+    assert ingress.sync_once() == 1
+
+
 def test_local_archive_source_skips_unfinished_recording(tmp_path):
     local = _copy_fixture_to_local(tmp_path, complete=False)
     assert LocalArchives(local).list() == []
@@ -130,8 +152,8 @@ def test_local_archive_source_rejects_wrong_recording_host(tmp_path):
     local = _copy_fixture_to_local(tmp_path, recording_host='server-88')
     ingress = ArchiveIngress(LocalArchives(local), type('Publisher', (), {'publish': lambda *_: None})(),
                              archive=tmp_path/'archive', state=tmp_path/'state.json', min_free_bytes=0)
-    with pytest.raises(ValueError, match='recording host'):
-        ingress.sync_once()
+    assert ingress.sync_once() == 0
+    assert list((tmp_path/'archive').iterdir()) == []
 
 
 def test_local_archive_source_preserves_old_server44_recordings(tmp_path):
@@ -139,11 +161,30 @@ def test_local_archive_source_preserves_old_server44_recordings(tmp_path):
     assert len(LocalArchives(local).list()) == 1
 
 
+def test_missing_local_archive_source_is_not_created(tmp_path):
+    missing = tmp_path / 'not-mounted'
+    with pytest.raises(OSError, match='source directory'):
+        LocalArchives(missing).list()
+
+
 def test_call_audio_accepts_configured_recording_host(tmp_path, monkeypatch):
     from universal_userio import call_audio
     local = _copy_fixture_to_local(tmp_path, recording_host='server-88')
     receipt = local / CALL / 'reserve-source.json'
     receipt.write_text(json.dumps({'host': 'server-88', 'fingerprint': 'a' * 64}))
+    monkeypatch.setenv('USERIO_ARCHIVE_RECORDING_HOST', 'server-88')
+    conv = {'source': 'phone', 'id': 'fixture', 'account_ref': 'phone100', 'peer_id': PEER}
+    message = {'source': 'phone', 'conversation_id': 'fixture', 'sender': CALL,
+               'message_id': 'agentcall-archive-' + CALL, 'direction': 'system',
+               'body': 'Звонок завершён'}
+    assert call_audio.recording(conv, message, local, user_id='fixture-user')['complete']
+
+
+def test_call_audio_accepts_legacy_server44_receipt_when_configured_server88(tmp_path, monkeypatch):
+    from universal_userio import call_audio
+    local = _copy_fixture_to_local(tmp_path)
+    receipt = local / CALL / 'reserve-source.json'
+    receipt.write_text(json.dumps({'host': 'server-44', 'fingerprint': 'a' * 64}))
     monkeypatch.setenv('USERIO_ARCHIVE_RECORDING_HOST', 'server-88')
     conv = {'source': 'phone', 'id': 'fixture', 'account_ref': 'phone100', 'peer_id': PEER}
     message = {'source': 'phone', 'conversation_id': 'fixture', 'sender': CALL,
