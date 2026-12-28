@@ -30,7 +30,7 @@ fn chat(id: i64) -> e::Chat {
         }
         .to_owned(),
         photo: e::ChatPhoto::Empty,
-        participants_count: 2,
+        participants_count: if id==51 {2} else {1},
         date: 0,
         version: 1,
         migrated_to: None,
@@ -127,20 +127,39 @@ pub fn invoke(
             missing_invitees,
         })
         .to_bytes()
-    } else if id == f::messages::GetChats::CONSTRUCTOR_ID {
-        let request = f::messages::GetChats::from_bytes(args).unwrap();
-        let [id @ (51 | 52)] = request.id.as_slice() else {
-            panic!("unexpected readback")
-        };
-        if *id == 52 && !read_failed.swap(true, Ordering::SeqCst) {
+    } else if id == f::messages::GetFullChat::CONSTRUCTOR_ID {
+        let request = f::messages::GetFullChat::from_bytes(args).unwrap();
+        let id = request.chat_id;
+        assert!(matches!(id, 51 | 52));
+        if id == 52 && !read_failed.swap(true, Ordering::SeqCst) {
             return Some(Err(InvocationError::Dropped(
                 "synthetic readback unavailable",
             )));
         }
-        e::messages::Chats::Chats(t::messages::Chats {
-            chats: vec![chat(*id)],
-        })
-        .to_bytes()
+        let mut members = vec![e::ChatParticipant::Creator(t::ChatParticipantCreator {
+            user_id: 123, rank: None,
+        })];
+        if id == 51 && mode.as_deref()!=Some("wrong-members") {
+            members.push(e::ChatParticipant::Participant(t::ChatParticipant {
+                user_id:99,inviter_id:123,date:0,rank:None,
+            }));
+        }
+        e::messages::ChatFull::Full(t::messages::ChatFull {
+            full_chat:e::ChatFull::Full(t::ChatFull {
+                can_set_username:false,has_scheduled:false,translations_disabled:false,has_welcome_messages:false,
+                id,about:String::new(),
+                participants:e::ChatParticipants::Participants(t::ChatParticipants{chat_id:id,participants:members,version:1}),
+                chat_photo:None,
+                notify_settings:e::PeerNotifySettings::Settings(t::PeerNotifySettings {
+                    show_previews:None,silent:None,mute_until:None,ios_sound:None,android_sound:None,other_sound:None,
+                    stories_muted:None,stories_hide_sender:None,stories_ios_sound:None,stories_android_sound:None,stories_other_sound:None,
+                }),
+                exported_invite:None,bot_info:None,pinned_msg_id:None,folder_id:None,call:None,ttl_period:None,
+                groupcall_default_join_as:None,theme_emoticon:None,requests_pending:None,recent_requesters:None,
+                available_reactions:None,reactions_limit:None,
+            }),
+            chats:vec![chat(id)],users:vec![],
+        }).to_bytes()
     } else {
         return None;
     };

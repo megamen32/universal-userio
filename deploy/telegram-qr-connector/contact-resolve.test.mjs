@@ -18,15 +18,38 @@ test('a username resolves through the entity lookup and sends nothing',async()=>
   assert.deepEqual(calls,[['ResolveUsername','vampsupport_vpn']]);
 });
 
-test('a phone number is imported before Telegram resolves it',async()=>{
+test('known phone resolves without mutating contacts',async()=>{
   const invoked=[];
-  const client={getEntity:async()=>{throw Error('a phone must not use the entity lookup')},
-    invoke:async req=>{invoked.push(req.constructor.name);
-      if(req.constructor.name==='ResolvePhone')return {contacts:{found:[{users:[{id:7,firstName:'Ivan'}]}]}};
-      return {}}};
-  const entity=await resolveTelegramContact(client,'+7 (926) 78-178-74',Api);
+  const client={invoke:async req=>{invoked.push(req.constructor.name);
+    return {peer:{userId:7},users:[{id:7,firstName:'Fixture',contact:true}]};
+  }};
+  const entity=await resolveTelegramContact(client,'+1 555 0001',Api);
   assert.equal(entity.id,7);
-  assert.deepEqual(invoked,['ImportContacts','ResolvePhone']);
+  assert.deepEqual(invoked,['ResolvePhone']);
+});
+
+test('missing phone imports once then checks exact ResolvePhone even if ACK was lost',async()=>{
+  const invoked=[];let exists=false;
+  const client={invoke:async req=>{
+    invoked.push(req.constructor.name);
+    if(req.constructor.name==='ResolvePhone'){
+      if(!exists)throw Object.assign(Error('unknown contact'),{errorMessage:'PHONE_NOT_OCCUPIED'});
+      return {peer:{userId:7},users:[{id:8},{id:7,firstName:'Fixture',contact:true}]};
+    }
+    assert.equal(req.contacts[0].phone,'+15550001');
+    assert.ok(typeof req.contacts[0].clientId==='bigint');exists=true;throw Error('ACK lost');
+  }};
+  const entity=await resolveTelegramContact(client,'+1 555 0001',Api);
+  assert.equal(entity.id,7);
+  assert.deepEqual(invoked,['ResolvePhone','ImportContacts','ResolvePhone']);
+  await resolveTelegramContact(client,'+1 555 0001',Api);
+  assert.deepEqual(invoked,['ResolvePhone','ImportContacts','ResolvePhone','ResolvePhone']);
+});
+
+test('uncertain phone read never triggers a contact import',async()=>{
+  const invoked=[];const client={invoke:async req=>{invoked.push(req.constructor.name);throw Error('synthetic timeout');}};
+  assert.equal(await resolveTelegramContact(client,'+1 555 0001',Api),null);
+  assert.deepEqual(invoked,['ResolvePhone']);
 });
 
 test('an explicitly unoccupied username preserves native proof',async()=>{

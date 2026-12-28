@@ -124,6 +124,33 @@ class DionMessengerProvider:
         return {"account_ref": self.account_ref, "peer_id": e["peer_id"],
                 "provider_message_id": message_id, "receipt": receipt}
 
+    def supports_mutation_readback(self, e):
+        return e.get("action")=="dion_create" and e.get("operation") in {"group_create","channel_create"}
+
+    def readback_mutation(self, e, receipt=None):
+        # No client-generated conversation ID or create idempotency key is
+        # exposed by DION's creation API. Never infer identity from title.
+        if (not self.supports_mutation_readback(e) or e.get("user_id")!=self.authorized_user
+                or e.get("account_ref")!=self.account_ref or not isinstance(receipt,dict)):
+            return None
+        peer=str(receipt.get("peer_id") or "")
+        kind="GROUP" if e["operation"]=="group_create" else "CHANNEL"
+        title=e["payload"]["title"]
+        if (not _PROVIDER_ID.fullmatch(peer) or receipt.get("receipt")!="dion:create:"+peer
+                or receipt.get("account_ref")!=self.account_ref or receipt.get("operation")!=e["operation"]
+                or receipt.get("conversation_type")!=kind or receipt.get("title")!=title):
+            return None
+        if receipt.get("readback_verified") is True and receipt.get("status")=="complete":
+            return receipt  # execute_creation already performed exact provider GET.
+        try:
+            client,_=_client(self.service,self.authorized_user,self.account_ref)
+            info=client.conversation(peer)
+            if info.get("conversation_id")!=peer or info.get("conversation_type")!=kind or info.get("name")!=title:
+                return None
+        except Exception:
+            return None
+        return {**receipt,"readback_verified":True,"status":"complete"}
+
     def execute_creation(self, e):
         if e["user_id"] != self.authorized_user or e["account_ref"] != self.account_ref:
             raise PermissionError("DION account route mismatch")

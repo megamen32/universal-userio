@@ -255,6 +255,17 @@ class RelayAccountBridge:
             raise DeliveryNotSubmittedError("Telegram admin execution is unavailable")
         return execute(account_ref=account_ref, operation=operation, payload=payload, request_id=request_id)
 
+    def supports_telegram_admin_status(self) -> bool:
+        return callable(getattr(self.fallback, "telegram_admin_status", None))
+
+    def telegram_admin_status(self, *, account_ref: str, request_id: str):
+        if not re.fullmatch(r"telegram:[1-9][0-9]*", account_ref) or not re.fullmatch(r"action_[0-9a-f]{64}", request_id):
+            raise DeliveryNotSubmittedError("Telegram admin status scope is invalid")
+        status=getattr(self.fallback,"telegram_admin_status",None)
+        if not callable(status):
+            raise DeliveryNotSubmittedError("Telegram admin status is unavailable")
+        return status(account_ref=account_ref,request_id=request_id)
+
     def supports_edit(self, account_ref: str, chat_id: str) -> bool:
         # The source-bound relay pair has a separate approval/dispatch owner;
         # other Telegram chats continue through the user's QR connector.

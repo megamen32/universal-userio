@@ -134,6 +134,45 @@ class TelegramMirrorProvider:
             message_id=str(projected['source']['provider_message_id']),row=row,column=column,
             button_text=button_text)
 
+    def supports_mutation_readback(self, envelope):
+        outbox=getattr(self.service,'telegram_outbox',None)
+        supports=getattr(outbox,'supports_telegram_admin_status',None)
+        return (envelope.get('action')=='telegram_admin'
+                and envelope.get('operation') in {'group_create','group_invite','group_remove','channel_create'}
+                and callable(getattr(outbox,'telegram_admin_status',None))
+                and (not callable(supports) or supports()))
+
+    def readback_mutation(self, envelope, receipt=None):
+        if (not self.supports_mutation_readback(envelope)
+                or envelope.get('account_ref')!=self.account_ref
+                or envelope.get('user_id')!=self.authorized_user
+                or envelope.get('channel')!='telegram'):
+            return None
+        operation=envelope['operation']
+        try:
+            status=self.service.telegram_outbox.telegram_admin_status(
+                account_ref=self.account_ref,request_id=envelope['action_id'])
+        except Exception:
+            return None
+        if (not isinstance(status,dict) or status.get('ok') is not True
+                or status.get('account_id')!=self.account_ref or status.get('operation')!=operation
+                or status.get('receipt')!=f"telegram-admin:{envelope['action_id']}"
+                or status.get('status') not in {'complete','partial'}
+                or status.get('readback_verified') is not True):
+            return None
+        peer=str(status.get('peer_id') or '')
+        if not re.fullmatch(r'-[1-9][0-9]*',peer):
+            return None
+        if operation in {'group_invite','group_remove'}:
+            if (peer!=str(envelope.get('peer_id') or envelope['payload'].get('peer_id') or '')
+                    or str(status.get('participant_id') or '')!=str(envelope['payload'].get('participant_id') or '')):
+                return None
+        elif status.get('title')!=str(envelope['payload'].get('title') or '').strip():
+            return None
+        return {'account_ref':self.account_ref,'operation':operation,'peer_id':peer,
+                'status':status['status'],'receipt':status['receipt'],
+                'result':{k:status[k] for k in ('title','conversation_kind','missing_invitees','participant_id','readback_verified') if k in status}}
+
     def execute_telegram_admin(self, envelope):
         if (envelope.get('action')!='telegram_admin' or envelope.get('channel')!='telegram'
                 or envelope.get('account_ref')!=self.account_ref
@@ -157,7 +196,7 @@ class TelegramMirrorProvider:
             raise RuntimeError('Telegram admin creation receipt has no peer')
         return {'account_ref':self.account_ref,'operation':operation,'peer_id':peer_id,
                 'status':result['status'],'receipt':result['receipt'],
-                'result':{k:result[k] for k in ('title','conversation_kind','missing_invitees','participant_id') if k in result}}
+                'result':{k:result[k] for k in ('title','conversation_kind','missing_invitees','participant_id','readback_verified') if k in result}}
 
     def resolve_username(self, username):
         """Use the existing connector's username READ, never its phone/import branch."""

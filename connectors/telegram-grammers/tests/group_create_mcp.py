@@ -16,7 +16,7 @@ from universal_userio.store import SQLiteUserIOStore
 
 ACCOUNT = "telegram:123"
 CREATE_CHAT = "92ceddd4"
-GET_CHATS = "49e9528f"
+GET_FULL_CHAT = "aeb00b34"
 
 
 @contextmanager
@@ -94,7 +94,7 @@ def offline_test(root):
             assert complete["status"] == "accepted"
             assert complete["receipt"]["result"]["participant_ids"] == ["99"]
             assert complete["receipt"]["result"]["missing_invitees"] == []
-            assert calls().count(CREATE_CHAT) == calls().count(GET_CHATS) == 1
+            assert calls().count(CREATE_CHAT) == calls().count(GET_FULL_CHAT) == 1
             assert create(complete_request) == complete
             assert calls().count(CREATE_CHAT) == 1
             assert any(row["peer_id"] == "-51" and row["account_ref"] == ACCOUNT
@@ -141,6 +141,15 @@ def offline_test(root):
             assert calls().count(CREATE_CHAT) == 5
             assert create(prepare_request)["status"] == "accepted"
             assert calls().count(CREATE_CHAT) == 6
+
+            # Exact peer ID and title are insufficient without actual membership.
+            wrong_members = fixture_request("Fixture group", "fixture-group-create-06", "99")
+            (root / "mode").write_text("wrong-members")
+            pending = create(wrong_members)
+            assert pending["status"] == "sending" and pending["receipt"]["status"] == "unknown"
+            (root / "mode").write_text("normal")
+            assert status(pending)["status"] == "accepted"
+            assert calls().count(CREATE_CHAT) == 7
 
 
 if __name__ == "__main__":

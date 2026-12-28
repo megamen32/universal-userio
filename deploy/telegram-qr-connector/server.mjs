@@ -62,7 +62,7 @@ import { telegramTransportOptions } from './transport-options.mjs';
 import { logoutTelegramClient } from './account-disconnect.mjs';
 import { chooseLoginSlot } from './login-slot.mjs';
 import { entityLabel, entityName, resolveDialogLabel } from "./dialog-label.mjs";
-import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin } from "./telegram-admin.mjs";
+import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin, readTelegramAdminStatus } from "./telegram-admin.mjs";
 import { assertDeclaredMediaWithinLimit, boundedMediaLimit } from "./media-download-limit.mjs";
 import { SendAttemptLedger, attemptState } from "./send-attempts.mjs";
 import { captureTelegramState, confirmTelegramUpdate, confirmTelegramReplyUpdate,
@@ -2343,7 +2343,7 @@ http.createServer(respondSafely(async (req, res) => {
         code:String(error.providerCode||"")}));
     }
   }
-  if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute") && req.method === "POST") {
+  if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute" || url.pathname === "/admin/status") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
       res.writeHead(401, { "content-type": "application/json" });
@@ -2356,7 +2356,9 @@ http.createServer(respondSafely(async (req, res) => {
       if (!item) throw new Error("telegram_account_not_connected");
       const operation = String(payload.operation || "");
       let result;
-      if (url.pathname === "/admin/prepare") {
+      if(url.pathname==="/admin/status"){
+        result=await readTelegramAdminStatus(item.client,Api,telegramAdminJournal,{accountId,requestId:payload.request_id});
+      }else if (url.pathname === "/admin/prepare") {
         const resolved = await prepareTelegramAdmin(item.client, Api, operation, payload.payload);
         result = { ok: true, account_id: accountId, operation, resolved };
       } else {
