@@ -56,6 +56,7 @@ except ImportError:  # pragma: no cover - the flat runtime layout
 MEMBER = "org.matrix.msc3401.call.member"
 CALLEE_ACTION = "matrix_answer_transport"
 OWNER_CALL_SECONDS = 7200  # as on the phone line
+MEDIA_SETTLES, KEY_ARRIVES = 0.4, 1.8  # until a client that has just taken our track really plays it
 
 
 def server_voice_config(config):
@@ -442,6 +443,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             await asyncio.wait_for(publication.wait_for_subscription(), 5)
         except asyncio.TimeoutError:
             pass
+        await asyncio.sleep(MEDIA_SETTLES if crypto is None else KEY_ARRIVES)
         greeting = OWNER_GREETING if owner else "Здравствуйте. Я голосовой секретарь. Слушаю вас."
         greeting_pcm = READY_SPEECH.get(text_for_speech(greeting)) or await asyncio.to_thread(
             LocalSpeechPipeline(config).synthesize, greeting)

@@ -533,6 +533,7 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp
         Room=TrackedRoom, AudioSource=AudioSource, AudioFrame=lambda data,*args: data, LocalAudioTrack=LocalAudioTrack,
         TrackPublishOptions=TrackPublishOptions, TrackSource=TrackSource, RoomOptions=RoomOptions)
     monkeypatch.setitem(sys.modules, "livekit", livekit)
+    monkeypatch.setattr(worker, "MEDIA_SETTLES", 0)
 
     class BrokenPipeline:
         def __init__(self, config):
