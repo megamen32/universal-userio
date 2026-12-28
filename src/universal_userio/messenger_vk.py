@@ -85,6 +85,42 @@ class VKMessengerProvider:
                  text_sha256=hashlib.sha256(p['text'].encode()).hexdigest())
         return b
 
+    def supports_mutation_readback(self,envelope):
+        return envelope.get('action')=='react'
+
+    def readback_mutation(self,e,receipt=None):
+        """Verify the exact current own-reaction state; never resend it."""
+        from .channels.vk_personal import VKPersonalClient
+        if (not self.supports_mutation_readback(e) or
+                (e.get('account_ref'),e.get('user_id'))!=(self.account_ref,self.authorized_user)):
+            return None
+        peer,mid=str(e.get('peer_id','')),str(e.get('source_provider_message_id',''))
+        if not peer.lstrip('-').isdigit() or not mid.isdigit() or int(mid)<=0:
+            return None
+        if receipt is not None and (not isinstance(receipt,dict) or
+                (receipt.get('account_ref'),str(receipt.get('peer_id')),receipt.get('provider_message_id'))!=
+                (self.account_ref,peer,mid) or not receipt.get('receipt')):
+            return None
+        emoji=e['payload'].get('emoji')
+        wanted=0 if emoji=='' else VKPersonalClient.REACTION_IDS.get(emoji)
+        if wanted is None:return None
+        client,own=self._client(peer)
+        if client.identity()!=own or str(own)!=self.sender_id:return None
+        row=client.message(int(mid))
+        if (not isinstance(row,dict) or row.get('id')!=int(mid) or row.get('peer_id')!=int(peer)
+                or type(row.get('conversation_message_id')) is not int or row['conversation_message_id']<=0):
+            return None
+        projection=self._projection(row,peer,e['conversation_id'])
+        if digest(self._binding(projection))!=e['source_hash']:
+            return None
+        # The provider must explicitly return the caller's own reaction ID.
+        # Missing fields/aggregate counts are not proof of removal.
+        actual=row.get('reaction_id')
+        if type(actual) is not int or actual!=wanted:return None
+        return {**(receipt or {}),'account_ref':self.account_ref,'peer_id':peer,
+                'provider_message_id':mid,'receipt':(receipt or {}).get('receipt') or
+                    'vk-native-reaction-readback:'+e['action_id']}
+
     def execute(self,e):
         if (e['account_ref'],e['user_id'],e['action'])!=(self.account_ref,self.authorized_user,'react'):
             raise DeliveryNotSubmittedError('VK account operation conflict')
