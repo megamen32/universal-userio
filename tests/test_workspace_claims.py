@@ -1085,3 +1085,23 @@ def test_http_claim_lifecycle_requires_auth_and_exposes_log(tmp_path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_claim_and_transition_read_back_exact_persisted_attempt(tmp_path, monkeypatch):
+    store = SQLiteUserIOStore(tmp_path / 'workspace.sqlite')
+    receive_one(store)
+    calls = []
+    original = store.workspace_claim_log
+    def observed(*args, **kwargs):
+        result = original(*args, **kwargs)
+        calls.append(result['log'][-1]['action'])
+        return result
+    monkeypatch.setattr(store, 'workspace_claim_log', observed)
+    result = store.claim_workspace_event(worker_id='fixture-worker')
+    assert calls == ['claimed']
+    claim = result['claim']
+    args = dict(event_seq=claim['event_seq'], worker_id=claim['worker_id'],
+                lease_token=claim['lease_token'])
+    store.renew_workspace_claim(**args)
+    store.complete_workspace_claim(**args)
+    assert calls == ['claimed', 'renewed', 'completed']
