@@ -90,3 +90,30 @@ preserved incoming dispatch; expected 20s/max60s. Combined ordinary checks,
 including setup, must finish within 180s. Live delivery is a separate final
 canary after reviewed source publication/install; native Secretary execution
 must be evidenced by its owner, not substituted with an owner HTTP call.
+
+## Recover an interrupted staging or draft request
+
+Use `userio.messenger.upload_status` with the same account, conversation, source
+message and request ID, without the original bytes. The result is a local
+database counter-read, not a provider upload or delivery. `absent` means the
+staging row is not present; the original request can be submitted with the
+same bytes and request ID. `staged` includes the immutable filename, MIME type,
+size and SHA-256 for matching. `bound` includes the action ID; consult that
+action's receipt rather than create a new action. `expired`, `consumed`, and
+`expired_or_consumed` retain immutable metadata but cannot renew delivery.
+The exact original write authority is required, independently of current
+provider availability. A scope or metadata conflict is not evidence of absence.
+
+The browser uses GET /v1/conversations/{conversation_id}/uploads with the
+same request_id and (for source-bound uploads) source_message_id. Its
+write recovery reads the original row, retries once only on proven absence,
+and checks the returned metadata. It does not send or restage after a matching
+receipt. Legacy MAX/VK staging has a conversation-bound rather than
+message-bound identity.
+
+Use `userio.draft.status` with the exact conversation and original request_id
+after an interrupted manual prepare, or with draft_id after a local edit/delete.
+The response includes the current local draft body, status, attachment upload
+IDs and receipt if any. It does not certify delivery; provider reconciliation
+remains separate. A deleted draft is currently absent, not proof that it was
+never created. The equivalent browser counter-read is GET /v1/drafts/status.

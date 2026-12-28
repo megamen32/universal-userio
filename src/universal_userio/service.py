@@ -1317,7 +1317,8 @@ class UserIOService:
         upload_factory = self.draft_upload_factories.get(conv['source'])
         if upload_id and not upload_factory:
             raise ValueError('Канал не поддерживает вложения в черновиках')
-        draft_id = "draft_web_" + hashlib.sha256(f"{user}:{request_id}".encode()).hexdigest()
+        from .draft_status import manual_draft_id
+        draft_id = manual_draft_id(user,request_id)
         media_ids = []
         if media is not None:
             if upload_id or reply_to or not isinstance(media,list) or not 1<=len(media)<=10:
