@@ -129,19 +129,66 @@ impl Drop for CandidateGuard { fn drop(&mut self) { for file in &self.0 { let _=
 
 impl OwnershipGuard {
     pub fn live(directory: &std::path::Path, account: &str, key: &[u8]) -> std::io::Result<Self> {
+        Self::live_with_lock(directory, account, key, lock_file)
+    }
+
+    // Acquisition seam: production still uses the identical ordered lock calls.
+    fn live_with_lock(
+        directory: &std::path::Path, account: &str, key: &[u8],
+        mut acquire: impl FnMut(&std::path::Path, &str, bool) -> std::io::Result<std::fs::File>,
+    ) -> std::io::Result<Self> {
         let digits = account.strip_prefix("telegram:").unwrap_or("");
         if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) || key.len() != 256 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid account or key"));
         }
         let mutex = wait_lock(directory, "admission-mutex.lock")?;
-        let opposing = lock_file(directory, "unknown-admission.lock", false)?;
-        let admission = lock_file(directory, "rust-admission.lock", true)?;
+        let opposing = acquire(directory, "unknown-admission.lock", false)?;
+        let admission = acquire(directory, "rust-admission.lock", true)?;
+        // Own each acquired descriptor immediately: a fork can retain an open
+        // description past close, so failures must run the explicit unlock in Drop.
+        let mut guard = Self { files:vec![admission], account:account.into(), directory:directory.to_path_buf() };
         release_admission(mutex,opposing)?;
-        Ok(Self { files:vec![admission, lock_file(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?,
-            lock_file(directory, &format!("{}.lock", hash(key)), false)?], account:account.into(), directory:directory.to_path_buf() })
+        guard.files.push(acquire(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?);
+        guard.files.push(acquire(directory, &format!("{}.lock", hash(key)), false)?);
+        Ok(guard)
     }
     pub(crate) fn matches(&self,id:i64)->bool { self.account == format!("telegram:{id}") }
     pub(crate) fn directory(&self)->&std::path::Path { &self.directory }
+}
+
+#[cfg(test)]
+#[test]
+fn failed_final_key_acquisition_releases_partial_ownership_with_inherited_descriptors() {
+    let root = tempfile::tempdir().unwrap();
+    let account = "telegram:456";
+    let key = [42u8; 256];
+    let account_name = format!("account-{}.lock", hash(account.as_bytes()));
+    let key_name = format!("{}.lock", hash(&key));
+    let competing_key = lock_file(root.path(), &key_name, false).unwrap();
+    let mut inherited = Vec::new();
+
+    let result = OwnershipGuard::live_with_lock(root.path(), account, &key, |directory, name, shared| {
+        let file = lock_file(directory, name, shared)?;
+        if name == account_name || name == "rust-admission.lock" {
+            // dup shares the same open-file description, as a fork would.
+            inherited.push(file.try_clone()?);
+        }
+        Ok(file)
+    });
+
+    assert_eq!(result.err().unwrap().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(inherited.len(), 2);
+    // The failed constructor must release its own partial acquisitions; the
+    // unrelated key contender still holds the key and must not be unlocked.
+    assert!(lock_file(root.path(), &key_name, false).is_err());
+    let account_after_failure = lock_file(root.path(), &account_name, false);
+    let admission_after_failure = lock_file(root.path(), "rust-admission.lock", false);
+    assert!(account_after_failure.is_ok() && admission_after_failure.is_ok(),
+        "partial ownership not released: account={:?}, admission={:?}",
+        account_after_failure.err().map(|e| e.kind()),
+        admission_after_failure.err().map(|e| e.kind()));
+    drop(inherited);
+    drop(competing_key);
 }
 
 impl Drop for OwnershipGuard {
