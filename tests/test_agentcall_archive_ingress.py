@@ -8,7 +8,7 @@ import wave
 
 import pytest
 
-from universal_userio.agentcall_archive_ingress import ArchiveIngress, FILES, receive_tar
+from universal_userio.agentcall_archive_ingress import ArchiveIngress, FILES, LocalArchives, receive_tar
 from universal_userio.call_audio import recording
 
 CALL = '22222222-3333-4444-8555-666666666666'
@@ -95,3 +95,58 @@ def test_partial_tar_does_not_pass_archive_completeness(tmp_path):
         tar.addfile(info,io.BytesIO(b'{}'))
     stream.seek(0)
     with pytest.raises(ValueError,match='incomplete'): receive_tar(stream,tmp_path)
+
+def _copy_fixture_to_local(tmp_path, *, complete=True, recording_host=None):
+    source, item, folder = fixture_source(tmp_path)
+    local = tmp_path / 'local'
+    local.mkdir()
+    target = local / CALL
+    shutil.copytree(folder, target)
+    if not complete:
+        (target / 'transcription-job.json').write_text(json.dumps({'callId': CALL, 'status': 'PROCESSING'}))
+    if recording_host:
+        manifest = json.loads((target / 'manifest.json').read_text())
+        manifest['recordingHost'] = recording_host
+        (target / 'manifest.json').write_text(json.dumps(manifest))
+    return local
+
+
+def test_local_archive_source_imports_completed_call_once(tmp_path):
+    local = _copy_fixture_to_local(tmp_path)
+    publisher = type('Publisher', (), {'messages': [], 'publish': lambda self, message: self.messages.append(message)})()
+    ingress = ArchiveIngress(LocalArchives(local), publisher, archive=tmp_path/'archive', state=tmp_path/'state.json', min_free_bytes=0)
+    assert ingress.sync_once() == 1
+    assert ingress.sync_once() == 0
+    assert len(publisher.messages) == 1
+    assert (local / CALL / 'manifest.json').is_file()
+
+
+def test_local_archive_source_skips_unfinished_recording(tmp_path):
+    local = _copy_fixture_to_local(tmp_path, complete=False)
+    assert LocalArchives(local).list() == []
+
+
+def test_local_archive_source_rejects_wrong_recording_host(tmp_path):
+    local = _copy_fixture_to_local(tmp_path, recording_host='server-88')
+    ingress = ArchiveIngress(LocalArchives(local), type('Publisher', (), {'publish': lambda *_: None})(),
+                             archive=tmp_path/'archive', state=tmp_path/'state.json', min_free_bytes=0)
+    with pytest.raises(ValueError, match='recording host'):
+        ingress.sync_once()
+
+
+def test_local_archive_source_preserves_old_server44_recordings(tmp_path):
+    local = _copy_fixture_to_local(tmp_path, recording_host='server-44')
+    assert len(LocalArchives(local).list()) == 1
+
+
+def test_call_audio_accepts_configured_recording_host(tmp_path, monkeypatch):
+    from universal_userio import call_audio
+    local = _copy_fixture_to_local(tmp_path, recording_host='server-88')
+    receipt = local / CALL / 'reserve-source.json'
+    receipt.write_text(json.dumps({'host': 'server-88', 'fingerprint': 'a' * 64}))
+    monkeypatch.setenv('USERIO_ARCHIVE_RECORDING_HOST', 'server-88')
+    conv = {'source': 'phone', 'id': 'fixture', 'account_ref': 'phone100', 'peer_id': PEER}
+    message = {'source': 'phone', 'conversation_id': 'fixture', 'sender': CALL,
+               'message_id': 'agentcall-archive-' + CALL, 'direction': 'system',
+               'body': 'Звонок завершён'}
+    assert call_audio.recording(conv, message, local, user_id='fixture-user')['complete']

@@ -16,9 +16,18 @@ UUID, аккаунта, собеседника, формата WAV и атома
 папкой не разрешается перезаписью. Незавершённые записи ждут следующего прохода.
 
 Настройка сервиса: `USERIO_ARCHIVE_SSH_HOST=192.168.2.5`,
+`USERIO_ARCHIVE_SOURCE_DIR=/var/lib/agentcall/recordings`,
+`USERIO_ARCHIVE_RECORDING_HOST=server-44`,
 `USERIO_ACCOUNT_ID=phone100`, прежний `/etc/universal-userio.env` для ingress.
 Чтение SSH использует прежние known_hosts/ключи, без их копирования. На44 нет
 нового демона или checkout; короткая read-only Python операция приходит на stdin.
+Если записи лежат на том же узле, что и UserIO, вместо SSH задайте
+`USERIO_ARCHIVE_LOCAL_DIR=/var/lib/agentcall/recordings` и смонтируйте каталог
+read-only. В этом режиме источник не удаляется и не переименовывается. Запись
+берётся только после `manifest.complete=true` и
+`transcription-job.json` со статусом `COMPLETE`; последний маркер записывается
+в `voice/agentcall_recording_transcribe.py` в `finish_job`, строкой
+`job['status']=result['status']`.
 
 Бюджет100: RAM128MiB/high и256MiB/max, swap0, CPU0.5,32tasks, IOWeight10.
 Прежде установки real двухархивный проход занял1.85s, peakRSS21.1MiB.
