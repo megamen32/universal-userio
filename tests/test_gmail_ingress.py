@@ -261,13 +261,13 @@ def test_one_broken_account_does_not_block_other_accounts(caplog) -> None:
             raise RuntimeError("mock-secret owner@example.test")
 
     sink = Sink()
-    sink.cursors["private-alias"] = "untouched"
+    sink.cursors["gmail:private-alias"] = "untouched"
     with caplog.at_level("INFO"), pytest.raises(RuntimeError) as caught:
         poll_once(sink, {"private-alias": BrokenReader(), "gmail": Reader()}, limit=10)
 
     assert sink.items == [("gmail", "m2")]
     assert sink.cursors["gmail"] == "m2"
-    assert sink.cursors["private-alias"] == "untouched"
+    assert sink.cursors["gmail:private-alias"] == "untouched"
     assert "accounts_ok=1 accounts_failed=1 delivered=1" in caplog.text
     for secret in ("mock-secret", "owner@example.test", "private-alias"):
         assert secret not in caplog.text

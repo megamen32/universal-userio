@@ -173,6 +173,27 @@ def _source(account: str) -> str:
     return "gmail" if account == "gmail" else f"gmail:{account}"
 
 
+class HimalayaCommandError(RuntimeError):
+    """A provider command failed; keep raw arguments and child output private."""
+
+    def __init__(self, *, operation: str, reason: str, exit_code: int | None = None) -> None:
+        self.operation = operation if operation in {"search", "fetch", "read"} else "unknown"
+        self.reason = reason if reason in {"timeout", "spawn_error", "nonzero_exit", "invalid_response"} else "unknown"
+        self.exit_code = exit_code if type(exit_code) is int else None
+        code = str(self.exit_code) if self.exit_code is not None else "none"
+        super().__init__(f"himalaya operation={self.operation} reason={self.reason} exit_code={code}")
+
+
+def _himalaya_operation(args: tuple[str, ...]) -> str:
+    if args[:3] == ("--json", "imap", "search"):
+        return "search"
+    if args[:3] == ("--json", "imap", "fetch"):
+        return "fetch"
+    if args[:5] == ("--backend", "imap", "--json", "message", "read"):
+        return "read"
+    return "unknown"
+
+
 class HimalayaReader:
     def __init__(
         self, binary: str, account: str, *, mailbox: str = "Inbox",
@@ -184,13 +205,24 @@ class HimalayaReader:
         self.mailbox_address = mailbox_address
 
     def _run(self, *args: str) -> Any:
-        completed = subprocess.run(
-            (self.binary, "-a", self.account, *args), stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=30,
-        )
+        operation = _himalaya_operation(args)
+        try:
+            completed = subprocess.run(
+                (self.binary, "-a", self.account, *args), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            raise HimalayaCommandError(operation=operation, reason="timeout") from None
+        except OSError:
+            raise HimalayaCommandError(operation=operation, reason="spawn_error") from None
         if completed.returncode != 0:
-            raise RuntimeError(f"himalaya {self.account} failed")
-        return json.loads(completed.stdout)
+            raise HimalayaCommandError(
+                operation=operation, reason="nonzero_exit", exit_code=completed.returncode,
+            )
+        try:
+            return json.loads(completed.stdout)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise HimalayaCommandError(operation=operation, reason="invalid_response") from None
 
     def poll(
         self, cursor: str | None, *, limit: int = 100,
