@@ -451,7 +451,7 @@ def test_the_transport_receipt_follows_the_broker_contract():
                                      "cleanup_no_event_id", "disconnect_error", "source_close_error",
     "no_pcm", "silent_pcm", "capture_error", "capture_error_after_pcm", "fatal_event", "stopped_before_frame",
     "foreign_event", "missing_event_id", "pcm_before_event", "no_ended", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript"])
-def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, variant):
+def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp_path, variant):
     """A failure after the membership is published must not leave it behind."""
     import types
 
@@ -482,12 +482,12 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         def on(self, event):
             return lambda function: function
 
-    for key in ("AGENTCALL_MATRIX_DOT_ENABLED", "AGENTCALL_MATRIX_DOT_OWNER_MXID", "AGENTCALL_MATRIX_DOT_CALLEE_MXID"):
-        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("AGENTCALL_DOT_BRIDGE", "192.0.2.1:9092:9096")
+    monkeypatch.setenv("AGENTCALL_MATRIX_DOT_SWITCH", str(tmp_path / "switch"))
     if variant in {"dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript"}:
-        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_ENABLED", "1")
-        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_OWNER_MXID", fixture_caller if variant != "dot_wrong_caller" else "@other-caller:matrix.example")
-        monkeypatch.setenv("AGENTCALL_MATRIX_DOT_CALLEE_MXID", fixture_callee if variant != "dot_wrong_callee" else "@other:matrix.example")
+        (tmp_path / "switch").write_text(" ".join((
+            fixture_caller if variant != "dot_wrong_caller" else "@other-caller:matrix.example",
+            fixture_callee if variant != "dot_wrong_callee" else "@other:matrix.example")) + "\n")
     frames = []
     class Source:
         async def capture_frame(self, frame):
@@ -574,7 +574,10 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
     async def fake_handle(reader, writer, broker, config, prepared):
         call_id = next(iter(prepared))
         assert prepared[call_id].matrix_inbound_transport is True
-        assert prepared[call_id].dot_eligible is (variant in {"dot_owner", "dot_pcm_without_transcript"})
+        assert prepared[call_id].dot_address == (
+            ("192.0.2.1", 9092, 9096) if variant in {"dot_owner", "dot_pcm_without_transcript"} else None)
+        # A registered caller who is not the owner gets no commands and no incidents.
+        assert prepared[call_id].agent_context["call_mode"] == ("incoming_guest" if variant == "exact" else "incoming")
         if variant == "dot_pcm_without_transcript":
             writer.write(bridge.pack_audiosocket_frame(0x16, bytes([1, 2]) * 960))
             await writer.drain()
@@ -629,21 +632,25 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         # An ordinary control request cannot opt itself into the owner's Dot.
         request["call"]["dot_eligible"] = True
 
+    identities = {"matrix:" + fixture_caller: fixture_owner}
+    if variant != "exact":
+        identities["phone:line"] = fixture_owner
+
     async def check():
         if variant == "third_member":
             with pytest.raises(PermissionError):
                 await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
                                                    broker=Broker(), writer=None,
-                                                   identities={"matrix:" + fixture_caller: fixture_owner})
+                                                   identities=identities)
         elif variant == "setup_failure":
             with pytest.raises(RuntimeError):
                 await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
                                                    broker=Broker(), writer=None,
-                                                   identities={"matrix:" + fixture_caller: fixture_owner})
+                                                   identities=identities)
         else:
             result = await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
                                                       broker=Broker(), writer=None,
-                                                      identities={"matrix:" + fixture_caller: fixture_owner})
+                                                      identities=identities)
             cleanup_ok = variant not in {"cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error"}
             media_ok = variant in {"exact", "cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee"}
             assert result["cleanup_acknowledged"] is cleanup_ok
@@ -727,3 +734,26 @@ def test_incoming_matrix_active_reaches_existing_gateway_subscriber(tmp_path, mo
             server.close(); await server.wait_closed()
     asyncio.run(check())
 
+
+
+def test_the_call_ends_when_the_caller_is_gone_and_the_runtime_hears_that_it_is_on():
+    worker = load("matrix_call_answer_worker", "universal_userio.voice.matrix_call_answer_worker")
+    caller = types.SimpleNamespace(identity="@who:matrix.example:DEV")
+    room = types.SimpleNamespace(remote_participants={"1": caller})
+    ended, told = [], []
+
+    class Control:
+        def write(self, data): told.append(json.loads(data))
+        async def drain(self): pass
+
+    async def scenario():
+        task = asyncio.create_task(worker.watch_call(
+            room, "@who:matrix.example", lambda: ended.append(1), Control(), every=0.005))
+        while not told:
+            await asyncio.sleep(0.005)
+        assert not ended
+        room.remote_participants = {"2": types.SimpleNamespace(identity="@another:matrix.example:DEV")}
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+    assert ended == [1] and told[0] == {"event": "alive"}

@@ -21,16 +21,34 @@ ASSISTANT_KEYS = "0*"
 _last_dot_call = (0.0, 0.0)  # when it ended, how long it lasted
 
 
+STATE = "/var/lib/agentcall/phone-line/state/"
+
+
 def dot_address() -> tuple[str, int, int] | None:
     """Host, request port and sound port of the dot; None when the owner's calls go straight to the assistant."""
-    switch = Path(os.environ.get("AGENTCALL_DOT_SWITCH", "/var/lib/agentcall/phone-line/state/incoming-dot"))
+    switch = Path(os.environ.get("AGENTCALL_DOT_SWITCH", STATE + "incoming-dot"))
     try:
-        if switch.read_text().strip() != "on":
-            return None
+        return bridge_address() if switch.read_text().strip() == "on" else None
+    except OSError:
+        return None
+
+
+def bridge_address() -> tuple[str, int, int] | None:
+    try:
         host, request, sound = os.environ["AGENTCALL_DOT_BRIDGE"].split(":")
         return host, int(request), int(sound)
-    except (OSError, KeyError, ValueError):
+    except (KeyError, ValueError):
         return None
+
+
+def matrix_dot_address(caller: str, callee: str) -> tuple[str, int, int] | None:
+    """The same for a Matrix call. The switch is a file with lines "<who calls> <whom>": nobody else gets the dot."""
+    switch = Path(os.environ.get("AGENTCALL_MATRIX_DOT_SWITCH", STATE + "incoming-dot-matrix"))
+    try:
+        pairs = [line.split() for line in switch.read_text().splitlines()]
+    except OSError:
+        return None
+    return bridge_address() if [caller, callee] in pairs else None
 
 
 def wants_assistant(now: float | None = None) -> bool:

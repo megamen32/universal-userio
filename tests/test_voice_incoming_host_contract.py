@@ -8,8 +8,11 @@ from unittest.mock import AsyncMock, Mock, patch
 import test_voice_engine_fast_agent as fixtures
 
 
+BRIDGE = ("192.0.2.1", 1, 2)
+
+
 class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
-    async def scenario(self, mode, *, explicit=False, host_prepared=True, dot_eligible=False, matrix_inbound=False, phone_listener=None):
+    async def scenario(self, mode, *, explicit=False, host_prepared=True, dot_address=None, matrix_inbound=False, phone_listener=None):
         fixture=fixtures.CallPeerSnapshotTests();fixture.setUp()
         for action,args,kwargs in fixture._cleanups:self.addCleanup(action,*args,**kwargs)
         fixture._cleanups.clear()
@@ -18,7 +21,7 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
         cli_hangup=AsyncMock(side_effect=FileNotFoundError('/usr/sbin/asterisk')) if host_prepared else AsyncMock()
         answer=AsyncMock(return_value=True);hangup=AsyncMock();closed=[]
         async def incoming_handle(reader,writer,broker,config,prepared,**kwargs):
-            prepared={k:replace(v,agent_context={'call_mode':mode},host_answered_incoming=host_prepared, dot_eligible=dot_eligible, matrix_inbound_transport=matrix_inbound) for k,v in prepared.items()}
+            prepared={k:replace(v,agent_context={'call_mode':mode},host_answered_incoming=host_prepared, dot_address=dot_address, matrix_inbound_transport=matrix_inbound) for k,v in prepared.items()}
             class Writer:
                 def close(self):closed.append(True);writer.close()
                 async def wait_closed(self):await writer.wait_closed()
@@ -42,12 +45,11 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_owner_route_requires_host_owned_opt_in_and_preserves_fallback(self):
         import sys, types
-        for eligible, repeat, expected in ((False, False, 0), (True, False, 1), (True, True, 0)):
+        for address, repeat, expected in ((None, False, 0), (BRIDGE, False, 1), (BRIDGE, True, 0)):
             talk = AsyncMock(return_value="no_answer")
-            dot = types.SimpleNamespace(dot_address=lambda: ("fixture", 1, 2),
-                                        talk_to_dot=talk, wants_assistant=lambda: repeat)
+            dot = types.SimpleNamespace(talk_to_dot=talk, wants_assistant=lambda: repeat)
             with patch.dict(sys.modules, {"agentcall_dot": dot}):
-                events, *_ = await self.scenario("incoming", dot_eligible=eligible)
+                events, *_ = await self.scenario("incoming", dot_address=address)
             self.assertEqual(talk.await_count, expected)
             self.assertEqual(events[-1]["event"], "ended")
 
@@ -56,10 +58,9 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
         for matrix_inbound in (True, False):
             listener = Mock()
             talk = AsyncMock(return_value="no_answer")
-            dot = types.SimpleNamespace(dot_address=lambda: ("fixture", 1, 2),
-                                        talk_to_dot=talk, wants_assistant=lambda: False)
+            dot = types.SimpleNamespace(talk_to_dot=talk, wants_assistant=lambda: False)
             with patch.dict(sys.modules, {"agentcall_dot": dot}):
-                await self.scenario("incoming", dot_eligible=True,
+                await self.scenario("incoming", dot_address=BRIDGE,
                                     matrix_inbound=matrix_inbound, phone_listener=listener)
             talk.assert_awaited_once()
             self.assertIs(talk.await_args.kwargs["phone"], None if matrix_inbound else listener)
@@ -113,20 +114,21 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
                              '/usr/local/lib/agentcall/incoming-greeting.wav')
 
     def test_prepare_incoming_reads_owner_and_guest_assets_from_data_root(self):
-        import os,tempfile,wave
+        import os,sys,tempfile,types,wave
         from pathlib import Path
         with tempfile.TemporaryDirectory() as folder:
             for name in ('incoming-greeting.wav','incoming-guest-greeting.wav'):
                 with wave.open(str(Path(folder)/name),'wb') as wav:
                     wav.setparams((1,2,8000,0,'NONE','not compressed'))
                     wav.writeframes(b'\xe8\x03\x18\xfc'*16000)
-            with patch.dict(os.environ,{'AGENTCALL_ASSET_ROOT':folder,'AGENTCALL_OUTBOUND_TARGET':'+79990000001'},clear=True),patch.object(fixtures.bridge,'load_wait_prompts',return_value=(('Жду.',b'\xe8\x03'*30000),)):
+            dot=types.SimpleNamespace(dot_address=lambda:BRIDGE)
+            with patch.dict(sys.modules,{'agentcall_dot':dot}),patch.dict(os.environ,{'AGENTCALL_ASSET_ROOT':folder,'AGENTCALL_OUTBOUND_TARGET':'+79990000001'},clear=True),patch.object(fixtures.bridge,'load_wait_prompts',return_value=(('Жду.',b'\xe8\x03'*30000),)):
                 controller=fixtures.bridge.CallController(fixtures.bridge.BackendConfig.from_environment(),{})
                 for caller,mode in (('+79990000001','incoming'),('','incoming_guest')):
                     receipt=controller.prepare_incoming(caller)
                     prepared=controller.prepared_calls[receipt['call_id']]
                     self.assertEqual(prepared.agent_context['call_mode'],mode)
-                    self.assertIs(prepared.dot_eligible, mode == 'incoming')
+                    self.assertEqual(prepared.dot_address, BRIDGE if mode == 'incoming' else None)
                     self.assertTrue(prepared.greeting_pcm);self.assertTrue(prepared.host_answered_incoming)
 
 from test_voice_engine_fast_agent import isolate_voice_engine

@@ -2339,8 +2339,8 @@ class PreparedCall:
     # Server-owned provenance, never read from agent_context/control request body.
     # Host gateway-incoming executes Answer before connecting this prepared UUID.
     host_answered_incoming: bool = False
-    # Only trusted host preparation may opt this individual call into the Dot.
-    dot_eligible: bool = False
+    # Only trusted host preparation may opt this individual call into the Dot: its bridge, (host, port, port).
+    dot_address: tuple | None = None
     # The admitted Matrix callee has no physical phone key event source.
     matrix_inbound_transport: bool = False
 
@@ -3084,6 +3084,10 @@ class CallController:
     def prepare_incoming(self, caller: str) -> dict[str, Any]:
         expected = normalized_peer_digits(self.config.outbound_target)
         owner = len(expected) >= 8 and normalized_peer_digits(caller) == expected
+        address = None
+        if owner:
+            from agentcall_dot import dot_address
+            address = dot_address()
         account_ref, peer_ref = call_peer_snapshot(self.config.peer_account_ref, caller)
         peer_label = '+' + normalized_peer_digits(caller) if account_ref else ''
         self._prune()
@@ -3102,7 +3106,7 @@ class CallController:
             'Владелец сам позвонил личному помощнику. Выясни его задачу, не предполагай цель звонка.' if owner else '',
             sanitize_agent_context({'call_mode':'incoming' if owner else 'incoming_guest'}), time.time(), wait_prompts,
             account_ref=account_ref, peer_ref=peer_ref,
-            peer_label=peer_label, host_answered_incoming=True, dot_eligible=owner,
+            peer_label=peer_label, host_answered_incoming=True, dot_address=address,
         )
         _log(f"incoming prepared call={call_id} mode={'owner' if owner else 'guest'}")
         return {'ok':True, 'call_id':call_id}
@@ -4296,15 +4300,14 @@ async def handle_call(
             from agentcall_phone_keys import PhoneKeys
             phone_keys = PhoneKeys()
             phone_keys.start(config.fast_agent_home)
-        if call_mode == 'incoming' and host_answered_incoming and not qa and prepared.dot_eligible:
-            from agentcall_dot import dot_address, talk_to_dot, wants_assistant
-            address = dot_address()
-            if address is not None and wants_assistant():
+        if host_answered_incoming and not qa and prepared.dot_address is not None:
+            from agentcall_dot import talk_to_dot, wants_assistant
+            if wants_assistant():
                 _log(f'call={call_id} dialed again at once: the assistant answers')
-            elif address is not None:
+            else:
                 # ChatGPT keeps its own record of a talk with the dot, so none is made here.
                 asked = time.monotonic()
-                outcome = await talk_to_dot(reader, writer, address, phone=phone_keys)
+                outcome = await talk_to_dot(reader, writer, prepared.dot_address, phone=phone_keys)
                 _log(f'call={call_id} dot outcome={outcome}')
                 if outcome == 'hung_up':
                     termination_reason = 'caller_hung_up'
@@ -4382,8 +4385,8 @@ async def handle_call(
         )
         if fast_agent is not None and call_mode in OWNER_MODES:
             from agentcall_voice_access import CallAccess, CodeEntry, load_policy
-            # Only the phone line has a keypad; Matrix and Telegram come through their own answer gate.
-            keypad = answer_gate is None
+            # Only the phone line has a keypad: Telegram and our own Matrix calls come with an answer gate.
+            keypad = answer_gate is None and not prepared.matrix_inbound_transport
             fast_agent.access = access = CallAccess.create(load_policy(), keypad=keypad)
             code_entry = CodeEntry() if keypad else None
             if phone_keys is not None and keypad:
@@ -4949,4 +4952,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # The Matrix worker imports this file by name: it must get this very module with its prepared speech.
+    sys.modules["agentcall_realtime_bridge"] = sys.modules["__main__"]
     main()

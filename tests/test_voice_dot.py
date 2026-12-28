@@ -203,3 +203,15 @@ def test_matrix_no_answer_keeps_fallback_and_valid_ringing():
     assert caller.kinds and set(caller.kinds) == {0x16}
     assert all(len(frame) == 1920 for frame in caller.heard)
     assert any(caller.heard[0])
+
+
+def test_matrix_gets_the_dot_only_for_the_named_pair(tmp_path, monkeypatch):
+    switch = tmp_path / "incoming-dot-matrix"
+    monkeypatch.setenv("AGENTCALL_MATRIX_DOT_SWITCH", str(switch))
+    monkeypatch.setenv("AGENTCALL_DOT_BRIDGE", "192.0.2.1:9092:9096")
+    owner, bot = "@owner:matrix.example", "@bot:matrix.example"
+    assert dot.matrix_dot_address(owner, bot) is None
+    switch.write_text(f"{owner} {bot}\n")
+    assert dot.matrix_dot_address(owner, bot) == ("192.0.2.1", 9092, 9096)
+    assert dot.matrix_dot_address(bot, owner) is None
+    assert dot.matrix_dot_address("@who:matrix.example", bot) is None
