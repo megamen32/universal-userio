@@ -353,6 +353,11 @@ class Messenger:
             raise ValueError('exact_peer_required')
         if not isinstance(provider_message_id,str) or not re.fullmatch(r'[1-9][0-9]*',provider_message_id):
             raise ValueError('exact_provider_message_id_required')
+        registry=getattr(self.service,'connector_registry',None)
+        if (channel=='telegram' and registry is not None and registry.has_account(self.user,account_ref)
+                and sum('history_page' in caps for _,caps in registry.advertised(self.user,account_ref))==1):
+            from .connector_source import resolve_source
+            return resolve_source(self,registry,account_ref,peer_id,provider_message_id)
         provider=self._provider(account_ref)
         if getattr(provider, 'authentication_required', False) is True:
             raise ProviderAuthenticationRequiredError(channel)

@@ -1227,7 +1227,7 @@ class UserIOService:
 
 
 
-    def threaded_reply_supported(self, conversation: dict) -> bool:
+    def threaded_reply_supported(self, conversation: dict, *, user_id: str | None = None) -> bool:
         """Whether this route can deliver a real provider-threaded reply.
 
         Only a route that can carry the approved source anchor qualifies. The
@@ -1237,6 +1237,12 @@ class UserIOService:
         """
         if str(conversation.get("source") or "") != "telegram":
             return False
+        account = str(conversation.get("account_ref") or "")
+        user = self._store._user(user_id)
+        if account and self.connector_registry.has_account(user, account):
+            # The draft goes out through this connector, never through the outbox.
+            return sum('reply' in caps for _, caps in
+                       self.connector_registry.advertised(user, account)) == 1
         outbox = self.telegram_outbox
         if outbox is None:
             return False
@@ -1305,7 +1311,7 @@ class UserIOService:
         if reply_to:
             # There is no default reply target. An anchor is accepted only
             # where the approved send can really thread it.
-            if not self.threaded_reply_supported(conv):
+            if not self.threaded_reply_supported(conv, user_id=user):
                 raise ContactStartError('reply_to_unsupported_for_route')
             anchor = self._reply_anchor(conv, user_id=user, reply_to=reply_to)
         upload_factory = self.draft_upload_factories.get(conv['source'])
