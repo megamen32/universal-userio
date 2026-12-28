@@ -262,6 +262,18 @@ SDK и bridge хэши, rollback-ссылки и SHA-256 файлов. Архи�
 
 ## Portable UserIO Voice (versioned image)
 
+The `Build private voice image` workflow requires the private GHCR package to
+already exist. Configure repository Actions secret `VOICE_PACKAGE_READ_TOKEN`
+with a classic GitHub PAT scoped only to `read:packages` from an account that can
+read `ghcr.io/megamen32/universal-userio-voice`. Grant the `universal-userio`
+repository Actions access to the existing package in GHCR package settings;
+keep it private and do not link it to the public source repository. The workflow
+uses this credential only for the pre- and post-publish visibility API checks;
+publishing continues to use the repository `GITHUB_TOKEN` with `packages:write`.
+Missing credentials, inaccessible metadata, or non-private visibility fail closed.
+If the package is not yet present, bootstrap it privately before dispatching the
+workflow, then configure the access grant and secret.
+
 Это режим существующего UserIO Voice, а не новый ExManager Voice. Notice Place
 сохраняет политику контакта; ExManager Secretary SDK остаётся внешним API.
 Один target `portable-voice` содержит canonical engine, MatrixRTC Python dependencies,

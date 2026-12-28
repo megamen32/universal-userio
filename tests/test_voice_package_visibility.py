@@ -42,6 +42,28 @@ def test_non_private_package_is_rejected(monkeypatch):
         check.main("before")
 
 
+@pytest.mark.parametrize("status", [403, 404])
+def test_inaccessible_package_is_rejected_closed(monkeypatch, status):
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setattr(
+        check.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            urllib.error.HTTPError("https://api.github.com", status, "denied", {}, io.BytesIO())
+        ),
+    )
+
+    with pytest.raises(SystemExit):
+        check.main("before")
+
+
+def test_missing_metadata_credential_is_rejected(monkeypatch):
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+
+    with pytest.raises(SystemExit, match="GITHUB_TOKEN is required"):
+        check.main("before")
+
+
 def test_workflow_checks_out_checker_before_using_it():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/voice-image.yml").read_text()
 

@@ -52,7 +52,7 @@ jobs:
 
       - name: Require private package before publishing
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.VOICE_PACKAGE_READ_TOKEN }}
         run: |
           # The owner bootstraps a private package before dispatch. Do not link it
           # to the public source repository or change either visibility here.
@@ -99,7 +99,7 @@ jobs:
       - name: Verify private visibility and report digest
         id: result
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.VOICE_PACKAGE_READ_TOKEN }}
           IMAGE_TAG: ${{ steps.source.outputs.image }}
         run: |
           python3 "$RUNNER_TEMP/voice-package-visibility.py" after
