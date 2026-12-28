@@ -2823,7 +2823,7 @@ http.createServer(respondSafely(async (req, res) => {
         message_id: entry.message_id ? String(entry.message_id) : "",
         date: entry.date || 0, code: entry.code || "", kind: entry.kind || "send",
         ...(entry.kind === "reply" ? {reply_to_id:entry.reply_to_id || "",
-          thread_id:entry.thread_id || ""} : {}),
+          thread_id:entry.thread_id || "", body_sha256:entry.body_sha256 || ""} : {}),
         recorded_at: entry.updated_at || 0,
       }));
     } catch (error) {
