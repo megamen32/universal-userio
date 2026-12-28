@@ -56,3 +56,7 @@ This roadmap is a living inventory of identified retirement boundaries,
 not evidence that the new runtime implementations or production migration
 are already complete. Newly identified legacy paths must receive concrete
 replacement criteria and a deadline, not an unbounded TODO.
+
+## Independent MCP adapters (owner direction)
+
+The desired deployment model is a separately usable MCP server per provider, with one language-neutral versioned capability/readback contract. A provider may keep HTTP/JSON or its native transport internally; MCP and the existing local connector execute the same implementation and shared DTOs, not duplicated business logic. UserIO remains the aggregator and account authority: scopes apply before dispatch, one owner per live provider session, exact request identity and authoritative reads, no extra privilege from discovery. Test each MCP with an isolated account and synthetic client, then test its composition in UserIO; publish standalone adapter artifacts only after separate authorization. ChatGPT already mainly executes in Agent Herder: first prove which old CDP/Web consumers remain, and prefer a thin Herder-backed connector or retirement of unused routes to a redundant full rewrite. The common interface and account ownership still apply. Do not interpret this direction as permission to expose credentials, change live access, connect extra accounts, or enable unrelated network listeners.
