@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -208,14 +209,48 @@ def select_git(repo,base_sha,head_sha,*,event):
         return _full('git_evidence_unavailable',identity,detail=detail)
 
 
+def workflow_shadow(repo,env):
+    """Use exactly the event's tested merge candidate, not a moving PR ref."""
+    event=env.get('GITHUB_EVENT_NAME','')
+    candidate=env.get('GITHUB_SHA','')
+    base=env.get('USERIO_PR_BASE_SHA','')
+    source=env.get('USERIO_PR_HEAD_SHA','')
+    identity={'event':event,'base_sha':base,'head_sha':candidate,
+              'pr_head_sha':source}
+    if event in PROTECTED_EVENTS:
+        return _full('protected_or_integrated_event',identity)
+    if event!='pull_request':
+        return _full('unrecognized_event',identity)
+    try:
+        for sha in (base,source,candidate):
+            _verify_commit(repo,sha)
+        if _git(repo,'rev-parse','HEAD').strip()!=candidate.encode():
+            return _full('checkout_not_event_candidate',identity)
+        parents=_git(repo,'show','-s','--format=%P',candidate).decode('ascii').split()
+        if parents!=[base,source]:
+            return _full('candidate_parents_not_exact_event_base_and_head',identity)
+        return {**select_git(repo,base,candidate,event=event),'pr_head_sha':source}
+    except (OSError,ValueError,UnicodeError,subprocess.SubprocessError):
+        return _full('workflow_git_evidence_unavailable',identity)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo',type=Path,default=Path.cwd())
-    parser.add_argument('--base',required=True)
-    parser.add_argument('--head',required=True)
-    parser.add_argument('--event',required=True)
+    parser.add_argument('--base')
+    parser.add_argument('--head')
+    parser.add_argument('--event')
+    parser.add_argument('--workflow-shadow',action='store_true')
     args=parser.parse_args()
-    print(json.dumps(select_git(args.repo,args.base,args.head,event=args.event),indent=2,sort_keys=True))
+    if args.workflow_shadow:
+        if any(v is not None for v in (args.base,args.head,args.event)):
+            parser.error('workflow shadow uses event environment only')
+        result=workflow_shadow(args.repo,os.environ)
+    else:
+        if any(v is None for v in (args.base,args.head,args.event)):
+            parser.error('--base, --head and --event are required')
+        result=select_git(args.repo,args.base,args.head,event=args.event)
+    print(json.dumps(result,indent=2,sort_keys=True))
 
 
 if __name__=='__main__':

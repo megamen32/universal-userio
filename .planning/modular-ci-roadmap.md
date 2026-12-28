@@ -421,3 +421,17 @@ tests exercise exact snapshots, dirty worktree independence, NUL paths,
 rename/delete, missing base or divergent head, manifest changes, unknown
 importers and protected events. The future required exact-head aggregator
 still needs implementation and approval before wire-up.
+
+### Shadow observation in the existing public-clone test job
+
+The proposed step uses the existing full-depth checkout and standard Python
+before dependency installation. On a PR, the event base and source head
+must be the two exact parents of the checked-out event merge candidate
+(`GITHUB_SHA`), not current branch tips. A direct source checkout, stale
+or shallow history, an unrecognized event, mismatched parents, incomplete
+mapping or a bounded 45-second tool timeout produces an advisory full
+decision. Main and other integrated/protected events report full directly.
+The step only writes JSON to its own job log, never job outputs. It adds no
+checkout/fetch, dependencies, selected test runs or new job and leaves the
+existing unconditional full pytest command and all other checks in place.
+Rollback is removal of that one logging step; selector tests remain offline.

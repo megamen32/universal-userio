@@ -140,3 +140,40 @@ def test_missing_refs_divergence_and_manifest_changes_are_full(repo):
     p.write_text(p.read_text()+'\n# changed policy\n')
     changed=commit(root,'manifest change')
     assert selector.select_git(root,other,changed,event='pull_request')['requires_full_suite']
+
+
+def test_workflow_only_selects_actual_event_merge_candidate(repo):
+    root,base=repo
+    git(root,'checkout','-b','feature')
+    (root/'src/pkg/mail.py').write_text('def f(): return 7\n')
+    source=commit(root,'mail change')
+    git(root,'checkout','main')
+    git(root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+        'merge','--no-ff','feature','-m','event merge')
+    candidate=git(root,'rev-parse','HEAD')
+    event={'GITHUB_EVENT_NAME':'pull_request','GITHUB_SHA':candidate,
+           'USERIO_PR_BASE_SHA':base,'USERIO_PR_HEAD_SHA':source}
+    result=selector.workflow_shadow(root,event)
+    assert result['mode']=='selected', result
+    assert result['head_sha']==candidate and result['pr_head_sha']==source
+    for key,value in [('USERIO_PR_HEAD_SHA',base),('USERIO_PR_BASE_SHA',source),
+                      ('GITHUB_SHA',source),('USERIO_PR_HEAD_SHA','')]:
+        result=selector.workflow_shadow(root,{**event,key:value})
+        assert result['requires_full_suite'] and result['shadow_only']
+    assert selector.workflow_shadow(root,{'GITHUB_EVENT_NAME':'push',
+        'GITHUB_SHA':candidate})['requires_full_suite']
+
+
+def test_workflow_shadow_step_keeps_full_required_gate():
+    workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/public-build.yml').read_text()
+    marker='      - name: Log modular CI shadow decision (full suite remains mandatory)\n'
+    assert workflow.count(marker)==1
+    before,after=workflow.split(marker)
+    step,rest=after.split('      - name: Install what the tests take from the system\n',1)
+    assert 'github.event.pull_request.base.sha' in step
+    assert 'github.event.pull_request.head.sha' in step
+    assert 'python -m tools.select_git_tests --workflow-shadow' in step
+    assert 'GITHUB_OUTPUT' not in step
+    assert 'if:' not in step
+    assert '\n      - run: python -m pytest -q -n auto\n' in rest
+    assert 'fetch-depth: 0' in before
