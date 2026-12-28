@@ -3,12 +3,13 @@
 Expected18/max180seconds. Detects premature ping and blocking status polls.
 Run on the native RTC dependency artifact; no provider join.
 """
-import asyncio,json,time,os
+import asyncio,json,tempfile,time,os
 from pathlib import Path
 from aiohttp import web
 from universal_userio.telemost import transport
+TEMP=Path(os.environ.get("TELEMOST_TEST_TEMP") or tempfile.mkdtemp())
 async def main():
-    pings=[];disconnected=[];root=Path(os.environ["TELEMOST_TEST_TEMP"]);root.mkdir(parents=True,exist_ok=True)
+    pings=[];disconnected=[];root=TEMP;root.mkdir(parents=True,exist_ok=True)
     app=web.Application()
     async def connection(request):
         return web.json_response({'peer_id':'test-peer','room_id':'test-room','credentials':'test-only',
@@ -60,7 +61,7 @@ def test_requested_stop_is_not_partial():
             async def recv(self):
                 stop.set()
                 raise MediaStreamError
-        folder=Path(os.environ['TELEMOST_TEST_TEMP'])/'normal-stop'
+        folder=TEMP/'normal-stop'
         folder.mkdir(parents=True,exist_ok=True)
         receiver=transport.Receiver(record,folder,lambda:None,stop)
         receiver.normal_shutdown=True
@@ -76,7 +77,7 @@ def test_unexpected_media_end_is_partial():
         record={'tracks':[]}
         class EndingTrack:
             async def recv(self):raise MediaStreamError
-        folder=Path(os.environ['TELEMOST_TEST_TEMP'])/'unexpected-stop'
+        folder=TEMP/'unexpected-stop'
         folder.mkdir(parents=True,exist_ok=True)
         receiver=transport.Receiver(record,folder,lambda:None,asyncio.Event())
         await receiver.capture(EndingTrack(),1)

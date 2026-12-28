@@ -57,6 +57,17 @@ def incident_ack_instruction(text):
             'если разрешённого инструмента нет, честно скажи, что отметка не выполнена. ')
 
 
+def trusted_owners():
+    """Users that may own a private configuration file of this service."""
+    import pwd
+    owners = {0, os.geteuid()}
+    try:
+        owners.add(pwd.getpwnam('roomhacker').pw_uid)
+    except KeyError:
+        pass  # A host without the service account of the published image.
+    return owners
+
+
 def qa_scope_document():
     """Read only the server-owned scope; a file reference allows live revocation."""
     try:
@@ -66,9 +77,7 @@ def qa_scope_document():
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
             with os.fdopen(descriptor) as stream:
                 metadata = os.fstat(stream.fileno())
-                import pwd
-                owners = {0, os.geteuid(), pwd.getpwnam('roomhacker').pw_uid}
-                if (metadata.st_uid not in owners or metadata.st_mode & 0o077
+                if (metadata.st_uid not in trusted_owners() or metadata.st_mode & 0o077
                         or not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 65536):
                     raise PermissionError('QA scope must be a private server-owned file')
                 scope = json.load(stream)

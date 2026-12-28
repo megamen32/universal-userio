@@ -14,8 +14,15 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 
+def repository_owner(_name):
+    """The service account owns this checkout, whoever cloned it."""
+    return SimpleNamespace(pw_uid=release.ROOT.stat().st_uid)
+
+
 def test_root_git_preflight_runs_as_documented_repository_owner():
-    with patch.object(release.os, "geteuid", return_value=0):
+    with patch.object(release.os, "geteuid", return_value=0), patch.object(
+        release.pwd, "getpwnam", side_effect=repository_owner
+    ):
         args = release.repo_git_argv(release.ROOT, "rev-parse", "origin/main")
     assert args == ["runuser", "-u", "roomhacker", "--", "git", "-C",
                     str(release.ROOT), "rev-parse", "origin/main"]
@@ -46,8 +53,8 @@ def test_unknown_or_mutating_git_operation_is_rejected():
 def test_published_source_preflight_uses_owner_git_under_root():
     published = "dcb556581919fa1b05ed3e6f37d026fdc84a08a3"
     with patch.object(release.os, "geteuid", return_value=0), patch.object(
-        release, "output", return_value=published
-    ) as read:
+        release.pwd, "getpwnam", side_effect=repository_owner
+    ), patch.object(release, "output", return_value=published) as read:
         assert release._published_tip() == published
     read.assert_called_once_with([
         "runuser", "-u", "roomhacker", "--", "git", "-C",

@@ -575,16 +575,6 @@ def _dispatcher_input():
     return payload, output(repo_git_argv(foreign, 'rev-parse', 'HEAD'))
 
 
-def _host_additions():
-    """Host binaries the image carries next to the published source."""
-    from voice_container import asterisk_client_inputs
-
-    return {
-        'deploy/containers/external/himalaya': Path('/home/roomhacker/.cargo/bin/himalaya').read_bytes(),
-        **asterisk_client_inputs(),
-    }
-
-
 def build_context(destination: Path, *, portable_voice=False, revision=None):
     revision, pinned = _resolve_published_revision(revision)
     archive = subprocess.check_output(repo_git_argv(ROOT, 'archive', '--format=tar', revision))
@@ -603,7 +593,6 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     identity = {key: manifest[key] for key in ('schema_version', 'commit', 'manifest_sha256')}
     additions = {'deploy/containers/external/userio_hermes_dispatcher.py': payload,
                  'deploy/containers/release.json': json.dumps(identity).encode()}
-    additions.update(_host_additions())
     if pinned:
         _require_published_tip(revision)
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
@@ -612,7 +601,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
             if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'Dockerfile', '.dockerignore'):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
-            info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o755 if name.endswith('/himalaya') else 0o644
+            info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o644
             target.addfile(info, io.BytesIO(data))
     print(json.dumps({'context': str(destination), 'commit': revision,
         'dispatcher_commit': dispatcher_commit,

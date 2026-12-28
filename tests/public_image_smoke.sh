@@ -1,0 +1,52 @@
+#!/bin/sh
+# Start an image that was built from a public clone and check that it works.
+# Uses no account, no network of the host and no file outside the image.
+set -eu
+target=${1:?usage: public_image_smoke.sh TARGET IMAGE}
+image=${2:?missing image}
+name=userio-smoke-$$
+trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+
+run() { docker run --rm --network none --entrypoint /bin/sh "$image" -euc "$1"; }
+
+serves_api() {
+    docker run -d --name "$name" --network none \
+        -e USERIO_API_TOKEN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" \
+        -e USERIO_DB_PATH=/tmp/userio.sqlite3 -e USERIO_AI_ENDPOINT=http://127.0.0.1:9/v1 \
+        -e USERIO_AI_MODEL=none -e USERIO_AI_TOKEN=none \
+        "$image" python -m universal_userio.runtime >/dev/null
+    for _ in $(seq 30); do
+        if docker exec -i "$name" python - 2>/dev/null <<'PYTHON'
+import os
+import urllib.request
+
+request = urllib.request.Request("http://127.0.0.1:18093/v1/accounts")
+request.add_header("Authorization", " ".join(["Bearer", os.environ["USERIO_API_TOKEN"]]))
+assert urllib.request.urlopen(request, timeout=2).status == 200
+PYTHON
+        then
+            echo "UserIO answers"
+            return 0
+        fi
+        sleep 1
+    done
+    docker logs "$name"
+    return 1
+}
+
+case "$target" in
+backend | voice)
+    run '/usr/sbin/asterisk -V; /opt/userio-migration-deps/himalaya --version; test -x /usr/local/bin/userio-telegram-grammers; test -x /opt/userio-ocr/userio-ocr; test -x /opt/userio-dion-call-helper'
+    serves_api
+    ;;
+portable-voice)
+    run '/usr/sbin/asterisk -V; python /opt/universal-userio/scripts/voice_container.py payload'
+    ;;
+frontend)
+    run 'nginx -t; test -s /usr/share/nginx/html/index.html'
+    ;;
+*)
+    echo "unknown target: $target" >&2
+    exit 2
+    ;;
+esac

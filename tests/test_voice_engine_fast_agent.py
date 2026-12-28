@@ -709,6 +709,7 @@ class RawOpeningFallbackTests(unittest.IsolatedAsyncioTestCase):
              patch.object(bridge, 'pump_audio', side_effect=parked), \
              patch.object(bridge, 'wait_for_sip_answer', side_effect=yes), \
              patch.object(bridge, 'play_attention_until_remote_audio', side_effect=yes), \
+             patch.object(bridge, 'load_wait_prompts', return_value=(('Жду.', b'wait-pcm'),)), \
              patch.object(bridge, 'send_pcm_stream', side_effect=play):
             await bridge.handle_call(object(), Writer(), Broker(), config, {str(call_id): prepared}, hangup=noop)
         self.assertEqual({'role': 'assistant', 'content': opening}, pipelines[0].history[1])

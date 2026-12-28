@@ -165,7 +165,7 @@ def test_portable_gsm_primary_has_native_cli_and_standby_has_no_pbx_access():
     assert pbx not in standby['HostConfig']['Binds']
     dockerfile = (Path(__file__).resolve().parents[1] / 'Dockerfile').read_text()
     portable = dockerfile.split('AS portable-voice\n', 1)[1].split('\nFROM ', 1)[0]
-    assert 'COPY deploy/containers/external/asterisk ' in portable
+    assert 'COPY --from=asterisk-client /out/ /opt/userio-migration-deps/' in portable
     assert '/usr/sbin/asterisk' in portable
 
 
