@@ -40,12 +40,12 @@ def initialize(connection):
         ON messenger_mutation_readback(state,user_id,action_id)''')
 
 
-def begin_write(connection, user, action_id, owner, now, retry_authorized=False):
+def begin_write(connection, user, action_id, owner, now):
     # The writer owns the initial lease until it starts its own readback or
     # expires after a crash. Other readers cannot poll an active submission.
     connection.execute('''INSERT OR IGNORE INTO messenger_mutation_readback_schedule
-        (user_id,action_id,lease_owner,lease_until,retry_authorized)
-        VALUES (?,?,?,?,?)''',(user,action_id,owner,now+LEASE_SECONDS,int(retry_authorized)))
+        (user_id,action_id,lease_owner,lease_until)
+        VALUES (?,?,?,?)''',(user,action_id,owner,now+LEASE_SECONDS))
 
 
 def acquire(store, user, action_id, owner, now):
@@ -64,8 +64,7 @@ def acquire(store, user, action_id, owner, now):
 
 
 def _due_row(connection, now):
-    return connection.execute('''SELECT r.user_id,r.action_id,
-            coalesce(s.retry_authorized,0) retry_authorized
+    return connection.execute('''SELECT r.user_id,r.action_id
         FROM messenger_mutation_readback r
         JOIN messenger_actions a ON a.user_id=r.user_id AND a.id=r.action_id
         LEFT JOIN messenger_mutation_readback_schedule s

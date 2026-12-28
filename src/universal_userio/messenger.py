@@ -1028,10 +1028,9 @@ class Messenger:
                 (self.user, envelope['action_id']))
             from .mutation_readback_schedule import begin_write
             # Persist the native readback lease only; generic recovery never
-            # delegates new write authority. The last False is the legacy
-            # compatibility field in the current scheduling schema.
+            # delegates new write authority.
             begin_write(self.store._connection,self.user,envelope['action_id'],
-                        self._readback_owner,time.time(),False)
+                        self._readback_owner,time.time())
 
     def _save_candidate(self, action_id, result):
         with self.store._lock, self.store._connection:
