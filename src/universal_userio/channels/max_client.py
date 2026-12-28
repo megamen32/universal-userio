@@ -1,8 +1,9 @@
 """MAX (oneme.ru) WebSocket transport client for the ``max`` channel.
 
-Speaks the OneMe JSON WebSocket protocol (ver 11) that web.max.ru itself uses:
-``wss://ws-api.oneme.ru/websocket`` with envelope frames
-``{"ver": 11, "cmd": 0|1|3, "seq": n, "opcode": op, "payload": {...}}``.
+The current public web.max.ru client uses a binary WebSocket transport:
+wss://api.oneme.ru/websocket with the version-10 header and MessagePack
+payload (see max_wire). The retired ws-api JSON transport is explicit only;
+never replay a login or mutation through it as an automatic fallback.
 
 Session lifecycle: INIT (opcode 6, deviceId + userAgent) -> LOGIN (opcode 19,
 access token) -> normal requests. Heartbeat PING (opcode 1) keeps the socket
@@ -10,8 +11,9 @@ alive; DISPATCH (opcode 128) frames carry incoming events for the ingress.
 
 Protocol references: https://github.com/MaxApiTeam/PyMax and
 https://github.com/pr0bel1230/max-api-docs. Reuse an authorized session and its
-stable device ID. Android authorization was verified on this transport; never
-assume that a token from another account or device is interchangeable.
+stable device ID. Android authorization was previously verified on the legacy transport; existing
+token compatibility with the current endpoint needs a separate authorized live
+check. Never assume that tokens or device identities are interchangeable.
 """
 
 from __future__ import annotations
@@ -28,7 +30,10 @@ from typing import Any
 import websocket
 from ..contracts import DeliveryNotSubmittedError, ProviderAuthenticationRequiredError
 
-WS_URL = "wss://ws-api.oneme.ru/websocket"
+# Verified from the public web.max.ru app bundle 2026-12-28.
+WS_URL = "wss://api.oneme.ru/websocket"
+WEB_APP_VERSION = "26.12.10"
+_LEGACY_WS_URL = "wss://ws-api.oneme.ru/websocket"
 
 OP_PING = 1
 OP_INIT = 6
@@ -57,11 +62,11 @@ class MaxSendNotSubmittedError(DeliveryNotSubmittedError):
 class MaxTransport:
     """Thin wrapper over a websocket-client connection (overridable in tests)."""
 
-    def __init__(self, *, socks_host: str = "", socks_port: int = 0, web_auth: bool = False) -> None:
+    def __init__(self, *, socks_host: str = "", socks_port: int = 0, web_auth: bool = True) -> None:
         self._socks_host, self._socks_port = socks_host, socks_port
         self._web_auth = web_auth
-        self._host = 'api.oneme.ru' if web_auth else 'ws-api.oneme.ru'
-        self._url = 'wss://' + self._host + '/websocket'
+        self._url = WS_URL if web_auth else _LEGACY_WS_URL
+        self._host = self._url.split('/')[2]
         self._options = {'origin':'https://web.max.ru'} if web_auth else {}
 
     def connect(self, timeout: float) -> Any:
@@ -121,7 +126,7 @@ class MaxClient:
         *,
         socks_host: str = "",
         socks_port: int = 0,
-        app_version: str = "26.6.17",
+        app_version: str = WEB_APP_VERSION,
         transport: MaxTransport | None = None,
     ) -> None:
         self._token = token

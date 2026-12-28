@@ -24,4 +24,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install '.[test,max,fast-agent]'
-      - run: python -m pytest -q tests/test_max_connector_reply_external.py tests/test_max_live_contract.py tests/test_max_cid_reconciliation.py tests/test_max_web.py tests/test_max_web_delivery.py tests/test_max_accounts.py tests/test_matrix_connector_reply_external.py tests/test_whatsapp_connector_reply_external.py tests/test_connector_messenger_external.py tests/test_matrix_history_contract_startup.py
+      - run: python -m pytest -q tests/test_max_current_transport.py tests/test_max_wire.py tests/test_max_read_reconnect.py tests/test_max_connector_reply_external.py tests/test_max_live_contract.py tests/test_max_cid_reconciliation.py tests/test_max_web.py tests/test_max_web_delivery.py tests/test_max_accounts.py tests/test_matrix_connector_reply_external.py tests/test_whatsapp_connector_reply_external.py tests/test_connector_messenger_external.py tests/test_matrix_history_contract_startup.py

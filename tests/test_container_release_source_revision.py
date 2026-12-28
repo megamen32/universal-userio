@@ -83,7 +83,6 @@ def _release_helper(tmp_path, monkeypatch, repository):
     module = _release_module()
     monkeypatch.setattr(module, 'ROOT', repository)
     monkeypatch.setattr(module, '_dispatcher_input', lambda: (b'dispatcher\n', 'dispatcher-sha'))
-    monkeypatch.setattr(module, '_host_additions', lambda: {})
     scripts = str(PROJECT_ROOT / 'scripts')
     if scripts not in sys.path:
         sys.path.insert(0, scripts)

@@ -77,8 +77,9 @@ API из приложения на любом языке. Три контейн�
 ## Эксплуатация и откат
 
 Канонический checkout остаётся на main. `scripts/container_release.py context`
-собирает только опубликованные Git-объекты и явно зафиксированные установленные
-зависимости. Чужой WIP исключён. Сборка выполняется в конечном resource budget.
+собирает только опубликованные Git-объекты и необязательные приватные дополнения
+этой установки (`deploy/containers/external/README.md`). Asterisk и Himalaya
+собираются в Dockerfile из публичных источников; без дополнений образ собирает любой. Чужой WIP исключён. Сборка выполняется в конечном resource budget.
 
 ```bash
 sudo docker compose -f compose.yaml -f /etc/userio-containers/compose.host.json ps
@@ -339,7 +340,7 @@ voice process. Закрытая запись один раз добавляет�
 Проверка на44 выявила timeout старого installer; portable create теперь использует
 Docker init (как существующий Compose), timeout API40секунд при stop20секунд и
 не повторяет stop уже остановленного компонента. Тонкий target
-`portable-voice-controller` переиспользует проверенный runtime digest4c280012,
+`portable-voice-controller` (удалён 28.12.2026, как и `-transcription` и `-socket`) переиспользует проверенный runtime digest4c280012,
 заменяет только controller и опубликованный adapter5de41fd7; pip/apt не запускаются.
 
 Calls-primary также публикует существующий typed control/event IPC через
