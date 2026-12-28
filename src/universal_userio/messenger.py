@@ -11,6 +11,7 @@ import json
 import re
 import time
 
+from .connector_contract import ConnectorError
 from .contracts import DeliveryNotSubmittedError, ProviderAuthenticationRequiredError
 from .channels.core import AdapterNotSupported
 from .source_projection import canonical_author, canonical_source
@@ -130,7 +131,10 @@ class Messenger:
     def capabilities(self, account_ref):
         account = self._account(account_ref)
         provider = self._provider(account_ref)
-        ops = getattr(provider, 'operations', ()) if provider is not None else ()
+        try:
+            ops = getattr(provider, 'operations', ()) if provider is not None else ()
+        except ConnectorError:
+            ops = ()
         registry = getattr(self.service, 'connector_registry', None)
         authentication_required = getattr(provider, 'authentication_required', False) is True
         result = {}
@@ -169,11 +173,18 @@ class Messenger:
                                     or self.store.capability_enabled('read',user_id=self.user) and 'read' in account['capabilities']))
                     result[operation] = {'supported':True,'allowed':allowed,'reason':'' if allowed else 'capability_disabled'}
         admin_outbox=getattr(self.service,'telegram_outbox',None)
-        admin_supported=(account['provider']=='telegram' and account['enabled']
-            and str(account.get('credential_ref') or '').startswith('telegram-qr:')
+        rust_admin = registered and 'group_create' in ops
+        legacy_ready = getattr(admin_outbox, 'contact_resolution_status', None)
+        legacy_admin = (not registered and str(account.get('credential_ref') or '').startswith('telegram-qr:')
             and callable(getattr(provider,'execute_telegram_admin',None))
             and callable(getattr(admin_outbox,'telegram_admin_prepare',None))
-            and callable(getattr(admin_outbox,'telegram_admin_execute',None)))
+            and callable(getattr(admin_outbox,'telegram_admin_execute',None))
+            and (not callable(legacy_ready) or legacy_ready(account_ref).get('resolvable') is True))
+        admin_actions = (TELEGRAM_ADMIN_OPERATIONS if legacy_admin else
+                         frozenset({'group_create'}) if rust_admin else frozenset())
+        admin_supported = account['provider']=='telegram' and account['enabled'] and bool(admin_actions)
+        if not admin_supported:
+            admin_actions = frozenset()
         admin_reason=''
         if not admin_supported: admin_reason='provider_not_supported'
         elif self.principal.messenger_grants is not None:
@@ -207,9 +218,9 @@ class Messenger:
                 'dion_admin':self._dion_creation_capability(account_ref, account, provider),
                 'first_contact':self._first_contact(account_ref, account),
                 'telegram_admin':{'supported':admin_supported,'allowed':admin_supported and not admin_reason,
-                    'reason':admin_reason,'actions':sorted(TELEGRAM_ADMIN_OPERATIONS),
-                    'direct_actions':sorted(TELEGRAM_CREATE_OPERATIONS),
-                    'approval_required_actions':sorted(TELEGRAM_ADMIN_OPERATIONS - TELEGRAM_CREATE_OPERATIONS)},
+                    'reason':admin_reason,'actions':sorted(admin_actions),
+                    'direct_actions':sorted(admin_actions & TELEGRAM_CREATE_OPERATIONS),
+                    'approval_required_actions':sorted(admin_actions - TELEGRAM_CREATE_OPERATIONS)},
                 **({'reaction_options':provider.reaction_options} if hasattr(provider,'reaction_options') else {}),
                 'upload_limits':{'max_bytes':effective_upload_limit,
                     'provider_max_bytes':provider_upload_limit,
@@ -734,8 +745,8 @@ class Messenger:
         if operation=='group_create':
             users=value.get('participant_ids')
             if not isinstance(users,list) or not 1<=len(users)<=50: raise ValueError('participant_ids_required')
-            if any(not isinstance(v,str) or not re.fullmatch(r'[1-9][0-9]*',v) for v in users):
-                raise ValueError('exact_telegram_user_ids_required')
+            if any(not isinstance(v,str) or not re.fullmatch(r'(?:[1-9][0-9]*|@[A-Za-z][A-Za-z0-9_]{4,31})',v) for v in users):
+                raise ValueError('exact_telegram_user_ids_or_usernames_required')
             if len(set(users))!=len(users): raise ValueError('duplicate_participant')
             value['participant_ids']=users
         if operation=='channel_create':
@@ -774,6 +785,8 @@ class Messenger:
         account=self._account(account_ref)
         caps=self.capabilities(account_ref)['telegram_admin']
         if not caps['allowed']: raise PermissionError(caps['reason'])
+        if operation not in caps['actions']:
+            raise PermissionError('provider_not_supported')
         if account['provider']!='telegram' or not account['enabled']:
             raise PermissionError('telegram_account_required')
         if not isinstance(request_id,str) or not re.fullmatch(r'[a-zA-Z0-9:_-]{16,128}',request_id):
@@ -795,8 +808,12 @@ class Messenger:
             value['peer_id']=str(conversation['peer_id'])
             value['conversation_kind']=str(conversation.get('conversation_kind') or 'unknown')
         outbox=getattr(self.service,'telegram_outbox',None)
+        rust_group_create = self._registered_group_create(account_ref, operation)
         try:
-            prepared=outbox.telegram_admin_prepare(account_ref=account_ref,operation=operation,payload=value)
+            if rust_group_create:
+                prepared = self._group_create_connector(account_ref, 'prepare', value)
+            else:
+                prepared=outbox.telegram_admin_prepare(account_ref=account_ref,operation=operation,payload=value)
         except DeliveryNotSubmittedError as error:
             raise ValueError('telegram_admin_preflight_refused') from error
         except (OSError,RuntimeError) as error:
@@ -815,6 +832,8 @@ class Messenger:
         envelope={'schema':SCHEMA,'user_id':self.user,'account_ref':account_ref,'channel':'telegram',
             'conversation_id':conversation['id'] if conversation else '', 'peer_id':str(value.get('peer_id') or ''),
             'action':'telegram_admin','operation':operation,'payload':value,'request_id':request_id}
+        if rust_group_create:
+            envelope['telegram_admin_transport'] = 'rust'
         action_id='action_'+hashlib.sha256((self.user+'\0'+request_id).encode()).hexdigest()
         envelope['action_id']=action_id
         action_hash=digest(envelope)
@@ -893,6 +912,70 @@ class Messenger:
         except Exception: pass
         return self.get(action_id)
 
+    def _registered_group_create(self, account, operation):
+        registry = getattr(self.service, 'connector_registry', None)
+        return operation == 'group_create' and registry is not None and registry.has_account(self.user, account)
+
+    def _group_create_connector(self, account, phase, payload, request_id=None):
+        try:
+            return self.service.connector_registry.execute(
+                self.user, account, 'group_create', {'phase': phase, 'payload': payload}, request_id)
+        except ConnectorError as error:
+            if error.effect == 'none':
+                raise DeliveryNotSubmittedError(str(error)) from error
+            raise RuntimeError('telegram_admin_provider_unavailable') from error
+
+    def _reconcile_group_create(self, action, *, submit=False):
+        envelope = action['envelope']
+        account, action_id = envelope['account_ref'], action['id']
+        if submit:
+            with self.store._lock, self.store._connection:
+                updated = self.store._connection.execute(
+                    "UPDATE messenger_actions SET status='sending' WHERE user_id=? AND id=? AND status='proposed'",
+                    (self.user, action_id)).rowcount
+            # If someone else claimed the action, this call only reads the connector journal.
+            submit = updated == 1
+        try:
+            result = self._group_create_connector(
+                account, 'execute' if submit else 'status', envelope['payload'] if submit else {}, action_id)
+        except DeliveryNotSubmittedError:
+            if submit:
+                with self.store._lock, self.store._connection:
+                    self.store._connection.execute(
+                        "UPDATE messenger_actions SET status='proposed' WHERE user_id=? AND id=? AND status='sending'",
+                        (self.user, action_id))
+                raise
+            return self.get(action_id)
+        except RuntimeError:
+            return self.get(action_id)
+        if (result.get('ok') is not True or result.get('account_id') != account
+                or result.get('operation') != 'group_create' or result.get('receipt') != f'telegram-admin:{action_id}'):
+            return self.get(action_id)
+        complete = (result.get('status') in {'complete', 'partial'}
+                    and re.fullmatch(r'-[1-9][0-9]*', str(result.get('peer_id') or ''))
+                    and result.get('conversation_kind') == 'group' and isinstance(result.get('title'), str)
+                    and bool(result['title'].strip()))
+        receipt = {'account_ref': account, 'operation': 'group_create', 'peer_id': result.get('peer_id', ''),
+                   'status': result['status'] if complete else 'unknown', 'receipt': result['receipt'],
+                   'result': {key: result[key] for key in
+                              ('title','conversation_kind','missing_invitees','participant_ids','error') if key in result}}
+        if complete:
+            self.store.create_conversation('telegram', result['title'], user_id=self.user,
+                account_ref=account, peer_id=result['peer_id'], conversation_kind='group', route_id='telegram')
+        with self.store._lock, self.store._connection:
+            self.store._connection.execute(
+                "UPDATE messenger_actions SET status=?,receipt=? WHERE user_id=? AND id=? AND status='sending'",
+                ('accepted' if complete else 'sending', canonical(receipt).decode(), self.user, action_id))
+        return self.get(action_id)
+
+    def action_status(self, action_id):
+        action = self.get(action_id)
+        e = action['envelope']
+        if action['status'] == 'sending' and e.get('telegram_admin_transport') == 'rust' and self._registered_group_create(
+                e['account_ref'], e.get('operation')):
+            return self._reconcile_group_create(action)
+        return action
+
     def get(self, action_id):
         self._init_actions()
         with self.store._lock:
@@ -916,13 +999,22 @@ class Messenger:
             if question_proof is not None: raise ValueError('question_proof_not_supported_for_action')
             return self._execute_dion_creation(action)
         if e.get('action')=='telegram_admin':
-            if not self.capabilities(e['account_ref'])['telegram_admin']['allowed']:
-                raise PermissionError(self.capabilities(e['account_ref'])['telegram_admin']['reason'])
+            caps = self.capabilities(e['account_ref'])['telegram_admin']
+            if not caps['allowed']:
+                raise PermissionError(caps['reason'])
+            if e['operation'] not in caps['actions']:
+                raise PermissionError('provider_not_supported')
         else:
             self._allow(e['account_ref'],e['action'])
         if action['status']=='accepted': return action
         admin_recovery=(action['status']=='sending' and e.get('action')=='telegram_admin')
         if action['status']=='sending' and not admin_recovery: raise ValueError('delivery_uncertain_do_not_retry')
+        if e['action'] == 'telegram_admin' and e['operation'] == 'group_create':
+            rust = self._registered_group_create(e['account_ref'], e['operation'])
+            if rust != (e.get('telegram_admin_transport') == 'rust'):
+                raise ValueError('telegram_admin_transport_changed')
+            if rust:
+                return self._reconcile_group_create(action, submit=not admin_recovery)
         if e['action']=='telegram_admin':
             provider=self._provider(e['account_ref'])
             if provider is None or getattr(provider,'account_ref',None)!=e['account_ref']:
@@ -1074,7 +1166,7 @@ def dispatch(store, service, principal, name, arguments):
         if op == 'dion_admin.propose': return {'ok':True,'action':api.propose_dion_creation(**arguments)}
         if op == 'telegram_admin.create': return {'ok':True,'action':api.create_telegram(**arguments)}
         if op == 'telegram_admin.propose': return {'ok':True,'action':api.propose_telegram_admin(**arguments)}
-        if op == 'get': return {'ok':True,'action':api.get(**arguments)}
+        if op == 'get': return {'ok':True,'action':api.action_status(**arguments)}
         if op == 'approve': return {'ok':True,'action':api.approve(**arguments)}
         raise KeyError('unknown_messenger_operation')
     except ProviderAuthenticationRequiredError as error:

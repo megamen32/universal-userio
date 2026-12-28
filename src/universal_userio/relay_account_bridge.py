@@ -233,6 +233,10 @@ class RelayAccountBridge:
     def _telegram_admin_operation(operation: str) -> bool:
         return operation in {"group_create", "group_invite", "group_remove", "channel_create", "channel_delete"}
 
+    def contact_resolution_status(self, account_ref: str):
+        status = getattr(self.fallback, "contact_resolution_status", None)
+        return status(account_ref) if callable(status) else {"resolvable": False}
+
     def telegram_admin_prepare(self, *, account_ref: str, operation: str, payload: dict[str, object]):
         if not re.fullmatch(r"telegram:[1-9][0-9]*", account_ref) or not self._telegram_admin_operation(operation):
             raise DeliveryNotSubmittedError("Telegram admin scope is invalid")

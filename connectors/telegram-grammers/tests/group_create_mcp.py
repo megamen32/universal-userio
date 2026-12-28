@@ -1,0 +1,118 @@
+"""Offline UserIO MCP -> registered Rust owner -> mock MTProto -> receipt."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from contextlib import closing, contextmanager
+
+from universal_userio.adapters import TelegramQrHttpOutbox
+from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+from universal_userio.mcp_surface import UserIOMcpSurface
+from universal_userio.service import UserIOService
+from universal_userio.store import SQLiteUserIOStore
+
+ACCOUNT = "telegram:123"
+CREATE_CHAT = "92ceddd4"
+GET_CHATS = "49e9528f"
+
+
+@contextmanager
+def connector_process(root, store):
+    env = dict(os.environ, USERIO_CONNECTOR_DB=str(root / "store.sqlite"),
+               USERIO_CONNECTOR_USER=store.owner().user_id, USERIO_CONNECTOR_ACCOUNT=ACCOUNT,
+               USERIO_CONNECTOR_TOKEN_FILE=str(root / "token"), USERIO_CONNECTOR_ADDR="127.0.0.1:0",
+               USERIO_TEST_GROUP_CREATE="1", USERIO_TEST_INVOCATIONS=str(root / "invocations"))
+    with subprocess.Popen([os.environ["TELEGRAM_VERIFIED_FIXTURE_BINARY"]], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=env) as process:
+        try:
+            address = process.stdout.readline().strip()
+            assert address, process.stderr.read()
+            yield HttpConnector("http://" + address, token=(root / "token").read_text())
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def fixture_request(title, request_id, participant):
+    return {"account_ref": ACCOUNT, "operation": "group_create", "request_id": request_id,
+            "payload": {"title": title, "participant_ids": [participant]}}
+
+
+def offline_test(root):
+    def unreachable(*_args, **_kwargs):
+        raise ConnectionRefusedError()
+
+    legacy = TelegramQrHttpOutbox("http://127.0.0.1:1", "fixture-token", probe=unreachable)
+    with closing(SQLiteUserIOStore(root / "store.sqlite")) as store:
+        store.register_account(account_id=ACCOUNT, provider="telegram", display_name="Fixture owner",
+                               can_read=True, can_reply=True, credential_ref="telegram-qr:fixture")
+        service = UserIOService(store, None, None, telegram_outbox=legacy)
+        surface = UserIOMcpSurface(store, service)
+
+        def call(name, args):
+            return surface.dispatch("userio.messenger." + name, args, principal=store.owner())
+
+        def create(args):
+            response = call("telegram_admin.create", args)
+            assert response["ok"], response
+            return response["action"]
+
+        def status(action):
+            response = call("get", {"action_id": action["id"]})
+            assert response["ok"], response
+            return response["action"]
+
+        def calls():
+            return (root / "invocations").read_text().splitlines()
+
+        assert not call("capabilities", {"account_ref": ACCOUNT})["telegram_admin"]["supported"]
+        complete_request = fixture_request("Fixture group", "fixture-group-create-01", "@fixture_peer")
+        partial_request = fixture_request("Fixture partial", "fixture-group-create-02", "99")
+        unknown_request = fixture_request("Fixture lost result", "fixture-group-create-03", "@fixture_peer")
+
+        with connector_process(root, store) as connector:
+            service.connector_registry = ConnectorRegistry({(store.owner().user_id, ACCOUNT): [connector]})
+            caps = call("capabilities", {"account_ref": ACCOUNT})["telegram_admin"]
+            assert caps["supported"] and caps["allowed"] and caps["actions"] == ["group_create"]
+            complete = create(complete_request)
+            assert complete["status"] == "accepted"
+            assert complete["receipt"]["result"]["participant_ids"] == ["99"]
+            assert complete["receipt"]["result"]["missing_invitees"] == []
+            assert calls().count(CREATE_CHAT) == calls().count(GET_CHATS) == 1
+            assert create(complete_request) == complete
+            assert calls().count(CREATE_CHAT) == 1
+            assert any(row["peer_id"] == "-51" and row["account_ref"] == ACCOUNT
+                       for row in store.conversations(user_id=store.owner().user_id))
+            partial = create(partial_request)
+            assert partial["status"] == "sending" and partial["receipt"]["status"] == "unknown"
+            verified = status(partial)
+            assert verified["receipt"]["status"] == "partial"
+            assert verified["receipt"]["result"]["missing_invitees"] == ["99"]
+            unknown = create(unknown_request)
+            assert unknown["status"] == "sending" and unknown["receipt"]["status"] == "unknown"
+            assert calls().count(CREATE_CHAT) == 3
+
+        with connector_process(root, store) as connector:
+            service.connector_registry = ConnectorRegistry({(store.owner().user_id, ACCOUNT): [connector]})
+            assert status(unknown) == unknown
+            assert create(unknown_request) == unknown
+            assert create(complete_request) == complete
+            assert calls().count(CREATE_CHAT) == 3
+            # A direct connector replay also hits its own journal after restart.
+            result = connector.execute({"version": 1, "account_ref": ACCOUNT, "operation": "group_create",
+                                        "request_id": unknown["id"], "input": {"phase": "execute",
+                                        "payload": unknown["envelope"]["payload"]}})
+            assert result["ok"] and result["result"]["status"] == "unknown"
+            assert calls().count(CREATE_CHAT) == 3
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "token").write_text("fixture-token")
+        offline_test(root)
+    print("PASS: MCP group creation, username resolution, numeric IDs, readback, and durable no-replay")
