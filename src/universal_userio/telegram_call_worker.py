@@ -136,6 +136,8 @@ class AudioSocketWriter:
         return default
 
 
+# REMOVE_AFTER 2027-03-21: replace legacy Python call-worker orchestration with the common native media/session supervisor;
+# keep ntgcalls and its native-compatible SDK process as a narrow account-bound media adapter until proven parity.
 async def run(request, input_stream):
     record = request["call"]
     if not record.get("admission_id") or not record.get("history_account_ref"):

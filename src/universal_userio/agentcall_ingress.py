@@ -193,6 +193,8 @@ class UserIOIngressClient:
                 raise RuntimeError(f"UserIO ingress returned HTTP {response.status}")
 
 
+# REMOVE_AFTER 2027-02-21: retire the ad-hoc Python socket-to-phone-publisher loop behind registered account-owned call event intake;
+# preserve the event redaction, stable event identity and exact account/channel projection.
 def run_forever(
     subscriber: AgentCallRpcSubscriber,
     publisher: UserIOIngressClient,

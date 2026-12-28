@@ -45,6 +45,8 @@ def archive_guard(root,extraBytes=0):
     finally:os.close(fd)
 
 
+# REMOVE_AFTER 2027-02-07: replace the Python WAV recording implementation with the native bounded dual-track recorder;
+# preserve private permissions, frame counts/padding, manifest, disk reservation and failure semantics.
 class CallRecorder:
     def __init__(self,call_id,direction,peer_fields,directory=None,*,clock=time.monotonic,sample_rate=8000):
         if sample_rate not in (8000,12000,16000,24000,32000,44100,48000):raise ValueError('invalid recording sample rate')

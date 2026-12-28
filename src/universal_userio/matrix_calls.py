@@ -517,6 +517,8 @@ class MatrixCalls:
                 self._save(record)
                 self.active.pop(record['call_id'], None)
 
+    # REMOVE_AFTER 2027-03-07: retire the Python Matrix-specific call orchestration loop behind the common Rust lifecycle and adapter;
+    # preserve member/pair authorization, encrypted RTC, generation fences and terminal proof.
     async def _call(self, record, secret, identity, stop, voice_ai=None):
         # The existing voice service launches the fixed worker in its own
         # finite budget and effective environment. No voice settings live here.

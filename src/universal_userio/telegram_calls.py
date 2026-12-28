@@ -258,6 +258,8 @@ class TelegramCalls:
             self._save(record)
             with self.lock: self.active.pop(record['call_id'],None)
 
+    # REMOVE_AFTER 2027-02-28: retire direct Python Telegram relay-call orchestration behind a registered call adapter;
+    # preserve one account/session owner, stable admission and no redial after unknown.
     async def _call(self, record, provider, stop):
         path=PREFIX+quote(record['admission_id'],safe='')
         async def relay(method,suffix,payload=None):

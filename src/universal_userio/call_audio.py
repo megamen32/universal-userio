@@ -131,6 +131,8 @@ def validate_completed_recording(conversation, message, root):
     return bool(result and result['complete'])
 
 
+# REMOVE_AFTER 2027-02-21: replace the legacy Python WAV/manifest decoding and frame validation with the native archive reader;
+# keep owned-recording authorization, old receipt compatibility and authenticated media presentation.
 def _recording(conversation, message, root=None):
     if (conversation.get('source') not in {'phone','telegram'} and not str(conversation.get('source', '')).startswith('matrix:')
             or message.get('source') != conversation.get('source')

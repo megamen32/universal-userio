@@ -150,6 +150,8 @@ class DionCalls:
             raise RuntimeError("DION helper receipt mismatch")
         return result
 
+    # REMOVE_AFTER 2027-02-21: replace the Python per-call helper supervisor with the common Rust call lifecycle owner;
+    # keep the existing Go VP8 isolated-tunnel helper and its restricted private token pipe.
     def _run(self, record, slot):
         process = None
         try:

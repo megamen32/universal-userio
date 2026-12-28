@@ -114,6 +114,8 @@ def deadline(seconds):
         signal.alarm(0); signal.signal(signal.SIGALRM, prior)
 
 
+# REMOVE_AFTER 2027-01-31: replace the Python SSH/tar source transport with the Rust archive intake source adapter;
+# preserve read-only mount/SSH trust, immutable source files, exact account and per-file budgets.
 class SSHArchives:
     def __init__(self, host, *, user='roomhacker', root='/var/lib/agentcall/recordings'):
         if not re.fullmatch(r'[a-zA-Z0-9.-]+', host) or not re.fullmatch(r'[a-zA-Z0-9_-]+', user):
@@ -161,6 +163,8 @@ class SSHArchives:
                     if process.poll() is None: process.kill(); process.wait()
 
 
+# REMOVE_AFTER 2027-01-31: retire the Python local archive scanner/copy implementation after native read-only intake parity;
+# retain source identity, malformed-call isolation, stat/hash change handling and bounded scanning.
 class LocalArchives:
     """Read completed archives from a mounted, read-only local directory."""
     def __init__(self, root):
@@ -410,6 +414,8 @@ class ArchiveIngress:
             if temporary.exists():
                 shutil.rmtree(temporary)
 
+    # REMOVE_AFTER 2027-01-31: retire the Python transfer/checkpoint effect loop after Rust intake supports both phone and native receipts;
+    # retain the existing account authorization, stable inbox projection and recovery semantics.
     def _import_one(self, item, state, call_id):
         source_host = item.get('recording_host')
         if source_host is not None and source_host != self.recording_host:

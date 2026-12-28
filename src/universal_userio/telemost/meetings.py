@@ -43,6 +43,8 @@ class Meetings:
                 'roomhacker@'+host,'env','PYTHONPATH='+REMOTE+'/source',REMOTE+'/venv/bin/python',
                 '-m','universal_userio.telemost.client']
 
+    # REMOVE_AFTER 2027-03-14: retire the direct Python local/SSH meeting command selection in favor of a registered recorder adapter;
+    # preserve exact owner/meeting/request binding, bounded transfers and same-ID lookup.
     def _remote(self,payload,output=None):
         if output is not None:
             result=subprocess.run(self._command(),input=json.dumps(payload).encode(),stdout=output,
@@ -216,6 +218,8 @@ class Meetings:
         if result.returncode:raise RuntimeError('Telemost worker unavailable')
         return result.stdout
 
+    # REMOVE_AFTER 2027-03-14: replace the Python live transcription scheduling loop with the shared native transcription-job runner;
+    # retain current offsets, segment ordering, final archive and explicit meeting consent.
     def _transcribe_live(self,record):
         """Transcribe the meeting while it runs, so the chat is never silent.
 
