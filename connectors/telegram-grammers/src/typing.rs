@@ -22,6 +22,25 @@ fn positive(value:&str)->Option<i32> {
 fn thread(value:&str)->Result<Option<i32>> {
     if value.is_empty(){Ok(None)} else {positive(value).map(Some).ok_or("invalid_request")}
 }
+/// The registered connector receives the existing core action, not a new
+/// independent permission. The exact persisted envelope is the authority;
+/// an accepted row may only replay its existing connector receipt.
+pub(crate) fn core_claim(config:&Config,request_id:&str,input:&Value)->Result<bool>{
+    if !(16..=128).contains(&request_id.len()) || !request_id.bytes().all(|b|
+        b.is_ascii_alphanumeric() || b":_-".contains(&b)) {return Err("invalid_request")}
+    let action_id=format!("action_{}",crate::native::hash(format!("{}\0{}",config.user,request_id).as_bytes()));
+    if input["action_id"]!=action_id {return Err("forbidden")}
+    let db=Connection::open_with_flags(&config.db,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_|"unavailable")?;
+    let row:Option<(String,String)>=db.query_row(
+        "SELECT envelope,status FROM messenger_actions WHERE user_id=?1 AND id=?2 AND request_id=?3",
+        params![config.user,action_id,request_id],|r|Ok((r.get(0)?,r.get(1)?)))
+        .optional().map_err(|_|"unavailable")?;
+    let Some((stored,status))=row else {return Err("forbidden")};
+    let stored:Value=serde_json::from_str(&stored).map_err(|_|"unavailable")?;
+    if stored!=*input || !matches!(status.as_str(),"sending"|"accepted") {return Err("forbidden")}
+    Ok(status=="sending")
+}
+
 impl Intent {
     /// The core has already validated the immutable Messenger claim.
     /// Reuse the connector's exact owned message and enabled account read/reply scope.

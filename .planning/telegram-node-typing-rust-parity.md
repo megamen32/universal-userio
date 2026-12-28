@@ -29,14 +29,38 @@ existing Messenger result wrapper and receipt fields. Bool false or RPC
 error does not report acceptance or authorize retry. This code never
 marks read, writes a chat message or fabricates a provider message id.
 
-TypingStored actor command is implemented, but not reachable from common
-HTTP dispatcher yet; server.rs/capability advertisements unchanged. Next
-gate is hosted Rust compile plus synthetic native direct/group/topic and
-broadcast refusal tests, current core MessengerConnector fixture with
-same request_id, exact account/peer/thread/start-stop and accepted result,
-and operator-controlled routing of a registered test account. Preserve
-existing legacy route until both eligible native account types and failure
-semantics match. No live activation or duplicate owner.
+TypingStored now connects to the existing common HTTP/JSON POST
+/v1/execute operation typing, but only the verified native Client owner
+with current read/reply grants, existing secure claim-journal configuration
+and explicit operator opt-in USERIO_CONNECTOR_ENABLE_TYPING=1. No environment
+or service configuration has been changed. GET /v1/capabilities adds the
+existing typing name only under the same conditions. Verified synthetic
+owners cannot activate the runtime route. Request/response format is
+existing connector v1; no new public operation or permission.
+
+The HTTP boundary checks the exact immutable core messenger_actions row
+(user, action_id, request_id, full envelope, sending state) before a fresh
+native submission. Reuse existing connector journal claim under typing:<id>
+and digest of the exact input. Persist accepted receipt; replay returns that
+historical acceptance without refreshing/canceling the current indicator.
+Accepted core action without a connector receipt cannot generate a new
+native write. Exact rejected-before-SetTyping errors release only the
+pending claim; a dropped actor response after queue admission, Bool false
+or native RPC failure does not authorize retry. Each new typing pulse has
+its own existing core action ID. This is ephemeral acceptance, not
+durable provider message/read state; no fabricated authoritative readback.
+
+Cutover criteria: hosted exact Rust build and typing HTTP/actor fixtures
+including one dispatch, known replay/unknown/non-submission, native direct
+and group/megagroup/topic plus broadcast refusal. Registered Python
+MessengerConnector fixture and unchanged Node route fixture must pass.
+Then operator may explicitly enable a separate already-authorized registered
+native account; verify same start/cancel response, no mark-read/message side
+effect, no simultaneous legacy owner. On failure disable typing opt-in and
+retain existing legacy route/config as rollback. Legacy Node /typing
+REMOVE_AFTER 2027-03-31 remains the existing target; only remove its adapter
+and route after all used account kinds have verified replacement parity
+and no unregistered legacy traffic. No runtime or legacy removal here.
 
 Scope inventory of other used Node routes: /resolve has native username
 contact.resolve but phone fallback includes ImportContacts (actual
@@ -50,6 +74,12 @@ phase/admin scope. They are not removed by this typing slice.
 Executed: exact source SQL fixture tests with synthetic stored message/
 thread, incorrect owner/account/peer/source, revoked read/reply, deleted
 source and unchanged DB bytes. Source parity assertions for native
-SetTyping/start/cancel/topic/provider_read_acknowledged. Rust compiler
-absent on 88; added Rust mocked Invoker tests NOT EXECUTED. No real native
+SetTyping/start/cancel/topic/provider_read_acknowledged. Actual Python registered Messenger synthetic fixture 3/3 tests passed:
+exact current core claim and wire/receipt start/cancel; same action replay
+does not dispatch; dropped acceptance does not re-execute; pre-submission
+refusal permits retry of same unchanged action. Message rows unchanged.
+Actual Node route body executed with mock client in 2/2 tests:
+start/cancel/topic, broadcast refusal, false ACK, foreign account.
+Rust compiler absent on 88; added Rust mocked Invoker and HTTP journal
+tests NOT EXECUTED. No real native
 calls, no push/PR, no deployment and no #134 change.
