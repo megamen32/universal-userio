@@ -2408,6 +2408,9 @@ _chatgpt_chat_accounts: dict[tuple[str, str], str] = {}
 GmailChannelAdapter = MailChannelAdapter
 
 
+# REMOVE_AFTER 2027-01-24: retire UnifiedChannels provider-name dispatch (including _types and download);
+# route HTTP/stdio/scoped channel tools through the account Capability/ConnectorRegistry contract.
+# Keep provider adapters as registered implementations; do not remove stored history or media projection.
 class UnifiedChannels(StoredChannelAdapter):
     """Resolve all current provider wrappers behind one four-method interface."""
 

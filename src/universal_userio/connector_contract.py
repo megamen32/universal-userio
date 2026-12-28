@@ -107,12 +107,16 @@ class ConnectorRegistry:
         policy = self.http_file_send_policies.get(conversation.get('source'))
         return policy(user_id, account_ref, conversation) if policy else None
 
+    # REMOVE_AFTER 2027-01-17: remove unregistered local messenger action selection, including
+    # injected direct providers; expose each owned provider's actions through registered capabilities.
     def select_local_messenger(self, user_id, account_ref, account, injected=None):
         if self.has_account(user_id, account_ref):
             return None
         factory = self.local_messenger_factories.get(account['provider'])
         return factory(user_id, account_ref, account, injected) if factory else injected
 
+    # REMOVE_AFTER 2027-01-17: remove per-request local history factory selection; register
+    # account-scoped history.refresh capability with the same connector registry used for actions.
     def select_local_history(self, store, user_id, account_ref):
         if self.has_account(user_id, account_ref):
             return None
@@ -122,6 +126,8 @@ class ConnectorRegistry:
         factory = self.local_history_factories.get(account['provider'])
         return factory(user_id, account_ref, account) if factory else None
 
+    # REMOVE_AFTER 2027-01-17: delete LegacyHistoryConnector direct-provider compatibility route;
+    # registered history.refresh must project exact account/peer/message IDs and preserve pagination.
     def select_legacy_history(self, store, user_id, account_ref, provider):
         if self.has_account(user_id, account_ref):
             return None

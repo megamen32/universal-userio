@@ -4,6 +4,32 @@ Living plan, 2026-12-15. Owner-approved direction; all steps pending unless
 marked otherwise. Authority for product boundaries, account ownership and
 contact policy: [communications architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md).
 No deployment or production account operation is authorized by this plan.
+## 2026-12-29: mandatory legacy-routing removal dates
+
+The owner's requirement is to retire actual bypasses of the common account
+connector interface, not to delete a particular implementation language.
+Existing source REMOVE_AFTER markers are hard deadlines: the current test
+and image build fail **after** the marked day. A missing replacement is work
+to complete by that day, not a reason to postpone the marker. No working
+implementation is deleted by this tracking change.
+
+| Deadline | Existing bypass to remove | Required replacement and acceptance |
+|---|---|---|
+| 2027-01-10 | connector_draft.prepare: temporary synthetic SMS and ChatGPT account registries | Persist the owned default SMS device and each ChatGPT session as explicit account bindings; migrate existing conversation ownership without crossing tenants or silently choosing another account. Approval selects declared reply capability; retained stable original request ID supports authoritative read-only status after lost ACK. Existing default and account-scoped fixtures pass; ambiguous or missing binding refuses before submission. |
+| 2027-01-17 | local_draft_connector.PreparedReplyConnector / prepare_local, ad-hoc connector_draft_defaults registry | Register actual local/remote providers on account enrollment/startup with declared capabilities. Same draft approval, source identity, reply anchor, attachment and scheduling fences; existing relay/Telegram/WhatsApp/generic route behavior remains through an owned connector binding. No lambda wrapping unregistered outbox calls at approval. Lost ACK recovers from native receipt without a second effect; typed pre-submit refusal permits only authorized retry. |
+| 2027-01-17 | ConnectorRegistry.select_local_messenger, select_local_history, select_legacy_history | Register owned action and live-history capabilities under the same account registry; remove direct/injected provider action fallback and compatibility history wrapper. Keep exact account/peer/message/thread and projection semantics, permissions, cursors and native counter-read. Cross-account and stale source tests refuse, legacy and registered routes no longer coexist. |
+| 2027-01-24 | UnifiedChannels provider-name _types, adapter dispatch and provider-specific attachment-index/download branch | HTTP, stdio MCP and scoped credentials resolve account capabilities via the same registry. Prove list/read/send/download parity including all supported media indices/limits, deny out-of-scope account access, preserve stored read/search and projections; register a new test connector without editing core dispatch. Provider-specific protocol wrappers may remain as registered adapters. |
+
+Removal requires the corresponding synthetic boundary tests and a green
+integrated CI before publication. Verify account-owned route parity and
+rollback through the existing authorized rollout process, never by real test
+messages or telephone calls. If the replacement does not exist yet, implement
+it under the common contract before the deadline. The existing semantic-index
+migration deadline is separate and unchanged. Do not mark canonical
+connector factories, native provider adapters, pure projections, internal
+SQLite storage, or already account-registered operations merely for being
+Python.
+
 ## 2026-12-26: account routing and web uploads
 
 The registered draft path selects one connector before submission. Built-in
