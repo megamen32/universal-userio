@@ -1,4 +1,5 @@
 #[path="fixtures.rs"] mod fixtures;
+mod group_create_transport;
 use grammers_mtsender::InvocationError;
 use grammers_tl_types::{enums as e,functions as f,types as t,Deserializable,Identifiable,RemoteCall,Serializable};
 use grammers_session::{Session,storages::MemorySession,types::{PeerAuth,PeerInfo}};
@@ -26,6 +27,11 @@ impl Invoker for Synthetic {
             use std::io::Write;
             let mut log=std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
             writeln!(log,"{id:08x}").unwrap();
+        }
+        if std::env::var_os("USERIO_TEST_GROUP_CREATE").is_some() {
+            if let Some(response) = group_create_transport::invoke(id, &bytes[4..], &self.0) {
+                return response.and_then(|body| R::Return::from_bytes(&body).map_err(Into::into));
+            }
         }
         if let Ok(path)=std::env::var("USERIO_TEST_WATCH_STATE") {
             let mode=std::fs::read_to_string(&path).unwrap();

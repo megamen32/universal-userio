@@ -488,7 +488,7 @@ MESSENGER_SPECS = (
         'Create a Telegram group or private broadcast channel immediately in one call, without approval. '
         'Use a stable telegram:<TelegramUserID> account_ref. Keep request_id for idempotency: '
         'accepted or uncertain creation must never be repeated under a new ID. '
-        'group_create payload: title and exact participant_ids; channel_create payload: title and optional about. '
+        'group_create payload: title and participant_ids (exact numeric IDs, or @usernames on a supporting connector); channel_create payload: title and optional about. '
         'Inviting/removing members of existing chats and deleting channels still require explicit approval.',
         schema({'account_ref':{'type':'string','pattern':r'^telegram:[1-9][0-9]*$'},
                 'operation':{'type':'string','enum':['group_create','channel_create']},
@@ -506,7 +506,7 @@ MESSENGER_SPECS = (
                 'payload':{'type':'object'},'request_id':{'type':'string','minLength':16,'maxLength':128}},
                ['account_ref','operation','payload','request_id'])),
     ToolSpec('userio.messenger.get',
-        'Read the durable operation and receipt. Sending means UNKNOWN: never replay with a new request ID.',
+        'Read the durable operation and receipt. For registered group creation this can reconcile readback. Sending means UNKNOWN: never replay with a new request ID.',
         schema({'action_id':{'type':'string'}}, ['action_id'])),
     ToolSpec('userio.messenger.approve',
         'Execute only this explicitly approved immutable operation. Bind approval to its exact hash; no automatic model approval.',
