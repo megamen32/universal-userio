@@ -151,12 +151,20 @@ class Meetings:
         payload={'op':'stop','id':record['id'],'owner':owner}
         # A stop is accepted only after reading the durable worker record.
         for attempt in range(2):
-            try:self._remote(payload)
+            acknowledged=False
+            try:
+                self._remote(payload)
+                acknowledged=True
             except Exception:pass
             current=self._remote(dict(payload,op='get'))
             if current.get('id')!=record['id'] or current.get('owner')!=owner:
                 raise ValueError('meeting stop receipt binding mismatch')
             if current.get('stop_requested') is True or current.get('status') in TERMINAL-{'unknown'}:
+                return current
+            if acknowledged and 'stop_requested' not in current:
+                # Legacy worker: its successful RPC accepted the stop, but
+                # GET has no durable marker. Return its actual status without
+                # inventing the marker or repeating the request.
                 return current
             # A read showing the explicit stop marker is absent can only
             # authorize a repeat for the same active meeting.

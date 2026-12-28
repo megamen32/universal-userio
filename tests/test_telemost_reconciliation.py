@@ -71,3 +71,17 @@ def test_worker_stop_survives_stale_snapshot(tmp_path):
     assert worker.get(ID, ARGS['user_id'])['stop_requested'] is True
     assert worker.lookup(ID, ARGS['user_id'])['meeting']['id'] == ID
     assert worker.lookup(str(uuid.uuid4()), ARGS['user_id'])['found'] is False
+
+
+def test_legacy_worker_successful_stop_preserves_current_status(tmp_path, monkeypatch):
+    meetings = Meetings(None, tmp_path)
+    record = {'id': ID, 'owner': ARGS['user_id'], 'status': 'recording'}
+    meetings._save(record)
+    calls = []
+    def remote(payload):
+        calls.append(payload['op'])
+        return record.copy()
+    monkeypatch.setattr(meetings, '_remote', remote)
+    # Old GET lacks the new marker; don't fabricate confirmation or retry.
+    assert meetings.stop(ID, ARGS['user_id']) == record
+    assert calls == ['stop', 'get']
