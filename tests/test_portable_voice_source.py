@@ -55,6 +55,13 @@ class PortableVoiceSourceTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"")
         self.assertIn(detail, result.stderr.decode())
 
+    def test_generated_private_inputs_in_tracked_archive_are_refused(self):
+        external = self.repo / 'deploy/containers/external'
+        external.mkdir(parents=True)
+        (external / 'synthetic.bin').write_bytes(b'not a real artifact')
+        self.commit()
+        self.assert_refused(self.run_helper(), 'generated/private input')
+
     def test_exact_archive_is_repeatable_and_excludes_ignored_files(self):
         (self.repo / "ignored.tmp").write_text("not tracked\n")
         one = self.run_helper()

@@ -10,6 +10,8 @@ on:
       - 'scripts/portable_voice_manifest.py'
       - 'scripts/acquire_himalaya.py'
       - 'scripts/dispatcher_input.py'
+      - 'scripts/asterisk_archive_input.py'
+      - 'deploy/containers/asterisk-debian-amd64.lock.json'
       - 'scripts/container_release.py'
       - 'deploy/containers/requirements*.txt'
       - 'tests/test_portable_voice_source.py'
@@ -17,6 +19,7 @@ on:
       - 'tests/test_portable_voice_manifest.py'
       - 'tests/test_acquire_himalaya.py'
       - 'tests/test_dispatcher_input.py'
+      - 'tests/test_asterisk_archive_input.py'
       - '.github/workflows/portable-voice-core.yml'
 
 permissions:
@@ -70,3 +73,36 @@ jobs:
           docker image inspect --format '{{json .Config.Labels}}' "$tag" | \
             python -c 'import json,os,sys; v=json.load(sys.stdin); assert v.get("com.userio.portable-voice-core")=="1"; assert "com.userio.portable-voice" not in v; assert v.get("org.opencontainers.image.revision")==os.environ["SOURCE_SHA"]'
           echo 'Tracked public core built locally; no registry authentication, image publication or deployment.'
+
+  asterisk-cli-provenance:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Validate archive inputs without network or execution
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          PYTHONPATH="$PWD/scripts" python -B -m unittest discover -s tests -p test_asterisk_archive_input.py
+      - name: Verify the exact observed Debian CLI provenance
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends debian-archive-keyring gpgv
+          test -f /usr/share/keyrings/debian-archive-keyring.gpg
+          python -B scripts/asterisk_archive_input.py \
+            --lock deploy/containers/asterisk-debian-amd64.lock.json \
+            --output "$RUNNER_TEMP/asterisk-input" \
+            --keyring /usr/share/keyrings/debian-archive-keyring.gpg
+          python -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v["cli_version"],v["lock_sha256"])' "$RUNNER_TEMP/asterisk-input/asterisk-input.json"
+          echo 'CLI provenance only, not a compatible deployable ABI or permission to redistribute inputs.'

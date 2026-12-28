@@ -37,6 +37,10 @@ def verify_required_archive_files(sha):
         if not entry:
             continue
         metadata, name = entry.split(b"\t", 1)
+        if (name.startswith(b"deploy/containers/external/")
+                or name in {b"deploy/containers/release.json", b"deploy/containers/portable-release.json"}
+                or name.rsplit(b"/", 1)[-1] == b"userio_hermes_dispatcher.py"):
+            raise SourceError("generated/private input in tracked source")
         mode = metadata.split(b" ", 1)[0]
         if mode == b"160000":
             raise SourceError("Git submodules are not included in the tracked archive")
