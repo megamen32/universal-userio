@@ -46,20 +46,15 @@ async fn manage<I: Invoker>(i: &I, peer: e::InputPeer, v: &Value) -> Result<Valu
     }
     let id = old["message_id"].as_i64().unwrap() as i32;
     if v["op"] == "scheduled_cancel" {
-        i.invoke(&api::DeleteScheduledMessages {
-            peer: peer.clone(),
-            id: vec![id],
-        })
-        .await
-        .map_err(|_| "unknown")?;
-        if history(i, peer)
-            .await?
-            .iter()
-            .any(|r| r["message_id"] == id)
-        {
-            return Err("unknown");
+        let request=api::DeleteScheduledMessages { peer: peer.clone(), id: vec![id] };
+        let mut result=i.invoke(&request).await;
+        let mut rows=history(i, peer.clone()).await?;
+        if matches!(&result,Err(grammers_mtsender::InvocationError::Dropped(_)))
+            && unchanged(&rows,old) && old["schedule_date"].as_i64().is_some_and(|when|when>unix_now().unwrap_or(i64::MAX)) {
+            result=i.invoke(&request).await;
+            rows=history(i, peer).await?;
         }
-        return Ok(json!({"cancelled":true,"message_id":id}));
+        return cancel_readback(&rows, id, result.is_ok(), old["schedule_date"].as_i64(), unix_now()?);
     }
     let when = date(v.get("schedule_date").unwrap_or(&old["schedule_date"]))?;
     if !old["group_id"].is_null() && old["schedule_date"] != when {
@@ -73,7 +68,9 @@ async fn manage<I: Invoker>(i: &I, peer: e::InputPeer, v: &Value) -> Result<Valu
     if old["text"] == text && old["schedule_date"] == when {
         return Ok(json!({"message":old}));
     }
-    i.invoke(&api::EditMessage {
+    // A dropped response does not prove the edit failed. The exact original
+    // scheduled ID and desired fields are the authoritative readback.
+    let request=api::EditMessage {
         peer: peer.clone(),
         id,
         message: (old["text"] != text).then(|| text.to_owned()),
@@ -86,15 +83,73 @@ async fn manage<I: Invoker>(i: &I, peer: e::InputPeer, v: &Value) -> Result<Valu
         schedule_repeat_period: None,
         quick_reply_shortcut_id: None,
         rich_message: None,
-    })
-    .await
-    .map_err(|_| "unknown")?;
-    let row = history(i, peer)
-        .await?
-        .into_iter()
-        .find(|r| r["message_id"] == id && r["text"] == text && r["schedule_date"] == when)
-        .ok_or("unknown")?;
+    };
+    let result=i.invoke(&request).await;
+    let mut rows=history(i, peer.clone()).await?;
+    if matches!(&result,Err(grammers_mtsender::InvocationError::Dropped(_))) && unchanged(&rows,old) {
+        let _result=i.invoke(&request).await;
+        rows=history(i, peer).await?;
+    }
+    edit_readback(rows, id, text, when)
+}
+
+fn unchanged(rows: &[Value], old: &Value) -> bool {
+    rows.iter().any(|r|r["message_id"]==old["message_id"] && r["version"]==old["version"])
+}
+
+fn unix_now() -> Result<i64> {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .ok().and_then(|d|i64::try_from(d.as_secs()).ok()).ok_or("unknown")
+}
+
+fn edit_readback(rows: Vec<Value>, id: i32, text: &str, when: i32) -> Result<Value> {
+    let row=rows.into_iter().find(|r|r["message_id"]==id && r["text"]==text
+                                  && r["schedule_date"]==when).ok_or("unknown")?;
     Ok(json!({"message":row}))
+}
+
+fn cancel_readback(rows: &[Value], id: i32, acknowledged: bool, scheduled: Option<i64>, now: i64) -> Result<Value> {
+    if rows.iter().any(|r|r["message_id"]==id) {
+        return Err("unknown");
+    }
+    // Without the deletion acknowledgement, absence after the scheduled
+    // publish time is ambiguous: it may have been sent, not cancelled.
+    if !acknowledged && !scheduled.is_some_and(|when|when>now) {
+        return Err("unknown");
+    }
+    Ok(json!({"cancelled":true,"message_id":id}))
+}
+
+#[cfg(test)]
+mod reconciliation_tests {
+    use super::*;
+
+    #[test]
+    fn lost_edit_ack_uses_exact_id_and_fields() {
+        let row=json!({"message_id":77,"text":"edited","schedule_date":2000});
+        assert_eq!(edit_readback(vec![row.clone()],77,"edited",2000).unwrap(),
+                   json!({"message":row}));
+        assert!(edit_readback(vec![json!({"message_id":78,"text":"edited","schedule_date":2000})],77,"edited",2000).is_err());
+        assert!(edit_readback(vec![json!({"message_id":77,"text":"old","schedule_date":2000})],77,"edited",2000).is_err());
+    }
+
+    #[test]
+    fn retry_requires_same_original_scheduled_version() {
+        let old=json!({"message_id":77,"version":"original"});
+        assert!(unchanged(&[old.clone()],&old));
+        assert!(!unchanged(&[json!({"message_id":77,"version":"new"})],&old));
+        assert!(!unchanged(&[json!({"message_id":78,"version":"original"})],&old));
+        assert!(!unchanged(&[],&old));
+    }
+
+    #[test]
+    fn lost_cancel_ack_needs_absent_future_id() {
+        assert_eq!(cancel_readback(&[],77,false,Some(2000),1000).unwrap(),json!({"cancelled":true,"message_id":77}));
+        assert!(cancel_readback(&[json!({"message_id":77})],77,false,Some(2000),1000).is_err());
+        assert!(cancel_readback(&[],77,false,Some(1000),1000).is_err());
+        assert!(cancel_readback(&[],77,false,None,1000).is_err());
+        assert!(cancel_readback(&[],77,true,Some(1000),1000).is_ok());
+    }
 }
 
 struct File {
