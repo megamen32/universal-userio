@@ -8,6 +8,7 @@ on:
       - 'tests/test_semantic_fingerprint.py'
       - 'tests/test_semantic_response_identity.py'
       - 'tests/test_semantic_write_hotspot.py'
+      - 'tests/test_remove_after.py'
       - '.github/workflows/history-routing-completion.yml'
   pull_request:
     paths:
@@ -17,6 +18,7 @@ on:
       - 'tests/test_semantic_fingerprint.py'
       - 'tests/test_semantic_response_identity.py'
       - 'tests/test_semantic_write_hotspot.py'
+      - 'tests/test_remove_after.py'
       - '.github/workflows/history-routing-completion.yml'
 permissions:
   contents: read
@@ -31,4 +33,4 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install '.[test,max,fast-agent]'
       - run: python -m pytest -q tests/test_custom_history_binding.py tests/test_telegram_mirror_legacy_projection.py tests/test_messenger_relay.py tests/test_connector_live_history_external.py tests/test_messenger_max.py tests/test_vk_history_connector.py tests/test_dion_history_connector.py tests/test_scoped_permissions.py tests/test_messenger_legacy_history.py tests/test_messenger.py
-      - run: python -m pytest -q tests/test_history_search.py tests/test_semantic_fingerprint.py tests/test_semantic_response_identity.py tests/test_semantic_write_hotspot.py
+      - run: python -m pytest -q tests/test_history_search.py tests/test_semantic_fingerprint.py tests/test_semantic_response_identity.py tests/test_semantic_write_hotspot.py tests/test_remove_after.py

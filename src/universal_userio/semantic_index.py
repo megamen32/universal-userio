@@ -404,7 +404,9 @@ def attach_triggers(store: Any) -> None:
             INSERT INTO search_vector_queue(message_rowid,operation,created_at)
             VALUES(old.rowid,'delete',CAST(strftime('%s','now') AS REAL))
             ON CONFLICT(message_rowid) DO NOTHING; END''')
-    # Existing legacy queue remains intact for matching migration/rollback.
+    # REMOVE_AFTER 2027-03-31: the single-index tables search_vector_state, search_vector_queue and the
+    # fingerprint/checkpoint rows of search_vector_meta, their three triggers above and their import in
+    # ensure_fingerprint. They are kept for the way back to the index used before the per-configuration state.
     # Fan out edits to only the bounded, already known scopes of the owner.
     for event, update in (
         ("insert", "AFTER INSERT ON messages"),
