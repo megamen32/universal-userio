@@ -360,3 +360,70 @@ def test_max_send_reconnect_after_upload_never_reuploads(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match='delivery_uncertain'):api.approve(a['id'],a['hash'],True)
     assert len(uploads)==1
     store.close()
+
+
+def test_max_text_readback_recovers_dropped_ack_without_duplicate_send(tmp_path):
+    store,t,service,cid,api=setup(tmp_path)
+    a=api.propose('max',cid,'max-0-123','reply',{'text':'same text'},'max-readback-lost-ack-1234')
+    envelope=a['envelope'];provider=api._provider('max')
+    mid='900719925474099311'; old_send=t.send
+    def lost_ack(ws,text):
+        frame=json.loads(text)
+        old_send(ws,text)
+        if frame['opcode']==64:
+            t.rows[int(mid)]['cid']=frame['payload']['message']['cid']
+            t.frames.pop()
+            raise OSError('synthetic dropped ACK after provider send')
+    t.send=lost_ack
+    with pytest.raises(OSError):
+        provider.execute(envelope)
+    assert provider.supports_mutation_readback(envelope)
+    verified=provider.readback_mutation(envelope,None)
+    assert verified['provider_message_id']==mid and verified['peer_id']=='0'
+    assert len([f for f in t.calls if f['opcode']==64])==1
+    # A same-text row, a wrong reply anchor, or a foreign account is not proof.
+    t.rows[int(mid)]['cid']+=1
+    assert provider.readback_mutation(envelope,None) is None
+    t.rows[int(mid)]['cid']-=1
+    t.rows[int(mid)]['link']={'type':'REPLY','messageId':999}
+    assert provider.readback_mutation(envelope,None) is None
+    t.rows[int(mid)]['link']={'type':'REPLY','messageId':123}
+    t.rows[int(mid)]['sender']='999'
+    assert provider.readback_mutation(envelope,None) is None
+    t.rows[int(mid)]['sender']='77'
+    assert provider.readback_mutation(dict(envelope,user_id='foreign'),None) is None
+    assert len([f for f in t.calls if f['opcode']==64])==1
+    store.close()
+
+
+def test_max_readback_known_ack_checks_exact_message_and_edit_scope(tmp_path):
+    store,t,service,cid,api=setup(tmp_path)
+    provider=api._provider('max')
+    a=api.propose('max',cid,'max-0-123','reply',{'text':'ack text'},'max-readback-known-ack-1234')
+    e=a['envelope'];receipt=provider.execute(e)
+    assert provider.readback_mutation(e,receipt)['provider_message_id']==receipt['provider_message_id']
+    assert provider.readback_mutation(e,{**receipt,'peer_id':'999'}) is None
+    # Exact message ID plus readback must still check the payload and link.
+    sent=t.rows[int(receipt['provider_message_id'])]
+    sent['text']='other'
+    assert provider.readback_mutation(e,receipt) is None
+    sent['text']='ack text'
+    edit=api.propose('max',cid,'max-0-123','edit',{'text':'edited','expected_text':'before'},'max-readback-edit-1234')['envelope']
+    old_send=t.send
+    def lost_edit_ack(ws,text):
+        frame=json.loads(text)
+        old_send(ws,text)
+        if frame['opcode']==67:
+            t.frames.pop()
+            raise OSError('synthetic dropped edit ACK')
+    t.send=lost_edit_ack
+    assert provider.readback_mutation(edit,None) is None
+    with pytest.raises(OSError):
+        provider.execute(edit)
+    assert provider.readback_mutation(edit,None)['provider_message_id']=='123'
+    t.rows[123]['sender']='999'
+    assert provider.readback_mutation(edit,None) is None
+    assert len([f for f in t.calls if f['opcode']==67])==1
+    assert not provider.supports_mutation_readback(dict(e,action='typing'))
+    assert not provider.supports_mutation_readback(dict(e,action='react'))
+    store.close()
