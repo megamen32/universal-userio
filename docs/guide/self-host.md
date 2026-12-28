@@ -63,6 +63,8 @@ python -m pip install -e '.[test,fast-agent,telegram,max,chatgpt,matrix-calls,te
 python -m pytest -q
 ```
 
+Из системы тестам нужен `ffmpeg`, запускать их надо под обычным пользователем, не под root. В Ubuntu 24.04 двум тестам ещё мешает запрет сетевых пространств имён; команда, которая его снимает, есть там же, где сборка ниже.
+
 Тестам архива звонков нужна собранная программа из `tools/userio-archive-intake`; команда есть в `.github/workflows/public-build.yml`.
 
 ## Задайте конфигурацию
