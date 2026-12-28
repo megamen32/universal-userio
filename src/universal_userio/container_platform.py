@@ -208,7 +208,7 @@ def process_transcription_round(now, scan_at):
         record['status'] = 'RUNNING'; private_write(path, record)
         try:
             result = subprocess.run([sys.executable,
-                '/usr/local/lib/userio/agentcall_recording_transcribe.py',
+                '/usr/local/lib/agentcall/agentcall_recording_transcribe.py',
                 str(RECORDINGS / record['id'] / 'manifest.json')], timeout=1200)
             record['status'] = 'COMPLETE' if result.returncode == 0 else 'FAILED'
         except subprocess.TimeoutExpired:
@@ -359,10 +359,10 @@ def transcriptions():
         record = json.loads(path.read_text())
         if record['status'] == 'RUNNING':
             record['status'] = 'UNKNOWN'; private_write(path, record)
+    scan_at = 0
     while not stopping:
-
-        process_transcription_round()
-        time.sleep(1)
+        scan_at = process_transcription_round(time.monotonic(), scan_at)
+        time.sleep(max(0, scan_at - time.monotonic()))
     return 0
 
 
