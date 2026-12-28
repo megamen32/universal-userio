@@ -188,17 +188,19 @@ def recover_transcription_jobs():
     return 0
 
 
-def process_transcription_round():
-    handover_dir = os.environ.get('USERIO_CALL_HANDOVER_DIR')
-    handover_work = 0
-    if handover_dir:
-        try:
-            uid = int(os.environ.get('USERIO_CALL_HANDOVER_UID', '1000'))
-            gid = int(os.environ.get('USERIO_CALL_HANDOVER_GID', '1000'))
-            handover_work = hand_over_finished(RECORDINGS, handover_dir, uid, gid)
-        except Exception:
-            _warn_once('round', type(Exception).__name__, 'call handover round failed', exc_info=True)
-    recovery_work = recover_transcription_jobs()
+def process_transcription_round(now, scan_at):
+    did_work = False
+    if now >= scan_at:
+        handover_dir = os.environ.get('USERIO_CALL_HANDOVER_DIR')
+        if handover_dir:
+            try:
+                uid = int(os.environ.get('USERIO_CALL_HANDOVER_UID', '1000'))
+                gid = int(os.environ.get('USERIO_CALL_HANDOVER_GID', '1000'))
+                did_work = bool(hand_over_finished(RECORDINGS, handover_dir, uid, gid))
+            except Exception as error:
+                _warn_once('round', type(error).__name__, 'call handover round failed', exc_info=True)
+        did_work = bool(recover_transcription_jobs()) or did_work
+        scan_at = next_scan_at(now, did_work)
     for path in sorted(JOBS.glob('*.json')):
         record = json.loads(path.read_text())
         if record['status'] != 'QUEUED':
@@ -206,14 +208,14 @@ def process_transcription_round():
         record['status'] = 'RUNNING'; private_write(path, record)
         try:
             result = subprocess.run([sys.executable,
-                '/usr/local/lib/agentcall/agentcall_recording_transcribe.py',
+                '/usr/local/lib/userio/agentcall_recording_transcribe.py',
                 str(RECORDINGS / record['id'] / 'manifest.json')], timeout=1200)
             record['status'] = 'COMPLETE' if result.returncode == 0 else 'FAILED'
         except subprocess.TimeoutExpired:
             record['status'] = 'UNKNOWN'
         private_write(path, record)
-        return 1
-    return 1 if (handover_work or recovery_work) else 0
+        return now
+    return scan_at
 
 
 def _handover_uuid(name):
