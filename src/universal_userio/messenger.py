@@ -494,6 +494,13 @@ class Messenger:
                 envelope TEXT NOT NULL,hash TEXT NOT NULL,status TEXT NOT NULL,
                 created_at REAL NOT NULL,receipt TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(user_id,id),UNIQUE(user_id,request_id))''')
+            # A separate journal preserves provider ACK evidence without
+            # exposing it as the final receipt before authoritative readback.
+            self.store._connection.execute('''CREATE TABLE IF NOT EXISTS messenger_mutation_readback (
+                user_id TEXT NOT NULL, action_id TEXT NOT NULL,
+                state TEXT NOT NULL, candidate TEXT NOT NULL DEFAULT '',
+                retry_claimed INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(user_id,action_id))''')
 
     @staticmethod
     def _payload(action, payload):
@@ -898,24 +905,24 @@ class Messenger:
             self.store._connection.execute('BEGIN IMMEDIATE')
             changed=self.store._connection.execute("UPDATE messenger_actions SET status='sending' WHERE user_id=? AND id=? AND status='proposed'",(self.user,action_id)).rowcount
             if changed!=1: raise ValueError('delivery_claim_conflict')
+            self._start_readback(provider,e)
         try:
             result=provider.execute_creation(e)
-            kind='GROUP' if e['operation']=='group_create' else 'CHANNEL'
-            if (not isinstance(result,dict) or result.get('account_ref')!=e['account_ref']
-                    or result.get('operation')!=e['operation'] or result.get('conversation_type')!=kind
-                    or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',str(result.get('peer_id') or ''))
-                    or result.get('status') not in {'complete','partial'} or not result.get('receipt')):
-                raise RuntimeError('dion_creation_receipt_identity_conflict')
-            with self.store._lock,self.store._connection:
-                self.store._connection.execute("UPDATE messenger_actions SET status='accepted',receipt=? WHERE user_id=? AND id=? AND status='sending'",
-                    (canonical(result).decode(),self.user,action_id))
+            self._validate_mutation_receipt(provider,e,result)
         except DeliveryNotSubmittedError:
             with self.store._lock,self.store._connection:
+                self._clear_readback(action_id)
                 self.store._connection.execute("UPDATE messenger_actions SET status='proposed' WHERE user_id=? AND id=? AND status='sending'",(self.user,action_id))
             raise
-        try: provider.project_creation(e,result)
-        except Exception: pass
-        return self.get(action_id)
+        except Exception:
+            pending=self.get(action_id)
+            if pending.get('reconciliation')!='pending': raise
+            return self._readback_action(pending,provider,allow_retry=True)
+        pending=self.get(action_id)
+        if pending.get('reconciliation')=='pending':
+            self._save_candidate(action_id,result)
+            return self._readback_action(self.get(action_id),provider)
+        return self._finish_mutation(action,provider,result)
 
     def _registered_group_create(self, account, operation):
         registry = getattr(self.service, 'connector_registry', None)
@@ -973,13 +980,158 @@ class Messenger:
                 ('accepted' if complete else 'sending', canonical(receipt).decode(), self.user, action_id))
         return self.get(action_id)
 
+    @staticmethod
+    def _supports_readback(provider, envelope):
+        reader = getattr(provider, 'readback_mutation', None)
+        supports = getattr(provider, 'supports_mutation_readback', None)
+        return callable(reader) and callable(supports) and supports(envelope) is True
+
+    def _start_readback(self, provider, envelope):
+        # Called inside the same transaction that claims the mutation.
+        if self._supports_readback(provider, envelope):
+            self.store._connection.execute(
+                "INSERT INTO messenger_mutation_readback (user_id,action_id,state) "
+                "VALUES (?,?,'pending') ON CONFLICT(user_id,action_id) DO NOTHING",
+                (self.user, envelope['action_id']))
+
+    def _save_candidate(self, action_id, result):
+        with self.store._lock, self.store._connection:
+            return self.store._connection.execute(
+                "UPDATE messenger_mutation_readback SET candidate=? "
+                "WHERE user_id=? AND action_id=? AND state='pending' AND candidate=''",
+                (canonical(result).decode(), self.user, action_id)).rowcount == 1
+
+    def _clear_readback(self, action_id):
+        # Only used when provider proves no request was submitted.
+        self.store._connection.execute(
+            "DELETE FROM messenger_mutation_readback WHERE user_id=? AND action_id=? "
+            "AND state='pending' AND candidate=''", (self.user, action_id))
+
+    def _validate_mutation_receipt(self, provider, e, result):
+        if (not isinstance(result,dict) or result.get('account_ref')!=e['account_ref']
+                or not result.get('receipt')):
+            raise RuntimeError('provider_receipt_identity_conflict')
+        if e['action'] in {'telegram_admin','dion_create'}:
+            if (result.get('operation')!=e['operation']
+                    or result.get('status') not in {'complete','partial'}
+                    or (e.get('peer_id') and str(result.get('peer_id'))!=e['peer_id'])):
+                raise RuntimeError('provider_admin_receipt_identity_conflict')
+            if e['action']=='dion_create':
+                kind='GROUP' if e['operation']=='group_create' else 'CHANNEL'
+                if (result.get('conversation_type')!=kind
+                        or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',str(result.get('peer_id') or ''))):
+                    raise RuntimeError('dion_creation_receipt_identity_conflict')
+            return
+        if str(result.get('peer_id'))!=e['peer_id']:
+            raise RuntimeError('provider_receipt_identity_conflict')
+        mid = result.get('provider_message_id')
+        valid_id = isinstance(mid,str) and bool(re.fullmatch(r'[1-9][0-9]*',mid))
+        from .connector_contract import MessengerConnector
+        if isinstance(provider, MessengerConnector) and e['channel'] not in {'telegram', 'max', 'vk'}:
+            valid_id = isinstance(mid, str) and bool(re.fullmatch(r'[^\s\x00-\x1f\x7f]{1,256}', mid))
+        if e['channel']=='dion':
+            valid_id = isinstance(mid,str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{1,160}',mid))
+        if e['channel']=='gmail':
+            from .messenger_email import mail_id
+            valid_id = mail_id(mid) and '@' in mid
+        if e['action'] in {'reply','edit','sticker','file'} and not valid_id:
+            raise RuntimeError('provider_receipt_id_required')
+        if e['action']=='edit' and mid!=e['source_provider_message_id']:
+            raise RuntimeError('edit_receipt_id_conflict')
+
+    def _finish_mutation(self, action, provider, result, *, reconciliation=None):
+        e, action_id = action['envelope'], action['id']
+        with self.store._lock,self.store._connection:
+            changed = self.store._connection.execute(
+                "UPDATE messenger_actions SET status='accepted',receipt=? "
+                "WHERE user_id=? AND id=? AND status='sending'",
+                (canonical(result).decode(),self.user,action_id)).rowcount
+            if changed and reconciliation is not None:
+                self.store._connection.execute(
+                    "UPDATE messenger_mutation_readback SET state=? "
+                    "WHERE user_id=? AND action_id=? AND state='pending'",
+                    (reconciliation,self.user,action_id))
+            if changed and 'upload_id' in e['payload']:
+                self.store._connection.execute(
+                    'UPDATE messenger_uploads SET data=NULL WHERE user_id=? AND id=?',
+                    (self.user,e['payload']['upload_id']))
+        if changed:
+            name = 'project_creation' if e['action']=='dion_create' else 'project_receipt'
+            projector = getattr(provider,name,None)
+            if callable(projector):
+                try: projector(e,result)
+                except Exception: pass
+        return self.get(action_id)
+
+    def _readback_action(self, action, provider=None, *, allow_retry=False):
+        e = action['envelope']
+        if action.get('reconciliation') != 'pending' or action['status'] != 'sending':
+            return action
+        provider = provider or self._provider(e['account_ref'])
+        if (provider is None or getattr(provider,'account_ref',None)!=e['account_ref']
+                or not self._supports_readback(provider,e)):
+            return action
+        candidate = action.get('pending_receipt')
+        try:
+            result = provider.readback_mutation(e, candidate)
+        except Exception:
+            result = None
+        if result is None:
+            # Protocol-specific acknowledgement can itself establish the
+            # effect (e.g. accepted by SMTP, not delivered to recipient).
+            # It is never labeled verified by a counter-read.
+            authority = getattr(provider,'authoritative_mutation_ack',None)
+            if candidate is not None and callable(authority):
+                try:
+                    self._validate_mutation_receipt(provider,e,candidate)
+                    if authority(e,candidate) is True:
+                        return self._finish_mutation(action,provider,candidate,
+                                                     reconciliation='acknowledged')
+                except Exception:
+                    pass
+            return self.get(action['id'])
+        try:
+            if isinstance(result,dict) and result.get('outcome')=='not_applied':
+                # Only a positive native non-application proof and a provider
+                # that explicitly reuses the same idempotency key can retry.
+                # A read-only status call NEVER invokes this retry.
+                retry=getattr(provider,'retry_mutation',None)
+                if (not allow_retry or candidate is not None or not callable(retry)
+                        or result.get('account_ref')!=e['account_ref']
+                        or result.get('action_id')!=action['id']):
+                    return self.get(action['id'])
+                with self.store._lock,self.store._connection:
+                    claimed=self.store._connection.execute(
+                        "UPDATE messenger_mutation_readback SET retry_claimed=1 "
+                        "WHERE user_id=? AND action_id=? AND state='pending' "
+                        "AND candidate='' AND retry_claimed=0",
+                        (self.user,action['id'])).rowcount
+                if claimed != 1:
+                    return self.get(action['id'])
+                try:
+                    retried=retry(e)
+                    self._validate_mutation_receipt(provider,e,retried)
+                    self._save_candidate(action['id'],retried)
+                except Exception:
+                    pass
+                return self._readback_action(self.get(action['id']),provider)
+            self._validate_mutation_receipt(provider,e,result)
+            if candidate is not None:
+                for key in ('provider_message_id','peer_id','operation'):
+                    if candidate.get(key) is not None and candidate[key]!=result.get(key):
+                        raise RuntimeError('mutation_readback_identity_conflict')
+        except Exception:
+            # A failed read cannot invalidate an ACK or permit another write.
+            return self.get(action['id'])
+        return self._finish_mutation(action,provider,result,reconciliation='verified')
+
     def action_status(self, action_id):
         action = self.get(action_id)
         e = action['envelope']
         if action['status'] == 'sending' and e.get('telegram_admin_transport') == 'rust' and self._registered_group_create(
                 e['account_ref'], e.get('operation')):
             return self._reconcile_group_create(action)
-        return action
+        return self._readback_action(action)
 
     def get(self, action_id):
         self._init_actions()
@@ -989,8 +1141,17 @@ class Messenger:
         if row is None: raise KeyError('action_not_found')
         e = json.loads(row['envelope'])
         self._allow(e['account_ref'],'read')
-        return {'id':row['id'],'hash':row['hash'],'status':row['status'], 'created_at':row['created_at'],
-                'envelope':e,'receipt':json.loads(row['receipt']) if row['receipt'] else None}
+        outcome = {'id':row['id'],'hash':row['hash'],'status':row['status'], 'created_at':row['created_at'],
+                   'envelope':e,'receipt':json.loads(row['receipt']) if row['receipt'] else None}
+        with self.store._lock:
+            verification = self.store._connection.execute(
+                'SELECT state,candidate FROM messenger_mutation_readback WHERE user_id=? AND action_id=?',
+                (self.user,action_id)).fetchone()
+        if verification is not None:
+            outcome['reconciliation'] = verification['state']
+            if verification['state']=='pending':
+                outcome['pending_receipt'] = json.loads(verification['candidate']) if verification['candidate'] else None
+        return outcome
 
     def approve(self, action_id, expected_hash, confirm, question=None):
         if confirm is not True: raise ValueError('exact_confirmation_required')
@@ -1000,6 +1161,8 @@ class Messenger:
 
     def _execute_action(self, action, question_proof=None):
         action_id = action['id']; e = action['envelope']
+        if action['status']=='sending' and action.get('reconciliation')=='pending':
+            return self._readback_action(action)
         if e.get('action')=='dion_create':
             if question_proof is not None: raise ValueError('question_proof_not_supported_for_action')
             return self._execute_dion_creation(action)
@@ -1033,24 +1196,25 @@ class Messenger:
                     self.store._connection.execute('BEGIN IMMEDIATE')
                     changed=self.store._connection.execute("UPDATE messenger_actions SET status='sending' WHERE user_id=? AND id=? AND status='proposed'",(self.user,action_id)).rowcount
                     if changed!=1: raise ValueError('delivery_claim_conflict')
+                    self._start_readback(provider,e)
             try:
                 result=provider.execute_telegram_admin(e)
-                if (not isinstance(result,dict) or result.get('account_ref')!=e['account_ref']
-                        or result.get('operation')!=e['operation'] or not result.get('receipt')
-                        or result.get('status') not in {'complete','partial'}):
-                    raise RuntimeError('telegram_admin_receipt_identity_conflict')
-                with self.store._lock,self.store._connection:
-                    self.store._connection.execute("UPDATE messenger_actions SET status='accepted',receipt=? WHERE user_id=? AND id=? AND status='sending'",(canonical(result).decode(),self.user,action_id))
+                self._validate_mutation_receipt(provider,e,result)
             except DeliveryNotSubmittedError:
                 if admin_recovery: raise
                 with self.store._lock,self.store._connection:
+                    self._clear_readback(action_id)
                     self.store._connection.execute("UPDATE messenger_actions SET status='proposed' WHERE user_id=? AND id=? AND status='sending'",(self.user,action_id))
                 raise
-            projector=getattr(provider,'project_receipt',None)
-            if callable(projector):
-                try: projector(e,result)
-                except Exception: pass
-            return self.get(action_id)
+            except Exception:
+                pending=self.get(action_id)
+                if pending.get('reconciliation')!='pending': raise
+                return self._readback_action(pending,provider,allow_retry=True)
+            pending=self.get(action_id)
+            if pending.get('reconciliation')=='pending':
+                self._save_candidate(action_id,result)
+                return self._readback_action(self.get(action_id),provider)
+            return self._finish_mutation(action,provider,result)
         conv = self._conversation(e['account_ref'],e['conversation_id'])
         if str(conv['peer_id'])!=e['peer_id'] or not self.store.route_allowed(
                 user_id=self.user,source=conv['source'],route_id=conv['route_id']):
@@ -1095,46 +1259,30 @@ class Messenger:
             changed = self.store._connection.execute("UPDATE messenger_actions SET status='sending' "
                 "WHERE user_id=? AND id=? AND status='proposed'",(self.user,action_id)).rowcount
             if changed!=1: raise ValueError('delivery_claim_conflict')
+            self._start_readback(provider,e)
         try:
             result = provider.execute(e)
-            if (not isinstance(result,dict) or result.get('account_ref')!=e['account_ref']
-                    or str(result.get('peer_id'))!=e['peer_id'] or not result.get('receipt')):
-                raise RuntimeError('provider_receipt_identity_conflict')
-            mid = result.get('provider_message_id')
-            valid_id = isinstance(mid,str) and bool(re.fullmatch(r'[1-9][0-9]*',mid))
-            from .connector_contract import MessengerConnector
-            if isinstance(provider, MessengerConnector) and e['channel'] not in {'telegram', 'max', 'vk'}:
-                valid_id = isinstance(mid, str) and bool(re.fullmatch(r'[^\s\x00-\x1f\x7f]{1,256}', mid))
-            if e['channel']=='dion':
-                valid_id = isinstance(mid,str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{1,160}',mid))
-            if e['channel']=='gmail':
-                from .messenger_email import mail_id
-                valid_id = mail_id(mid) and '@' in mid
-            if e['action'] in {'reply','edit','sticker','file'} and not valid_id:
-                raise RuntimeError('provider_receipt_id_required')
-            if e['action']=='edit' and mid!=e['source_provider_message_id']:
-                raise RuntimeError('edit_receipt_id_conflict')
-            with self.store._lock, self.store._connection:
-                self.store._connection.execute("UPDATE messenger_actions SET status='accepted',receipt=? "
-                    "WHERE user_id=? AND id=? AND status='sending'",(canonical(result).decode(),self.user,action_id))
-                if 'upload_id' in e['payload']:
-                    self.store._connection.execute('UPDATE messenger_uploads SET data=NULL WHERE user_id=? AND id=?',(self.user,e['payload']['upload_id']))
+            self._validate_mutation_receipt(provider,e,result)
         except DeliveryNotSubmittedError:
             with self.store._lock, self.store._connection:
+                self._clear_readback(action_id)
                 self.store._connection.execute("UPDATE messenger_actions SET status='proposed' WHERE user_id=? AND id=? AND status='sending'",
                                                (self.user,action_id))
             raise
-        projector = getattr(provider,'project_receipt',None)
-        if callable(projector):
-            try: projector(e,result)
-            except Exception:
-                # Acceptance is already durable. A mirror failure may be
-                # reconciled by a read; it must never turn into a new write.
-                pass
+        except Exception:
+            pending = self.get(action_id)
+            if pending.get('reconciliation') != 'pending':
+                raise
+            return self._readback_action(pending,provider,allow_retry=True)
+        pending = self.get(action_id)
+        if pending.get('reconciliation') == 'pending':
+            self._save_candidate(action_id,result)
+            outcome = self._readback_action(self.get(action_id),provider)
+        else:
+            outcome = self._finish_mutation(action,provider,result)
         # Other failures keep the durable sending state. Never infer rejection
         # from a timeout or retry a mutation that could have reached a provider.
-        outcome = self.get(action_id)
-        if question_receipt_context is not None:
+        if question_receipt_context is not None and outcome['status']=='accepted':
             try:
                 q = question_runtime.after_existing_messenger_receipt(
                     self.principal, question_receipt_context)
