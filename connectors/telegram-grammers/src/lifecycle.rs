@@ -201,6 +201,7 @@ pub enum Command {
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
     DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
     Post(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    GroupCreate(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -365,6 +366,16 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let after=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "unknown")?;
                     if selected(after)?!=desired { return Err("unknown") }
                     Ok(())
+                }.await;
+                let _=reply.send(result);
+            }
+            Command::GroupCreate(config,input,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || config.account!=format!("telegram:{expected}") { return Err("forbidden") }
+                    let session=session.as_ref().ok_or("unavailable")?;
+                    tokio::time::timeout(std::time::Duration::from_secs(45),
+                        crate::group_create::execute(&invoker,session.as_ref(),&config,expected,&input))
+                        .await.map_err(|_| "unknown")?
                 }.await;
                 let _=reply.send(result);
             }

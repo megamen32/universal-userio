@@ -80,6 +80,26 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
     if request.get("version") != Some(&json!(1)) || id.is_empty() { return error("invalid_request"); }
     if request.get("account_ref").and_then(Value::as_str) != Some(&config.account) { return error("forbidden"); }
     let op=request["operation"].as_str().unwrap_or("");
+    if op == "group_create" {
+        let Some((owner,runtime))=owner.filter(|(owner,_)| group_create_owner(owner)) else {
+            return error("unsupported_operation");
+        };
+        if !group_create_ready(config) { return error("forbidden"); }
+        let mut input=request["input"].clone();
+        if !input.is_object() { return error("invalid_request"); }
+        input["request_id"]=json!(id);
+        let scope=Config{db:config.db.clone(),user:config.user.clone(),account:config.account.clone(),token_file:String::new()};
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        if owner.watchdog_requests().try_send(crate::lifecycle::Command::GroupCreate(scope,input,tx)).is_err() {
+            return error("unavailable");
+        }
+        return match runtime.block_on(rx).unwrap_or(Err("unknown")) {
+            Ok(result)=>json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":result}),
+            Err(code @ ("invalid_request"|"not_found"|"forbidden"))=>
+                json!({"version":1,"request_id":id,"ok":false,"error":{"code":code,"effect":"none"}}),
+            Err(code)=>error(code),
+        };
+    }
     if op == "contact.resolve" {
         let Some((owner,runtime))=owner else { return error("unsupported_operation"); };
         if !contact_resolution_ready(config) { return error("forbidden"); }
@@ -431,6 +451,15 @@ pub fn serve(server:Server,config:Config,owner:Option<(&VerifiedOwner,&tokio::ru
     Ok(())
 }
 
+fn group_create_owner(owner:&VerifiedOwner)->bool {
+    matches!(owner,VerifiedOwner::Client(_)) ||
+        matches!(owner,VerifiedOwner::Synthetic(_)) && std::env::var_os("USERIO_TEST_GROUP_CREATE").is_some()
+}
+
+fn group_create_ready(config:&Config)->bool {
+    let Ok(db)=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) else { return false };
+    db.query_row("SELECT EXISTS(SELECT 1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram' AND enabled=1 AND can_reply=1)",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false)
+}
 fn reply_ready(config:&Config)->bool {
     use std::os::unix::fs::{MetadataExt,PermissionsExt};
     let Some(dir)=std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR") else { return false };
@@ -469,6 +498,7 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
                 Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_CONNECTOR_ENABLE_REACT").as_deref()==Ok("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some()=>caps.push("react"),
                 _=>()
             }
+            if owner.is_some_and(|(owner,_)| group_create_owner(owner)) && group_create_ready(config) { caps.push("group_create"); }
             (200,json!({"version":1,"capabilities":caps}))
         } else if request.method().as_str() == "POST" && request.url() == "/v1/execute" {
             let mut bytes = Vec::new();
