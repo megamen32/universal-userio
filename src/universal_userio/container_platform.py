@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import signal
+import shutil
 import subprocess
 import sys
 import time
@@ -21,6 +23,11 @@ RECORDINGS = Path('/var/lib/agentcall/recordings')
 JOBS = RECORDINGS / '.container-jobs'
 UNIT = 'agentcall-gatewayd.service'
 HELPER = '/usr/local/lib/userio-container-platform.py'
+HANDOVER_FILES = ('manifest.json', 'caller.wav', 'assistant.wav', 'transcript.json',
+                  'transcript.txt', 'timeline.md', 'transcription-job.json')
+HANDOVER_MIN_FREE = 20 * 1024 ** 3
+HANDOVER_RETENTION = 7 * 24 * 60 * 60
+LOG = logging.getLogger(__name__)
 
 
 def private_write(path, value):
@@ -123,6 +130,128 @@ def submit(args):
     return 0
 
 
+def _handover_uuid(name):
+    import uuid
+    try:
+        value = str(uuid.UUID(name))
+    except (ValueError, AttributeError):
+        return None
+    return value if value == name else None
+
+
+def _handover_state(path):
+    try:
+        value = json.loads(path.read_text())
+        return set(value.get('handed', [])) if isinstance(value, dict) else set()
+    except (FileNotFoundError, OSError, ValueError, TypeError):
+        return set()
+
+
+def _handover_save_state(path, handed):
+    private_write(path, {'handed': sorted(handed)})
+
+
+def _handover_remove_tree(path):
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _handover_copy_file(source, target, uid, gid):
+    if source.is_symlink() or not source.is_file() or source.resolve().parent != source.parent.resolve():
+        raise ValueError('invalid source archive file')
+    with source.open('rb') as src, target.open('xb') as dst:
+        shutil.copyfileobj(src, dst, length=1024 * 1024)
+        dst.flush()
+        os.fchmod(dst.fileno(), 0o640)
+        os.fsync(dst.fileno())
+    os.chown(target, uid, gid)
+
+
+def hand_over_finished(source, target, uid=1000, gid=1000):
+    """Atomically hand one completed recording to a read-only UserIO folder."""
+    source = Path(source).resolve()
+    target = Path(target).resolve()
+    if source == target:
+        raise ValueError('handover source and target must differ')
+    if not source.is_dir():
+        raise OSError('handover source directory unavailable')
+    target.mkdir(parents=True, exist_ok=True, mode=0o750)
+    os.chmod(target, 0o750)
+    os.chown(target, uid, gid)
+    state_path = target / '.handed.json'
+    handed = _handover_state(state_path)
+    cutoff = time.time() - HANDOVER_RETENTION
+
+    for entry in list(target.iterdir()):
+        call_id = _handover_uuid(entry.name)
+        if call_id and not entry.is_symlink() and entry.is_dir():
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    _handover_remove_tree(entry)
+                    handed.add(call_id)
+            except OSError:
+                LOG.warning('call handover retention failed for %s', entry, exc_info=True)
+    _handover_save_state(state_path, handed)
+
+    if shutil.disk_usage(target).free < HANDOVER_MIN_FREE:
+        LOG.warning('call handover skipped: archive disk below 20 GB free')
+        return 0
+
+    for entry in sorted(source.iterdir(), key=lambda item: item.name):
+        call_id = _handover_uuid(entry.name)
+        if not call_id or entry.is_symlink() or not entry.is_dir() or call_id in handed:
+            continue
+        final = target / call_id
+        if final.exists():
+            if final.is_dir() and not final.is_symlink():
+                handed.add(call_id)
+                _handover_save_state(state_path, handed)
+            continue
+        temporary = target / ('.' + call_id + '.tmp')
+        try:
+            if temporary.exists() or temporary.is_symlink():
+                _handover_remove_tree(temporary)
+            manifest = json.loads((entry / 'manifest.json').read_text())
+            job = json.loads((entry / 'transcription-job.json').read_text())
+            if manifest.get('callId') != call_id or manifest.get('complete') is not True:
+                continue
+            if job.get('callId') != call_id or job.get('status') != 'COMPLETE':
+                continue
+            for name in HANDOVER_FILES:
+                path = entry / name
+                if path.is_symlink() or path.resolve().parent != entry.resolve():
+                    raise ValueError('invalid source archive file')
+            temporary.mkdir(mode=0o750)
+            os.chown(temporary, uid, gid)
+            for name in HANDOVER_FILES:
+                _handover_copy_file(entry / name, temporary / name, uid, gid)
+            os.chmod(temporary, 0o750)
+            directory_fd = os.open(temporary, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+            os.replace(temporary, final)
+            directory_fd = os.open(target, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+            handed.add(call_id)
+            _handover_save_state(state_path, handed)
+            return 1
+        except Exception:
+            LOG.warning('call handover skipped %s', call_id, exc_info=True)
+            try:
+                if temporary.exists() or temporary.is_symlink():
+                    _handover_remove_tree(temporary)
+            except OSError:
+                LOG.warning('call handover cleanup failed for %s', temporary, exc_info=True)
+    return 0
+
+
 def transcriptions():
     JOBS.mkdir(mode=0o700, exist_ok=True)
     stopping = False
@@ -135,6 +264,14 @@ def transcriptions():
         if record['status'] == 'RUNNING':
             record['status'] = 'UNKNOWN'; private_write(path, record)
     while not stopping:
+        handover_dir = os.environ.get('USERIO_CALL_HANDOVER_DIR')
+        if handover_dir:
+            try:
+                uid = int(os.environ.get('USERIO_CALL_HANDOVER_UID', '1000'))
+                gid = int(os.environ.get('USERIO_CALL_HANDOVER_GID', '1000'))
+                hand_over_finished(RECORDINGS, handover_dir, uid, gid)
+            except Exception:
+                LOG.warning('call handover round failed', exc_info=True)
         for path in sorted(JOBS.glob('*.json')):
             record = json.loads(path.read_text())
             if record['status'] != 'QUEUED' or stopping: continue
