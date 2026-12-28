@@ -201,6 +201,7 @@ pub enum Command {
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
     DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
     Post(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    TypingStored(crate::store::Config,String,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     GroupCreate(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,crate::group_create::GroupCreateError>>),
     Stop(oneshot::Sender<()>),
 }
@@ -366,6 +367,22 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let after=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_| "unknown")?;
                     if selected(after)?!=desired { return Err("unknown") }
                     Ok(())
+                }.await;
+                let _=reply.send(result);
+            }
+            // Source-ready actor operation. HTTP/capability registration is
+            // intentionally deferred until native conformance is compiled.
+            Command::TypingStored(config,request_id,input,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || config.account!=format!("telegram:{expected}") {
+                        return Err("forbidden");
+                    }
+                    let intent=crate::typing::Intent::load(&config,&request_id,&input)?;
+                    let peer=read_message_peer(library.as_ref(),&invoker,
+                        session.as_ref().ok_or("unavailable")?.as_ref(),&intent.reference)
+                        .await.map_err(|_|"unavailable")?;
+                    let scope=Scope {account_ref:config.account.clone(),peer:peer.id.into(),input_peer:peer.into()};
+                    intent.execute(&invoker,&scope).await
                 }.await;
                 let _=reply.send(result);
             }
