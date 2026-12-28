@@ -29,26 +29,34 @@ try:  # the voice host runs the bridge as a script, not as a package
         BackendConfig,
         EventBroker,
         LocalSpeechPipeline,
+        OWNER_GREETING,
         PreparedCall,
+        READY_SPEECH,
         UUID_KIND,
         handle_call,
         load_wait_prompts,
         pack_audiosocket_frame,
+        text_for_speech,
     )
 except ImportError:  # pragma: no cover - the flat runtime layout
     from agentcall_realtime_bridge import (
         BackendConfig,
         EventBroker,
         LocalSpeechPipeline,
+        OWNER_GREETING,
         PreparedCall,
+        READY_SPEECH,
         UUID_KIND,
         handle_call,
         load_wait_prompts,
         pack_audiosocket_frame,
+        text_for_speech,
     )
 
 MEMBER = "org.matrix.msc3401.call.member"
 CALLEE_ACTION = "matrix_answer_transport"
+OWNER_CALL_SECONDS = 7200  # as on the phone line
+MEDIA_SETTLES, KEY_ARRIVES = 0.4, 1.8  # until a client that has just taken our track really plays it
 
 
 def server_voice_config(config):
@@ -80,6 +88,11 @@ def resolve_person(caller: str, identities: Mapping[str, str]) -> str:
         raise PermissionError("matrix caller is not a registered person on this host")
     uuid.UUID(person)
     return person
+
+
+def is_owner(person: str, identities: Mapping[str, str]) -> bool:
+    """The owner is the person whose phone number this host knows. Other registered callers are guests."""
+    return any(key.startswith("phone:") and value == person for key, value in identities.items())
 
 
 def load_identities(settings: Mapping[str, str] | None = None) -> Mapping[str, str]:
@@ -168,6 +181,25 @@ async def feed_incoming_audio(reader, frames, *, transport_ready, stopped,
         reader.feed_data(pack_audiosocket_frame(0x16, frame))
         fed += 1
     return fed
+
+
+async def watch_call(room, caller: str, hang_up, control, *, every: float = 5, missing: int = 3) -> None:
+    """End the call when the caller is gone, and tell the runtime now and then that it is still on.
+
+    The runtime gives up on a control stream that is silent for four minutes.
+    """
+    gone = beat = 0
+    while True:
+        await asyncio.sleep(every)
+        there = any(participant.identity.startswith(caller + ":") for participant in room.remote_participants.values())
+        gone = 0 if there else gone + 1
+        if gone >= missing:
+            hang_up()
+            return
+        beat += 1
+        if beat % 12 == 0 and control is not None:
+            control.write(b'{"event": "alive"}\n')
+            await control.drain()
 
 
 class _RtcWriter:
@@ -290,13 +322,18 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
     own_user_id = str(account.get("matrix_user_id") or "")
     device = str(identity.get("device_id") or "")
     if not device:
-        devices = _request(server, token, "GET", "/_matrix/client/v3/devices")
+        devices = await asyncio.to_thread(_request, server, token, "GET", "/_matrix/client/v3/devices")
         device = str((devices.get("devices") or [{}])[0].get("device_id") or "")
         if not device:
             raise ValueError("Matrix answer device is unknown")
 
     room_path = "/_matrix/client/v3/rooms/" + urllib.parse.quote(room_id, safe="")
-    state = _request(server, token, "GET", room_path + "/state")
+    state = await asyncio.to_thread(_request, server, token, "GET", room_path + "/state")
+    joined = {str(event.get("state_key")) for event in state
+              if event.get("type") == "m.room.member"
+              and (event.get("content") or {}).get("membership") == "join"}
+    if not own_user_id or own_user_id == caller or joined != {own_user_id, caller}:
+        raise PermissionError("Matrix call room is not the exact caller-callee pair")
     # Match the outgoing transport: joining without authenticated MatrixRTC
     # media keys would publish clear media into an encrypted room. Keep this
     # closed until the account's Matrix crypto session can supply those keys.
@@ -305,11 +342,6 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         from universal_userio.matrix_rtc_crypto import MediaEncryption
         crypto = MediaEncryption(request, control_reader, writer)
         device = await crypto.prepare()
-    joined = {str(event.get("state_key")) for event in state
-              if event.get("type") == "m.room.member"
-              and (event.get("content") or {}).get("membership") == "join"}
-    if own_user_id not in joined or caller not in joined:
-        raise PermissionError("Matrix call room does not hold caller and callee")
     focus = dict(call.get("focus") or {})
     if not focus.get("livekit_service_url"):
         raise ValueError("Matrix call has no LiveKit focus")
@@ -324,9 +356,9 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         "m.call.intent": "audio", "membershipID": str(uuid.uuid4()), "scope": "m.room",
     }
     membership_path = room_path + "/state/" + MEMBER + "/" + urllib.parse.quote(state_key, safe="")
-    openid = _request(server, token, "POST",
-                      "/_matrix/client/v3/user/" + urllib.parse.quote(own_user_id, safe="") + "/openid/request_token", {})
-    sfu = _request(rtc_auth_url, "", "POST", "/sfu/get",
+    openid = await asyncio.to_thread(_request, server, token, "POST",
+                                     "/_matrix/client/v3/user/" + urllib.parse.quote(own_user_id, safe="") + "/openid/request_token", {})
+    sfu = await asyncio.to_thread(_request, rtc_auth_url, "", "POST", "/sfu/get",
                     {"room": room_id, "openid_token": openid, "device_id": device})
     room = rtc.Room()
     source = rtc.AudioSource(48000, 1, queue_size_ms=200)
@@ -334,6 +366,12 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
     stopped = asyncio.Event()
     transport_ready = asyncio.Event()
     media_tasks: set[asyncio.Task] = set()
+
+    def hang_up(*_) -> None:
+        if not stopped.is_set():
+            stopped.set()
+            audio_reader.feed_eof()
+
     published = False
     membership_clear_ack = False
     disconnected = False
@@ -344,8 +382,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             if crypto and (publication.encryption_type != rtc.EncryptionType.GCM or
                            not await crypto.authorize(room, participant.identity)):
                 control_broker.failed = True
-                stopped.set()
-                audio_reader.feed_eof()
+                hang_up()
                 return
             stream = rtc.AudioStream(track, sample_rate=48000, num_channels=1, frame_size_ms=20, capacity=100)
 
@@ -359,8 +396,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             control_broker.failed = True
             if crypto:
                 crypto.failure = type(error).__name__
-            stopped.set()
-            audio_reader.feed_eof()
+            hang_up()
 
     @room.on("track_subscribed")
     def subscribed(track, publication, participant) -> None:
@@ -369,12 +405,22 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             media_tasks.add(task)
             task.add_done_callback(media_tasks.discard)
 
+    @room.on("participant_disconnected")
+    def left(participant) -> None:
+        if participant.identity.startswith(caller + ":"):
+            hang_up()
+
+    room.on("disconnected")(hang_up)
+
     # The engine expects the call id as the first audio frame.
     engine_call_id = str(call.get("engine_call_id") or uuid.uuid4())
     control_broker = _ControlBroker(broker, writer, call_id=engine_call_id)
     max_seconds = int(call.get("max_seconds") or 120)
     if not 30 <= max_seconds <= 600:
         max_seconds = 120
+    owner = is_owner(person, settings)
+    if owner:
+        max_seconds = OWNER_CALL_SECONDS
     try:
         # The whole setup belongs to the cleanup: a failure after the
         # membership is published must not leave a stale call member, a
@@ -382,32 +428,41 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         await room.connect(sfu["url"], sfu["jwt"], crypto.options(rtc) if crypto else rtc.RoomOptions(connect_timeout=15))
         # The membership is published only after the media is ready, so a failed
         # setup never leaves a stale call member behind.
-        _request(server, token, "PUT", membership_path, content)
+        await asyncio.to_thread(_request, server, token, "PUT", membership_path, content)
         published = True
         if crypto:
-            await crypto.start(room, lambda: (stopped.set(), audio_reader.feed_eof()))
-        await room.local_participant.publish_track(
+            await crypto.start(room, hang_up)
+        publication = await room.local_participant.publish_track(
             rtc.LocalAudioTrack.create_audio_track("UserIO Secretary", source),
             rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE),
         )
 
         if crypto:
             await crypto.wait_ready()
-        pipeline = LocalSpeechPipeline(config)
-        greeting_pcm, attention_pcm = await asyncio.gather(
-            asyncio.to_thread(pipeline.synthesize, "Здравствуйте. Я голосовой секретарь. Слушаю вас."),
-            asyncio.to_thread(pipeline.synthesize, config.attention_prompt),
-        )
+        try:  # words spoken before the caller's client takes the track are lost to him
+            await asyncio.wait_for(publication.wait_for_subscription(), 5)
+        except asyncio.TimeoutError:
+            pass
+        await asyncio.sleep(MEDIA_SETTLES if crypto is None else KEY_ARRIVES)
+        greeting = OWNER_GREETING if owner else "Здравствуйте. Я голосовой секретарь. Слушаю вас."
+        greeting_pcm = READY_SPEECH.get(text_for_speech(greeting)) or await asyncio.to_thread(
+            LocalSpeechPipeline(config).synthesize, greeting)
+        try:
+            from .agentcall_dot import matrix_dot
+        except ImportError:  # pragma: no cover - the flat runtime layout
+            from agentcall_dot import matrix_dot
         prepared = PreparedCall(
-            "Здравствуйте. Я голосовой секретарь. Слушаю вас.", greeting_pcm,
-            config.attention_prompt, attention_pcm,
-            "Владелец звонит личному помощнику через Matrix. Выясни его задачу, не предполагай цель звонка.",
-            {"call_mode": "incoming", "voice_transport": "matrix", "voice_target": caller,
+            greeting, greeting_pcm, "", bytes(320),
+            "Владелец звонит личному помощнику через Matrix. Выясни его задачу, не предполагай цель звонка." if owner else "",
+            {"call_mode": "incoming" if owner else "incoming_guest", "voice_transport": "matrix", "voice_target": caller,
              **recipient_context(call, caller=caller, account_ref=str(account.get("id") or ""), room_id=room_id)},
             time.time(), load_wait_prompts(),
             account_ref=str(account.get("id") or ""), peer_ref=room_id, peer_label=caller,
             host_answered_incoming=True,
+            matrix_inbound_transport=True,
+            dot=matrix_dot(caller, own_user_id),
         )
+        media_tasks.add(asyncio.create_task(watch_call(room, caller, hang_up, writer)))
         audio_reader.feed_data(pack_audiosocket_frame(UUID_KIND, uuid.UUID(engine_call_id).bytes))
         # The call id is the first frame of the reader; only now may the incoming
         # audio follow it.
@@ -428,7 +483,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         if published:
             # The call member of this participant never outlives the call.
             try:
-                clear = _request(server, token, "PUT", membership_path, {})
+                clear = await asyncio.to_thread(_request, server, token, "PUT", membership_path, {})
                 event_id = clear.get("event_id") if isinstance(clear, Mapping) else None
                 membership_clear_ack = isinstance(event_id, str) and bool(event_id.strip())
             except Exception:

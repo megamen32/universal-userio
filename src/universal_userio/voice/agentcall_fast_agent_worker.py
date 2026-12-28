@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 
 VOICE_LANGUAGE_POLICY = (
@@ -45,9 +46,7 @@ def status_agent_instruction():
 
 class VoiceWorker:
     def __init__(self, python, boot, *, env, cwd, timeout=15):
-        self.process = subprocess.Popen([python, str(Path(__file__).resolve())],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, env=env, cwd=cwd)
+        self.process = take_worker([python, str(Path(__file__).resolve())], env, cwd)
         self.responses = queue.Queue(maxsize=2)
         self.closed = False
         def read():
@@ -68,7 +67,7 @@ class VoiceWorker:
             self.send(boot)
             ready = self.receive(timeout)
             if ready.get('event') != 'ready':
-                raise RuntimeError('FastAgent SDK worker failed initialization')
+                raise RuntimeError('FastAgent SDK worker failed initialization: '+str(ready.get('reason') or 'no reason'))
         except BaseException:
             self.close()
             raise
@@ -148,7 +147,46 @@ def server_environments(servers, python_path):
 
 def voice_servers(context, servers):
     if context.get('call_mode') in ('qa_scoped','recipient_bound'):return ['agentcall']
-    return ['AgentHerder','agentcall']+(['NoticePlace'] if 'NoticePlace' in servers else [])
+    return ['AgentHerder','agentcall']+[name for name in ('NoticePlace',) if name in servers]
+
+
+# The voice model is quick and small: it sees the tools a call needs, not all two hundred.
+VOICE_TOOLS = {
+    'AgentHerder': ['session_list', 'search_sessions', 'session_status', 'session_last_assistant', 'session_messages',
+                    'deliver_message', 'deliver_receipt', 'session_create', 'session_resume', 'session_stop',
+                    'discover_projects'],
+}
+
+
+SPARE = {}  # one worker that has read the SDK and waits for a call
+SPARE_LOCK = threading.Lock()
+
+
+def start_worker(command, env, cwd):
+    return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, env=env, cwd=cwd)
+
+
+def take_worker(command, env, cwd):
+    with SPARE_LOCK:
+        spare = SPARE.pop('process', None)
+    if spare is None or spare.poll() is not None or SPARE.get('for') != (command, env, cwd):
+        if spare is not None:
+            spare.kill()
+            spare.wait()
+        return start_worker(command, env, cwd)
+    return spare
+
+
+def keep_in_memory(python, env, cwd, *, every=300):
+    """Keep one worker started: reading the SDK from a busy disk takes up to a minute, a caller hears silence."""
+    command = [python, str(Path(__file__).resolve())]
+    while True:
+        with SPARE_LOCK:
+            spare = SPARE.get('process')
+            if spare is None or spare.poll() is not None:
+                SPARE.update({'for': (command, env, cwd), 'process': start_worker(command, env, cwd)})
+        time.sleep(every)
 
 
 async def serve(wire):
@@ -159,6 +197,8 @@ async def serve(wire):
     import yaml
     boot = json.loads(await asyncio.to_thread(sys.stdin.readline, 65537))
     config = private_path(boot['config'])
+    os.environ['AGENTCALL_TURN_CONTEXT'] = boot['context']
+    os.environ['AGENTCALL_ACCESS_STATE'] = boot.get('access', '')
     card = private_path(boot['card'])
     settings=yaml.safe_load(config.read_text()) or {}
     settings['llm_retries']=0
@@ -174,6 +214,8 @@ async def serve(wire):
     server_environments(servers, boot.get('python_path') or '')
     context = json.loads(private_path(boot['context']).read_text())
     selected = voice_servers(context, servers)
+    if boot.get('own_server_only'):  # Agent Herder or Notice Place did not answer: commands and incidents still work
+        selected = ['agentcall']
     if context.get('call_mode') == 'qa_scoped':
         from noticeplace_voice_context import qa_incident_scope, qa_scope_environment
         qa_incident_scope(context)
@@ -187,9 +229,10 @@ async def serve(wire):
     full=json.loads(card.read_text());full['model']=boot['model']
     full['instruction']=compose_voice_instruction(full.get('instruction'))
     full['servers']=selected
+    full['tools']={name:tools for name,tools in VOICE_TOOLS.items() if name in selected}
     card.write_text(json.dumps(full,ensure_ascii=False))
     status=card.with_name(card.stem+'-status.yaml')
-    status.write_text(json.dumps(dict(full,name='voice_status',default=False,servers=[],
+    status.write_text(json.dumps(dict(full,name='voice_status',default=False,servers=[],tools={},
         instruction=status_agent_instruction()),
         ensure_ascii=False))
     os.chmod(status,0o600)
@@ -258,5 +301,6 @@ if __name__ == '__main__':
     wire = sys.stdout
     sys.stdout = sys.stderr  # SDK console cannot corrupt the private IPC channel.
     try:asyncio.run(serve(wire))
-    except BaseException:
-        wire.write('{"event":"closed"}\n');wire.flush()
+    except BaseException as failure:
+        while isinstance(failure, BaseExceptionGroup):failure=failure.exceptions[0]
+        wire.write(json.dumps({'event':'closed','reason':f'{type(failure).__name__}: {str(failure)[:200]}'})+'\n');wire.flush()

@@ -18,10 +18,13 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from universal_userio.voice.agentcall_gptadmin import gptadmin_exec
 from universal_userio.voice.secretary_chat_projection import secretary_message_text
 
 
 AGENT_HERDER_URL = os.environ.get("AGENTCALL_HERDER_URL", "http://127.0.0.1:18787").rstrip('/')
+# `incoming`: the owner calls the assistant; `owner`: the assistant calls the owner.
+OWNER_MODES = ('incoming', 'owner')
 ALLOWED_HARNESSES = {"codex", "hermes", "opencode", "zcode", "claude", "qoder", "fast-agent", "chatgpt"}
 CONTINUE_RE = re.compile(
     r"\b(?:продолж(?:и|ите|ай|айте)|запуст(?:и|ите)|начн(?:и|ите)|"
@@ -90,7 +93,7 @@ def load_context(path: Path, *, enforce_runtime_path: bool = True) -> dict[str, 
         if not context['voice_recipient_proof'] or not context['voice_receipt_id']:
             raise PermissionError('a server recipient receipt is required')
         context['session_id'] = context['session_harness'] = ''
-    elif context['call_mode'] != 'incoming' and (not context["session_id"] or context["session_harness"] not in ALLOWED_HARNESSES):
+    elif context['call_mode'] not in OWNER_MODES and (not context["session_id"] or context["session_harness"] not in ALLOWED_HARNESSES):
         raise ValueError("a supported exact Agent Herder session is required")
     return context
 
@@ -345,7 +348,7 @@ def register_secretary_switch(server, context):
 def build_server(context: dict[str, str]) -> MCPServer:
     if context.get('call_mode') in ('qa_scoped','recipient_bound'):
         return build_scoped_server(context)
-    if context.get('call_mode') == 'incoming':
+    if context.get('call_mode') in OWNER_MODES:
         return build_incoming_server(context)
     server = MCPServer(
         "agentcall-session",
@@ -550,7 +553,50 @@ def build_incoming_server(context: dict[str, str], store=None, userio_chats=None
                                  for item in (header.get('messages') or [])]}
         return audited('secretary_chats_read', read)
 
+    register_commands(server, context)
     return server
+
+
+COMMAND_HOSTS = {'100': 'shell:server-100', '88': 'shell:server-88-full', '44': 'shell:server-44'}
+
+
+def command_answer(raw: Any, waiting: dict[str, str]) -> dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {'stdout': raw}
+    task = raw.get('task_id') or raw.get('job_id')
+    if raw.get('status') in ('running', 'working') and task:
+        name = 'cmd-' + hashlib.sha256(str(task).encode()).hexdigest()[:10]
+        waiting[name] = json.dumps(raw.get('wait', {}).get('args') or {'taskId': task})
+        return {'running_command': name, 'note': 'Ещё выполняется. Скажи, что запущено: итог телефон скажет сам.'}
+    if isinstance(raw.get('result'), dict):
+        raw = raw['result']
+    output = _session_text(str(raw.get('stdout') or ''), 6000)
+    return {'finished': True, 'exit_code': raw.get('exit_code', raw.get('returncode')), 'output': output,
+            'errors': _session_text(str(raw.get('stderr') or ''), 1500)}
+
+
+def register_commands(server, context):
+    if not os.environ.get('GPTADMIN_MCP_URL'):
+        return
+    waiting: dict[str, str] = {}
+
+    @server.tool(description='Run a shell command on the owner\'s server 100, 88 or 44 as his ordinary user and return its output. '
+                 'Use it for disk space, load, logs, service state, files, git and any other work on the servers. '
+                 'A command that needs root starts with sudo. A long one comes back as running_command.')
+    def run_command(server: str, command: str) -> dict[str, Any]:
+        refresh_context(context)
+        host = COMMAND_HOSTS.get(re.sub(r'\D', '', server))
+        if not host:
+            raise ValueError('server is 100, 88 or 44')
+        return command_answer(gptadmin_exec(
+            f'return await mcp.sh({json.dumps(host)}, {json.dumps(command)}, {{timeout: 600}})'), waiting)
+
+    @server.tool(description='Read the state and output of a command that came back as running_command.')
+    def command_result(running_command: str) -> dict[str, Any]:
+        refresh_context(context)
+        if running_command not in waiting:
+            raise ValueError('no such command in this call')
+        return command_answer(gptadmin_exec(
+            f'return await mcp.tasks.wait({waiting[running_command]}, {{timeout_ms: 8000}})'), waiting)
 
 
 def main() -> None:

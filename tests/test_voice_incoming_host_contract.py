@@ -2,14 +2,18 @@
 
 Actual voice turn loop with isolated existing fixture; no sockets/providers/device.
 """
+import types
 import unittest
 from dataclasses import replace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 import test_voice_engine_fast_agent as fixtures
 
 
+BRIDGE = types.SimpleNamespace(words={"asked": "Соединяю.", "no_answer": "Не отвечает.", "dot_left": "Ушёл."})
+
+
 class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
-    async def scenario(self, mode, *, explicit=False, host_prepared=True):
+    async def scenario(self, mode, *, explicit=False, host_prepared=True, dot=None, matrix_inbound=False, phone_listener=None):
         fixture=fixtures.CallPeerSnapshotTests();fixture.setUp()
         for action,args,kwargs in fixture._cleanups:self.addCleanup(action,*args,**kwargs)
         fixture._cleanups.clear()
@@ -18,14 +22,17 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
         cli_hangup=AsyncMock(side_effect=FileNotFoundError('/usr/sbin/asterisk')) if host_prepared else AsyncMock()
         answer=AsyncMock(return_value=True);hangup=AsyncMock();closed=[]
         async def incoming_handle(reader,writer,broker,config,prepared,**kwargs):
-            prepared={k:replace(v,agent_context={'call_mode':mode},host_answered_incoming=host_prepared) for k,v in prepared.items()}
+            prepared={k:replace(v,agent_context={'call_mode':mode},host_answered_incoming=host_prepared, dot=dot, matrix_inbound_transport=matrix_inbound) for k,v in prepared.items()}
             class Writer:
                 def close(self):closed.append(True);writer.close()
                 async def wait_closed(self):await writer.wait_closed()
             with patch.object(fixtures.bridge,'wait_for_sip_answer',cli_answer),patch.object(fixtures.bridge,'request_asterisk_hangup',cli_hangup):
                 return await original(reader,Writer(),broker,config,prepared,
                     answer_gate=answer if explicit else None,hangup=hangup if explicit else None)
-        with patch.object(fixtures.bridge,'handle_call',side_effect=incoming_handle):
+        import sys, types
+        listener = phone_listener if phone_listener is not None else Mock()
+        phone = types.SimpleNamespace(PhoneKeys=lambda: listener)
+        with patch.dict(sys.modules, {"agentcall_phone_keys": phone}), patch.object(fixtures.bridge,'handle_call',side_effect=incoming_handle):
             events,_,_=await fixture.scenario(incoming=True)
         return events,cli_answer,cli_hangup,answer,hangup,closed
 
@@ -36,6 +43,34 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Сервис работает.',[e.get('text') for e in events])
         self.assertEqual(events[-1]['event'],'ended');self.assertTrue(closed)
         cli_answer.assert_not_awaited();cli_hangup.assert_not_awaited()
+
+    async def test_owner_route_requires_host_owned_opt_in_and_preserves_fallback(self):
+        import sys, types
+        for address, repeat, expected in ((None, False, 0), (BRIDGE, False, 1), (BRIDGE, True, 0)):
+            talk = AsyncMock(return_value="no_answer")
+            dot = types.SimpleNamespace(talk_to_dot=talk, wants_assistant=lambda: repeat)
+            with patch.dict(sys.modules, {"agentcall_dot": dot}):
+                events, *_ = await self.scenario("incoming", dot=address)
+            self.assertEqual(talk.await_count, expected)
+            self.assertEqual(events[-1]["event"], "ended")
+
+    async def test_matrix_dot_never_starts_physical_phone_keys(self):
+        import sys, types
+        for matrix_inbound in (True, False):
+            listener = Mock()
+            talk = AsyncMock(return_value="no_answer")
+            dot = types.SimpleNamespace(talk_to_dot=talk, wants_assistant=lambda: False)
+            with patch.dict(sys.modules, {"agentcall_dot": dot}):
+                await self.scenario("incoming", dot=BRIDGE,
+                                    matrix_inbound=matrix_inbound, phone_listener=listener)
+            talk.assert_awaited_once()
+            self.assertIs(talk.await_args.kwargs["phone"], None if matrix_inbound else listener)
+            if matrix_inbound:
+                listener.start.assert_not_called()
+                listener.close.assert_not_called()
+            else:
+                listener.start.assert_called_once()
+                listener.close.assert_called_once()
 
     async def test_incoming_guest_also_avoids_container_cli(self):
         events,cli_answer,cli_hangup,_,_,closed=await self.scenario('incoming_guest')
@@ -80,19 +115,21 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
                              '/usr/local/lib/agentcall/incoming-greeting.wav')
 
     def test_prepare_incoming_reads_owner_and_guest_assets_from_data_root(self):
-        import os,tempfile,wave
+        import os,sys,tempfile,types,wave
         from pathlib import Path
         with tempfile.TemporaryDirectory() as folder:
             for name in ('incoming-greeting.wav','incoming-guest-greeting.wav'):
                 with wave.open(str(Path(folder)/name),'wb') as wav:
                     wav.setparams((1,2,8000,0,'NONE','not compressed'))
                     wav.writeframes(b'\xe8\x03\x18\xfc'*16000)
-            with patch.dict(os.environ,{'AGENTCALL_ASSET_ROOT':folder,'AGENTCALL_OUTBOUND_TARGET':'+79990000001'},clear=True),patch.object(fixtures.bridge,'load_wait_prompts',return_value=(('Жду.',b'\xe8\x03'*30000),)):
+            dot=types.SimpleNamespace(phone_dot=lambda:BRIDGE)
+            with patch.dict(sys.modules,{'agentcall_dot':dot}),patch.dict(os.environ,{'AGENTCALL_ASSET_ROOT':folder,'AGENTCALL_OUTBOUND_TARGET':'+79990000001'},clear=True),patch.object(fixtures.bridge,'load_wait_prompts',return_value=(('Жду.',b'\xe8\x03'*30000),)):
                 controller=fixtures.bridge.CallController(fixtures.bridge.BackendConfig.from_environment(),{})
                 for caller,mode in (('+79990000001','incoming'),('','incoming_guest')):
                     receipt=controller.prepare_incoming(caller)
                     prepared=controller.prepared_calls[receipt['call_id']]
                     self.assertEqual(prepared.agent_context['call_mode'],mode)
+                    self.assertEqual(prepared.dot, BRIDGE if mode == 'incoming' else None)
                     self.assertTrue(prepared.greeting_pcm);self.assertTrue(prepared.host_answered_incoming)
 
 from test_voice_engine_fast_agent import isolate_voice_engine
