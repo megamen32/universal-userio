@@ -135,7 +135,7 @@ class TelegramMirrorProvider:
             message_id=str(projected['source']['provider_message_id']),row=row,column=column,
             button_text=button_text)
 
-    def supports_mutation_readback(self, envelope):
+    def _supports_admin_readback(self, envelope):
         outbox=getattr(self.service,'telegram_outbox',None)
         supports=getattr(outbox,'supports_telegram_admin_status',None)
         return (envelope.get('action')=='telegram_admin'
@@ -143,8 +143,8 @@ class TelegramMirrorProvider:
                 and callable(getattr(outbox,'telegram_admin_status',None))
                 and (not callable(supports) or supports()))
 
-    def readback_mutation(self, envelope, receipt=None):
-        if (not self.supports_mutation_readback(envelope)
+    def _readback_admin_mutation(self, envelope, receipt=None):
+        if (not self._supports_admin_readback(envelope)
                 or envelope.get('account_ref')!=self.account_ref
                 or envelope.get('user_id')!=self.authorized_user
                 or envelope.get('channel')!='telegram'):
@@ -412,6 +412,8 @@ class TelegramMirrorProvider:
     def supports_mutation_readback(self, envelope):
         outbox = getattr(self.service, 'telegram_outbox', None)
         action = envelope.get('action')
+        if action == 'telegram_admin':
+            return self._supports_admin_readback(envelope)
         if action == 'react':
             support = getattr(outbox, 'supports_reaction_readback', None)
             return callable(getattr(outbox, 'read_reaction', None)) and (
@@ -428,6 +430,8 @@ class TelegramMirrorProvider:
         text-only history matching. The normal direct path has already read
         the native message; a lost transport ACK must recover independently.
         """
+        if envelope.get('action')=='telegram_admin':
+            return self._readback_admin_mutation(envelope,receipt)
         if ((envelope.get('account_ref'), envelope.get('user_id')) !=
                 (self.account_ref, self.authorized_user)
                 or not self.supports_mutation_readback(envelope)):
