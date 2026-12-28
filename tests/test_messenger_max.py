@@ -381,6 +381,10 @@ def test_max_text_readback_recovers_dropped_ack_without_duplicate_send(tmp_path)
     verified=provider.readback_mutation(envelope,None)
     assert verified['provider_message_id']==mid and verified['peer_id']=='0'
     assert len([f for f in t.calls if f['opcode']==64])==1
+    duplicate=int(mid)+1
+    t.rows[duplicate]={**t.rows[int(mid)],'id':str(duplicate),'time':1700000003000}
+    assert provider.readback_mutation(envelope,None) is None
+    del t.rows[duplicate]
     # A same-text row, a wrong reply anchor, or a foreign account is not proof.
     t.rows[int(mid)]['cid']+=1
     assert provider.readback_mutation(envelope,None) is None
