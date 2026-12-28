@@ -41,7 +41,8 @@ import { defineByokRunsView, defineByokRunDetails, type ByokLedgerRecord, type B
 import { beginContextSettingsLoad, completeContextSettingsLoad, confirmContextSettingsSave, contextSettingsPayload, contextSettingsValidationError, createContextSettingsSession, failContextSettingsLoad } from "./context-settings"
 import { LatestRequest } from "./latest-request"
 import { SecretaryRequests } from "./secretary-requests"
-import { attachmentMediaPath, isImageAttachment, messageAttachments, MAX_UPLOAD_BYTES, supportsFileUpload, uploadValidationError, stageWithCounterRead, type UploadReceipt } from './message-attachments'
+import { attachmentMediaPath, isImageAttachment, messageAttachments, MAX_UPLOAD_BYTES, supportsFileUpload, uploadValidationError } from './message-attachments'
+import {stageWithCounterRead,type UploadReceipt} from './upload-counter-read.mjs'
 import { outgoingMessageStatus } from './message-status'
 
 const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
