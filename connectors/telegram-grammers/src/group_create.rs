@@ -1,5 +1,6 @@
 //! Account-scoped basic group creation. A durable SQLite claim precedes the one mutation.
 use crate::store::Config;
+use grammers_mtsender::InvocationError;
 use grammers_session::{types::PeerId, Session};
 use grammers_tl_types::{enums as e, functions as f, types as t};
 use opentele2_grammers::client::Invoker;
@@ -8,6 +9,32 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, time::Duration};
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+pub struct GroupCreateError {
+    pub(crate) code: &'static str,
+    pub(crate) no_effect: bool,
+    pub(crate) rpc_error: Option<String>,
+}
+
+impl GroupCreateError {
+    fn not_submitted(code: &'static str) -> Self {
+        Self {
+            code,
+            no_effect: true,
+            rpc_error: None,
+        }
+    }
+}
+
+impl From<&'static str> for GroupCreateError {
+    fn from(code: &'static str) -> Self {
+        Self {
+            code,
+            no_effect: matches!(code, "invalid_request" | "not_found" | "forbidden"),
+            rpc_error: None,
+        }
+    }
+}
 
 struct Request<'a> {
     title: &'a str,
@@ -217,6 +244,16 @@ impl Journal<'_> {
         Ok(None)
     }
 
+    fn release(&self) -> Result<()> {
+        self.open()?
+            .execute(
+                "DELETE FROM rust_group_create WHERE user=?1 AND account=?2 AND request=?3",
+                params![self.config.user, self.config.account, self.id],
+            )
+            .map(|_| ())
+            .map_err(|_| "unknown")
+    }
+
     fn save(&self, result: &Value) -> Result<()> {
         self.open()?.execute(
             "UPDATE rust_group_create SET result=?4 WHERE user=?1 AND account=?2 AND request=?3",
@@ -316,17 +353,26 @@ async fn submit<I: Invoker>(
     title: &str,
     users: Vec<e::InputUser>,
     mut result: Value,
-) -> Result<Value> {
+) -> std::result::Result<Value, GroupCreateError> {
     // Client::invoke in the pinned library sends one raw request to the home DC.
-    let Ok(e::messages::InvitedUsers::Users(response)) = invoker
+    let response = match invoker
         .invoke(&f::messages::CreateChat {
             users,
             title: title.into(),
             ttl_period: None,
         })
         .await
-    else {
-        return Ok(result);
+    {
+        Ok(e::messages::InvitedUsers::Users(response)) => response,
+        Err(InvocationError::Rpc(error)) => {
+            journal.release()?;
+            return Err(GroupCreateError {
+                code: "provider_rejected",
+                no_effect: true,
+                rpc_error: Some(error.name),
+            });
+        }
+        Err(_) => return Ok(result),
     };
     let Some(id) = created_id(response.updates, title) else {
         return Ok(result);
@@ -341,7 +387,7 @@ async fn submit<I: Invoker>(
         })
         .collect::<Vec<_>>());
     journal.save(&result)?;
-    read_back(invoker, journal, result).await
+    Ok(read_back(invoker, journal, result).await?)
 }
 
 pub(crate) async fn execute<I: Invoker, S: Session>(
@@ -350,7 +396,7 @@ pub(crate) async fn execute<I: Invoker, S: Session>(
     config: &Config,
     actor: i64,
     input: &Value,
-) -> Result<Value> {
+) -> std::result::Result<Value, GroupCreateError> {
     let phase = input["phase"].as_str().ok_or("invalid_request")?;
     let payload = &input["payload"];
     if phase == "prepare" {
@@ -377,29 +423,35 @@ pub(crate) async fn execute<I: Invoker, S: Session>(
     let prior = journal.read(&journal.open()?)?;
     if phase == "status" {
         let (_, result) = prior.ok_or("not_found")?;
-        return read_back(invoker, &journal, result).await;
+        return Ok(read_back(invoker, &journal, result).await?);
     }
     if phase != "execute" {
-        return Err("invalid_request");
+        return Err("invalid_request".into());
     }
     let intent = crate::native::hash(payload.to_string().as_bytes());
     if let Some((old, result)) = prior {
         if old != intent {
-            return Err("invalid_request");
+            return Err("invalid_request".into());
         }
-        return read_back(invoker, &journal, result).await;
+        return Ok(read_back(invoker, &journal, result).await?);
     }
     let request = Request::parse(payload)?;
-    let (resolved, users) = prepare(invoker, session, actor, &request).await?;
+    let (resolved, users) = tokio::time::timeout(
+        Duration::from_secs(30),
+        prepare(invoker, session, actor, &request),
+    )
+    .await
+    .map_err(|_| GroupCreateError::not_submitted("unavailable"))?
+    .map_err(GroupCreateError::not_submitted)?;
     if payload.get("prepared") != Some(&resolved) {
-        return Err("invalid_request");
+        return Err("invalid_request".into());
     }
     let result = json!({"ok":true,"account_id":config.account,"operation":"group_create",
         "status":"unknown","peer_id":"","conversation_kind":"group",
         "participant_ids":resolved["participants"].as_array().unwrap().iter().map(|row| &row["id"]).collect::<Vec<_>>(),
         "receipt":format!("telegram-admin:{id}"),"error":"provider_outcome_unknown"});
     if let Some(prior) = journal.claim(&intent, &result)? {
-        return read_back(invoker, &journal, prior).await;
+        return Ok(read_back(invoker, &journal, prior).await?);
     }
     submit(invoker, &journal, request.title, users, result).await
 }

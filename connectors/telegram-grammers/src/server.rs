@@ -93,11 +93,14 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         if owner.watchdog_requests().try_send(crate::lifecycle::Command::GroupCreate(scope,input,tx)).is_err() {
             return error("unavailable");
         }
-        return match runtime.block_on(rx).unwrap_or(Err("unknown")) {
+        return match runtime.block_on(rx).unwrap_or_else(|_| Err("unknown".into())) {
             Ok(result)=>json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":result}),
-            Err(code @ ("invalid_request"|"not_found"|"forbidden"))=>
-                json!({"version":1,"request_id":id,"ok":false,"error":{"code":code,"effect":"none"}}),
-            Err(code)=>error(code),
+            Err(failure) if failure.no_effect => {
+                let mut details = json!({"code":failure.code,"effect":"none"});
+                if let Some(name) = failure.rpc_error { details["rpc_error"] = json!(name); }
+                json!({"version":1,"request_id":id,"ok":false,"error":details})
+            }
+            Err(failure)=>error(failure.code),
         };
     }
     if op == "contact.resolve" {

@@ -201,7 +201,7 @@ pub enum Command {
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
     DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
     Post(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
-    GroupCreate(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    GroupCreate(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,crate::group_create::GroupCreateError>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -371,7 +371,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
             }
             Command::GroupCreate(config,input,reply) => {
                 let result=async {
-                    if !guard.matches(expected) || config.account!=format!("telegram:{expected}") { return Err("forbidden") }
+                    if !guard.matches(expected) || config.account!=format!("telegram:{expected}") { return Err("forbidden".into()) }
                     let session=session.as_ref().ok_or("unavailable")?;
                     tokio::time::timeout(std::time::Duration::from_secs(45),
                         crate::group_create::execute(&invoker,session.as_ref(),&config,expected,&input))

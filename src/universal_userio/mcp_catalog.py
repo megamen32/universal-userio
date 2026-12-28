@@ -495,7 +495,7 @@ MESSENGER_SPECS = (
                 'payload':{'oneOf':[
                     schema({'title':{'type':'string','minLength':1,'maxLength':128},
                             'participant_ids':{'type':'array','minItems':1,'maxItems':50,'uniqueItems':True,
-                                'items':{'type':'string','pattern':r'^[1-9][0-9]*$'}}}, ['title','participant_ids']),
+                                'items':{'type':'string','pattern':r'^(?:[1-9][0-9]*|@[A-Za-z][A-Za-z0-9_]{4,31})$'}}}, ['title','participant_ids']),
                     schema({'title':{'type':'string','minLength':1,'maxLength':128},
                             'about':{'type':'string','maxLength':255}}, ['title'])]},
                 'request_id':{'type':'string','minLength':16,'maxLength':128,'pattern':r'^[a-zA-Z0-9:_-]+$'}},
