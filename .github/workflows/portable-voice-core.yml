@@ -12,6 +12,7 @@ on:
       - 'scripts/dispatcher_input.py'
       - 'scripts/asterisk_archive_input.py'
       - 'scripts/asterisk_console_fixture.py'
+      - 'scripts/voice_distribution_evidence.py'
       - 'deploy/containers/asterisk-debian-amd64.lock.json'
       - 'scripts/container_release.py'
       - 'scripts/voice_container.py'
@@ -24,6 +25,8 @@ on:
       - 'tests/test_dispatcher_input.py'
       - 'tests/test_asterisk_archive_input.py'
       - 'tests/test_asterisk_console_fixture.py'
+      - 'tests/test_voice_distribution_evidence.py'
+      - 'tests/test_legacy_voice_caller_preflight_fixture.py'
       - '.github/workflows/portable-voice-core.yml'
 
 permissions:
@@ -55,7 +58,7 @@ jobs:
       - name: Verify the deterministic source and explicit artifact contracts
         run: |
           set -euo pipefail
-          for test in test_portable_voice_source.py test_voice_core_stage.py test_portable_voice_manifest.py test_acquire_himalaya.py test_dispatcher_input.py; do
+          for test in test_portable_voice_source.py test_voice_core_stage.py test_portable_voice_manifest.py test_acquire_himalaya.py test_dispatcher_input.py test_voice_distribution_evidence.py test_legacy_voice_caller_preflight_fixture.py; do
             python -B -m unittest discover -s tests -p "$test"
           done
 
