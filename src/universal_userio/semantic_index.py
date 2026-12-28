@@ -340,7 +340,8 @@ def _vectors_from_response(data: dict[str, Any], texts: Sequence[str], dimension
 
 def initialize(store: Any) -> None:
     """Idempotent derived-state schema. Safe to call on every start."""
-    store._connection.executescript('''
+    with store._lock:
+        store._connection.executescript('''
         CREATE TABLE IF NOT EXISTS search_vector_state (
             message_rowid INTEGER PRIMARY KEY, user_id TEXT NOT NULL,
             conversation_id TEXT NOT NULL, message_id TEXT NOT NULL,
@@ -441,15 +442,17 @@ def attach_triggers(store: Any) -> None:
 
 
 def meta(store: Any, name: str, default: str = "") -> str:
-    row = store._connection.execute("SELECT value FROM search_vector_meta WHERE name=?", (name,)).fetchone()
+    from .store_reads import read_one
+    row = read_one(store, "SELECT value FROM search_vector_meta WHERE name=?", (name,))
     return str(row["value"]) if row else default
 
 
 def set_meta(store: Any, name: str, value: str) -> None:
-    store._connection.execute(
-        "INSERT INTO search_vector_meta(name,value,updated_at) VALUES(?,?,?)"
-        " ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-        (name, str(value), time.time()))
+    with store._lock:
+        store._connection.execute(
+            "INSERT INTO search_vector_meta(name,value,updated_at) VALUES(?,?,?)"
+            " ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+            (name, str(value), time.time()))
 
 
 def status(store: Any, *, user_id: str | None = None,
@@ -682,23 +685,25 @@ def backfill_step(store: Any, settings: SemanticSettings, *, user_id: str | None
     result = {"indexed": 0, "chunks": 0, "failed": 0, "partial": 0, "stopped": 0}
     if priority:
         placeholders = ",".join("?" * len(priority))
-        rows = store._connection.execute(
-            f"SELECT rowid,conversation_id,message_id,body FROM messages"
-            f" WHERE user_id=? AND deleted_at IS NULL AND length(trim(coalesce(body,'')))>0"
-            f" AND conversation_id IN ({placeholders})"
-            f" AND rowid NOT IN (SELECT message_rowid FROM search_vector_state_v2 "
-            f"WHERE user_id=? AND fingerprint=? AND state='indexed')"
-            f" ORDER BY rowid LIMIT ?", (uid, *priority, uid, fingerprint, limit)).fetchall()
+        with store._lock:
+            rows = store._connection.execute(
+                f"SELECT rowid,conversation_id,message_id,body FROM messages"
+                f" WHERE user_id=? AND deleted_at IS NULL AND length(trim(coalesce(body,'')))>0"
+                f" AND conversation_id IN ({placeholders})"
+                f" AND rowid NOT IN (SELECT message_rowid FROM search_vector_state_v2 "
+                f"WHERE user_id=? AND fingerprint=? AND state='indexed')"
+                f" ORDER BY rowid LIMIT ?", (uid, *priority, uid, fingerprint, limit)).fetchall()
         if rows:
             result = index_rows(store, settings, rows, uid=uid, deadline=deadline)
             done += result["indexed"]
     remaining = max(0, limit - done)
     if remaining:
-        rows = store._connection.execute(
-            "SELECT rowid,conversation_id,message_id,body FROM messages"
-            " WHERE rowid>? AND user_id=? AND deleted_at IS NULL"
-            " AND length(trim(coalesce(body,'')))>0 ORDER BY rowid LIMIT ?",
-            (checkpoint, uid, remaining)).fetchall()
+        with store._lock:
+            rows = store._connection.execute(
+                "SELECT rowid,conversation_id,message_id,body FROM messages"
+                " WHERE rowid>? AND user_id=? AND deleted_at IS NULL"
+                " AND length(trim(coalesce(body,'')))>0 ORDER BY rowid LIMIT ?",
+                (checkpoint, uid, remaining)).fetchall()
         tail = index_rows(store, settings, rows, uid=uid, deadline=deadline, advance=True)
         result = {**tail, "indexed": result["indexed"] + tail["indexed"],
                   "chunks": result["chunks"] + tail["chunks"],
@@ -876,20 +881,22 @@ MAX_FINGERPRINTS_PER_OWNER = 4
 
 
 def scope_checkpoint(store: Any, uid: str, fingerprint: str) -> int:
-    row = store._connection.execute(
+    from .store_reads import read_one
+    row = read_one(store,
         "SELECT checkpoint FROM search_vector_namespace_v2 WHERE user_id=? AND fingerprint=?",
-        (uid, fingerprint)).fetchone()
+        (uid, fingerprint))
     return int(row["checkpoint"]) if row else 0
 
 
 def enqueue_refresh(store: Any, uid: str, rowid: int) -> None:
     """Stale live search results queue refresh for every known owner namespace."""
-    store._connection.execute(
-        "INSERT INTO search_vector_queue_v2(user_id,fingerprint,message_rowid,operation,created_at,revision)"
-        " SELECT user_id,fingerprint,?,'upsert',?,1 FROM search_vector_namespace_v2 WHERE user_id=?"
-        " ON CONFLICT(user_id,fingerprint,message_rowid) DO UPDATE SET "
-        "operation='upsert',created_at=excluded.created_at,revision=revision+1",
-        (rowid, time.time(), uid))
+    with store._lock:
+        store._connection.execute(
+            "INSERT INTO search_vector_queue_v2(user_id,fingerprint,message_rowid,operation,created_at,revision)"
+            " SELECT user_id,fingerprint,?,'upsert',?,1 FROM search_vector_namespace_v2 WHERE user_id=?"
+            " ON CONFLICT(user_id,fingerprint,message_rowid) DO UPDATE SET "
+            "operation='upsert',created_at=excluded.created_at,revision=revision+1",
+            (rowid, time.time(), uid))
 
 
 def check_namespace(store: Any, uid: str, settings: SemanticSettings) -> None:
