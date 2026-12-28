@@ -1,6 +1,8 @@
 name: Dion live history offline
 on:
   push:
+    branches: [main]
+    tags: ['**']
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_dion_history_connector.py'
@@ -10,6 +12,7 @@ on:
       - 'src/universal_userio/**'
       - 'tests/test_dion_history_connector.py'
       - '.github/workflows/dion-live-history.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

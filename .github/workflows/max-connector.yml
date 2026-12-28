@@ -1,6 +1,8 @@
 name: MAX offline connector
 on:
   push:
+    branches: [main]
+    tags: ['**']
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_max*'
@@ -12,6 +14,7 @@ on:
       - 'tests/test_max*'
       - 'tests/test_*connector*'
       - '.github/workflows/max-connector.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
