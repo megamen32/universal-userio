@@ -1,0 +1,5 @@
+//! Shared UserIO functional domain/command core. Pure data transformations
+//! here do not authorize a principal, open a provider, or mutate storage.
+
+pub mod command;
+pub mod read_contract;
