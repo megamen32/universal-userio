@@ -321,13 +321,13 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
     own_user_id = str(account.get("matrix_user_id") or "")
     device = str(identity.get("device_id") or "")
     if not device:
-        devices = _request(server, token, "GET", "/_matrix/client/v3/devices")
+        devices = await asyncio.to_thread(_request, server, token, "GET", "/_matrix/client/v3/devices")
         device = str((devices.get("devices") or [{}])[0].get("device_id") or "")
         if not device:
             raise ValueError("Matrix answer device is unknown")
 
     room_path = "/_matrix/client/v3/rooms/" + urllib.parse.quote(room_id, safe="")
-    state = _request(server, token, "GET", room_path + "/state")
+    state = await asyncio.to_thread(_request, server, token, "GET", room_path + "/state")
     joined = {str(event.get("state_key")) for event in state
               if event.get("type") == "m.room.member"
               and (event.get("content") or {}).get("membership") == "join"}
@@ -355,9 +355,9 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         "m.call.intent": "audio", "membershipID": str(uuid.uuid4()), "scope": "m.room",
     }
     membership_path = room_path + "/state/" + MEMBER + "/" + urllib.parse.quote(state_key, safe="")
-    openid = _request(server, token, "POST",
-                      "/_matrix/client/v3/user/" + urllib.parse.quote(own_user_id, safe="") + "/openid/request_token", {})
-    sfu = _request(rtc_auth_url, "", "POST", "/sfu/get",
+    openid = await asyncio.to_thread(_request, server, token, "POST",
+                                     "/_matrix/client/v3/user/" + urllib.parse.quote(own_user_id, safe="") + "/openid/request_token", {})
+    sfu = await asyncio.to_thread(_request, rtc_auth_url, "", "POST", "/sfu/get",
                     {"room": room_id, "openid_token": openid, "device_id": device})
     room = rtc.Room()
     source = rtc.AudioSource(48000, 1, queue_size_ms=200)
@@ -427,7 +427,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         await room.connect(sfu["url"], sfu["jwt"], crypto.options(rtc) if crypto else rtc.RoomOptions(connect_timeout=15))
         # The membership is published only after the media is ready, so a failed
         # setup never leaves a stale call member behind.
-        _request(server, token, "PUT", membership_path, content)
+        await asyncio.to_thread(_request, server, token, "PUT", membership_path, content)
         published = True
         if crypto:
             await crypto.start(room, hang_up)
@@ -477,7 +477,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         if published:
             # The call member of this participant never outlives the call.
             try:
-                clear = _request(server, token, "PUT", membership_path, {})
+                clear = await asyncio.to_thread(_request, server, token, "PUT", membership_path, {})
                 event_id = clear.get("event_id") if isinstance(clear, Mapping) else None
                 membership_clear_ack = isinstance(event_id, str) and bool(event_id.strip())
             except Exception:
