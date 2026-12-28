@@ -712,31 +712,114 @@ def test_proven_pre_submit_refusal_allows_only_same_draft_operation_retry(case):
     assert outbox.accepted == ["draft-task-000001"]
 
 
-def test_concurrent_claims_admit_the_same_draft_only_once(case):
+@contextmanager
+def _parallel_claim_case(case, separate_connection):
+    """Use either one service or two SQLite connections to the same draft store."""
+    if not separate_connection:
+        yield case
+        return
+    store, owner, _service, catalog, outbox, qualification, mandate, authority = case
+    peer_store = SQLiteUserIOStore(store._path)
+    try:
+        peer = UserIOService(
+            peer_store, object(), outbox, task_catalog_origin=catalog,
+            task_contact_provider_resolvers={PROVIDER: FakeProviderResolver()},
+        )
+        yield peer_store, owner, peer, catalog, outbox, qualification, mandate, authority
+    finally:
+        peer_store.close()
+
+
+@pytest.mark.parametrize("separate_connection", [False, True])
+@pytest.mark.parametrize("boundary", ["claimed", "admitted"])
+def test_concurrent_claims_admit_the_same_draft_only_once(case, separate_connection, boundary):
+    store, owner, service, _catalog, outbox, _qualification, _mandate, _authority = case
+    reserve(case)
+    draft(case)
+    blocked = threading.Event()
+    release = threading.Event()
+
+    def hold_first():
+        # Entered after the real claim/admission transaction has committed;
+        # no synthetic sleep or assumption about thread scheduler ordering.
+        blocked.set()
+        assert release.wait(10), "test did not release first attempt"
+
+    if boundary == "claimed":
+        original_prepare = service._prepare_claimed_draft
+
+        def prepare(claimed, *, user_id):
+            hold_first()
+            return original_prepare(claimed, user_id=user_id)
+
+        service._prepare_claimed_draft = prepare
+    else:
+        outbox.before_send = hold_first
+
+    with _parallel_claim_case(case, separate_connection) as other:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(send, case)
+            try:
+                assert blocked.wait(10), "first attempt did not reach its durable boundary"
+                state = other[0].draft_delivery_state("draft-task-000001", user_id=owner.user_id)
+                assert state["status"] == "sending"
+                assert state["delivery_state"] == f"task_mandate_{boundary}"
+                second = pool.submit(send, other)
+                with pytest.raises(TaskMandateError, match="delivery_outcome_unknown"):
+                    second.result(timeout=10)
+                assert outbox.calls == []  # the admitted fake provider is still held
+            finally:
+                release.set()
+            approved = first.result(timeout=10)
+
+        assert approved.status == "approved"
+        assert approved.receipt == "fake-receipt:draft-task-000001"
+        assert len(outbox.calls) == 1
+        assert outbox.accepted == ["draft-task-000001"]
+        assert store.draft_delivery_state(approved.id, user_id=owner.user_id)["delivery_state"] == "delivered"
+        assert store._connection.execute(
+            "SELECT COUNT(*) FROM task_mandate_draft_claims WHERE user_id=? AND draft_id=?",
+            (owner.user_id, approved.id),
+        ).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("separate_connection", [False, True])
+def test_concurrent_late_claim_returns_committed_receipt_without_provider_replay(case, separate_connection):
+    """Both calls may return approved when the second observes an accepted receipt."""
     _store, _owner, _service, _catalog, outbox, _qualification, _mandate, _authority = case
     reserve(case)
     draft(case)
-    refused = threading.Event()
-    # Keep the first send in flight until the other claim is refused. A claim made
-    # after the send has finished reads the stored receipt instead.
-    outbox.during_send = lambda: refused.wait(10)
+    admitted = threading.Event()
+    waiting = threading.Event()
+    committed = threading.Event()
 
-    def attempt(_index):
-        try:
-            return send(case).status
-        except TaskMandateError as error:
-            refused.set()
-            return str(error)
+    def before_send():
+        admitted.set()
+        assert waiting.wait(10), "second worker did not reach receipt boundary"
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(attempt, (1, 2)))
+    outbox.before_send = before_send
 
-    assert refused.is_set()
-    assert results.count("approved") == 1
+    with _parallel_claim_case(case, separate_connection) as other:
+        def first_attempt():
+            approved = send(case)
+            committed.set()
+            return approved
+
+        def late_attempt():
+            assert admitted.wait(10), "first attempt did not reach provider"
+            waiting.set()
+            assert committed.wait(10), "first attempt did not commit receipt"
+            return send(other)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(first_attempt)
+            late = pool.submit(late_attempt)
+            results = [first.result(timeout=15), late.result(timeout=15)]
+
+    assert [item.status for item in results] == ["approved", "approved"]
+    assert results[0].receipt == results[1].receipt == "fake-receipt:draft-task-000001"
     assert len(outbox.calls) == 1
     assert outbox.accepted == ["draft-task-000001"]
-    assert send(case).receipt == "fake-receipt:draft-task-000001"
-    assert len(outbox.calls) == 1
 
 
 def test_revocation_after_admission_preserves_the_existing_inflight_attempt(case):
