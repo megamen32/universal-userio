@@ -1688,15 +1688,53 @@ def tempo_pcm(pcm: bytes, speed: float, sample_rate: int = 8000) -> bytes:
     if not pcm or not any(pcm):
         factor=1 if applied is not None else speed
         return SpeechPCM(b'\0'*(max(2,int(len(pcm)*sample_rate/(rate*factor))//2*2) if pcm else 0),sample_rate,applied_speed=applied or speed)
-    child_environment = dict(os.environ, OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1')
-    result = subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error',
-        '-threads', '1', '-filter_threads', '1', '-filter_complex_threads', '1',
-        '-f', 's16le', '-ar', str(rate), '-ac', '1', '-i', 'pipe:0',
-        '-af', 'anull' if applied is not None else f'atempo={speed}', '-f', 's16le', '-ar', str(sample_rate), '-ac', '1', 'pipe:1'],
-        input=pcm, capture_output=True, timeout=8, env=child_environment)
-    if result.returncode or not result.stdout:
+    process = _tempo_process(rate, sample_rate, 'anull' if applied is not None else f'atempo={speed}')
+    try:
+        output, _ = process.communicate(pcm, timeout=TEMPO_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
+    if process.returncode or not output:
         raise RuntimeError('voice tempo processing failed')
-    return SpeechPCM(result.stdout,sample_rate,applied_speed=applied or speed)
+    return SpeechPCM(output, sample_rate, applied_speed=applied or speed)
+
+
+def live_tempo(pcm: bytes, speed: float, sample_rate: int) -> bytes:
+    """The same during a call: speech at its own speed beats silence and a dropped call."""
+    try:
+        return tempo_pcm(pcm, speed, sample_rate)
+    except (subprocess.TimeoutExpired, OSError, RuntimeError) as error:
+        _log(f'speech keeps its own speed ({type(error).__name__})')
+        applied = getattr(pcm, 'applied_speed', None)
+        natural, _ = audioop.ratecv(pcm, 2, 1, getattr(pcm, 'sample_rate', 8000), sample_rate, None)
+        return SpeechPCM(natural, sample_rate, applied_speed=applied or speed)
+
+
+TEMPO_SECONDS = 4
+_TEMPO_SPARES: dict = {}
+
+
+def _tempo_process(rate: int, sample_rate: int, change: str) -> subprocess.Popen:
+    """A started ffmpeg, and the next one is started at once: from a busy disk its libraries take seconds to load."""
+    key = rate, sample_rate, change
+
+    def start():
+        return subprocess.Popen(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error',
+            '-threads', '1', '-filter_threads', '1', '-filter_complex_threads', '1',
+            '-f', 's16le', '-ar', str(rate), '-ac', '1', '-i', 'pipe:0',
+            '-af', change, '-f', 's16le', '-ar', str(sample_rate), '-ac', '1', 'pipe:1'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=dict(os.environ, OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1'))
+
+    spare = _TEMPO_SPARES.pop(key, None)
+    process = spare if spare is not None and spare.poll() is None else start()
+
+    def prepare():
+        if key not in _TEMPO_SPARES:
+            _TEMPO_SPARES[key] = start()
+    threading.Thread(target=prepare, daemon=True).start()
+    return process
 
 
 class SpokenProgress(str):
@@ -3169,7 +3207,7 @@ async def send_pcm_stream(
             if chunk is None:
                 break
             if getattr(chunk,'applied_speed',None) is None or getattr(chunk,'sample_rate',8000)!=sample_rate:
-                chunk = await asyncio.to_thread(tempo_pcm, chunk, speed, sample_rate) if sample_rate!=8000 else await asyncio.to_thread(tempo_pcm, chunk, speed)
+                chunk = await asyncio.to_thread(live_tempo, chunk, speed, sample_rate)
             pending.extend(chunk)
             while (
                 len(pending) >= frame_bytes
@@ -3849,7 +3887,7 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                     continue  # Optional activity never cancels an admitted task.
                 playback_speed=speed if speed is not None else float(os.getenv('AGENTCALL_SPEECH_SPEED',str(DEFAULT_SPEECH_SPEED)))
                 output_rate=getattr(writer,'sample_rate',8000)
-                pcm = await asyncio.to_thread(tempo_pcm,pcm,playback_speed,output_rate) if output_rate!=8000 else await asyncio.to_thread(tempo_pcm,pcm,playback_speed)
+                pcm = await asyncio.to_thread(live_tempo, pcm, playback_speed, output_rate)
                 duration = pcm_playback_seconds(pcm,playback_speed)
                 chunk_budget.observe(len(phrase), duration, time.monotonic()-render_started)
                 queued_audio_seconds += duration

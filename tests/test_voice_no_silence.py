@@ -121,3 +121,21 @@ def test_the_next_call_gets_a_worker_that_is_already_started(tmp_path, monkeypat
     assert worker.take_worker(command, {"A": "1"}, "/") is spare and len(started) == 1
     worker.take_worker(command, {"A": "1"}, "/")
     assert len(started) == 2
+
+
+def test_slow_ffmpeg_never_ends_a_call_and_the_next_one_waits_ready(monkeypatch):
+    pcm = bridge.SpeechPCM(b"\1\0" * 2400, 24000)
+    monkeypatch.setattr(bridge, "_TEMPO_SPARES", {})
+    assert bridge.live_tempo(pcm, 1.2, 8000).applied_speed == 1.2
+    deadline = time.monotonic() + 5
+    while not bridge._TEMPO_SPARES and time.monotonic() < deadline:
+        time.sleep(0.02)
+    spare, = bridge._TEMPO_SPARES.values()
+    assert spare.poll() is None
+    spare.communicate()
+
+    def slow(*_):
+        raise subprocess.TimeoutExpired("ffmpeg", 4)
+    monkeypatch.setattr(bridge, "tempo_pcm", slow)
+    kept = bridge.live_tempo(pcm, 1.2, 8000)
+    assert kept.sample_rate == 8000 and abs(len(kept) - 1600) <= 4
