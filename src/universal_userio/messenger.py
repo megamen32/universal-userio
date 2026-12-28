@@ -921,6 +921,8 @@ class Messenger:
                     (self.user,action_id,request_id,canonical(envelope).decode(),action_hash,'proposed',time.time()))
         return self.get(action_id)
 
+    # REMOVE_AFTER 2027-03-21: retire the DION creation path with an uncorrelatable lost native POST ID.
+    # Replace it with provider-supported request identity/readback or a durable, native-correlated connector receipt; never guess by title or replay an unproven mutation.
     def _execute_dion_creation(self, action):
         e=action['envelope']; action_id=action['id']
         caps=self._dion_creation_capability(e['account_ref'])
