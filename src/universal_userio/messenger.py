@@ -179,7 +179,7 @@ class Messenger:
             and callable(getattr(provider,'execute_telegram_admin',None))
             and callable(getattr(admin_outbox,'telegram_admin_prepare',None))
             and callable(getattr(admin_outbox,'telegram_admin_execute',None))
-            and (not callable(legacy_ready) or legacy_ready(account_ref).get('resolvable') is True))
+            and (not callable(legacy_ready) or (legacy_ready(account_ref) or {}).get('resolvable') is not False))
         admin_actions = (TELEGRAM_ADMIN_OPERATIONS if legacy_admin else
                          frozenset({'group_create'}) if rust_admin else frozenset())
         admin_supported = account['provider']=='telegram' and account['enabled'] and bool(admin_actions)
@@ -1172,10 +1172,12 @@ def dispatch(store, service, principal, name, arguments):
     except ProviderAuthenticationRequiredError as error:
         return {'ok':False,'error':'provider_authentication_required',
                 'message':error.public_message,'reconnect_required':True}
-    except DeliveryNotSubmittedError:
+    except DeliveryNotSubmittedError as error:
+        rpc_error = getattr(error.__cause__, 'rpc_error', None)
         return {'ok':False,'error':'provider_not_submitted',
-                'message':'Операция отклонена до отправки. Проверьте статус того же действия.',
-                'action_status':'proposed'}
+                'message':('Telegram отклонил операцию. Проверьте статус того же действия.' if rpc_error
+                           else 'Операция отклонена до отправки. Проверьте статус того же действия.'),
+                'action_status':'proposed', **({'rpc_error':rpc_error} if rpc_error else {})}
     except AdapterNotSupported as error:
         if op == 'media':
             return {'ok':False,'error':'provider_media_unavailable'}

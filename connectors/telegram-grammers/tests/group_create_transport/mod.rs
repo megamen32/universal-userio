@@ -44,6 +44,8 @@ pub fn invoke(
     args: &[u8],
     read_failed: &AtomicBool,
 ) -> Option<Result<Vec<u8>, InvocationError>> {
+    let mode = std::env::var_os("USERIO_TEST_GROUP_CREATE_MODE")
+        .and_then(|path| std::fs::read_to_string(path).ok());
     let result = if id == f::users::GetUsers::CONSTRUCTOR_ID {
         let request = f::users::GetUsers::from_bytes(args).unwrap();
         if request.id == vec![e::InputUser::UserSelf] {
@@ -58,6 +60,16 @@ pub fn invoke(
         ));
         vec![user()].to_bytes()
     } else if id == f::contacts::ResolveUsername::CONSTRUCTOR_ID {
+        if mode.as_deref() == Some("prepare-fails") {
+            std::fs::write(
+                std::env::var_os("USERIO_TEST_GROUP_CREATE_MODE").unwrap(),
+                "normal",
+            )
+            .unwrap();
+            return Some(Err(InvocationError::Dropped(
+                "synthetic resolution failure",
+            )));
+        }
         assert_eq!(
             f::contacts::ResolveUsername::from_bytes(args)
                 .unwrap()
@@ -80,6 +92,15 @@ pub fn invoke(
                 access_hash: 456
             })]
         ));
+        if mode.as_deref() == Some("rpc-refusal") {
+            return Some(Err(InvocationError::Rpc(
+                t::RpcError {
+                    error_code: 400,
+                    error_message: "USER_PRIVACY_RESTRICTED".into(),
+                }
+                .into(),
+            )));
+        }
         let (id, missing_invitees) = match request.title.as_str() {
             "Fixture group" => (51, vec![]),
             "Fixture partial" => (

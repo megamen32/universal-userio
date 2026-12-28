@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -20,9 +21,10 @@ def http_download_policy(max_bytes=DEFAULT_HTTP_BYTES, max_index=99):
 
 
 class ConnectorError(ValueError):
-    def __init__(self, code, effect='unknown'):
+    def __init__(self, code, effect='unknown', *, rpc_error=None):
         super().__init__(code)
         self.effect = effect
+        self.rpc_error = rpc_error
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -200,6 +202,13 @@ class ConnectorRegistry:
             code = error.get('code') if isinstance(error, dict) else None
             effect = error.get('effect') if isinstance(error, dict) else None
             allowed = {'unsupported_operation', 'invalid_request', 'forbidden', 'not_found'}
+            if operation == 'group_create' and effect == 'none':
+                if code == 'unavailable':
+                    raise ConnectorError(code, 'none')
+                if code == 'provider_rejected':
+                    name = error.get('rpc_error')
+                    raise ConnectorError(code, 'none', rpc_error=name if isinstance(name, str)
+                                         and re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}', name) else None)
             raise ConnectorError(code if code in allowed | {'unavailable', 'unknown'} else 'unknown',
                                  'none' if effect == 'none' and code in allowed else 'unknown')
         result = response.get('result')
