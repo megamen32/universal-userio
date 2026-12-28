@@ -55,10 +55,20 @@ fn limit(v: &V) -> Result<u64> {
     Ok(n)
 }
 fn message(m: &V) -> Result<V> {
-    Ok(
-        json!({"message_ref":id(&m["id"])?.to_string(),"peer_ref":m["peer_id"].as_i64().context("peer")?.to_string(),
-        "text":m["message"],"outgoing":m["outgoing"],"sender":m["sender_id"],"date":m["date"],"service":m["service"]}),
-    )
+    let peer = m["peer_id"].as_i64().context("peer")?;
+    let reply = (m["reply_to_peer_id"].as_i64() == Some(peer))
+        .then(|| id(&m["reply_to_msg_id"]).ok().map(|id| id.to_string()))
+        .flatten();
+    let reactions: Option<Vec<_>> = m["reactions"].as_array().map(|rows| {
+        rows.iter()
+            .map(|row| json!({"sender":row["sender_id"],"emoji":row["emoji"]}))
+            .collect()
+    });
+    Ok(json!({
+        "message_ref":id(&m["id"])?.to_string(),"peer_ref":peer.to_string(),
+        "text":m["message"],"outgoing":m["outgoing"],"sender":m["sender_id"],
+        "date":m["date"],"service":m["service"],"reply_to":reply,"reactions":reactions
+    }))
 }
 fn mutation(method: &str, key: &str) -> String {
     format!("uio_{:x}", Sha256::digest(format!("{method}:{key}")))
@@ -286,5 +296,26 @@ impl App {
             }
             _ => bail!("unsupported"),
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn history_forwards_same_chat_replies_and_recent_reactions() {
+        let mut row = json!({
+            "id":8,"peer_id":-9,"reply_to_msg_id":7,"reply_to_peer_id":-9,
+            "reactions":[{"sender_id":44,"emoji":"👍"}]
+        });
+        let parsed = message(&row).unwrap();
+        assert_eq!(parsed["reply_to"], "7");
+        assert_eq!(parsed["reactions"], json!([{"sender":44,"emoji":"👍"}]));
+        row["reply_to_peer_id"] = json!(-10);
+        row["reactions"] = V::Null;
+        let parsed = message(&row).unwrap();
+        assert!(parsed["reply_to"].is_null());
+        assert!(parsed["reactions"].is_null());
     }
 }
