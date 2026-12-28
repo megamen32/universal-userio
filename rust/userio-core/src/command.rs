@@ -2,7 +2,7 @@
 //! No connector calls, listeners, credentials, or write authority.
 use serde_json::{json, Value};
 
-use crate::{delivery_command, read_contract};
+use crate::{delivery_command, peer_identity, read_contract};
 
 fn error(id: &Value, code: &str) -> Value {
     json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}})
@@ -40,6 +40,28 @@ pub fn execute_pure(request: &Value) -> Value {
                 return error(id, "invalid_request");
             };
             json!({"valid":read_contract::stored_history(account, &input["target"], &input["result"])})
+        }
+        Some("peer.conversation_key") => {
+            if !keys(
+                input,
+                &["source","account_ref","peer_id","sender","sender_folded",
+                  "telegram_numeric_peer","native_sms"],
+            ) {
+                return error(id, "invalid_request");
+            }
+            let (Some(source),Some(account_ref),Some(peer_id),Some(sender),Some(sender_folded),
+                Some(telegram_numeric_peer),Some(native_sms)) =
+                (input["source"].as_str(),input["account_ref"].as_str(),
+                 input["peer_id"].as_str(),input["sender"].as_str(),
+                 input["sender_folded"].as_str(),input["telegram_numeric_peer"].as_bool(),
+                 input["native_sms"].as_bool())
+            else {
+                return error(id, "invalid_request");
+            };
+            let key = peer_identity::conversation_key(peer_identity::PeerLexemes {
+                source,account_ref,peer_id,sender,sender_folded,telegram_numeric_peer,native_sms,
+            });
+            json!({"conversation_key":key})
         }
         Some("delivery.record_reconciliation") => match delivery_command::evaluate(input) {
             Ok(value) => value,

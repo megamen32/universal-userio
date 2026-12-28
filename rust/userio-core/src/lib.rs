@@ -6,3 +6,4 @@ pub mod read_contract;
 
 mod delivery_command;
 pub mod delivery_state;
+pub mod peer_identity;

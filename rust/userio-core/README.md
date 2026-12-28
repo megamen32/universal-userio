@@ -1,4 +1,4 @@
-# UserIO shared Rust core: first READ and STATE slices
+# UserIO shared Rust core: first READ, PEER and STATE slices
 
 Integration base: `66b1cd8411a4c490fef7e3b99233311baa2f481e`. Read reference source: `b13e1c8b8f8b27a99772594f478b24b71f66266f`. State reference: `eaa6ce74c26cbf0386f5272035400456b3c8c76b`. Both actual Python function bodies are byte-identical across the integration base and their reference revisions.
 This library starts the provider-neutral domain/command core. The first
@@ -25,7 +25,8 @@ storage effects are not moved into the pure validator.
 The Python reference behavior is not replaced in production yet. There is
 one versioned local core command envelope
 `{version:1,request_id,operation,input}` with the internal pure operations
-`read.validate_one`, `history.validate_stored` and `delivery.record_reconciliation`
+`read.validate_one`, `history.validate_stored`, `peer.conversation_key` and
+`delivery.record_reconciliation`
 (the latter returns an immutable row-write/audit decision, detailed in
 [DELIVERY-STATE.md](DELIVERY-STATE.md)). The library and
 `userio-core` JSON-lines executable share exactly the same implementation.
@@ -83,8 +84,8 @@ reference binary is test-only; the core binding is one library artifact,
 not a provider-specific deployment. The existing full hosted suite
 runs once on the final integrated revision, not on this isolated commit.
 
-Current evidence: Python reference read 34/34 and state 22/22 fixtures
-passed, plus shared Python DTO serialization for all 56 cases. Rust source
+Current evidence: Python reference read 34/34, peer identity 35/35 and
+state 22/22 fixtures passed, plus shared Python DTO serialization for all 91 cases. Rust source
 and call-site tests are staged; no rustc/cargo is installed in the permitted server-88
 environment, so compilation and Rust test execution are not claimed here.
 
@@ -110,7 +111,10 @@ or malformed output rather than falling back per operation.
 
 For shape validation, the Python `ConnectorRegistry.read/history` delegate
 only after successful authorized connector execution, then preserve
-ConnectorError('unknown') on invalid shape. For state recording the existing
+ConnectorError('unknown') on invalid shape. For peer identity, Python continues its exact Unicode lexical stage (strip,
+casefold, isdigit) and sends the explicit lexemes to the shared command;
+keep the actual database alias/key lookup and ID generation unchanged. See
+[peer identity plan](../../.planning/rust-peer-identity-core.md). For state recording the existing
 `Store.record_draft_delivery_reconciliation` captures the clock, locks the row,
 reads the exact lease and composes pinned evidence; the binding receives the
 normalized immutable row/lease/check; SQL applies only the typed row-write
@@ -120,5 +124,5 @@ The Rust state DTO is not send permission and never moves a pending provider
 operation to another route. No external API or MCP operation is added.
 
 The delivery reference script's optional single-process test exercises all
-56 read/state DTOs against the common executable. It is not a production
+91 read/peer/state DTOs against the common executable. It is not a production
 runtime transport; the later in-process binding consumes the same envelopes.

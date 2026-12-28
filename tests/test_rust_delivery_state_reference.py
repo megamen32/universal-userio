@@ -210,15 +210,23 @@ def shared_wire_cases():
                  "operation":"read.validate_one" if read else "history.validate_stored","input":payload}
         expected={"version":1,"request_id":request_id,"ok":True,"result":{"valid":case["valid"]}}
         rows.append((request,expected))
+    peer_rows=json.loads((REFERENCE.parent/"peer_identity_v1.json").read_text())
+    for case in peer_rows:
+        request_id=f"peer-{case['id']}"
+        request={"version":1,"request_id":request_id,"operation":"peer.conversation_key",
+                 "input":case["lexemes"]}
+        expected={"version":1,"request_id":request_id,"ok":True,"result":{
+                  "conversation_key":case["expected"]}}
+        rows.append((request,expected))
     return rows+state_wire_cases()
 
 
 def test_shared_wire_fixture_round_trips_without_transport():
     rows=shared_wire_cases()
-    assert len(rows)==56
-    assert len({request["request_id"] for request,_ in rows})==56
+    assert len(rows)==91
+    assert len({request["request_id"] for request,_ in rows})==91
     assert {request["operation"] for request,_ in rows}=={
-        "read.validate_one","history.validate_stored","delivery.record_reconciliation"}
+        "read.validate_one","history.validate_stored","peer.conversation_key","delivery.record_reconciliation"}
     # This proves the Python JSON DTOs, not the compiled Rust evaluator.
     for request,expected in rows:
         assert json.loads(_json(request))==request
@@ -242,4 +250,4 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--binary",required=True)
     verify_compiled_shared_stdio(parser.parse_args().binary)
-    print("Rust shared stdio read/state parity: 56 actual Python fixture cases passed")
+    print("Rust shared stdio read/peer/state parity: 91 actual Python fixture cases passed")
