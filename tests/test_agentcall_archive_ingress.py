@@ -191,3 +191,89 @@ def test_call_audio_accepts_legacy_server44_receipt_when_configured_server88(tmp
                'message_id': 'agentcall-archive-' + CALL, 'direction': 'system',
                'body': 'Звонок завершён'}
     assert call_audio.recording(conv, message, local, user_id='fixture-user')['complete']
+
+
+def _native_fixture(root, call_id, account_ref, peer_ref, *, broken=False, rate=8000):
+    folder = root / call_id
+    folder.mkdir(parents=True)
+    peer = {'peerRef': peer_ref}
+    if account_ref is not None:
+        peer['accountRef'] = account_ref
+    manifest = {'callId': call_id, 'complete': True, 'sampleRate': rate,
+                'finishedAt': '2026-10-14T00:00:00+00:00', 'peerFields': peer}
+    for name, value in [
+        ('manifest.json', manifest),
+        ('transcript.json', {'callId': call_id, 'tracks': {
+            'caller': {'segments': [{'text': 'fixture-only'}]},
+            'assistant': {'segments': []}}}),
+        ('transcription-job.json', {'callId': call_id, 'status': 'COMPLETE'}),
+    ]:
+        (folder / name).write_text(json.dumps(value))
+    for name in ('transcript.txt', 'timeline.md'):
+        (folder / name).write_text('fixture-only')
+    for name in ('caller.wav', 'assistant.wav'):
+        with wave.open(str(folder / name), 'wb') as audio:
+            audio.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
+            audio.writeframes(b'\x01\x00' * 80)
+    if broken:
+        (folder / 'caller.wav').write_bytes(b'invalid WAV')
+    return folder
+
+
+class _OrderedLocalArchives(LocalArchives):
+    """Use actual mounted archive metadata/copy; make fixture ordering explicit."""
+    def __init__(self, root, order):
+        super().__init__(root)
+        self.order = order
+        self.copies = []
+
+    def list(self):
+        return sorted(super().list(), key=lambda item: self.order.index(item['call_id']))
+
+    def copy(self, item, destination):
+        self.copies.append(item['call_id'])
+        return super().copy(item, destination)
+
+
+class _CollectPublisher:
+    def __init__(self):
+        self.messages = []
+
+    def publish(self, message):
+        self.messages.append(message)
+
+
+def test_mixed_local_archives_import_nonphone_and_isolate_bad_recording(tmp_path, caplog):
+    matrix = '11111111-2222-4333-8444-555555555555'
+    broken = '22222222-3333-4444-8555-666666666662'
+    phone = '33333333-4444-4555-8666-777777777777'
+    source_root = tmp_path / 'source'
+    _native_fixture(source_root, matrix, 'matrix:fixture', '!synthetic:fixture.invalid', rate=48000)
+    _native_fixture(source_root, broken, 'phone100', PEER, broken=True)
+    _native_fixture(source_root, phone, 'phone100', PEER)
+    source = _OrderedLocalArchives(source_root, [matrix, broken, phone])
+    publisher = _CollectPublisher()
+    archive, state = tmp_path / 'archive', tmp_path / 'state.json'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=state, min_free_bytes=0)
+
+    assert ingress.sync_once() == 2
+    assert (archive / matrix / 'caller.wav').is_file()
+    assert not (archive / matrix / 'reserve-source.json').exists()
+    assert not (archive / broken).exists()
+    assert (archive / phone / 'reserve-source.json').is_file()
+    assert [message['message_id'] for message in publisher.messages] == ['agentcall-archive-' + phone]
+    assert json.loads(state.read_text())['calls'][matrix]['done'] is True
+    assert not list(archive.glob('.reserve44-*'))
+    conv = {'id': 'matrix-fixture', 'source': 'matrix:fixture',
+            'account_ref': 'matrix:fixture', 'peer_id': '!synthetic:fixture.invalid'}
+    event = {'source': conv['source'], 'conversation_id': conv['id'],
+             'sender': matrix, 'message_id': 'matrixcall-fixture-ended',
+             'direction': 'system', 'body': 'Звонок завершён'}
+    assert recording(conv, event, root=archive)['complete']
+    assert recording(dict(conv, account_ref='matrix:foreign'), event, root=archive) is None
+    assert recording(dict(conv, peer_id='!foreign:fixture.invalid'), event, root=archive) is None
+    before = list(source.copies)
+    assert ingress.sync_once() == 0
+    assert source.copies == before
+    assert len(publisher.messages) == 1
+    assert sum(broken in row.getMessage() for row in caplog.records) == 1
