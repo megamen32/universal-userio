@@ -12,6 +12,7 @@ import json
 import time
 from contextlib import contextmanager
 
+from .store_reads import read_one
 from .contracts import DeliveryNotSubmittedError
 from .task_contact_qualification import ContactQualificationError
 from .task_mandates import TaskMandateError, TaskMandatePrincipal, _canonical
@@ -38,19 +39,20 @@ class TaskMandateOutbox:
         except ContactQualificationError as error:
             raise TaskMandateError("catalog_authority_guard_denied") from error
 
-    @staticmethod
-    def _table_exists(connection, name: str) -> bool:
-        return connection.execute(
+    def _table_exists(self, name: str) -> bool:
+        return read_one(
+            self.store,
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,),
-        ).fetchone() is not None
+        ) is not None
 
     def _operation_qualification_id(self, principal: TaskMandatePrincipal,
                                     operation_id: str) -> str:
-        row = self.store._connection.execute(
+        row = read_one(
+            self.store,
             "SELECT operation_json FROM task_mandate_operations "
             "WHERE user_id=? AND mandate_id=? AND operation_id=?",
             (principal.user_id, principal.mandate_id, operation_id),
-        ).fetchone()
+        )
         if row is None:
             raise TaskMandateError("task_mandate_operation_not_found")
         try:
@@ -66,7 +68,8 @@ class TaskMandateOutbox:
         if not isinstance(principal, TaskMandatePrincipal):
             raise TaskMandateError("task_mandate_principal_required")
         qualification_id = self._operation_qualification_id(principal, operation_id)
-        row = self.store._connection.execute(
+        row = read_one(
+            self.store,
             "SELECT m.id AS mandate_id,m.issuer_user_id,m.task_id,m.actor_id,m.account_ref,"
             "m.channel,m.purpose,m.max_sends,m.version,m.policy_hash,m.expires_at,m.revoked_at,"
             "o.operation_id,o.mandate_version,o.operation_hash,o.operation_json,o.status AS op_status,"
@@ -80,7 +83,7 @@ class TaskMandateOutbox:
             "WHERE m.user_id=? AND m.id=? AND o.operation_id=? "
             "AND mq.qualification_id=?",
             (principal.user_id, principal.mandate_id, operation_id, qualification_id),
-        ).fetchone()
+        )
         if row is None:
             raise TaskMandateError("task_mandate_operation_not_found")
         if row["revoked_at"] is not None or float(row["expires_at"]) <= time.time():
@@ -136,11 +139,12 @@ class TaskMandateOutbox:
             raise TaskMandateError("catalog_qualification_not_current") from error
 
     def _verify_account(self, context: dict[str, object], user_id: str) -> None:
-        account = self.store._connection.execute(
+        account = read_one(
+            self.store,
             "SELECT provider,enabled,can_reply FROM provider_accounts "
             "WHERE user_id=? AND id=?",
             (user_id, str(context["account_ref"])),
-        ).fetchone()
+        )
         if (account is None or not bool(account["enabled"])
                 or not bool(account["can_reply"])
                 or str(account["provider"]).lower() != str(context["channel"]).lower()):
@@ -153,20 +157,22 @@ class TaskMandateOutbox:
         """Read the exact staged local file bytes; this performs no provider IO."""
         source = str(conversation["source"]).lower()
         table = {"vk": "vk_web_files", "max": "max_web_files"}.get(source)
-        if table is None or not self._table_exists(self.store._connection, table):
+        if table is None or not self._table_exists(table):
             return []
         native_column = "native_ref" if source == "vk" else "native_attachment"
-        link = self.store._connection.execute(
+        link = read_one(
+            self.store,
             f"SELECT upload_id,{native_column} AS native_ref FROM {table} "
             "WHERE user_id=? AND draft_id=?",
             (user_id, draft_id),
-        ).fetchone()
+        )
         if link is None:
             return []
-        upload = self.store._connection.execute(
+        upload = read_one(
+            self.store,
             "SELECT * FROM messenger_uploads WHERE user_id=? AND id=?",
             (user_id, str(link["upload_id"])),
-        ).fetchone()
+        )
         if upload is None or upload["action_id"] != draft_id or upload["data"] is None:
             raise TaskMandateError("draft_attachment_unavailable")
         try:
@@ -229,7 +235,8 @@ class TaskMandateOutbox:
         user_id = principal.user_id
         # An accepted receipt is a durable historical lookup. It remains
         # readable after revocation/expiry but can never invoke the provider.
-        prior = self.store._connection.execute(
+        prior = read_one(
+            self.store,
             "SELECT d.status,c.mandate_id,c.operation_id,c.operation_hash,"
             "o.operation_hash AS reserved_hash FROM drafts d "
             "JOIN task_mandate_draft_claims c ON c.user_id=d.user_id AND c.draft_id=d.id "
@@ -237,7 +244,7 @@ class TaskMandateOutbox:
             "AND o.mandate_id=c.mandate_id AND o.operation_id=c.operation_id "
             "WHERE d.user_id=? AND d.id=?",
             (user_id, draft_id),
-        ).fetchone()
+        )
         if prior is not None and prior["status"] == "approved":
             if (prior["mandate_id"] != principal.mandate_id
                     or prior["operation_id"] != operation_id

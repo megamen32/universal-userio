@@ -21,6 +21,7 @@ import sys
 import time
 import uuid
 
+from .store_reads import read_one
 from .contracts import UserPrincipal
 from .task_contact_qualification import ContactQualificationError
 
@@ -92,9 +93,10 @@ class TaskMandates:
                 or issuer.meeting_recorder
                 or getattr(issuer, "task_mandate_id", None) is not None):
             raise PermissionError("task_mandate_owner_authentication_required")
-        row = self.store._connection.execute(
+        row = read_one(
+            self.store,
             "SELECT username,role FROM users WHERE id=?", (issuer.user_id,)
-        ).fetchone()
+        )
         if (row is None or str(row["role"]) != "owner"
                 or str(row["username"]).casefold() != issuer.username.casefold()):
             raise PermissionError("task_mandate_owner_authentication_required")
@@ -388,11 +390,12 @@ class TaskMandates:
         )
         if qualification is None:
             raise TaskMandateError("qualified_contact_not_found")
-        account = self.store._connection.execute(
+        account = read_one(
+            self.store,
             "SELECT provider,enabled,can_reply FROM provider_accounts "
             "WHERE user_id=? AND id=?",
             (user_id, str(normalized["account_ref"])),
-        ).fetchone()
+        )
         if (account is None or not bool(account["enabled"])
                 or not bool(account["can_reply"])
                 or str(account["provider"]).lower() != str(normalized["channel"]).lower()):
