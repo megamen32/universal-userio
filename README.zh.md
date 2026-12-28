@@ -9,6 +9,11 @@ flowchart LR
   A["已连接账号"] --> B["UserIO 搜索"] --> C["原始消息"]
 ```
 
+**目标架构：** 在现有的统一 HTTP/JSON 连接器接口上使用同一个可复用的
+MCP 外观，可以配置一个或多个提供商。不同提供商支持的操作可以不同，权限按
+账号验证，原始请求标识与结果回读保持一致。[架构约定](docs/COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target)
+说明目标设计，并不表示所有独立配置均已部署。
+
 ## 安装
 
 ```sh

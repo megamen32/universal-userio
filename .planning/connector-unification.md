@@ -6,6 +6,26 @@ Living plan, 2026-12-15. Owner-approved direction; all steps pending unless
 marked otherwise. Authority for product boundaries, account ownership and
 contact policy: [communications architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md).
 No deployment or production account operation is authorized by this plan.
+
+## 2026-12-29: one reusable MCP facade
+
+Implement the [normative facade architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target)
+over the existing [HTTP/JSON contract](../docs/connector-contract-v1.md).
+A single implementation supports deployment with one provider or several;
+different providers advertise subsets of common semantic operations.
+Registration must not require provider code in facade/core dispatch. A
+capability is not a grant: preserve exact account authorization, request ID,
+authoritative readback and structured refusal; no duplicate provider session.
+
+Acceptance before retirement: use a synthetic provider with no changes
+to the facade to demonstrate single-provider and multi-provider discovery,
+dispatch and permissions; include differing capability sets, conflicting
+routes, wrong account/chat and lost-ACK readback without a second effect.
+For ChatGPT, audit old CDP/Web consumers and use the thin Herder-backed
+contract path or retire unused legacy runtime after verified migration and
+rollback. Existing deadline markers retain their original force. This
+target does not claim the reusable facade has shipped.
+
 ## 2026-12-29: mandatory legacy-routing removal dates
 
 The owner's requirement is to retire actual bypasses of the common account

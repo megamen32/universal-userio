@@ -57,6 +57,24 @@ not evidence that the new runtime implementations or production migration
 are already complete. Newly identified legacy paths must receive concrete
 replacement criteria and a deadline, not an unbounded TODO.
 
-## Independent MCP adapters (owner direction)
+## One reusable MCP facade (owner direction)
 
-The owner clarified the desired design: implement **one reusable MCP facade** over the existing language-neutral HTTP/JSON connector contract. The facade discovers capabilities, translates generic MCP tool calls to the exact contract operations, and translates structured results/errors back. Each provider can be configured as a separately usable MCP instance of that same facade; no per-provider MCP implementation, duplicated business logic or second provider session. Providers keep native transport behind the HTTP/JSON binding and implement the same capability/readback DTOs. A new connector should need registration/configuration and conformance tests, not changes to the facade or core dispatch. UserIO remains the aggregator and account authority: scopes apply before dispatch, one owner per live provider session, exact request identity and authoritative reads, no extra privilege from discovery. Test each MCP with an isolated account and synthetic client, then test its composition in UserIO; publish standalone adapter artifacts only after separate authorization. ChatGPT already mainly executes in Agent Herder: first prove which old CDP/Web consumers remain, and prefer a thin Herder-backed connector or retirement of unused routes to a redundant full rewrite. The common interface and account ownership still apply. Do not interpret this direction as permission to expose credentials, change live access, connect extra accounts, or enable unrelated network listeners.
+The [normative architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target)
+and [connector protocol](../docs/connector-contract-v1.md) define this target:
+one reusable MCP facade over the existing HTTP/JSON connector contract;
+configuration can select one provider or multiple providers. No provider
+MCP rewrite or provider-specific core dispatch. The facade reuses shared
+semantic capability/readback DTOs and structured errors; UserIO retains
+account authority and one owner per live provider session. Capability is not
+permission, and discovery never grants new access.
+
+Acceptance: register a synthetic provider without editing gateway code,
+prove identical semantic operations and original request-ID/readback through
+single-provider and multi-provider configurations, test different capability
+sets and cross-account/permission refusal, then prove composed UserIO parity.
+Publish standalone artifacts only after separate authorization. For ChatGPT,
+audit which old CDP/Web consumers remain now that most execution is in Agent
+Herder; prefer a thin Herder-backed connector or retire proven-unused routes.
+Do not remove working runtime until replacement/user migration and rollback
+are verified. This is planned work, not shipped capability or permission to
+expose credentials, enable listeners or connect additional accounts.

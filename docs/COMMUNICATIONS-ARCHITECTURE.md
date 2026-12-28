@@ -40,6 +40,45 @@ A low-level UserIO call capability does not authorize an agent to bypass Notice
 Place's operator-contact policy. Neither layer may infer a new recipient, widen
 account access or retry an uncertain external action under a new identifier.
 
+## One reusable MCP facade (target)
+
+Owner-approved direction, 2026-12-29. Implement one reusable MCP facade over
+the existing language-neutral [HTTP/JSON connector contract](connector-contract-v1.md).
+A deployment can configure an instance for exactly one provider, or for
+multiple providers and their owned accounts; both use the same implementation.
+The standalone connector MCP and UserIO aggregation must not require separate
+provider-specific gateway code, duplicate business logic, or a second owner
+of a live provider session.
+
+The facade translates generic MCP discovery/calls/results into the shared
+semantic operations and structured errors at the connector boundary. Providers
+advertise different capability subsets and implement their native transports
+behind that boundary, converging on common operation meanings rather than
+forcing unsupported operations to exist. Adding a conforming provider should
+require configuration/registration and conformance tests, not a new MCP
+implementation or provider branch in gateway dispatch.
+
+Support is not permission. Before dispatch, verify the authenticated
+principal, exact owned account, chat/peer where applicable and operation
+authorization, including approval/contact policy where required. Discovery
+never grants write rights or accepts client-supplied connector URLs. Preserve
+the same original request identity and authoritative operation readback through
+HTTP, MCP and provider receipts. A matching receipt or proven pre-effect
+refusal can resolve a lost acknowledgement; absence of evidence is not
+authorization for a different route, account, session or repeated effect.
+
+Agent Herder now owns most ChatGPT execution. Inventory remaining legacy
+CDP/Web consumers and their ownership before retiring them; where still
+needed, prefer a thin Herder-backed connector using the same contract over a
+duplicate full ChatGPT runtime. Demonstrate replacement parity, user
+migration and rollback before disabling an existing route.
+
+This is a target architecture, not a claim that standalone facade instances,
+all provider capabilities or the ChatGPT migration are already deployed.
+Existing UserIO API/MCP and installed connector capabilities remain the
+authority for current use. No additional listener, account, credential,
+deployment or real-message test is authorized by this decision.
+
 ## Components below the product boundary
 
 | Name | Responsibility | Not its responsibility |

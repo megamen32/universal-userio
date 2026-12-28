@@ -9,6 +9,21 @@ account capabilities and must not depend on provider internals. Do not perform a
 retroactive bulk rewrite. The living rollout is
 [.planning/connector-unification.md](.planning/connector-unification.md).
 
+Implement **one reusable MCP facade** over the existing language-neutral
+HTTP/JSON connector contract. Configure each instance for one or multiple
+providers; never implement or fork an MCP gateway per provider. Providers
+declare different subsets of shared semantic operations and retain their
+native transports behind the contract. Capabilities are not permissions:
+authenticate and authorize each exact user/account/operation before dispatch,
+preserve request identity and authoritative readback, and keep provider-specific
+logic out of the gateway. See the authoritative
+[architecture](docs/COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target)
+and [connector protocol](docs/connector-contract-v1.md).
+For ChatGPT, execution is primarily in Agent Herder; audit existing consumers
+before replacing legacy CDP/Web paths, prefer a thin Herder-backed connector
+or retire proven-unused paths. Keep the same interface and ownership rules;
+this target is not a claim of deployed support or authorization to migrate live users.
+
 For new text files in any language, warn above 400 lines and fail above 600.
 Lightweight Python complexity checks are advisory only. Existing files are not
 subject to a retroactive bulk rewrite.
