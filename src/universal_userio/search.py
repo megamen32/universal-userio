@@ -196,11 +196,12 @@ def save_profile(store: Any, user_id: str, conversation_id: str, profile: dict) 
     fields = tuple(str(profile.get(k) or '')[:256] for k in ('username','first_name','last_name','phone'))
     if not any(fields):
         return
-    store._connection.execute('''INSERT INTO search_profiles(user_id,conversation_id,username,first_name,last_name,phone)
-      VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,conversation_id) DO UPDATE SET
-      username=excluded.username,first_name=excluded.first_name,last_name=excluded.last_name,phone=excluded.phone
-      WHERE (username,first_name,last_name,phone)!=(excluded.username,excluded.first_name,excluded.last_name,excluded.phone)''',
-      (user_id,conversation_id,*fields))
+    with store._lock:
+        store._connection.execute('''INSERT INTO search_profiles(user_id,conversation_id,username,first_name,last_name,phone)
+          VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,conversation_id) DO UPDATE SET
+          username=excluded.username,first_name=excluded.first_name,last_name=excluded.last_name,phone=excluded.phone
+          WHERE (username,first_name,last_name,phone)!=(excluded.username,excluded.first_name,excluded.last_name,excluded.phone)''',
+          (user_id,conversation_id,*fields))
 
 
 def _distance(a: str, b: str, maximum: int) -> int:
@@ -376,10 +377,11 @@ def _exact_message_rows(store: Any, where: list[str], args: list[object],
         clause = '(' + clause + ''' OR EXISTS (SELECT 1 FROM attachment_search_text a
           WHERE a.user_id=m.user_id AND a.source=m.source AND a.message_id=m.message_id AND ''' + attach_clause + '))'
         text_args += attach_args
-    return store._connection.execute(
-        MESSAGE_SELECT + ' WHERE ' + ' AND '.join(where) + ' AND ' + clause
-        + ' ORDER BY m.received_at DESC,d.id DESC LIMIT ? OFFSET ?',
-        [*args, *text_args, limit, offset]).fetchall()
+    with store._lock:
+        return store._connection.execute(
+            MESSAGE_SELECT + ' WHERE ' + ' AND '.join(where) + ' AND ' + clause
+            + ' ORDER BY m.received_at DESC,d.id DESC LIMIT ? OFFSET ?',
+            [*args, *text_args, limit, offset]).fetchall()
 
 
 def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens: Sequence[str],
@@ -404,8 +406,9 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
         clause = ' AND '.join(where) + ' AND d.id>?' + (
             ' AND d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)' if trigrams else '')
         page_args = [*args, cursor, *([' OR '.join(map(quoted, sorted(trigrams)))] if trigrams else [])]
-        rows = store._connection.execute(
-            MESSAGE_SELECT + ' WHERE ' + clause + ' ORDER BY d.id LIMIT 2000', page_args).fetchall()
+        with store._lock:
+            rows = store._connection.execute(
+                MESSAGE_SELECT + ' WHERE ' + clause + ' ORDER BY d.id LIMIT 2000', page_args).fetchall()
         if not rows:
             break
         cursor = max(int(row['document_id']) for row in rows)
@@ -539,10 +542,11 @@ def _live_message(store: Any, uid: str, message_rowid: int, account_ref: str | N
     for reading. Anything else is dropped and, when the text moved on, queued
     for re-indexing.
     """
-    row = store._connection.execute(
-        MESSAGE_SELECT + ' WHERE m.rowid=? AND m.user_id=? AND m.deleted_at IS NULL'
-        + (' AND c.account_ref=?' if account_ref else ''),
-        [message_rowid, uid, account_ref] if account_ref else [message_rowid, uid]).fetchone()
+    with store._lock:
+        row = store._connection.execute(
+            MESSAGE_SELECT + ' WHERE m.rowid=? AND m.user_id=? AND m.deleted_at IS NULL'
+            + (' AND c.account_ref=?' if account_ref else ''),
+            [message_rowid, uid, account_ref] if account_ref else [message_rowid, uid]).fetchone()
     if row is None:
         return None
     if expect_hash and body_hash(str(row['body'] or '')) != expect_hash:

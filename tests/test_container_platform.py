@@ -43,10 +43,10 @@ def test_worker_round_runs_recovered_job_once(tmp_path, monkeypatch):
         return type('Result', (), {'returncode': 0})()
 
     monkeypatch.setattr(platform.subprocess, 'run', run)
-    assert platform.process_transcription_round() == 1
+    assert platform.process_transcription_round(100.0, 0.0) == 100.0
     assert json.loads((jobs / f'{call_id}.json').read_text())['status'] == 'COMPLETE'
     assert json.loads(claim.read_text())['status'] == 'COMPLETE'
-    assert platform.process_transcription_round() == 0
+    assert platform.process_transcription_round(101.0, 160.0) == 160.0
 
 def test_worker_leaves_stale_submitting_without_queue(tmp_path, monkeypatch):
     recordings = tmp_path / 'recordings'
@@ -106,3 +106,73 @@ def test_handover_state_write_only_when_changed(tmp_path):
     assert platform._handover_save_state(path, {'a'}) is False
     assert path.stat().st_mtime_ns == before
     assert platform._handover_save_state(path, {'a', 'b'}) is True
+
+
+def test_idle_rounds_scan_once_then_wait_sixty(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform, 'RECORDINGS', tmp_path / 'recordings')
+    monkeypatch.setattr(platform, 'JOBS', tmp_path / 'jobs')
+    calls = {'recover': 0}
+    monkeypatch.setattr(platform, 'recover_transcription_jobs', lambda: calls.__setitem__('recover', calls['recover'] + 1) or 0)
+    scan_at = 0.0
+    for now in range(10):
+        scan_at = platform.process_transcription_round(float(now), scan_at)
+    assert calls['recover'] == 1
+    assert scan_at == 60.0
+
+
+def test_queued_job_runs_before_next_expensive_scan(tmp_path, monkeypatch):
+    recordings = tmp_path / 'recordings'
+    jobs = recordings / '.container-jobs'
+    jobs.mkdir(parents=True)
+    call_id = '123e4567-e89b-12d3-a456-426614174006'
+    monkeypatch.setattr(platform, 'RECORDINGS', recordings)
+    monkeypatch.setattr(platform, 'JOBS', jobs)
+    monkeypatch.setattr(platform, 'recover_transcription_jobs', lambda: 0)
+    monkeypatch.setattr(platform.subprocess, 'run', lambda *a, **k: type('Result', (), {'returncode': 0})())
+    scan_at = platform.process_transcription_round(0.0, 0.0)
+    scan_at = platform.process_transcription_round(1.0, scan_at)
+    (jobs / f'{call_id}.json').write_text(json.dumps({'id': call_id, 'status': 'QUEUED'}))
+    scan_at = platform.process_transcription_round(2.0, scan_at)
+    assert scan_at == 2.0
+    assert json.loads((jobs / f'{call_id}.json').read_text())['status'] == 'COMPLETE'
+
+def test_transcriptions_runs_queued_job_and_loops_three_rounds(tmp_path, monkeypatch):
+    recordings = tmp_path / 'recordings'
+    jobs = recordings / '.container-jobs'
+    jobs.mkdir(parents=True)
+    call_id = '123e4567-e89b-12d3-a456-426614174010'
+    queue = jobs / f'{call_id}.json'
+    queue.write_text(json.dumps({'id': call_id, 'status': 'QUEUED'}))
+    monkeypatch.setattr(platform, 'RECORDINGS', recordings)
+    monkeypatch.setattr(platform, 'JOBS', jobs)
+    monkeypatch.setattr(platform.signal, 'signal', lambda *a: None)
+    monkeypatch.setattr(platform.subprocess, 'run', lambda *a, **k: type('Result', (), {'returncode': 0})())
+    rounds = {'count': 0}
+    class StopRounds(Exception): pass
+    def sleep(_):
+        rounds['count'] += 1
+        if rounds['count'] == 3:
+            raise StopRounds()
+    monkeypatch.setattr(platform.time, 'sleep', sleep)
+    try:
+        platform.transcriptions()
+    except StopRounds:
+        pass
+    else:
+        raise AssertionError('transcriptions did not run three rounds')
+    assert json.loads(queue.read_text())['status'] == 'COMPLETE'
+
+
+def test_process_round_uses_agentcall_transcriber_path(tmp_path, monkeypatch):
+    recordings = tmp_path / 'recordings'
+    jobs = recordings / '.container-jobs'
+    jobs.mkdir(parents=True)
+    call_id = '123e4567-e89b-12d3-a456-426614174011'
+    queue = jobs / f'{call_id}.json'
+    queue.write_text(json.dumps({'id': call_id, 'status': 'QUEUED'}))
+    monkeypatch.setattr(platform, 'RECORDINGS', recordings)
+    monkeypatch.setattr(platform, 'JOBS', jobs)
+    seen = []
+    monkeypatch.setattr(platform.subprocess, 'run', lambda args, **k: (seen.append(args) or type('Result', (), {'returncode': 0})()))
+    platform.process_transcription_round(0.0, 0.0)
+    assert seen[0][1] == '/usr/local/lib/agentcall/agentcall_recording_transcribe.py'

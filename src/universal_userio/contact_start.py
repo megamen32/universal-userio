@@ -326,7 +326,7 @@ class ContactStarter:
     def prepare(self, *, user_id: str, text: str, request_id: str,
                 media=None,
                 conversation_id: str = '', account_ref: str = '', identifier: str = '',
-                notify: bool = False, reply_to: Any = None) -> dict[str, Any]:
+                notify: bool = False, reply_to: Any = None, entities: Any = None) -> dict[str, Any]:
         """Canonical recipient first, then one durable draft. Never send here.
 
         Prepare is a local compose step: it stores exactly one draft and returns
@@ -363,9 +363,14 @@ class ContactStarter:
         draft = self._service.prepare_manual_message(str(conversation['id']), body=body,
             request_id=request_id, user_id=user_id, notify=notify, reply_to=anchor,media=media)
         from .delivery_receipt import delivery_fields
+        from . import draft_formatting
+        # Optional styles over the exact body; broken ones are dropped, never refused.
+        if entities and not media:
+            draft_formatting.save(self._store, draft.id,
+                                  draft_formatting.for_body(text, draft.body, entities), user_id=user_id)
         return {'ok':True, 'conversation_id':str(conversation['id']),
             'channel':str(conversation.get('source') or ''), 'peer':peer,
             'draft_id':draft.id, 'body':draft.body, 'status':draft.status,
             'expected_attachments':[item[0] for item in self._store.draft_attachment_snapshot(draft.id, user_id=user_id)],
-            'reply_to':anchor,
+            'reply_to':anchor, 'entities':draft_formatting.load(self._store, draft.id, user_id=user_id),
             'approval_required':draft.status=='proposed', **delivery_fields(draft.receipt or '')}

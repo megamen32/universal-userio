@@ -76,8 +76,9 @@ class IndexWorker:
         """Users whose own settings enable semantic search, in a stable order."""
         if self.user_id:
             return [self.user_id]
-        rows = self.store._connection.execute(
-            "SELECT user_id FROM user_search_settings WHERE enabled=1 ORDER BY user_id").fetchall()
+        with self.store._lock:
+            rows = self.store._connection.execute(
+                "SELECT user_id FROM user_search_settings WHERE enabled=1 ORDER BY user_id").fetchall()
         return [str(row["user_id"]) for row in rows]
 
     def next_user(self) -> str | None:

@@ -11,6 +11,9 @@ draft keys, intent digests and sent ids. Keep the same consumer and executor.
 Never run a second reader on this binding. See the [v1 contract](../../docs/connector-contract-v1.md).
 
 Only approved text draft `reply` is advertised with `rpc` and `send_message`.
+`formatting` is advertised when the host grant lists `formatting_entities`: draft and
+forward `entities` (UTF-16 offsets) then go out as explicit host entities. A span that does
+not fit the text, or an older host, sends the same plain text.
 Numeric reply anchors require `get_messages` and an exact text match. Unsupported:
 attachments, threaded sends, group search and public unbounded history reads.
 The passive stream requires `events` and `events.subscribe`. The host owns the
