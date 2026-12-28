@@ -105,13 +105,15 @@ def _conversation_display_name(store: Any, uid: str, row: Mapping[str, Any]) -> 
     sender = str(row["sender"] or "")
     key = (f"chat:{account_ref}:{peer_id}"
            if source in {"max", "phone", "vk", "yandex"} and account_ref and peer_id else sender)
-    name_row = store._connection.execute(
-        "SELECT name,is_explicit FROM contact_names WHERE user_id=? AND source=? AND sender=?",
-        (uid, source, key)).fetchone()
+    with store._lock:
+        name_row = store._connection.execute(
+            "SELECT name,is_explicit FROM contact_names WHERE user_id=? AND source=? AND sender=?",
+            (uid, source, key)).fetchone()
     explicit = str(name_row["name"] or "") if name_row and name_row["is_explicit"] else ""
-    profile = store._connection.execute(
-        "SELECT username,first_name,last_name,phone FROM search_profiles"
-        " WHERE user_id=? AND conversation_id=?", (uid, row["id"])).fetchone()
+    with store._lock:
+        profile = store._connection.execute(
+            "SELECT username,first_name,last_name,phone FROM search_profiles"
+            " WHERE user_id=? AND conversation_id=?", (uid, row["id"])).fetchone()
     profile_name = ""
     if profile is not None:
         profile_name = " ".join(
@@ -127,10 +129,12 @@ def _conversation_display_name(store: Any, uid: str, row: Mapping[str, Any]) -> 
 def _sender_names(store: Any, uid: str, source: str) -> dict[str, str]:
     names: dict[str, str] = {}
     explicit: dict[str, str] = {}
-    for row in store._connection.execute(
-        "SELECT sender,name,is_explicit FROM contact_names WHERE user_id=? AND source=?",
-        (uid, source)
-    ):
+    with store._lock:
+        rows = store._connection.execute(
+            "SELECT sender,name,is_explicit FROM contact_names WHERE user_id=? AND source=?",
+            (uid, source)
+        ).fetchall()
+    for row in rows:
         sender = str(row["sender"] or "")
         if not sender:
             continue
