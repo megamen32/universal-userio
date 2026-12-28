@@ -1,4 +1,6 @@
 """Telegram reply is bound to one stored message and approved exactly once."""
+import pytest
+
 from universal_userio.contracts import InboxMessage
 from universal_userio.mcp_dispatch import UserIOToolDispatcher
 from universal_userio.service import UserIOService
@@ -10,6 +12,10 @@ class ReplyOutbox:
         self.calls = []
         self.admin_prepares = []
         self.admin_calls = []
+        self.admin_status_calls = []
+        self.admin_status_override_once = None
+        self.admin_effects = {}
+        self.admin_members = set()
         self.lose_admin_response_once = False
 
     def send_reply(self, **_kwargs):
@@ -36,14 +42,38 @@ class ReplyOutbox:
                 "peer_id": kwargs.get("peer_id", ""), "resolved": dict(kwargs["payload"])}
 
     def telegram_admin_execute(self, **kwargs):
-        self.admin_calls.append(kwargs["request_id"])
+        account, request = kwargs["account_ref"], kwargs["request_id"]
+        key = (account, request)
+        self.admin_calls.append(request)
+        payload = kwargs["payload"]
+        peer = payload.get("peer_id") or "-100700"
+        participant = payload.get("participant_id", "")
+        result = {"ok": True, "account_id": account,
+                  "operation": kwargs["operation"], "peer_id": peer,
+                  "conversation_kind": payload.get("conversation_kind", "channel"),
+                  "title": payload.get("title", ""), "participant_id": participant,
+                  "status": "complete", "receipt": f"telegram-admin:{request}"}
+        assert key not in self.admin_effects, "A counter-read must not repeat a native mutation"
+        self.admin_effects[key] = result
+        if kwargs["operation"] == "group_invite":
+            self.admin_members.add((account, peer, participant))
         if self.lose_admin_response_once:
             self.lose_admin_response_once = False
             raise TimeoutError("response lost after provider accepted")
-        return {"ok": True, "account_id": kwargs["account_ref"],
-                "operation": kwargs["operation"], "peer_id": "-100700",
-                "conversation_kind": "channel", "title": kwargs["payload"].get("title", ""),
-                "status": "complete", "receipt": "admin-receipt"}
+        return dict(result)
+
+    def telegram_admin_status(self, *, account_ref, request_id):
+        self.admin_status_calls.append((account_ref, request_id))
+        result = self.admin_effects.get((account_ref, request_id))
+        if result is None:
+            return {"ok": False}
+        verified = (result["operation"] != "group_invite" or
+                    (account_ref, result["peer_id"], result["participant_id"]) in self.admin_members)
+        proof = {**result, "readback_verified": verified}
+        if self.admin_status_override_once is not None:
+            proof.update(self.admin_status_override_once)
+            self.admin_status_override_once = None
+        return proof
 
 
 def test_telegram_reply_capability_approves_and_projects_exact_reply(tmp_path):
@@ -150,7 +180,7 @@ def test_telegram_admin_proposals_are_exact_account_bound_and_deduplicated(tmp_p
     from universal_userio.mcp_surface import UserIOMcpSurface
     api = UserIOMcpSurface(store, service)
     principal = store.owner()
-    room=store.create_conversation("telegram","700",account_ref=account,peer_id="700",conversation_kind="group")
+    room=store.create_conversation("telegram","-700",account_ref=account,peer_id="-700",conversation_kind="group")
     args = {"account_ref": account, "operation": "group_invite",
             "payload": {"conversation_id":room["id"], "participant_id":"123456"},
             "request_id": "telegram-admin-request-001"}
@@ -166,7 +196,10 @@ def test_telegram_admin_proposals_are_exact_account_bound_and_deduplicated(tmp_p
     assert approved["ok"] and approved["action"]["status"] == "accepted"
     again = api.dispatch("userio.messenger.telegram_admin.propose", args, principal=principal)
     assert again["action"]["id"] == action["id"]
-    assert len(outbox.admin_prepares)==1 and len(outbox.admin_calls)==1
+    assert len(outbox.admin_prepares)==1 and outbox.admin_calls==[action["id"]]
+    assert outbox.admin_status_calls==[(account, action["id"])]
+    assert outbox.admin_members=={(account, "-700", "123456")}
+    assert approved["action"]["reconciliation"]=="verified"
     assert not api.dispatch("userio.messenger.telegram_admin.propose", {
         **args, "operation": "channel_delete", "payload": {"peer_id": "-100700"}
     }, principal=principal)["ok"]
@@ -311,25 +344,37 @@ def test_scoped_token_reads_and_downloads_only_its_exact_telegram_chat(tmp_path,
     store.close()
 
 
-def test_telegram_admin_recovers_a_lost_http_response_without_new_action(tmp_path):
+@pytest.mark.parametrize("bad_proof", [None, {"participant_id": "654321"}, {"account_id": "telegram:900000102"}, {"readback_verified": False}])
+def test_telegram_admin_recovers_a_lost_http_response_without_new_action(tmp_path, bad_proof):
     store=SQLiteUserIOStore(tmp_path/"store.sqlite3")
     outbox=ReplyOutbox();outbox.lose_admin_response_once=True
+    outbox.admin_status_override_once=bad_proof
     service=UserIOService(store,object(),object(),telegram_outbox=outbox)
     account="telegram:900000101"
     store.register_account(account_id=account,provider="telegram",display_name="Nikita",
         can_read=True,can_reply=True,credential_ref="telegram-qr:nikita")
     from universal_userio.mcp_surface import UserIOMcpSurface
     api=UserIOMcpSurface(store,service);principal=store.owner()
-    room=store.create_conversation("telegram","700",account_ref=account,peer_id="700",conversation_kind="group")
+    room=store.create_conversation("telegram","-700",account_ref=account,peer_id="-700",conversation_kind="group")
     proposal=api.dispatch("userio.messenger.telegram_admin.propose",{
         "account_ref":account,"operation":"group_invite",
         "payload":{"conversation_id":room["id"],"participant_id":"123456"},
         "request_id":"telegram-admin-recovery-001"},principal=principal)
     action=proposal["action"]
     approval={"action_id":action["id"],"expected_hash":action["hash"],"confirm":True}
-    assert not api.dispatch("userio.messenger.approve",approval,principal=principal)["ok"]
-    assert api.dispatch("userio.messenger.get",{"action_id":action["id"]},principal=principal)["action"]["status"]=="sending"
     recovered=api.dispatch("userio.messenger.approve",approval,principal=principal)
-    assert recovered["ok"] and recovered["action"]["status"]=="accepted"
-    assert len(outbox.admin_calls)==2 and len(set(outbox.admin_calls))==1
+    if bad_proof is not None:
+        # Wrong account/member/no proof must not falsely settle the action.
+        assert recovered["action"]["status"]=="sending", recovered
+        assert outbox.admin_calls==[action["id"]]
+        recovered=api.dispatch("userio.messenger.approve",approval,principal=principal)
+    assert recovered["ok"] and recovered["action"]["status"]=="accepted", recovered
+    assert recovered["action"]["reconciliation"]=="verified"
+    assert outbox.admin_members=={(account, "-700", "123456")}
+    assert outbox.admin_calls==[action["id"]]
+    assert outbox.admin_status_calls==[(account,action["id"])] * (1 if bad_proof is None else 2)
+    repeated=api.dispatch("userio.messenger.approve",approval,principal=principal)
+    assert repeated["ok"] and repeated["action"]["receipt"]==recovered["action"]["receipt"]
+    assert outbox.admin_calls==[action["id"]]
+    assert len(outbox.admin_effects)==1
     store.close()
