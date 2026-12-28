@@ -262,6 +262,39 @@ SDK и bridge хэши, rollback-ссылки и SHA-256 файлов. Архи�
 
 ## Portable UserIO Voice (versioned image)
 
+
+### Публичное ядро и закрытая сборка
+
+Target `portable-voice-core` содержит только отслеживаемые Git-исходники и
+публичные зависимости. Он собирается независимо от GHCR и не является готовым
+голосовым сервисом: отсутствуют закреплённый внешний Secretary-адаптер,
+Asterisk-клиент с проверенной библиотечной совместимостью и manifest поставки.
+Метка core отличается от метки, которую принимает штатный voice installer.
+
+Финальный `portable-voice` наследует ядро и сохраняет существующий контракт
+установки. Для закрытой сборки оператор отдельно предоставляет опубликованный
+адаптер с уже закреплённым в `voice_container.py` SHA256 и независимо
+проверенную квитанцию Asterisk с точным отображением имён файлов на SHA256.
+Генератор не ищет установленный на хосте софт, не загружает закрытые репозитории
+и не разрешает публикацию закрытых материалов. Из чистого checkout точной
+ревизии выпускается обычный `git archive`. Далее генератор принимает этот
+архив и явные файлы:
+
+```bash
+python3 scripts/portable_voice_manifest.py --revision "$SOURCE_SHA" --source-archive "$SOURCE_ARCHIVE" --adapter "$VERIFIED_ADAPTER" --asterisk-receipt "$ASTERISK_RECEIPT" --artifact-root "$VERIFIED_EXTERNAL_ROOT" --context-output "$PRIVATE_CONTEXT_TAR"
+```
+
+Квитанция Asterisk содержит поле `files` с точными именами
+`deploy/containers/external/asterisk` и
+`deploy/containers/external/asterisk-libs/...` и SHA256 каждого файла.
+Проверка этих хешей не заменяет проверку происхождения и ABI. Контекст
+создаётся в новом файле с0600 без перезаписи существующего; выводятся только
+SHA256 контекста/manifest и ревизия. Это закрытый вход сборки оператора, его
+нельзя загружать в публичный workflow artifact. Альтернатива
+`--output` генерирует только manifest. Существующий legacy target `voice`
+имеет другой backend/dispatcher ABI и не заменяется этим portable target.
+
+
 Это режим существующего UserIO Voice, а не новый ExManager Voice. Notice Place
 сохраняет политику контакта; ExManager Secretary SDK остаётся внешним API.
 Один target `portable-voice` содержит canonical engine, MatrixRTC Python dependencies,

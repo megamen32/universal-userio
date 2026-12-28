@@ -12,6 +12,8 @@ import os
 import re
 import stat
 import tarfile
+import tempfile
+import io
 from pathlib import Path, PurePosixPath
 
 
@@ -119,6 +121,58 @@ def tracked_inputs(archive, revision):
     return selected
 
 
+def assemble_context(archive, destination, *, revision, manifest, adapter_payload, asterisk_files):
+    """Write the explicit private assembly context, never a public artifact."""
+    source = tracked_inputs(archive, revision)
+    release = json.loads(manifest)
+    if manifest != build_manifest(
+        revision=revision, tracked_files=source,
+        adapter_revision=release["adapter_revision"], adapter_sha256=release["adapter_sha256"],
+        adapter_payload=adapter_payload, asterisk_files=asterisk_files,
+        expected_asterisk=release["asterisk_client"],
+    ):
+        raise ValueError("release manifest differs from explicit inputs")
+    archive.seek(0)
+    with tarfile.open(fileobj=archive, mode="r:") as tracked, tarfile.open(
+        fileobj=destination, mode="w", format=tarfile.PAX_FORMAT,
+        pax_headers={"comment": revision},
+    ) as target:
+        for member in tracked:
+            name = member.name.rstrip("/")
+            selected = (name.startswith(("src/", "scripts/", "deploy/containers/"))
+                        or name in ("src", "scripts", "deploy/containers",
+                                    "Dockerfile", "pyproject.toml", ".dockerignore"))
+            if not selected:
+                continue
+            if not (member.isfile() or member.isdir()):
+                raise ValueError("private context source is not a file or directory")
+            target.addfile(member, tracked.extractfile(member) if member.isfile() else None)
+        additions = {ADAPTER: adapter_payload, MANIFEST: manifest, **asterisk_files}
+        for name, data in sorted(additions.items()):
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            member.mode = 0o644
+            target.addfile(member, io.BytesIO(data))
+
+
+def _write_private_context(output, archive, **kwargs):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as target:
+            temporary = Path(target.name)
+            assemble_context(archive, target, **kwargs)
+        # Never overwrite an existing operator artifact, including a symlink.
+        os.link(temporary, output)
+        digest = hashlib.sha256()
+        with temporary.open("rb") as data:
+            for chunk in iter(lambda: data.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        if temporary is not None:
+            temporary.unlink()
+
+
 def _read_regular(path):
     """An explicitly supplied artifact, never a host search or symlink target."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -156,25 +210,37 @@ def main():
     parser.add_argument("--asterisk-receipt", type=Path, required=True)
     parser.add_argument("--artifact-root", type=Path, required=True,
                         help="explicit external root containing asterisk and asterisk-libs")
-    parser.add_argument("--output", type=Path, required=True)
+    destination = parser.add_mutually_exclusive_group(required=True)
+    destination.add_argument("--output", type=Path, help="manifest only")
+    destination.add_argument("--context-output", type=Path,
+                             help="private assembly tar; never publish as a public artifact")
     args = parser.parse_args()
     # Import the current published pin, not an operator-supplied substitute.
     from voice_container import ADAPTER_REVISION, ADAPTER_SHA
     receipt = json.loads(_read_regular(args.asterisk_receipt))
     expected = receipt["files"]
     artifacts = read_asterisk_files(args.artifact_root, expected)
+    adapter = _read_regular(args.adapter)
     with args.source_archive.open("rb") as archive:
         source = tracked_inputs(archive, args.revision)
-    payload = build_manifest(
-        revision=args.revision, tracked_files=source,
-        adapter_revision=ADAPTER_REVISION, adapter_sha256=ADAPTER_SHA,
-        adapter_payload=_read_regular(args.adapter), asterisk_files=artifacts,
-        expected_asterisk=expected,
-    )
-    fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as output:
-        output.write(payload)
-    print(json.dumps({"revision": args.revision, "manifest_sha256": _sha(payload)}))
+        payload = build_manifest(
+            revision=args.revision, tracked_files=source,
+            adapter_revision=ADAPTER_REVISION, adapter_sha256=ADAPTER_SHA,
+            adapter_payload=adapter, asterisk_files=artifacts,
+            expected_asterisk=expected,
+        )
+        result = {"revision": args.revision, "manifest_sha256": _sha(payload)}
+        if args.context_output is not None:
+            archive.seek(0)
+            result["context_sha256"] = _write_private_context(
+                args.context_output, archive, revision=args.revision, manifest=payload,
+                adapter_payload=adapter, asterisk_files=artifacts,
+            )
+        else:
+            fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as output:
+                output.write(payload)
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

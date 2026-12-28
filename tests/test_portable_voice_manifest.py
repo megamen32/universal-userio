@@ -145,3 +145,34 @@ class PortableVoiceManifest(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     module.main()
                 self.assertEqual(result.read_bytes(), original)
+
+
+    def test_private_context_contains_only_tracked_allowlist_and_verified_additions(self):
+        module = load()
+        def source():
+            result = io.BytesIO()
+            with tarfile.open(fileobj=result, mode="w", format=tarfile.PAX_FORMAT,
+                              pax_headers={"comment": REV}) as tar:
+                for name, body in {**SRC, "Dockerfile": b"source", "pyproject.toml": b"project",
+                                   "scripts/voice_container.py": b"tool", "unrelated.txt": b"excluded"}.items():
+                    member = tarfile.TarInfo(name); member.size = len(body)
+                    tar.addfile(member, io.BytesIO(body))
+            result.seek(0)
+            return result
+        first, second = io.BytesIO(), io.BytesIO()
+        for output in (first, second):
+            module.assemble_context(
+                source(), output, revision=REV, manifest=self.generate(),
+                adapter_payload=ADAPTER, asterisk_files=ASTERISK,
+            )
+        self.assertEqual(first.getvalue(), second.getvalue())
+        first.seek(0)
+        with tarfile.open(fileobj=first) as tar:
+            self.assertNotIn("unrelated.txt", tar.getnames())
+            self.assertEqual(tar.extractfile(EXT+"agentcall_secretary_voice.py").read(), ADAPTER)
+            self.assertEqual(tar.extractfile("deploy/containers/portable-release.json").read(), self.generate())
+            for name, data in ASTERISK.items():
+                self.assertEqual(tar.extractfile(name).read(), data)
+        with self.assertRaises(ValueError):
+            module.assemble_context(source(), io.BytesIO(), revision=REV, manifest=self.generate(),
+                                    adapter_payload=b"wrong", asterisk_files=ASTERISK)
