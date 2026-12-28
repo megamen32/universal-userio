@@ -144,9 +144,13 @@ impl OwnershipGuard {
         let mutex = wait_lock(directory, "admission-mutex.lock")?;
         let opposing = acquire(directory, "unknown-admission.lock", false)?;
         let admission = acquire(directory, "rust-admission.lock", true)?;
+        // Own each acquired descriptor immediately: a fork can retain an open
+        // description past close, so failures must run the explicit unlock in Drop.
+        let mut guard = Self { files:vec![admission], account:account.into(), directory:directory.to_path_buf() };
         release_admission(mutex,opposing)?;
-        Ok(Self { files:vec![admission, acquire(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?,
-            acquire(directory, &format!("{}.lock", hash(key)), false)?], account:account.into(), directory:directory.to_path_buf() })
+        guard.files.push(acquire(directory, &format!("account-{}.lock", hash(account.as_bytes())), false)?);
+        guard.files.push(acquire(directory, &format!("{}.lock", hash(key)), false)?);
+        Ok(guard)
     }
     pub(crate) fn matches(&self,id:i64)->bool { self.account == format!("telegram:{id}") }
     pub(crate) fn directory(&self)->&std::path::Path { &self.directory }
