@@ -243,19 +243,19 @@ def _python_import_graph(files):
     return reverse,uncertain
 
 
-def audit_python_imports(manifest, changes, files):
+def audit_python_imports(manifest, changes, files, *, selection=None, roots=None):
     """Check observed direct/fixture import closure against candidate selection.
 
     This is a lower-bound audit of supplied Python source texts. A caller must
     separately prove completeness of the snapshot and both graph revisions;
     it is not a release gate or proof of all dynamic runtime dependencies.
     """
-    result=select(manifest,changes)
+    result=select(manifest,changes) if selection is None else selection
     if result['requires_full_suite'] or result['mode']=='docs_only':
         return result
     try:
         reverse,uncertain=_python_import_graph(files)
-        changed={path for record in changes for path in _changed_paths(record)}
+        changed={path for record in changes for path in _changed_paths(record)} if roots is None else set(roots)
         if any(not p.endswith('.py') or p not in files for p in changed):
             raise ValueError('changed_path_missing_or_non_python_evidence')
         todo=list(changed)

@@ -29,7 +29,8 @@ full_paths = [
   "tests/test_scoped_permissions.py", "tests/test_store_write_hotspots_sol.py",
   "tests/test_oauth.py", "tests/test_remove_after.py", "tests/test_modular_ci_selector.py",
   ".github/**", "pyproject.toml", "uv.lock", "Dockerfile", "compose.yaml",
-  "ci/test-modules.toml", "tools/select_tests.py", "docs/connector-contract-v1.md",
+  "ci/test-modules.toml", "tools/select_tests.py", "tools/select_git_tests.py",
+  "tests/test_modular_ci_git_evidence.py", "docs/connector-contract-v1.md",
 ]
 
 [modules.mail]

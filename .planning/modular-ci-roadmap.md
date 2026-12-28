@@ -389,3 +389,35 @@ Preflight/setup failure must produce a failed required check with useful
 phase evidence, not false green. If performance improves but fixture coverage
 or reproducibility regresses, revert that small setup change and keep full
 checks. No workflow, budget, runner or deployment change is made by this note.
+
+## Exact Git candidate evidence adapter (shadow-only follow-up)
+
+Run locally with two full immutable commit IDs, not a branch label or a
+caller-provided list of changed paths:
+
+    python -m tools.select_git_tests --repo . --base <40-hex-base> --head <40-hex-tested-candidate> --event pull_request
+
+The adapter executes read-only Git queries, requires the target base to be
+an ancestor of the tested candidate (a divergent raw feature head goes to
+full), parses NUL-separated name-status with both rename/copy paths, and
+reads the manifest and tracked regular Python source/test blobs from both
+exact trees. Its output carries exact base/head, diff/manifest and per-tree
+Python source graph hashes, and both audit results. An unstaged working-tree
+change is not evidence for the selected candidate. Missing refs, malformed
+or non-UTF8 paths, untrusted/nonregular source evidence, timeout, unknown
+manifest paths, changed manifest or missing referenced test files force
+full. Additions/deletions/renames audit the corresponding old/new side
+without inventing missing files. Changed non-Python source without graph
+evidence remains full. The graph is still a lower-bound static Python audit;
+Rust/Cargo/JS and runtime declarations need their own evidence before
+activation.
+
+Protected main push, merge queue, release, scheduled and explicit manual
+runs deliberately demand full without selective gating. Unknown event
+also demands full. This is a source-only adapter: it does not schedule
+CI, run tests, perform a checkout/fetch, approve a merge or interpret
+\`requires_full_suite\` as an actual test pass. Synthetic Git repository
+tests exercise exact snapshots, dirty worktree independence, NUL paths,
+rename/delete, missing base or divergent head, manifest changes, unknown
+importers and protected events. The future required exact-head aggregator
+still needs implementation and approval before wire-up.

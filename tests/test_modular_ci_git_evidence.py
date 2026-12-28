@@ -1,0 +1,142 @@
+"""Selector Git-evidence adapter: synthetic repositories, no CI/provider calls."""
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from tools import select_git_tests as selector
+
+
+def git(repo,*args):
+    return subprocess.check_output(['git','-C',str(repo),*args],stderr=subprocess.STDOUT).decode().strip()
+
+
+def commit(repo,message):
+    git(repo,'add','-A')
+    git(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m',message)
+    return git(repo,'rev-parse','HEAD')
+
+
+@pytest.fixture
+def repo(tmp_path):
+    git(tmp_path,'init','-b','main')
+    files={
+        'ci/test-modules.toml':'''version = 1
+policy_tests = ["tests/test_policy.py"]
+docs_only = ["docs/guide.md"]
+full_paths = ["ci/test-modules.toml", "src/pkg/shared.py"]
+[modules.mail]
+sources = ["src/pkg/mail.py","src/pkg/mail renamed.py"]
+tests = ["tests/test_mail.py"]
+boundary = []
+depends_on = []
+[modules.files]
+sources = ["src/pkg/files.py"]
+tests = ["tests/test_files.py"]
+boundary = []
+depends_on = []
+''',
+        'src/pkg/mail.py':'def f(): return 1\n',
+        'src/pkg/files.py':'def g(): return 2\n',
+        'src/pkg/shared.py':'def common(): return 0\n',
+        'tests/test_policy.py':'pass\n',
+        'tests/test_mail.py':'from pkg.mail import f\n',
+        'tests/test_files.py':'from pkg.files import g\n',
+        'docs/guide.md':'guide\n',
+    }
+    for path,text in files.items():
+        target=tmp_path/path
+        target.parent.mkdir(parents=True,exist_ok=True)
+        target.write_text(text)
+    return tmp_path,commit(tmp_path,'base')
+
+
+def test_nul_diff_keeps_exact_rename_copy_and_deleted_paths():
+    raw=b'M\0src/a space.py\0R100\0src/old.py\0src/new name.py\0D\0src/dead.py\0C75\0x\0y\0'
+    assert selector.parse_name_status_z(raw)==[
+        {'status':'M','path':'src/a space.py'},
+        {'status':'R100','old_path':'src/old.py','new_path':'src/new name.py'},
+        {'status':'D','path':'src/dead.py'},
+        {'status':'C75','old_path':'x','new_path':'y'},
+    ]
+    for malformed in [b'R100\0old\0',b'M\0a',b'U\0a\0',b'M\0\xff\0']:
+        with pytest.raises(ValueError):
+            selector.parse_name_status_z(malformed)
+
+
+def test_exact_head_selected_and_dirty_working_tree_ignored(repo):
+    root,base=repo
+    (root/'src/pkg/mail.py').write_text('def f(): return 7\n')
+    head=commit(root,'mail change')
+    (root/'src/pkg/shared.py').write_text('dirty worktree not committed')
+    result=selector.select_git(root,base,head,event='pull_request')
+    assert result['mode']=='selected', result
+    assert result['base_sha']==base and result['head_sha']==head
+    assert result['modules']==['mail']
+    assert 'tests/test_mail.py' in result['tests'] and 'tests/test_files.py' not in result['tests']
+    assert result['shadow_only'] and not result['requires_full_suite']
+    assert len(result['diff_sha256'])==64 and set(result['python_graph_source_sha256'])=={'base','head'}
+    assert result['import_audit']['base']['coverage']=='observed_python_imports_only'
+    assert result['import_audit']['head']['coverage']=='observed_python_imports_only'
+    assert git(root,'rev-parse','HEAD')==head
+
+
+def test_rename_old_and_new_and_source_deletion_use_both_graphs(repo):
+    root,base=repo
+    git(root,'mv','src/pkg/mail.py','src/pkg/mail renamed.py')
+    head=commit(root,'rename source')
+    result=selector.select_git(root,base,head,event='pull_request')
+    assert result['mode']=='selected',result
+    assert result['changes']==[{'status':'R100','old_path':'src/pkg/mail.py','new_path':'src/pkg/mail renamed.py'}]
+    (root/'src/pkg/mail renamed.py').unlink()
+    removed=commit(root,'remove known source')
+    result=selector.select_git(root,head,removed,event='pull_request')
+    assert result['mode']=='selected',result
+    assert result['changes']==[{'status':'D','path':'src/pkg/mail renamed.py'}]
+
+
+def test_new_unmapped_fixture_consumer_in_head_requires_full(repo):
+    root,base=repo
+    (root/'src/pkg/mail.py').write_text('def f(): return 9\n')
+    (root/'tests/test_other.py').write_text('from test_mail import f\n')
+    head=commit(root,'unknown consumer')
+    result=selector.select_git(root,base,head,event='pull_request')
+    assert result['requires_full_suite']
+
+
+def test_preexisting_unmapped_importer_in_base_graph_denies_selective_proof(repo):
+    root,_=repo
+    (root/'tests/test_other.py').write_text('from test_mail import f\n')
+    base=commit(root,'existing unclassified consumer')
+    (root/'src/pkg/mail.py').write_text('def f(): return 3\n')
+    head=commit(root,'mail only')
+    result=selector.select_git(root,base,head,event='pull_request')
+    assert result['requires_full_suite'] and any(
+        reason.get('reason')=='observed_test_importer_not_selected'
+        for reason in result['reasons'])
+
+
+@pytest.mark.parametrize('event',['merge_group','push','release','schedule','manual','workflow_dispatch'])
+def test_integrated_protected_events_are_always_full(repo,event):
+    root,base=repo
+    (root/'src/pkg/mail.py').write_text('def f(): return 8\n')
+    head=commit(root,'mail change')
+    result=selector.select_git(root,base,head,event=event)
+    assert result['requires_full_suite']
+    assert result['base_sha']==base and result['head_sha']==head
+
+
+def test_missing_refs_divergence_and_manifest_changes_are_full(repo):
+    root,base=repo
+    (root/'src/pkg/mail.py').write_text('def f(): return 8\n')
+    branch=commit(root,'mail change')
+    git(root,'checkout','--detach',base)
+    (root/'src/pkg/files.py').write_text('def g(): return 3\n')
+    other=commit(root,'other change')
+    assert selector.select_git(root,other,branch,event='pull_request')['requires_full_suite']
+    assert selector.select_git(root,base,'a'*40,event='pull_request')['requires_full_suite']
+    assert selector.select_git(root,'main',branch,event='pull_request')['requires_full_suite']
+    p=root/'ci/test-modules.toml'
+    p.write_text(p.read_text()+'\n# changed policy\n')
+    changed=commit(root,'manifest change')
+    assert selector.select_git(root,other,changed,event='pull_request')['requires_full_suite']
