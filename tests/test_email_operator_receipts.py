@@ -100,6 +100,7 @@ def _sent_fixture(monkeypatch, *, search_uids=b'123', wrong=False):
     wire['From']='qa@example.test'
     wire['To']=recipient
     wire['Message-ID']='<different@userio.local>' if wrong else original
+    wire['Subject']='safe text'
     wire.set_content('safe text')
     client=Mock()
     client.list.return_value=('OK',[b'(\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"',
@@ -109,7 +110,7 @@ def _sent_fixture(monkeypatch, *, search_uids=b'123', wrong=False):
         if command=='search':
             return 'OK',[search_uids]
         assert command=='fetch'
-        return 'OK',[(b'123 (BODY[] {1}',wire.as_bytes())]
+        return 'OK',[(b'3 (UID 123 BODY[] {1}',wire.as_bytes())]
     client.uid.side_effect=uid
     monkeypatch.setattr(transport,'_imap',lambda:client)
     monkeypatch.setattr(transport,'_smtp',Mock(side_effect=AssertionError('readback must not send')))
@@ -123,7 +124,7 @@ def test_native_sent_readback_uses_readonly_unique_uid_and_peek(monkeypatch):
     client.select.assert_called_once_with(b'"[Gmail]/Sent Mail"',readonly=True)
     calls=client.uid.call_args_list
     assert calls[0].args[0]=='search' and original in str(calls[0].args)
-    assert calls[1].args==('fetch',b'123','(BODY.PEEK[])')
+    assert calls[1].args==('fetch',b'123','(UID BODY.PEEK[])')
     client.logout.assert_called_once()
 
 
@@ -135,3 +136,26 @@ def test_missing_duplicate_or_wrong_sent_match_never_proves_acceptance(monkeypat
     if uids!=b'123':
         assert client.uid.call_count==1
     client.logout.assert_called_once()
+
+
+def test_self_receipt_without_native_sent_uses_readonly_inbox(monkeypatch):
+    cfg=email_env_config({'USERIO_SMTP_HOST':'smtp.example.test','USERIO_IMAP_HOST':'imap.example.test',
+        'USERIO_EMAIL_ADDRESS':'qa@example.test','USERIO_EMAIL_PASSWORD':'test'})
+    transport=SmtpImapTransport(cfg)
+    channel=EmailChannel(transport)
+    original=channel.operator_message_id('qa@example.test','self-op')
+    wire=EmailMessage()
+    wire['From']='qa@example.test'
+    wire['To']='qa@example.test'
+    wire['Subject']='self text'
+    wire['Message-ID']=original
+    wire.set_content('self text')
+    client=Mock()
+    client.list.return_value=('OK',[b'(\\HasNoChildren) "/" "my/Sent"'])
+    client.select.return_value=('OK',[b'1'])
+    client.uid.side_effect=[('OK',[b'123']),('OK',[(b'3 (UID 123 BODY[] {1}',wire.as_bytes())])]
+    monkeypatch.setattr(transport,'_imap',lambda:client)
+    monkeypatch.setattr(transport,'_smtp',Mock(side_effect=AssertionError('readback must not send')))
+    assert asyncio.run(channel.confirm_operator_receipt('qa@example.test','self text',original)).id==original
+    client.select.assert_called_once_with(b'INBOX',readonly=True)
+    assert client.uid.call_args_list[1].args==('fetch',b'123','(UID BODY.PEEK[])')
