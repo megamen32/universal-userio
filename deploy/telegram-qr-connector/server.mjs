@@ -2299,6 +2299,7 @@ http.createServer(respondSafely(async (req, res) => {
         code:String(error.providerCode||"")}));
     }
   }
+  // REMOVE_AFTER 2027-02-14: retire QR history reconciliation after Rust fresh scoped page/cursor parity.
   if (url.pathname === "/reconcile" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2344,6 +2345,7 @@ http.createServer(respondSafely(async (req, res) => {
         code:String(error.providerCode||"")}));
     }
   }
+  // REMOVE_AFTER 2027-03-21: retire QR admin routes only after Rust group/channel mutation readback parity.
   if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute" || url.pathname === "/admin/status") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2397,6 +2399,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({ error: (error && error.message) || "download failed" }));
     }
   }
+  // REMOVE_AFTER 2027-02-14: retire QR contact resolver after native username/phone parity.
   if (url.pathname === "/resolve" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2446,6 +2449,7 @@ http.createServer(respondSafely(async (req, res) => {
     });
     return;
   }
+  // REMOVE_AFTER 2027-03-14: retire QR send/reply and attempt ledger after Rust anchored, formatted, correlated readback parity.
   if (url.pathname === "/send" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2651,6 +2655,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({error:"account_upload_limits_unavailable"}));
     }
   }
+  // REMOVE_AFTER 2027-03-31: retire QR upload/send after Rust media byte/digest and receipt recovery parity.
   if (url.pathname === "/send-file" && req.method === "POST") {
     const expected=`Bearer ${process.env.USERIO_API_TOKEN||""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization!==expected) {
@@ -2834,6 +2839,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({ error: String(error.message || error) }));
     }
   }
+  // REMOVE_AFTER 2027-03-14: retire QR edit after Rust exact owned message and entity readback parity.
   if (url.pathname === "/edit" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2892,6 +2898,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({ error: "Telegram edit outcome is unknown", submitted: "unknown" }));
     }
   }
+  // REMOVE_AFTER 2027-03-31: retire QR typing after native scoped ephemeral acceptance parity.
   if (url.pathname === "/typing" && req.method === "POST") {
     if (!loginAuthorized(req.headers, process.env.USERIO_API_TOKEN)) {
       res.writeHead(401, {"content-type":"application/json"});
@@ -2933,6 +2940,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({error:"typing_outcome_unknown",submitted:"unknown"}));
     }
   }
+  // REMOVE_AFTER 2027-03-14: retire QR reaction routes after production Rust own reaction/remove readback.
   if ((url.pathname === "/react" || url.pathname === "/react/readback") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2971,6 +2979,7 @@ http.createServer(respondSafely(async (req, res) => {
         submitted:readOnly||error?.submitted===false?false:"unknown"}));
     }
   }
+  // REMOVE_AFTER 2027-03-31: retire QR button routes after native exact callback and receipt parity.
   if ((url.pathname === "/button/prepare" || url.pathname === "/button") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {

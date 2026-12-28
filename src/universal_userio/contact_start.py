@@ -145,6 +145,8 @@ class ContactStarter:
             raise ContactStartError("contact_identifier_required")
         account = self.account(user_id=user_id, account_ref=account_ref, need_send=need_send)
         provider = str(account.get("provider") or "").strip().lower()
+        # REMOVE_AFTER 2027-02-14: replace provider-name resolver dispatch and its availability twin
+        # with registered contact.resolve capabilities; preserve identifier and account checks.
         resolver = getattr(self, f"_resolve_{provider}", None)
         if resolver is None:
             raise ContactStartError(f"contact_resolution_unsupported:{provider or 'unknown'}")
@@ -221,6 +223,8 @@ class ContactStarter:
                             str(error), "connector_status_unavailable")
                 raise ContactStartError(code) from None
         else:
+            # REMOVE_AFTER 2027-02-14: remove unregistered Telegram contact lookup after
+            # native username/phone parity and account-scoped availability have passed.
             outbox = getattr(self._service, "telegram_outbox", None)
             resolve = getattr(outbox, "resolve_contact", None)
             if not callable(resolve):

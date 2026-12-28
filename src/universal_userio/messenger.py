@@ -174,6 +174,8 @@ class Messenger:
                                and (operation not in ('scheduled_list','scheduled_edit','scheduled_cancel')
                                     or self.store.capability_enabled('read',user_id=self.user) and 'read' in account['capabilities']))
                     result[operation] = {'supported':True,'allowed':allowed,'reason':'' if allowed else 'capability_disabled'}
+        # REMOVE_AFTER 2027-03-21: replace QR-only admin capability/preflight/execute routing
+        # with registered group/channel operations; retain all grants, confirmations and readback.
         admin_outbox=getattr(self.service,'telegram_outbox',None)
         rust_admin = registered and 'group_create' in ops
         legacy_ready = getattr(admin_outbox, 'contact_resolution_status', None)
@@ -262,6 +264,8 @@ class Messenger:
 
     def _conversation(self, account_ref, conversation_id):
         conv = self.store.conversation(conversation_id, user_id=self.user)
+        # REMOVE_AFTER 2027-03-14: replace Gmail-specific conversation routing with an
+        # account-owned projection capability; do not remove the account/source checks.
         if conv and self._account(account_ref)['provider']=='gmail':
             provider=self._provider(account_ref)
             if callable(getattr(provider,'conversation',None)):
@@ -459,6 +463,8 @@ class Messenger:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('limit_must_be_1_to_100')
         provider=self._provider(account_ref)
+        # REMOVE_AFTER 2027-03-14: replace legacy mail-source event feed with the same
+        # registered account projection; migrate aliases and prove account isolation first.
         mail_source=getattr(provider,'source','') if self._account(account_ref)['provider']=='gmail' else ''
         account_filter='c.source=?' if mail_source else 'c.account_ref=?'
         feed_ref=mail_source or account_ref

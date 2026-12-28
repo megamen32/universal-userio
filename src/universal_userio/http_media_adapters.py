@@ -122,6 +122,8 @@ METADATA_WITHOUT_ATTACHMENTS = frozenset({'telegram'})
 REGISTERED_METADATA = {'max': max_metadata, 'dion': dion_metadata, 'vk': vk_metadata}
 
 
+# REMOVE_AFTER 2027-03-31: retire legacy local provider raw/metadata adapters after registered
+# Rust media read/metadata parity for all enabled accounts. Preserve byte limits, identity and errors.
 class LocalMedia:
     def __init__(self, service, user_id, raw, metadata, *, metadata_without_attachments=False, registered_metadata=True):
         self.service, self.user_id = service, user_id
