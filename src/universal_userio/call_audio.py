@@ -17,7 +17,9 @@ MAX_RECORDING_PCM_BYTES = 48000 * 2 * 7200
 
 def recording_host():
     value = os.environ.get('USERIO_ARCHIVE_RECORDING_HOST', 'server-44')
-    return value if re.fullmatch(r'[a-zA-Z0-9.-]+', value) else 'server-44'
+    if not re.fullmatch(r'[a-zA-Z0-9.-]+', value):
+        raise ValueError('configured recording host required')
+    return value
 
 
 def archive_for(conversation):
