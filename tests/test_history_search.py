@@ -337,17 +337,17 @@ def _wire(monkeypatch, service, fake, **settings_overrides):
 def _fake_qdrant(fake: _FakeVectorService, method: str, path: str, body, dimensions: int = 16):
     """Stand-in for the Qdrant REST API, including the status tuple."""
     if "/points/search" in path:
-        return 200, {"result": fake.search(body["vector"], body["limit"], body.get("filter"))}
+        return 200, {"status": "ok", "result": fake.search(body["vector"], body["limit"], body.get("filter"))}
     if "/points/delete" in path:
         fake.delete(body["points"])
-        return 200, {"status": "ok"}
+        return 200, {"status": "ok", "result": {"operation_id": 1, "status": "completed"}}
     if method == "PUT" and "/points" in path:
         fake.upsert(body["points"])
-        return 200, {"status": "completed"}
+        return 200, {"status": "ok", "result": {"operation_id": 1, "status": "completed"}}
     if path.rstrip("/").endswith("/points") and method == "PUT":
         return 200, {"result": True}
     if "/collections/" in path and not body:
-        return 200, {"result": {"config": {"params": {"vectors": {"size": dimensions}}},
+        return 200, {"status": "ok", "result": {"config": {"params": {"vectors": {"size": dimensions}}},
                                 "points_count": fake.count()}}
     return 200, {"result": True}
 
@@ -390,7 +390,7 @@ def test_semantic_hits_are_reread_and_dropped_when_the_source_moves_on(tmp_path,
     store._connection.commit()
     assert search_messages(store, query, mode="semantic", limit=10)["results"] == []
     assert store._connection.execute(
-        "SELECT COUNT(*) FROM search_vector_queue WHERE operation='upsert'").fetchone()[0] == 1
+        "SELECT COUNT(*) FROM search_vector_queue_v2 WHERE operation='upsert'").fetchone()[0] == 1
     # Moved to another conversation: the allow-list no longer matches it.
     store._connection.execute("UPDATE messages SET body='проценты по годовому плану выросли'")
     store._connection.execute("UPDATE messages SET conversation_id='conv_moved'")
@@ -564,13 +564,13 @@ def test_outage_keeps_the_work_and_resumes_without_losing_it(tmp_path, monkeypat
     assert failed["failed"] >= 1
     assert failed["deferred"] >= 1
     assert status(store)["checkpoint"] == checkpoint
-    queued = store._connection.execute("SELECT COUNT(*) FROM search_vector_queue").fetchone()[0]
+    queued = store._connection.execute("SELECT COUNT(*) FROM search_vector_queue_v2").fetchone()[0]
     assert queued == 4
     # The service comes back: the same slice completes and the queue empties.
     fake.down = False
     recovered = drain_queue(store, settings, limit=50)
     assert recovered["indexed"] == 4
-    assert store._connection.execute("SELECT COUNT(*) FROM search_vector_queue").fetchone()[0] == 0
+    assert store._connection.execute("SELECT COUNT(*) FROM search_vector_queue_v2").fetchone()[0] == 0
     assert status(store)["indexed_messages"] == 4
 
 
@@ -594,7 +594,7 @@ def test_chunked_message_never_sends_an_unbounded_request(tmp_path, monkeypatch)
     assert result["step"]["chunks"] > 8
     assert max(seen_batches) <= 8
     state = store._connection.execute(
-        "SELECT state,chunks FROM search_vector_state").fetchall()
+        "SELECT state,chunks FROM search_vector_state_v2").fetchall()
     assert {str(row["state"]) for row in state} <= {"indexed", "partial"}
     # A later step finishes the remaining chunks of the same message.
     total = status(store)["indexed_chunks"]
@@ -730,7 +730,7 @@ def test_second_owner_indexes_own_history_without_inheriting_the_owner(tmp_path,
     assert store.user_search_settings_public(user_id=second_user)["qdrant_collection"] == "second_collection"
     # Each owner only ever indexed their own messages.
     rows = store._connection.execute(
-        "SELECT user_id, COUNT(*) FROM search_vector_state GROUP BY user_id").fetchall()
+        "SELECT user_id, COUNT(*) FROM search_vector_state_v2 GROUP BY user_id").fetchall()
     assert {str(row["user_id"]) for row in rows} <= {"user_owner", second_user}
     assert semantic_index_status(store, second_user)["indexed_messages"] == 1
     assert semantic_index_status(store, second_user)["live_messages"] == 1
@@ -742,7 +742,7 @@ def semantic_index_status(store, user_id):
     return status(store, user_id=user_id)
 
 
-def test_switching_the_index_configuration_resets_only_own_derived_state(tmp_path, monkeypatch):
+def test_switching_the_index_configuration_retains_separate_own_derived_state(tmp_path, monkeypatch):
     service, store = _service(tmp_path)
     _receive(service, "Менеджер", "проценты по годовому плану выросли")
     fake = _FakeVectorService()
@@ -907,3 +907,67 @@ def test_email_search_snippet_uses_visible_text_before_clipping(tmp_path):
     assert len(hits)==1
     assert hits[0]['snippet']=='Стоимость пилота согласована'
     assert '<style>' not in hits[0]['snippet']
+
+
+@pytest.mark.parametrize("transport", ["http", "mesh"])
+def test_fictional_meeting_retrieval_preserves_uncertainty_and_source_coordinates(tmp_path, monkeypatch, transport):
+    """Test retrieval plumbing with assigned vectors, not semantic model accuracy."""
+    from types import SimpleNamespace
+    from universal_userio import semantic_index as si
+    service, store = _service(tmp_path)
+    texts = ["Созвон по проекту Маяк, возможно, во вторник; ждём подтверждения",
+             "По Маяку прислали смету, дату созвона ещё не согласовали",
+             "По проекту Кедр встреча точно во вторник"]
+    query = "Подтвердили ли разговор с командой Маяка в начале недели?"
+    prepared = "Instruct: " + si.QUERY_INSTRUCTION + "\nQuery: " + query
+    conversations = [_receive(service, "Фиктивный собеседник", text, peer=f"70000000{i}")
+                     for i, text in enumerate(texts)]
+    originals = {row["body"]: (row["conversation_id"], row["message_id"], row["rowid"])
+                 for row in store._connection.execute("SELECT rowid,conversation_id,message_id,body FROM messages")}
+    fake = _FakeVectorService()
+    model = "qwen3-embedding-fast-1024-v1"
+    identity = "synthetic-http" if transport == "http" else "synthetic-mesh"
+    store.set_user_search_settings({"enabled": True, "qdrant_url": "https://qdrant.invalid",
+        "qdrant_collection": "fixture-qwen1024", "embedding_url": "https://embed.invalid",
+        "embedding_model": model, "dimensions": 1024})
+    monkeypatch.setenv("USERIO_SEARCH_RESPONSE_IDENTITY_VERSION", "v1")
+    monkeypatch.setenv("USERIO_SEARCH_EXPECTED_HTTP_MODEL", "synthetic-http")
+    monkeypatch.setenv("USERIO_SEARCH_EXPECTED_MESH_MODEL", "synthetic-mesh")
+    monkeypatch.setattr(si, "qdrant_request", lambda settings, method, path, body=None, timeout=30:
+                        _fake_qdrant(fake, method, path, body, 1024))
+    requests = []
+    # Assigned fixture vectors only, with A/B deliberately closer than C.
+    vectors = {texts[0]: [1.0, 0.0], texts[1]: [0.8, 0.2], texts[2]: [0.0, 1.0], prepared: [1.0, 0.0]}
+    def response(payload):
+        requests.extend(payload["input"])
+        return json.dumps({"model": identity, "data": [{"index": i,
+            "embedding": vectors[text] + [0.0] * 1022} for i, text in enumerate(payload["input"])]}).encode()
+    def fake_http(request, **kwargs):
+        assert transport == "http"
+        payload = json.loads(request.data)
+        assert payload["model"] == model
+        return io.BytesIO(response(payload))
+    def fake_mesh(config, task_class, body, *args):
+        assert transport == "mesh" and task_class == "embed:" + model
+        return SimpleNamespace(result=response(json.loads(body)), task_id="fixture-task")
+    monkeypatch.setattr(si.urllib.request, "urlopen", fake_http)
+    monkeypatch.setattr(si, "run_task", fake_mesh)
+    if transport == "mesh":
+        monkeypatch.setenv("USERIO_MESH_CORE_SOCKET", "/fixture/nonexistent.sock")
+    else:
+        monkeypatch.delenv("USERIO_MESH_CORE_SOCKET", raising=False)
+    conf = resolve_settings(store)
+    assert backfill_step(store, conf, limit=50)["indexed"] == 3
+    assert requests == texts
+    dense = si.search(store, conf, query)
+    assert [hit["message_rowid"] for hit in dense] == [originals[t][2] for t in texts]
+    assert requests[-1] == prepared
+    result = search_messages(store, query, mode="hybrid", limit=10)
+    assert result["semantic"]["candidates"] == 3
+    assert requests[-1] == prepared
+    assert {hit["snippet"] for hit in result["results"]} == set(texts)
+    for hit in result["results"]:
+        assert (hit["conversation_id"], hit["message_id"]) == originals[hit["snippet"]][:2]
+        assert hit["conversation_id"] in conversations
+        assert hit["deep_link"].startswith("https://msg.bezrabotnyi.com/app/chat/")
+        assert hit["provider_message_id"]
