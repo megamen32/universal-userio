@@ -1,0 +1,202 @@
+# Modular CI: run affected modules first, retain full release proof
+
+Owner requirement, 2026-12-29: small changes should not rerun approximately
+three thousand tests indiscriminately. Make tests and CI organized by
+module/dependencies while preserving shared-contract and integration safety.
+This is a migration plan only, based on local commit
+`c2221b128b093c4dd65c0425f4debcf0266a5b6c`; no workflow changes are made here.
+
+## Current behavior and waste
+
+- `.github/workflows/public-build.yml:5-37` triggers on every PR, main
+  push and manual dispatch. Its Python job installs all extras, ffmpeg and
+  archive helper, then runs `python -m pytest -q -n auto` over the whole
+  suite. `pyproject.toml` uses `testpaths=["tests"]`. At the inspected
+  commit Git tracks 325 `tests/test_*.py` files, 378 files below tests
+  and 193 Python files under src; actual collected test cases are not
+  counted here.
+- `public-build.yml:39-48` also builds web for every trigger. The existing
+  image gate at lines 50-83 avoids some PR image builds by path diff; it
+  does not select Python tests. Preserve that useful gate, improve it only
+  with dependency evidence, and retain full image checks for integrated
+  releases.
+- Separate offline workflows already run explicit pytest subsets:
+  `connector-live-history.yml`, `dion-live-history.yml`,
+  `history-routing-completion.yml`, `local-history-bindings.yml`,
+  `max-connector.yml`, `mirror-history-binding.yml`,
+  `relay-history-binding.yml`, `vk-live-history.yml`.
+  Their broad `src/universal_userio/**` path triggers cause many to run
+  on even unrelated backend edits. Some repeat tests such as
+  `test_connector_live_history_external.py`, `test_messenger_max.py`,
+  `test_store_write_hotspots_sol.py`. These are offline suites despite
+  "live history" in the filename. Do not remove them until their exact
+  case/fixture coverage has a replacement in the common CI matrix.
+- Narrower existing gates already cover Telegram Rust, session host,
+  archive, local OCR, browser deep links, matrix terminal/media/bridge and
+  plugin packaging. They also contain native fixtures/artifact steps
+  that a pytest-only selector would miss. `new-file-limits.yml`,
+  `no-credentials.yml` and the removal-date scan in
+  `backend-image-artifact.yml` are global policy, never optional.
+- `tests/conftest.py` sets a speech warmup env and a voice module sys.path;
+  tests use fixtures imported from other test modules. A module selector
+  cannot be a filename substring heuristic.
+
+## One test manifest, one auditable selector
+
+Create a versioned `ci/test-modules.toml` (proposed path) and a small
+deterministic selector `tools/select_tests.py` (proposed path). Reuse one
+language-neutral module graph across Python, Rust, JS and image workflows.
+Each module records owned source/globs, tests (whole files, node IDs only
+when indispensable), dependency edges, fixture/helper paths, special
+runner/setup/artifact commands, and boundary/smoke suites. Use explicit
+contract edges for runtime registry/plugins, SQL/storage, protocol/schema
+and generated source, plus static import-derived edges from Python AST,
+relative imports, test-to-test imports and package references. Resolve Rust
+Cargo dependency graph via locked metadata and JS imports/config/lock;
+unknown dynamic dependencies remain declared or conservatively full.
+Do not infer safety merely from module naming or directory proximity.
+
+Seed groups below are illustrative audited anchors, not an exhaustive map.
+Every tracked test/source asset must be assigned, declared shared or
+explicitly classified non-runtime. A test can belong to multiple groups;
+dedupe identical invocations only when environment, extra deps, fixture
+mode and build artifacts are equivalent.
+
+| Module | Source and case anchors | Always follow dependent boundaries |
+|---|---|---|
+| Accounts/auth/access | account onboarding/config, `token_permissions.py`, `scoped_permissions.py`, OAuth; `test_account_onboarding.py`, `test_scoped_permissions.py`, `test_oauth.py` | Authentication and grant policy fan out to HTTP, MCP, all connector and write/read contract suites; broad/full trigger. |
+| Persistence and durable effects | `store.py`, common core storage/journal/migrations, `connector_effects.py`; `test_store_write_hotspots_sol.py`, `test_connector_effects.py`, `test_messenger_mutation_reconciliation.py` | All consumers, schema migration, idempotent retry/readback and source/tenant fences; broad/full trigger. |
+| Shared connector SDK/registry | `src/userio_adapter_sdk/**`, `connector_contract.py`, common Rust DTO/ABI; `test_connector_contract_external.py`, `test_connector_unified_routes.py`, `test_connector_live_history_external.py` | Every registered adapter, native fixtures, API projections and transport; broad/full trigger. |
+| Files/drafts/media | `messenger_uploads.py`, `draft_status.py`, `mcp_files.py`, attachment and media helpers; `test_messenger_uploads.py`, `test_draft_counter_read.py`, `test_mcp_files.py`, `test_http_api_max_attachments.py`, `test_http_api_telegram_attachments.py`, `test_messenger_attachment_download.py` | Shared journal/auth change expands to broad; otherwise upload/draft/attachment boundary and web recovery tests. OCR fixture/worker special job only when affected. |
+| HTTP/MCP/SDK transport | `http_api.py`, `mcp_http.py`, `mcp_transport.py`, public catalog/dispatcher; `test_http_api.py`, `test_mcp_surface.py`, `test_mcp_consumer_visibility.py`, `test_web_session_bridge.py` | Public contract/schema change selects consumers and browser; common transport/auth permission change broad/full. |
+| History/search/embedding | `semantic_index.py`, semantic search and routing code; `test_history_search.py`, `test_semantic_fingerprint.py`, `test_semantic_response_identity.py`, `test_semantic_write_hotspot.py` | Stored-history projection, connector source/scope and search API; DB/global contract fan out. |
+| Provider modules | Telegram, MAX, VK, Dion, Matrix message, WhatsApp, Gmail/mail, ChatGPT, SMS/Yandex, etc.; `test_max_wire.py`, `test_messenger_max.py`, `test_vk_history_connector.py`, `test_dion_sync_restart.py` etc. | Per-provider adapter/protocol cases plus common write/read and registry integration, only affected provider-specific native runner; broad when common contracts change. |
+| Telegram Rust/native/relay | `connectors/telegram-grammers/**`, `connectors/telegram-session-host/**`, `deploy/telegram-qr-connector/**`; existing Cargo and JS/native jobs | Rust locked build/test, native fixtures and Python consumers, relay parity. Preserve release artifact hash checks; do not compile on production nodes. |
+| Voice/calls/meetings/archive | voice worker, MatrixRTC, Telemost, cellular; `test_matrix_calls.py`, `test_matrix_fixture_receipts.py`, `test_agentcall_archive_readback.py` | Separate transport and archive helper tests; no real calls, only isolated fixture/Matrix test scope. Cross-channel schema or account boundary selects broad. |
+| Browser and plugins | `web/universal-userio-web/**`, browser extensions/plugin package, respective TS/JS unit and deep-link E2E | Build/test affected UI/module and public REST/MCP contract consumers. UI-only leaf does not trigger unrelated server/provider cases unless API/shared assets change. |
+| Build, packaging and global policy | root manifests/lockfiles, Dockerfile, compose, workflow/test harness, release helpers | Required policy checks every candidate; changes to toolchain, dependencies, shared test setup or selector trigger broad/full; affected container matrix and release artifacts preserved. |
+
+## Selection and failure behavior
+
+For each candidate, resolve exact tested head and comparison base. PR:
+compare trusted base/merge-base and actual candidate merge tree; merge queue:
+compare queued combined candidate against target base. Push: before/head;
+manual/schedule/integrated release: full. Use Git name-status -z (renames
+include both old and new path; deleted sources/tests use base graph; added
+sources/test assets use head graph). Never trust paths supplied in issue text,
+PR metadata lists truncated by API, or a shallow clone without base. Missing
+history/ref, malformed/unmapped change, parser or manifest failure, generated
+unknown source, shared config/lock or global dependency => FULL with explicit
+reason. Do not run arbitrary commands built from changed paths: emit
+validated manifest IDs and argv, not shell expressions.
+
+Algorithm: union affected source/test/fixture modules from both graph
+versions, reverse-transitive dependency closure, include each selected
+module's boundary tests and runtime prerequisites, global smoke and policy
+checks, deduplicate compatible exact invocations. Shared/auth/permission,
+storage/migration, SDK/registry, core mutation/reconciliation and schema,
+test harness/selector/runner changes intentionally widen to broad/full.
+Test-only changes run changed tests and dependents/importers of their fixture;
+new or deleted tests cannot silently remove coverage. Documentation-only
+path must be an explicitly allowlisted non-runtime path, never an arbitrary
+extension; docs that generate schemas or runtime data trigger affected tests.
+Policy tests always run; empty selection is accepted only with a recorded
+docs-only proof and required smoke. Otherwise no selection => full or failure.
+
+Produce machine-readable artifact with base/head, graph/manifest digest,
+all paths including old/new rename, selected modules and exact tests/jobs,
+why each selected, skipped groups and reason, broad/full causes, expected
+setup/extras/artifacts. A single always-scheduled required aggregator
+checks actual matrix results, candidate SHA and completeness against this
+manifest. Selected jobs cancelled, skipped, missing, timed out, failed,
+zero collected unexpectedly, stale SHA, wrong fixture binary or no artifact
+are non-green; never mark "not run" as passed. Path-filtered workflow
+job presence is not the required gate; consolidate required interfaces
+only after parity and branch protection updated through owner's policy.
+No automatic spend-limit increase, no real account writes or calls in CI.
+
+## Migration stages
+
+1. **Inventory and shadow.** Enumerate all current test invocations,
+   fixtures and tools from existing workflows in the manifest; assign
+   every tracked test and source. Capture test collection IDs using current
+   hosted environment, timing/runner minutes, and duplicated setup.
+   Add the selector+tests in shadow mode only, always run current full
+   suite. Report candidate subset vs actual collected/failure cases and
+   exact skipped reasons. Verify cross-boundary obligations with module
+   owners. No permission or required-check relaxations.
+2. **Deduplicate and isolate.** Convert already-covered offline checks
+   into reusable per-module matrix commands with pinned same dependencies,
+   native fixture setups, hard timeout and artifacts. Use existing
+   path-filtered workflows unchanged until matrix case parity is proved,
+   then consolidate redundant execution. Gradually refactor tests into
+   explicit module markers/directories while preserving old node IDs or
+   an audited mapping, shared fixture modules and broadly scoped contract
+   tests. Keep every distinct environment/fixture mode where meaningful.
+3. **Enable selected PR CI.** After shadow acceptance, local leaf/module
+   PR runs affected groups and always-on policy/boundary checks; full
+   candidate remains mandatory on shared triggers. Selected mode can
+   always be manually escalated to full. Stable required aggregation
+   prevents conditional job skip from satisfying merge. No code change
+   may weaken its own selector/check without broad/full run; use protected
+   branch-reviewed policy for manifest/selector changes.
+4. **Integrated proof.** Full suite on release candidate/integration
+   branch at exact assembled head, with full Rust, Python, JS/browser,
+   container/artifact and provider fixture compatibility appropriate to
+   release. Nightly/scheduled full suite on protected branch, full on
+   release/manual and re-run after failed full. Enable merge-queue full
+   candidate gate where available, or a protected merge-train combined
+   candidate full verification before merging a batch; one test run for
+   multiple independent verified PRs rather than every leaf edit. Never
+   ship a new SHA solely from an old full run. Main push runs necessary
+   selected/mandatory checks and triggers full when broad or not covered
+   by exact integrated proof; a scheduled/main full failure blocks release
+   and further batch promotion until repaired. Deploy/publish uses artifact
+   bound to exact full-green candidate, not a mutable tag.
+5. **Measure and adjust, not weaken.** Compare baseline vs selected mode
+   runner minutes, wall time, duplicate test counts, module coverage and
+   escaped failures. Target small leaf changes selecting only genuinely
+   affected modules; no numerical savings target until shadow evidence.
+   Track misses and add manifest edge/regression; when selector misses a
+   failure, immediately switch affected scope/full trigger back, diagnose,
+   and rerun protected candidate. Restore current full CI if aggregation
+   or graph becomes unreliable.
+
+## Tests for the selector itself (no production effects)
+
+Deterministic synthetic Git fixture, two manifest/graph revisions and
+fake runner event receipts; no external provider/account. Assert exact
+expected selection and explicit reasons:
+
+- leaf file and multi-module change => union/reverse closure/contract;
+  unrelated modules excluded; code + test changes dedupe compatible jobs.
+- shared permission, schema, SQLite migrations, connector SDK, conftest,
+  lockfile, image recipe, workflow, selector source or test manifest =>
+  required broad/full; report the cause.
+- changed shared test helper/fixture => all importing/declared consumers;
+  a dynamic import/plugin registration not mapped => full, never absent.
+- rename/deletion and added test/source use both path sides and graphs;
+  root unknown file/unmapped module, missing merge base, malformed output
+  or truncated diff => full; duplicate paths and unusual valid names safe.
+- explicit pure docs-only => global smoke/policy plus recorded proof;
+  a generated contract doc or unknown text extension not classified docs.
+- Cargo/JS dependency, native fixture binary, image release-revision or
+  package lock => correct runner/build/artifacts and downstream consumers;
+  a Python leaf does not drag unrelated Rust/web setup.
+- merge-queue combined diff, push, integrated release/manual/nightly,
+  rebase/stale base => exact candidate and appropriate full gate.
+- aggregator rejects missing/skipped/cancelled jobs, stale hash or
+  mismatched graph, empty collection, partial receipt, failed selected
+  subset or missing broad/full proof. One full success on different SHA
+  is never proof of candidate readiness.
+- shadow historical PR replay + deliberately failing test in affected
+  closure proves selector detects it; injected missing dependency must
+  trigger shadow discrepancy/full fallback before rollout. Keep shadow
+  comparison sample during ongoing scheduled full runs.
+
+Migration acceptance: manifest coverage audit, selector tests red→green,
+at least one representative replay for each module type and shared
+trigger, selected-vs-full shadow report with no unexplained omissions,
+verified exact-head required aggregation/merge/release gates and owner
+approval to change required checks. This document does not claim that CI
+has already been changed, collected, run or sped up.
