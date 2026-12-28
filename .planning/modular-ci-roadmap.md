@@ -251,3 +251,141 @@ Selector synthetic tests include missing fixture-consumer detection,
 relevant dynamic import fallback, shared and renamed/unmapped path cases,
 and one provider/voice boundary selection. No actual product suite,
 workflow, provider effect or release was run by this prototype.
+
+## Hosted-runner setup and duplicate triggers (follow-up, 2026-12-29)
+
+### Evidence before optimization
+
+Read-only GitHub Actions metadata at 2026-12-28 23:35:04 UTC. Public-build
+run 52405862637, tests job 162105519606, exact head
+`e607bfe0d304be198670b0e9ccea691d925e9b95`: job started 23:24:53;
+the combined "Install what the tests take from the system" step started
+23:24:57 and remained in progress after 10m07s. Archive helper, pip and
+pytest had not started. The workflow was created 23:11:07, so roughly
+13m46s also elapsed before this job started (queue/orchestration, not test
+execution). `gh run view --job ... --log` returned "job ... is still in
+progress; logs will be available when it is complete." The combined step
+contains apt update, ffmpeg install and namespace sysctl. The observed delay
+cannot yet be attributed to one command, an apt mirror, locks or the
+runner; no assumption about the cause is justified without the completed log.
+
+Comparable public-build jobs, seconds from recorded step boundaries:
+
+| Run / tests job | apt+sysctl | Rust archive helper | pip | pytest |
+|---|---:|---:|---:|---:|
+| 52401453009 / 162090679140 (green) | 14 | 17 | 42 | 109 |
+| 52401672786 / 162091438137 (test failure) | 13 | 16 | 42 | 119 |
+| 52404637248 / 162101450770 (cancelled) | 20 | 16 | 39 | 92 before cancellation |
+
+These small samples show the >10m setup is anomalous; they do not establish
+typical percentiles, prove a mirror fault, or estimate aggregate savings.
+Reproduce without starting a workflow:
+
+```sh
+gh api repos/megamen32/universal-userio/actions/jobs/162105519606 \
+  -q '{id,run_id,head_sha,status,conclusion,started_at,completed_at,steps}'
+gh api 'repos/megamen32/universal-userio/actions/runs/52401453009/jobs?per_page=100' \
+  -q '.jobs[]|select(.name=="tests")|{id,started_at,completed_at,steps}'
+gh api 'repos/megamen32/universal-userio/actions/runs?head_sha=e607bfe0d304be198670b0e9ccea691d925e9b95&per_page=100' \
+  -q '{total_count,workflows:[.workflow_runs[]|{name,event,status,conclusion,id}]}'
+```
+
+The last query returned 19 runs for that head: one public clone builds PR
+run, two policy PR runs, and eight identical **workflow names running on both
+push and pull_request** (16 runs): connector live history, Dion live
+history, history routing completion, local history bindings, MAX offline
+connector, mirror history binding, relay history binding, VK live history.
+All sixteen were successful by the snapshot. Each uses a broad
+`src/universal_userio/**` trigger. This is proven duplicate scheduling for
+the same commit, although some push/PR checkout trees or required contexts
+can differ and equivalence must be demonstrated before consolidation.
+
+### Small, separately reviewable implementation steps
+
+1. **Split and instrument the existing combined step first.** Pin hosted
+   runner family `ubuntu-24.04` instead of floating `ubuntu-latest` after
+   checking existing fixture compatibility; record actual runner image
+   revision, OS/arch, Python minor and tool versions (runner family is not an
+   immutable image digest). Keep existing action SHA pins. Log start/end and
+   bounded named phases for tool preflight, apt update, install, ffmpeg
+   verification, namespace probe and Rust/pip setup. Print version/package
+   and timings only, never environment variables or credentials.
+2. **Preflight before apt.** Verify installed ffmpeg version and a small
+   deterministic PCM resampling/transcoding smoke using the same required
+   mode as `tests/test_stt_provider_compatibility.py:131`. If the installed
+   executable matches reviewed compatibility/version policy and smoke passes,
+   no apt call is needed. If missing or incompatible, resolve/install a
+   reviewed package version (or distribution-supported version range with
+   recorded exact resolved package) from existing trusted Ubuntu repositories,
+   with bounded acquire retries/timeouts and separate step budgets. Example
+   policy to validate in shadow: apt update budget 120s, install budget
+   180s, two bounded acquire attempts, then fail with exact phase; no
+   unbounded retry or silent test skip. Verify version and smoke again.
+   Do not restore shared dpkg databases, system libraries, or apt lists
+   from an opaque mutable cache. A pinned .deb cache is optional later:
+   key on runner family+arch+reviewed dependency lock/hash, require trusted
+   signed repository metadata and exact package hashes, and install normally
+   into the disposable runner. First measure whether this is worthwhile:
+   normal apt+sysctl was only 13–20s in observed cases.
+3. **Separate namespace/ffmpeg/archive prerequisites by test module.**
+   `tests/test_whatsapp_bind_diagnostics.py:53,119` invokes
+   `unshare -Urn`; probe that exact operation. If already available,
+   skip the redundant sysctl; otherwise apply the existing narrowly scoped
+   override only on the disposable runner for the namespace group and probe
+   again. If unsupported, fail that required test job; never widen security
+   settings, skip the case, or apply it on user servers. The full integrated
+   suite still gets every prerequisite. Archive helper is required by
+   `tests/test_agentcall_archive_push.py:83`; compile the fixture helper
+   only for that dependency group and full suite, using the existing pinned
+   Rust 1.95.0 minimal toolchain, locked Cargo manifest and
+   `fixture-mountinfo` feature. Verify the toolchain before installing.
+   Cache Cargo downloads/registry/git from keyed trusted cache; optionally
+   cache compatible build intermediates by OS/arch/rustc+Cargo.lock+
+   features/target. Build and validate the actual candidate source; never
+   treat a reused binary/old head as current test proof. Keep fixture binary
+   hash in the job receipt.
+4. **Cache dependency downloads, not success.** Use existing pinned
+   setup-python action's pip download-cache support keyed by Python+runner
+   and approved dependency manifests/lock; still install/check each required
+   extras group. Existing pyproject dependency ranges are not an immutable
+   lock; migrate to an audited test dependency lock (including pytest-xdist)
+   in a separate reviewed reproducibility change, not a silent resolver
+   version change. For web, cache npm downloads keyed by lock+Node+runner
+   and still execute `npm ci` and build. For native tools, cache compatible
+   downloads first and key any compiled results by exact source/locked build
+   inputs. Cold/missing/stale cache must fall back to verified setup or fail
+   explicitly. Never require a new self-hosted runner or paid cache/storage
+   product, increase spending limit, or restore secrets from cache.
+5. **Eliminate duplicate workflow triggers only after coverage parity.**
+   Preserve all currently required checks during shadow. Export exact
+   invocation/fixture/environment/artifact manifests for the eight broad
+   offline workflows; reconcile overlaps, then converge on one
+   always-scheduled PR/merge-candidate aggregator and reusable module matrix.
+   Prefer branch push only for protected main/integration and explicit
+   non-PR use where needed; do not trigger duplicate branch-push and PR
+   jobs for the same candidate. A push event can differ from a PR candidate
+   merge tree: only dedupe proven identical exact tested SHA + setup +
+   case/fixture inputs, not job label or source SHA alone. Keep mandatory
+   full shared/auth/storage/schema, exact assembled release and scheduled
+   full gates; current path-filtered proof cannot substitute missing checks.
+   Change branch protection with the existing owner-approved process only
+   after equivalent accepted required contexts exist.
+
+### Benchmark and roll-forward gate
+
+Measure on already scheduled ordinary PR/integration runs first; do not
+create extra expensive full runs solely for benchmarking without approval.
+Export job and step timestamps (GitHub metadata), candidate SHA, selected
+module/group, runner image version, package/dependency lock hashes, cache
+hit/miss, toolchain, exact fixture/collection count, retries, outcome.
+Separate workflow-created-to-job-start queue time from setup and test run
+time. Record cold and warm cache cohorts, successful vs failed/cancelled
+separately; compare median/p95 only with adequate repeated samples.
+For each change compare identical case/fixture scope and exact candidate
+where feasible; report job count, runner minutes and critical-path elapsed
+time, not just one unusually slow step. Re-run mandatory full unchanged
+during selector shadow; compare selected vs full failure/coverage IDs.
+Preflight/setup failure must produce a failed required check with useful
+phase evidence, not false green. If performance improves but fixture coverage
+or reproducibility regresses, revert that small setup change and keep full
+checks. No workflow, budget, runner or deployment change is made by this note.
