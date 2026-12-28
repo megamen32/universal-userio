@@ -11,6 +11,17 @@ full_paths = [
   "src/universal_userio/stored_connector.py", "src/universal_userio/scoped_permissions.py",
   "src/universal_userio/token_permissions.py", "src/universal_userio/oauth.py",
   "src/universal_userio/service.py", "src/universal_userio/messenger.py",
+  # Authentication, provider selection, encryption, or mixed/dynamic boundaries
+  # remain broad even where their provider-specific test group is mapped.
+  "src/universal_userio/runtime.py", "src/universal_userio/account_connections.py",
+  "src/universal_userio/channels/max_client.py", "src/universal_userio/max_accounts.py",
+  "src/universal_userio/max_qr_login.py", "src/universal_userio/channels/vk_personal.py",
+  "src/universal_userio/channels/vk_authorization.py", "src/universal_userio/channels/vk_community.py",
+  "src/universal_userio/dion_auth.py", "src/universal_userio/dion_chat_crypto.py",
+  "src/universal_userio/matrix_crypto.py", "src/universal_userio/matrix_rtc_crypto.py",
+  "src/universal_userio/voice/agentcall_session_mcp.py", "src/universal_userio/voice/agentcall_realtime_bridge.py",
+  "src/universal_userio/voice/agentcall_recording_transcribe.py", "src/universal_userio/voice/agentcall_recording.py",
+  "src/universal_userio/voice/stt_provider.py", "src/universal_userio/messenger_max_media.py",
   "src/universal_userio/mcp_catalog.py", "src/universal_userio/mcp_surface.py",
   "src/universal_userio/mcp_dispatch.py", "src/universal_userio/http_api.py",
   "tests/conftest.py", "tests/fixtures/**", "tests/test_messenger.py",
@@ -49,11 +60,14 @@ tests = [
   "tests/test_messenger_uploads.py", "tests/test_draft_counter_read.py",
   "tests/test_mcp_files.py", "tests/test_http_api_max_attachments.py",
   "tests/test_http_api_telegram_attachments.py", "tests/test_messenger_attachment_download.py",
-  "tests/test_vk_download_security.py",
+  "tests/test_vk_download_security.py", "tests/test_http_file_capability_routing.py",
+  "tests/test_task_mandate_outbox.py", "tests/test_ocr_task.py", "tests/test_mcp_local_ocr.py",
 ]
 boundary = [
   "tests/test_connector_unified_routes.py", "tests/test_connector_contract_external.py",
   "tests/test_connector_draft_send.py", "tests/test_public_draft_reconciliation.py",
+  "tests/test_history_search.py", "tests/test_mcp_search.py", "tests/test_messenger_max.py",
+  "tests/test_max_web_delivery.py", "tests/test_messenger_vk.py",
 ]
 depends_on = []
 
@@ -83,6 +97,7 @@ depends_on = []
 [modules.voice_archive]
 sources = [
   "src/universal_userio/agentcall_archive_wire.py",
+  "src/universal_userio/agentcall_archive_ingress.py",
   "src/universal_userio/agentcall_archive_bridge.py",
   "src/universal_userio/agentcall_archive_ownership.py",
   "src/universal_userio/agentcall_archive_push.py",
@@ -91,5 +106,51 @@ tests = [
   "tests/test_agentcall_archive_mount.py", "tests/test_agentcall_archive_push.py",
   "tests/test_agentcall_archive_readback.py",
 ]
-boundary = ["tests/test_agentcall_archive_ingress.py"]
+boundary = ["tests/test_agentcall_archive_ingress.py", "tests/test_call_handover.py"]
+depends_on = []
+
+# Direct source/test import evidence: max_wire -> max_client -> MAX native
+# client/adapter/auth/ingress. Only the pure wire codec is selected here;
+# max_client/auth definitions stay full above. Include all direct consumer cases.
+[modules.max_protocol]
+sources = ["src/universal_userio/channels/max_wire.py"]
+tests = [
+  "tests/test_max_wire.py", "tests/test_channels_max.py", "tests/test_max_current_transport.py",
+  "tests/test_max_live_contract.py", "tests/test_max_qr_login.py", "tests/test_max_read_reconnect.py",
+  "tests/test_max_web_delivery.py", "tests/test_max_accounts.py", "tests/test_max_connector_reply_external.py",
+  "tests/test_max_adapter.py", "tests/test_max_cid_reconciliation.py", "tests/test_max_web.py",
+  "tests/test_max_ai_thumbnail.py", "tests/test_messenger_max.py", "tests/test_messenger_max_media.py",
+]
+boundary = ["tests/test_connector_unified_routes.py", "tests/test_connector_contract_external.py",
+            "tests/test_http_api_max_attachments.py", "tests/test_default_optional_max.py",
+            "tests/test_connector_live_history_external.py"]
+depends_on = []
+
+# Pure descriptor, not Telegram account selection or actual remote actions.
+[modules.telegram_media]
+sources = ["src/universal_userio/channels/telegram_media.py"]
+tests = ["tests/test_telegram_media.py", "tests/test_telegram_legacy_media_scope.py"]
+boundary = ["tests/test_telegram_file_runtime_external.py", "tests/test_http_api_telegram_attachments.py",
+            "tests/test_messenger_attachment_download.py", "tests/test_telegram_history_freshness.py"]
+depends_on = ["files"]
+
+# DION protocol parser has a direct synthetic test; crypto/auth remain full.
+[modules.dion_protocol]
+sources = ["src/universal_userio/dion_chat_protocol.py"]
+tests = ["tests/test_dion_chat_protocol.py", "tests/test_dion_history_connector.py",
+         "tests/test_dion_chat.py", "tests/test_dion_sync_restart.py", "tests/test_dion_files.py"]
+boundary = ["tests/test_connector_live_history_external.py", "tests/test_connector_contract_external.py"]
+depends_on = []
+
+# Projection is pure, session MCP/privilege/voice engine dispatch remain full.
+# Dynamic file loader in test_voice_engine_fast_agent and direct fixture users
+# are conservative mandatory boundaries, not runtime code under selection.
+[modules.voice_projection]
+sources = ["src/universal_userio/voice/secretary_chat_projection.py"]
+tests = ["tests/test_secretary_chat_projection.py", "tests/test_secretary_reply_context.py"]
+boundary = ["tests/test_voice_engine_fast_agent.py", "tests/test_voice_scoped_incidents.py",
+            "tests/test_voice_drain_handoff.py", "tests/test_voice_engine_matrix_gate.py",
+            "tests/test_voice_engine_recording.py", "tests/test_voice_engine_telegram_gate.py",
+            "tests/test_voice_first_handoff.py", "tests/test_voice_incoming_host_contract.py",
+            "tests/test_secretary_sdk_tunnel.py", "tests/test_userio_secretary.py"]
 depends_on = []

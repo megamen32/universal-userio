@@ -87,3 +87,42 @@ def test_inventory_classifies_every_path_and_checks_all_referenced_tests():
     # Unmapped files explicitly keep full; prototype cannot activate CI.
     assert any(result[p]['mode']=='full' for p in tests)
     assert not selector.missing_test_paths(manifest,ROOT)
+
+
+def test_provider_leaf_wire_and_voice_projection_cases_and_shared_workflows():
+    wire=select(change('src/universal_userio/channels/max_wire.py'))
+    assert wire['mode']=='selected' and wire['modules']==['max_protocol']
+    assert {'tests/test_max_wire.py','tests/test_max_web_delivery.py','tests/test_http_api_max_attachments.py'}<=set(wire['tests'])
+    pure=select(change('src/universal_userio/voice/secretary_chat_projection.py'))
+    assert pure['mode']=='selected' and 'tests/test_voice_engine_matrix_gate.py' in pure['tests']
+    assert select(change('src/universal_userio/channels/max_client.py'))['requires_full_suite']
+    assert select(change('src/universal_userio/voice/agentcall_recording_transcribe.py'))['requires_full_suite']
+    assert select(change('src/universal_userio/matrix_rtc_crypto.py'))['requires_full_suite']
+
+
+def test_changed_boundary_test_selects_all_consumers_and_renamed_unmapped_forces_full():
+    result=select(change('tests/test_http_api_max_attachments.py'))
+    assert {'files','max_protocol','web_upload'}<=set(result['modules'])
+    assert select({'status':'R100','old_path':'src/universal_userio/channels/telegram_media.py',
+                   'new_path':'src/universal_userio/channels/new_impl.py'})['requires_full_suite']
+    assert select(change('src/universal_userio/channels/vk_personal.py'))['requires_full_suite']
+
+
+def test_observed_imports_guard_no_missing_fixture_consumer_or_uncertain_dispatch():
+    manifest=selector.read_manifest(MANIFEST)
+    changes=[change('src/universal_userio/channels/max_wire.py')]
+    paths={
+        'src/universal_userio/channels/max_wire.py':'def encode(x): return x',
+        'src/universal_userio/channels/max_client.py':'from .max_wire import encode',
+        'tests/test_max_wire.py':'from universal_userio.channels.max_wire import encode',
+        'tests/test_max_live_contract.py':'from universal_userio.channels.max_client import encode',
+        'tests/test_unmapped_fixture_consumer.py':'from test_max_wire import encode',
+    }
+    result=selector.audit_python_imports(manifest,changes,paths)
+    assert result['requires_full_suite']
+    assert any(r.get('reason')=='observed_test_importer_not_selected' and
+               'tests/test_unmapped_fixture_consumer.py' in r['paths'] for r in result['reasons'])
+    del paths['tests/test_unmapped_fixture_consumer.py']
+    assert not selector.audit_python_imports(manifest,changes,paths)['requires_full_suite']
+    paths['src/universal_userio/channels/max_wire.py']='import importlib\ndef f(name): return importlib.import_module(name)'
+    assert selector.audit_python_imports(manifest,changes,paths)['requires_full_suite']

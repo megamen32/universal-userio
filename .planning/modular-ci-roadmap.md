@@ -200,3 +200,54 @@ trigger, selected-vs-full shadow report with no unexplained omissions,
 verified exact-head required aggregation/merge/release gates and owner
 approval to change required checks. This document does not claim that CI
 has already been changed, collected, run or sped up.
+
+## Prototype evidence: second explicit mapping pass (shadow only)
+
+The local prototype uses `ci/test-modules.toml` and
+`tools/select_tests.py`; it does not activate any workflow. Its
+`--audit-python` option parses tracked source and test text (not imports or
+test execution) and checks observed static/literal import edges, test-fixture
+importers, unclassified source importers, and relevant unresolved dynamic
+loaders. Recognized shared source importers are explicit boundary stops:
+their direct tests are checked, and a change to the shared source itself
+always requires full. This is only lower-bound evidence, not a complete
+runtime dependency graph. Production activation still needs both base/head
+graphs, per-language/native runner coverage, shadow comparison and exact
+candidate aggregation described above.
+
+Source-level conservative decisions from inspected imports:
+- MAX wire codec is pure; its direct max_client consumer reaches native
+  adapter/account/ingress/runtime, so include the observed MAX fixtures,
+  MAX connector and file/HTTP/common-history boundaries. Changes to the
+  mixed auth/effect max_client module itself still require full.
+- Telegram media descriptor and DION parser have direct synthetic imports;
+  retain native/media/history boundaries. VK credential/native mutation
+  code, DION crypto/auth and Matrix crypto remain full.
+- Voice projection imports into session MCP and dynamic test file loaders;
+  include the observed voice fixture users. Voice recording/transcription,
+  STT provider key/route selection, runtime/bridge and session MCP remain
+  full. Archive ingress and bridge tests include the shared mount/readback
+  and cross-call handover fixture consumers.
+- File staging/readback tests now include direct HTTP/task mandate, OCR,
+  history/search and provider attachment consumers. A changed shared
+  boundary test selects every module naming it; it is not owned exclusively
+  by the test's filename.
+
+Second pass inventory: 326 tracked Python test files (prototype test
+included), 73 explicitly selected vs 24 before, 253 still full; 193
+tracked source Python files, 20 explicitly selected vs 15 before, 173
+full. All tracked paths classified; no missing exact referenced test
+paths. Counts are file assignments, not collected cases or savings.
+The final MAX wire sample passes the Python import audit with 21 selected
+test files and 535 tracked Python texts examined. Telegram pure descriptor
+and secretary projection pass the audit with 7 and 13 selected files
+respectively, while a Gmail sent-reconciliation change (14 in the basic
+manifest) expands to full because the observed reachability crosses
+unmapped/shared runtime sources and missing/dynamic test consumers.
+Shared connector contract remains full. This intentionally rejects a
+seemingly attractive but unproven mail-only shortcut.
+
+Selector synthetic tests include missing fixture-consumer detection,
+relevant dynamic import fallback, shared and renamed/unmapped path cases,
+and one provider/voice boundary selection. No actual product suite,
+workflow, provider effect or release was run by this prototype.
