@@ -186,6 +186,12 @@ class RelayAccountBridge:
     def react(self, **kwargs):
         return self.fallback.react(**kwargs)
 
+    def supports_reaction_readback(self):
+        return callable(getattr(self.fallback, 'read_reaction', None))
+
+    def read_reaction(self, **kwargs):
+        return self.fallback.read_reaction(**kwargs)
+
     def upload_limit(self, *, account_ref: str) -> int:
         """Expose the connected account's native limit through this decorator."""
         method = getattr(self.fallback, "upload_limit", None)
@@ -209,12 +215,13 @@ class RelayAccountBridge:
             raise DeliveryNotSubmittedError("Telegram send attempt lookup is unavailable")
         return method(attempt_id)
 
-    def reconcile_history(self, *, account_ref, peer_id, limit=200):
+    def reconcile_history(self, *, account_ref, peer_id, limit=200, before_id=0):
         """Read the provider's authoritative history for one peer."""
         method = getattr(self.fallback, "reconcile_history", None)
         if not callable(method):
             raise DeliveryNotSubmittedError("Telegram history reconciliation is unavailable")
-        return method(account_ref=account_ref, peer_id=peer_id, limit=limit)
+        return method(account_ref=account_ref, peer_id=peer_id, limit=limit,
+                      **({"before_id": before_id} if before_id else {}))
 
     def supports_reply(self, account_ref: str, chat_id: str | None = None) -> bool:
         if not callable(getattr(self.fallback, "reply_message", None)):
