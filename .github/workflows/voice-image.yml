@@ -44,13 +44,20 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "image=$IMAGE:sha-$sha" >> "$GITHUB_OUTPUT"
 
+      - name: Check out workflow source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
       - name: Require private package before publishing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # The owner bootstraps a private package before dispatch. Do not link it
           # to the public source repository or change either visibility here.
-          python3 scripts/check_voice_package_visibility.py before
+          cp scripts/check_voice_package_visibility.py "$RUNNER_TEMP/voice-package-visibility.py"
+          python3 "$RUNNER_TEMP/voice-package-visibility.py" before
 
       - name: Check out exact published source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -95,7 +102,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_TAG: ${{ steps.source.outputs.image }}
         run: |
-          python3 scripts/check_voice_package_visibility.py after
+          python3 "$RUNNER_TEMP/voice-package-visibility.py" after
           python3 - <<'PY'
           import json
           import os

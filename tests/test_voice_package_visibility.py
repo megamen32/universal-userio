@@ -40,3 +40,13 @@ def test_non_private_package_is_rejected(monkeypatch):
 
     with pytest.raises(SystemExit, match="Package is not private"):
         check.main("before")
+
+
+def test_workflow_checks_out_checker_before_using_it():
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/voice-image.yml").read_text()
+
+    checkout = workflow.index("- name: Check out workflow source")
+    visibility = workflow.index("- name: Require private package before publishing")
+    exact_source = workflow.index("- name: Check out exact published source")
+    assert checkout < visibility < exact_source
+    assert 'cp scripts/check_voice_package_visibility.py "$RUNNER_TEMP/voice-package-visibility.py"' in workflow
