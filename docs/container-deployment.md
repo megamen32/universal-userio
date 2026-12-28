@@ -341,8 +341,24 @@ release path. На88 переход требует Root/native join. Primary con
 при старте). Backend UserIO продолжает запускать штатные account-scoped workers;
 standby не становится их получателем. Автоматического failover/phonefallback нет.
 
-Сборка: `container_release.py context --portable-voice --output <context.tar>`
-берёт только опубликованный release и exact published adapter из manifest. Затем существующий
+Сборка: сначала в доверенной изолированной среде подготовить Asterisk CLI
+по `docs/asterisk-cli-archive.md` и получить от уполномоченного поставщика
+точный приватный адаптер по опубликованному pin. Нельзя брать установленный
+бинарник или соседний checkout хоста. Затем:
+
+```bash
+python3 scripts/container_release.py context --portable-voice \
+  --revision "$USERIO_SHA" --output "$PRIVATE_CONTEXT" \
+  --adapter-artifact "$PRIVATE_ADAPTER_FILE" \
+  --asterisk-receipt "$ASTERISK_INPUT/asterisk-input.json" \
+  --asterisk-root "$ASTERISK_INPUT/deploy/containers/external"
+```
+
+Контекст по-прежнему приватный; пакет и доступы не изменяются. В manifest
+проверяются digest адаптера и точный Asterisk receipt/lock. Требуется
+полная проверка private runtime и лицензий перед выпуском; старые
+controller-only образы не подтверждают совместимость новой CLI closure.
+Затем существующий
 shared builder `docker buildx build --builder k3s-ci-shared --target portable-voice
 --build-arg USERIO_REVISION=<sha> --platform linux/amd64 --push -t <immutabletag> <build-context-dir>`
 читает распакованный release tar (это buildartifact без Git, не новый checkout). Digest и module manifest — identity релиза. На всех

@@ -42,6 +42,20 @@ class PortableVoiceCoreStage(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, core)
 
+    def test_private_and_legacy_use_the_same_isolated_cli_loader(self):
+        stages = dockerfile_stages()
+        project = Path(__file__).resolve().parents[1]
+        wrapper = (project / "deploy/containers/asterisk-cli.sh").read_text()
+        self.assertIn("exec /opt/userio-migration-deps/asterisk-libs/ld-linux-x86-64.so.2", wrapper)
+        self.assertIn("--inhibit-cache --library-path /opt/userio-migration-deps/asterisk-libs", wrapper)
+        self.assertIn('/opt/userio-migration-deps/asterisk "$@"', wrapper)
+        self.assertNotIn("LD_LIBRARY_PATH=", wrapper)
+        for name in ("backend", "portable-voice"):
+            stage = stages[name][1]
+            self.assertIn("COPY --chmod=0755 deploy/containers/asterisk-cli.sh /usr/sbin/asterisk", stage)
+            self.assertIn("/opt/userio-migration-deps/asterisk-libs/ld-linux-x86-64.so.2", stage)
+            self.assertNotIn("LD_LIBRARY_PATH=", stage)
+
     def test_final_private_assembly_retains_runtime_contract(self):
         stages = dockerfile_stages()
         base, final = stages["portable-voice"]

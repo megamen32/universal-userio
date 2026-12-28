@@ -31,11 +31,15 @@ python3 scripts/container_release.py context --private-dispatcher-context \
   --revision "$USERIO_SHA" --output "$PRIVATE_CONTEXT" \
   --dispatcher-artifact "$PRIVATE_DISPATCHER_FILE" \
   --dispatcher-revision "$PUBLISHED_DISPATCHER_COMMIT" \
-  --dispatcher-sha256 "$EXPECTED_DISPATCHER_SHA256"
+  --dispatcher-sha256 "$EXPECTED_DISPATCHER_SHA256" \
+  --asterisk-receipt "$ASTERISK_INPUT/asterisk-input.json" \
+  --asterisk-root "$ASTERISK_INPUT/deploy/containers/external"
 ```
 
 The commit and SHA-256 are independently supplied from the trusted private
-producer, never derived from an arbitrary input file during release. No
+producer, never derived from an arbitrary input file during release. Asterisk
+requires the independently verified archive input from asterisk-cli-archive.md;
+there is no builder-host fallback. No
 network or checkout access is performed by the dispatcher helper. The
 artifact, this context, and its resulting image stay private. Never upload
 this context to a public prerelease. This is a private build compatibility

@@ -101,7 +101,7 @@ class DispatcherInputTests(unittest.TestCase):
         return (patch.object(module, '_resolve_published_revision', return_value=(REVISION, False)),
                 patch.object(module.subprocess, 'check_output', return_value=archive.getvalue()),
                 patch.dict(sys.modules, {'runtime_release': fake_manifest}),
-                patch.object(module, '_host_additions', return_value={}))
+                patch.object(module, '_legacy_additions', return_value={}))
 
     def test_generated_context_public_no_dispatcher_private_requires_explicit_pins(self):
         module = release_module()
@@ -114,7 +114,8 @@ class DispatcherInputTests(unittest.TestCase):
             self.assertFalse(private.exists())
             module.build_context(public, public_core=True)
             module.build_context(private, private_dispatcher_context=True, dispatcher_artifact=self.artifact,
-                                 dispatcher_revision=REVISION, dispatcher_sha256=SHA)
+                                 dispatcher_revision=REVISION, dispatcher_sha256=SHA,
+                                 asterisk_receipt=self.artifact, asterisk_root=self.root)
         with tarfile.open(public) as result:
             self.assertNotIn(MEMBER, result.getnames())
             self.assertIn('src/universal_userio/service.py', result.getnames())
@@ -127,16 +128,16 @@ class DispatcherInputTests(unittest.TestCase):
         module = release_module()
         fake_public = {'deploy/containers/external/himalaya': b'pinned fixture',
                        'deploy/containers/external/himalaya-licenses/LICENSE-MIT': b'license fixture'}
-        fake_modules = {'voice_container': types.SimpleNamespace(asterisk_client_inputs=lambda: {}),
+        fake_modules = {'portable_voice_manifest': types.SimpleNamespace(load_locked_asterisk=lambda *args: {}),
                         'acquire_himalaya': types.SimpleNamespace(context_inputs=lambda: fake_public)}
         with patch.dict(sys.modules, fake_modules), patch.object(Path, 'read_bytes', side_effect=AssertionError('host binary read')):
-            self.assertEqual(module._host_additions(), fake_public)
+            self.assertEqual(module._legacy_additions(b'archive fixture', REVISION, self.artifact, self.root), fake_public)
 
     def test_public_core_never_reads_host_binary_inputs(self):
         module = release_module()
         p1, p2, p3, _ = self.context_fixture(module)
         dest = self.root / 'public-clean.tar'
-        with p1, p2, p3, patch.object(module, '_host_additions', side_effect=AssertionError('host input')):
+        with p1, p2, p3, patch.object(module, '_legacy_additions', side_effect=AssertionError('host input')):
             module.build_context(dest, public_core=True)
         with tarfile.open(dest) as result:
             self.assertFalse(any(name.startswith('deploy/containers/external/') for name in result.getnames()))
@@ -148,6 +149,38 @@ class DispatcherInputTests(unittest.TestCase):
         with p1, p2, p3, p4, self.assertRaisesRegex(RuntimeError, 'must not be tracked'):
             module.build_context(public, public_core=True)
         self.assertFalse(public.exists())
+
+    def test_portable_voice_requires_explicit_pinned_adapter_and_asterisk(self):
+        module = release_module()
+        p1, p2, p3, p4 = self.context_fixture(module)
+        dest = self.root / 'voice.tar'
+        with p1, p2, p3, p4, patch.object(module, '_legacy_additions', side_effect=AssertionError('host binary read')):
+            with self.assertRaisesRegex(RuntimeError, 'explicit'):
+                module.build_context(dest, portable_voice=True)
+            self.assertFalse(dest.exists())
+        p1, p2, p3, p4 = self.context_fixture(module)
+        private = types.SimpleNamespace(build_private_context=lambda *args, **kwargs: None)
+        with p1, p2, p3, p4, patch.dict(sys.modules, {'portable_voice_manifest': private}), \
+                patch.object(private, 'build_private_context', return_value={}) as build:
+            module.build_context(dest, portable_voice=True, adapter_artifact=self.artifact,
+                                 asterisk_receipt=self.artifact, asterisk_root=self.root)
+            build.assert_called_once()
+            self.assertEqual(build.call_args.kwargs['adapter_path'], self.artifact)
+            self.assertEqual(build.call_args.kwargs['receipt_path'], self.artifact)
+            self.assertEqual(build.call_args.kwargs['artifact_root'], self.root)
+
+    def test_legacy_requires_explicit_asterisk_and_public_refuses_artifacts(self):
+        module = release_module()
+        p1, p2, p3, p4 = self.context_fixture(module)
+        dest = self.root / 'legacy.tar'
+        with p1, p2, p3, p4:
+            with self.assertRaisesRegex(RuntimeError, 'explicit'):
+                module.build_context(dest, private_dispatcher_context=True, dispatcher_artifact=self.artifact,
+                                     dispatcher_revision=REVISION, dispatcher_sha256=SHA)
+            with self.assertRaisesRegex(RuntimeError, 'public core'):
+                module.build_context(dest, public_core=True, asterisk_receipt=self.artifact,
+                                     asterisk_root=self.root)
+        self.assertFalse(dest.exists())
 
     def test_portable_voice_refuses_private_inputs_and_tracked_dispatcher(self):
         module = release_module()
@@ -169,7 +202,8 @@ class DispatcherInputTests(unittest.TestCase):
             p1, p2, p3, p4 = self.context_fixture(module)
             with p1, p2, p3, p4, self.assertRaises(FileExistsError):
                 module.build_context(destination, private_dispatcher_context=True,
-                    dispatcher_artifact=self.artifact, dispatcher_revision=REVISION, dispatcher_sha256=SHA)
+                    dispatcher_artifact=self.artifact, dispatcher_revision=REVISION, dispatcher_sha256=SHA,
+                    asterisk_receipt=self.artifact, asterisk_root=self.root)
             self.assertEqual(self.artifact.read_bytes(), PAYLOAD)
 
 

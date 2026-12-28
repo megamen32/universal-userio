@@ -14,6 +14,8 @@ on:
       - 'scripts/asterisk_console_fixture.py'
       - 'deploy/containers/asterisk-debian-amd64.lock.json'
       - 'scripts/container_release.py'
+      - 'scripts/voice_container.py'
+      - 'deploy/containers/asterisk-cli.sh'
       - 'deploy/containers/requirements*.txt'
       - 'tests/test_portable_voice_source.py'
       - 'tests/test_voice_core_stage.py'
@@ -109,17 +111,27 @@ jobs:
             --keyring /usr/share/keyrings/debian-archive-keyring.gpg
           python -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v["cli_version"],v["lock_sha256"])' "$RUNNER_TEMP/asterisk-input/asterisk-input.json"
           echo 'CLI provenance only, not a compatible deployable ABI or permission to redistribute inputs.'
-      - name: Smoke the locked CLI on the portable stage base with no network
+      - name: Smoke the locked CLI and shared wrapper on both stage bases
         run: |
           set -euo pipefail
-          base="$(awk '/^FROM .* AS portable-voice-core$/ {print $2}' Dockerfile)"
-          test "$base" = python:3.12-slim
+          portable="$(awk '/^FROM .* AS portable-voice-core$/ {print $2}' Dockerfile)"
+          legacy="$(awk '/^FROM .* AS backend$/ {print $2}' Dockerfile)"
+          test "$portable" = python:3.12-slim
+          test "$legacy" = python:3.12-slim-trixie
           version="$(python -c 'import json; print(json.load(open("deploy/containers/asterisk-debian-amd64.lock.json"))["expected_cli_version"])')"
-          docker pull --platform linux/amd64 "$base"
-          docker run --rm --platform linux/amd64 --network none --read-only \
-            --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
-            --tmpfs /tmp:rw,nosuid,nodev,size=16m \
-            --mount "type=bind,src=$RUNNER_TEMP/asterisk-input,dst=/artifact,readonly" \
-            --mount "type=bind,src=$PWD/scripts,dst=/fixture,readonly" \
-            "$base" python -B /fixture/asterisk_console_fixture.py --root /artifact --version "$version"
-          echo 'Isolated base CLI fixture only. No PBX, network, secret, published binary or production call.'
+          for base in "$portable" "$legacy"; do
+            docker pull --platform linux/amd64 "$base"
+            docker run --rm --platform linux/amd64 --network none --read-only \
+              --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
+              --tmpfs /tmp:rw,nosuid,nodev,size=16m \
+              --mount "type=bind,src=$RUNNER_TEMP/asterisk-input,dst=/artifact,readonly" \
+              --mount "type=bind,src=$PWD/scripts,dst=/fixture,readonly" \
+              "$base" python -B /fixture/asterisk_console_fixture.py --root /artifact --version "$version"
+            actual="$(docker run --rm --platform linux/amd64 --network none --read-only \
+              --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
+              --mount "type=bind,src=$RUNNER_TEMP/asterisk-input/deploy/containers/external,dst=/opt/userio-migration-deps,readonly" \
+              --mount "type=bind,src=$PWD/deploy/containers/asterisk-cli.sh,dst=/usr/sbin/asterisk,readonly" \
+              "$base" /usr/sbin/asterisk -V)"
+            test "$actual" = "$version"
+          done
+          echo 'Isolated base CLI fixtures only. No PBX, network, secret, published binary or production call.'

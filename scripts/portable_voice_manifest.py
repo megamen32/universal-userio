@@ -234,8 +234,35 @@ def read_asterisk_files(root, expected):
                 break
             if parent.is_symlink():
                 raise ValueError("symlink in artifact path")
-        result[name] = _read_regular(path)
+        data = _read_regular(path)
+        if not data or _sha(data) != expected[name]:
+            raise ValueError("Asterisk artifact digest differs")
+        result[name] = data
     return result
+
+
+def load_locked_asterisk(archive, revision, receipt_path, artifact_root):
+    source = tracked_inputs(archive, revision)
+    expected = checked_asterisk_receipt(json.loads(_read_regular(receipt_path)), source)
+    return read_asterisk_files(artifact_root, expected)
+
+
+def build_private_context(archive, destination, *, revision, adapter_path, receipt_path, artifact_root):
+    """Assemble from an explicit independently verified input set, never host files."""
+    from voice_container import ADAPTER_REVISION, ADAPTER_SHA
+    source = tracked_inputs(archive, revision)
+    archive.seek(0)
+    artifacts = load_locked_asterisk(archive, revision, receipt_path, artifact_root)
+    adapter = _read_regular(adapter_path)
+    payload = build_manifest(revision=revision, tracked_files=source,
+                             adapter_revision=ADAPTER_REVISION, adapter_sha256=ADAPTER_SHA,
+                             adapter_payload=adapter, asterisk_files=artifacts,
+                             expected_asterisk={name: _sha(data) for name, data in artifacts.items()})
+    archive.seek(0)
+    digest = _write_private_context(destination, archive, revision=revision, manifest=payload,
+                                    adapter_payload=adapter, asterisk_files=artifacts)
+    return {"context": str(destination), "revision": revision, "adapter_revision": ADAPTER_REVISION,
+            "sha256": digest, "manifest_sha256": _sha(payload), "context_sha256": digest}
 
 
 def main():

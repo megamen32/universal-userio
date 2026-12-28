@@ -41,8 +41,9 @@ library/loader root, not system paths or ldconfig; version-only invocation:
 
     /opt/userio-migration-deps/asterisk-libs/ld-linux-x86-64.so.2 --inhibit-cache --library-path /opt/userio-migration-deps/asterisk-libs /opt/userio-migration-deps/asterisk -V
 
-CI must validate actual resolver output on the intended base image, not just
-the CI host, and reject any fallback to destination libraries. Asterisk's
+The CI smoke checks both portable and legacy base images without network,
+using a fake Unix console and actual complete loader trace. It also executes
+the shared wrapper's version check. This is not a full runtime image test. Asterisk's
 remote console may also perform dynamic NSS/module lookups; the eager-loader
 check does not demonstrate these are isolated. A socket-free or fully isolated
 synthetic fake remote-console protocol fixture must prove the intended CLI

@@ -60,9 +60,9 @@ COPY --chmod=0644 deploy/containers/external/asterisk-libs/*.so* /opt/userio-mig
 COPY --chmod=0644 deploy/containers/external/userio_hermes_dispatcher.py /opt/userio-migration-deps/
 COPY --chmod=0644 deploy/containers/release.json /opt/universal-userio/.userio-release.json
 COPY deploy/universal-userio-gmail-password /usr/local/bin/universal-userio-gmail-password
-RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \
-    && chmod 755 /usr/sbin/asterisk /opt/userio-migration-deps/asterisk-libs \
-        /opt/userio-whatsapp-qr \
+COPY --chmod=0755 deploy/containers/asterisk-cli.sh /usr/sbin/asterisk
+RUN chmod 755 /opt/userio-migration-deps/asterisk-libs/ld-linux-x86-64.so.2 \
+        /opt/userio-migration-deps/asterisk-libs /opt/userio-whatsapp-qr \
     && ln -sf /usr/local/bin/python3 /usr/bin/python3 \
     && ln -s /usr/local /opt/universal-userio/.venv
 RUN pip install --no-deps --no-cache-dir . \
@@ -144,8 +144,9 @@ LABEL com.userio.portable-voice="1"
 COPY deploy/containers/external/agentcall_secretary_voice.py /usr/local/lib/agentcall/agentcall_secretary_voice.py
 COPY deploy/containers/external/asterisk /opt/userio-migration-deps/asterisk
 COPY deploy/containers/external/asterisk-libs /opt/userio-migration-deps/asterisk-libs
-RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \
-    && chmod 755 /usr/sbin/asterisk /opt/userio-migration-deps/asterisk \
+COPY --chmod=0755 deploy/containers/asterisk-cli.sh /usr/sbin/asterisk
+RUN chmod 755 /opt/userio-migration-deps/asterisk-libs/ld-linux-x86-64.so.2 \
+        /opt/userio-migration-deps/asterisk \
     && /usr/sbin/asterisk -V \
     && python -c 'import agentcall_secretary_voice'
 # The release context is authoritative for the installed image identity.

@@ -584,20 +584,18 @@ def _dispatcher_context(public_core, private_dispatcher_context, artifact, revis
     return {'deploy/containers/external/userio_hermes_dispatcher.py': payload}, receipt
 
 
-def _host_additions():
-    """Host binaries the image carries next to the published source."""
-    from voice_container import asterisk_client_inputs
+def _legacy_additions(archive, revision, receipt_path, artifact_root):
+    """Exact operator-verified archive artifacts, no builder-host discovery."""
     from acquire_himalaya import context_inputs
-
-    return {
-        **context_inputs(),
-        **asterisk_client_inputs(),
-    }
+    from portable_voice_manifest import load_locked_asterisk
+    return {**context_inputs(),
+            **load_locked_asterisk(io.BytesIO(archive), revision, receipt_path, artifact_root)}
 
 
 def build_context(destination: Path, *, portable_voice=False, revision=None,
                   public_core=False, private_dispatcher_context=False,
-                  dispatcher_artifact=None, dispatcher_revision=None, dispatcher_sha256=None):
+                  dispatcher_artifact=None, dispatcher_revision=None, dispatcher_sha256=None,
+                  adapter_artifact=None, asterisk_receipt=None, asterisk_root=None):
     revision, pinned = _resolve_published_revision(revision)
     archive = subprocess.check_output(repo_git_argv(ROOT, 'archive', '--format=tar', revision))
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source:
@@ -608,11 +606,21 @@ def build_context(destination: Path, *, portable_voice=False, revision=None,
         if public_core or private_dispatcher_context or any(value is not None for value in
                 (dispatcher_artifact, dispatcher_revision, dispatcher_sha256)):
             raise RuntimeError('portable voice does not accept a dispatcher context or input')
-        from voice_container import build_context as portable_context
+        if any(value is None for value in (adapter_artifact, asterisk_receipt, asterisk_root)):
+            raise RuntimeError('portable voice requires explicit pinned adapter and Asterisk receipt/root')
+        from portable_voice_manifest import build_private_context
         if pinned:
             _require_published_tip(revision)
-        portable_context(ROOT, revision, archive, destination)
+        result = build_private_context(io.BytesIO(archive), destination, revision=revision,
+                                       adapter_path=adapter_artifact, receipt_path=asterisk_receipt,
+                                       artifact_root=asterisk_root)
+        print(json.dumps(result))
         return
+    if public_core and any(value is not None for value in (adapter_artifact, asterisk_receipt, asterisk_root)):
+        raise RuntimeError('public core does not accept private or external Asterisk inputs')
+    if not public_core and (adapter_artifact is not None or any(value is None for value in
+            (asterisk_receipt, asterisk_root))):
+        raise RuntimeError('legacy private context requires explicit Asterisk receipt/root, not a portable adapter')
     dispatcher_additions, dispatcher_receipt = _dispatcher_context(
         public_core, private_dispatcher_context, dispatcher_artifact, dispatcher_revision, dispatcher_sha256)
     sys.path.insert(0, str(ROOT / 'scripts'))
@@ -623,7 +631,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None,
     additions = {'deploy/containers/release.json': json.dumps(identity).encode(),
                  **dispatcher_additions}
     if not public_core:
-        additions.update(_host_additions())
+        additions.update(_legacy_additions(archive, revision, asterisk_receipt, asterisk_root))
     if pinned:
         _require_published_tip(revision)
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
@@ -2238,6 +2246,10 @@ def main():
     parser.add_argument('--dispatcher-artifact', type=Path)
     parser.add_argument('--dispatcher-revision')
     parser.add_argument('--dispatcher-sha256')
+    parser.add_argument('--adapter-artifact', type=Path, help='explicit private portable adapter at its published pin')
+    parser.add_argument('--asterisk-receipt', type=Path, help='independently verified archive CLI provenance')
+    parser.add_argument('--asterisk-root', type=Path, help='explicit generated deploy/containers/external directory')
+
     parser.add_argument('--role', choices=('standby', 'calls-primary'))
     parser.add_argument('--name', default='userio-voice')
     parser.add_argument('--config-dir', default='/etc/userio-voice')
@@ -2299,7 +2311,8 @@ def main():
         build_context(args.output, portable_voice=args.portable_voice, revision=args.revision,
                       public_core=args.public_core, private_dispatcher_context=args.private_dispatcher_context,
                       dispatcher_artifact=args.dispatcher_artifact, dispatcher_revision=args.dispatcher_revision,
-                      dispatcher_sha256=args.dispatcher_sha256)
+                      dispatcher_sha256=args.dispatcher_sha256, adapter_artifact=args.adapter_artifact,
+                      asterisk_receipt=args.asterisk_receipt, asterisk_root=args.asterisk_root)
     else:
         globals()[args.action]()
 

@@ -7,7 +7,6 @@ from contextlib import contextmanager
 import hashlib
 import grp
 import http.client
-import io
 import json
 import os
 from pathlib import Path
@@ -17,7 +16,6 @@ import socket
 import stat
 import subprocess
 import sys
-import tarfile
 import time
 from urllib.parse import quote
 
@@ -43,53 +41,6 @@ DOCKER_TIMEOUT = 40
 TRANSCRIPTION_PID = Path('/tmp/userio-voice-transcription.pid')
 RUNTIME_DIR = Path('/run/agentcall')
 ADMISSION_SOCKETS = ('control.sock', 'incoming.sock')
-
-
-def asterisk_client_inputs():
-    """Reuse the installed PBX CLI and its library closure in the image."""
-    binary = Path('/usr/sbin/asterisk')
-    external = 'deploy/containers/external/'
-    files = {external+'asterisk': binary.read_bytes()}
-    dependencies = subprocess.check_output(['ldd', str(binary)], text=True)
-    for row in dependencies.splitlines():
-        parts = row.split()
-        if len(parts) > 2 and parts[1] == '=>' and parts[2].startswith('/'):
-            library = Path(parts[2])
-            if library.name.split('.so')[0] not in {'libc', 'libm', 'libpthread', 'librt', 'libdl'}:
-                files[external+'asterisk-libs/'+library.name] = library.read_bytes()
-    return files
-
-
-def build_context(root, revision, archive, destination):
-    # A worktree has no independent copy of the external project.
-    foreign = Path('/home/roomhacker/agents-projects/exmanager')
-    payload = subprocess.check_output(['git', '-C', str(foreign), 'show', ADAPTER_REVISION+':'+ADAPTER_PATH])
-    if hashlib.sha256(payload).hexdigest() != ADAPTER_SHA:
-        raise RuntimeError('published SDK adapter digest differs')
-    modules = {}
-    dependency_inputs = {}
-    asterisk_client = asterisk_client_inputs()
-    with tarfile.open(fileobj=io.BytesIO(archive)) as source, tarfile.open(destination, 'w') as target:
-        for member in source:
-            if member.name.startswith(('src/', 'scripts/', 'deploy/containers/')) or member.name in ('Dockerfile', 'pyproject.toml'):
-                data = source.extractfile(member).read() if member.isfile() else None
-                target.addfile(member, io.BytesIO(data) if data is not None else None)
-                if member.isfile() and member.name in ('deploy/containers/requirements.txt','deploy/containers/requirements-portable-voice.txt'):
-                    dependency_inputs[member.name]=hashlib.sha256(data).hexdigest()
-                if member.isfile() and member.name.startswith('src/universal_userio/voice/') and member.name.endswith('.py'):
-                    modules[member.name] = hashlib.sha256(data).hexdigest()
-        release = {'revision':revision, 'adapter_revision':ADAPTER_REVISION, 'adapter_sha256':ADAPTER_SHA,
-                   'modules': modules, 'dependency_inputs': dependency_inputs,
-                   'asterisk_client': {name: hashlib.sha256(data).hexdigest()
-                                       for name, data in asterisk_client.items()},
-                   'external_services':['Secretary SDK', 'STT', 'TTS', 'UserIO API/MCP']}
-        for name, data in {'deploy/containers/external/agentcall_secretary_voice.py':payload,
-                           'deploy/containers/portable-release.json':json.dumps(release, sort_keys=True).encode(),
-                           **asterisk_client}.items():
-            info=tarfile.TarInfo(name);info.size=len(data);info.mode=0o644
-            target.addfile(info,io.BytesIO(data))
-    print(json.dumps({'context':str(destination),'revision':revision,'adapter_revision':ADAPTER_REVISION,
-                      'sha256':hashlib.sha256(destination.read_bytes()).hexdigest()}))
 
 
 class Docker(http.client.HTTPConnection):
