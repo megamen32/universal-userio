@@ -15,6 +15,15 @@ flowchart LR
 python -m pip install 'universal-userio[fast-agent] @ git+https://github.com/megamen32/universal-userio.git'
 ```
 
+Or build the server image from a clone, without any private access:
+
+```sh
+git clone https://github.com/megamen32/universal-userio.git && cd universal-userio
+docker build --target backend -t universal-userio .
+```
+
+[Run it](docs/guide/self-host.md). UserIO is released under the [MIT license](LICENSE).
+
 ## First use
 
 Use a Python 3.12+ virtual environment and Git for [self-hosting](docs/guide/self-host.md). For [hosted UserIO](https://msg.bezrabotnyi.com/), skip installation. [Connect a channel](docs/guide/channels.md) and [authorize your MCP client](docs/guide/connect-ai.md) with OAuth at `https://msg.bezrabotnyi.com/mcp` on the hosted service.

@@ -117,10 +117,11 @@ def test_wrong_code_is_attempt_limited_and_the_code_expires(tmp_path):
     # The attempt budget is spent, so even the right code no longer opens the account.
     assert login.verify_email_code("nikita@example.com", code) is None
 
-    now[0] += 601
     (tmp_path / "second").mkdir()
     service2, login2, sent2 = _service(tmp_path / "second", clock=lambda: now[0])
     login2.request_email_code("nikita@example.com")
+    # Creation time comes from the real clock, so leave room for a slow machine.
+    now[0] += 3600
     assert login2.verify_email_code("nikita@example.com", sent2[0]["code"]) is None
 
 

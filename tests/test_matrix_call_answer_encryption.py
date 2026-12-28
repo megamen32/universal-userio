@@ -90,6 +90,7 @@ def test_encrypted_incoming_setup_installs_keys_before_publishing_and_cleans_up(
             assert "install:"+caller+":A" in steps
             assert "encrypted-key-send" in steps
             steps.append("audio-published")
+            return types.SimpleNamespace(wait_for_subscription=lambda: asyncio.sleep(0))
         async def connect(self, url, jwt, options):
             assert options.e2ee.key_provider_options.key_derivation_function == 1
             steps.append("encrypted-connect")

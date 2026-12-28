@@ -19,6 +19,8 @@ env/
 build/
 *.egg-info/
 node_modules/
+# Rust build output
+target/
 extension.pem
 # Артефакт графа знаний не в репозитории: 100+ МБ и абсолютные пути машин.
 # Восстановление: graphify update . (48 с, детерминированно)

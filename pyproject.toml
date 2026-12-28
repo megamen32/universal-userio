@@ -27,6 +27,7 @@ telegram = ["telethon>=1.42,<2", "pydantic>=2", "qrcode>=7,<9", "firecrawl-anydo
 chatgpt = ["curl-cffi>=0.5"]
 max = ["websocket-client>=1.6", "qrcode>=7,<9", "msgpack==1.2.3", "lz4==4.4.5"]
 fast-agent = ["fast-agent-mcp==0.10.43"]
+telemost = ["aiortc==1.14.0", "aiohttp==3.14.4"]
 test = ["pytest>=8,<9"]
 
 [tool.pytest.ini_options]

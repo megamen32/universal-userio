@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from pathlib import Path
+import stat
 import time
 import urllib.parse
 import urllib.request
@@ -38,6 +40,7 @@ try:  # the voice host runs the bridge as a script, not as a package
         pack_audiosocket_frame,
         text_for_speech,
     )
+    from .noticeplace_voice_context import trusted_owners
 except ImportError:  # pragma: no cover - the flat runtime layout
     from agentcall_realtime_bridge import (
         BackendConfig,
@@ -52,6 +55,7 @@ except ImportError:  # pragma: no cover - the flat runtime layout
         pack_audiosocket_frame,
         text_for_speech,
     )
+    from noticeplace_voice_context import trusted_owners
 
 MEMBER = "org.matrix.msc3401.call.member"
 CALLEE_ACTION = "matrix_answer_transport"
@@ -95,6 +99,17 @@ def is_owner(person: str, identities: Mapping[str, str]) -> bool:
     return any(key.startswith("phone:") and value == person for key, value in identities.items())
 
 
+def private_file(name: str, settings: Mapping[str, str]) -> str:
+    """Read a bounded configuration file that only the service or root can open."""
+    path = Path(settings[name])
+    meta = path.stat()
+    if meta.st_uid not in trusted_owners() or stat.S_IMODE(meta.st_mode) & 0o077:
+        raise PermissionError("voice configuration must be private and service-owned")
+    if meta.st_size > 16384:
+        raise ValueError("voice configuration exceeds bound")
+    return path.read_text().strip()
+
+
 def load_identities(settings: Mapping[str, str] | None = None) -> Mapping[str, str]:
     """The verified identity map of this host.
 
@@ -102,7 +117,6 @@ def load_identities(settings: Mapping[str, str] | None = None) -> Mapping[str, s
     the bridge resolves it. The identity of a caller is never taken from the
     request.
     """
-    from agentcall_secretary_voice import private_file
     import json as _json
     resolved = dict(settings or {})
     resolved["EXMANAGER_VOICE_IDENTITIES_FILE"] = (
