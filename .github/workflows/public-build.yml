@@ -46,6 +46,27 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      - name: Package the tested frontend static tree
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -s src/universal_userio/static/index.html
+          mkdir -p "$RUNNER_TEMP/userio-frontend-artifact"
+          tar -C src/universal_userio/static -cf - . | gzip -1 > "$RUNNER_TEMP/userio-frontend-artifact/userio-frontend-static.tar.gz"
+          cd "$RUNNER_TEMP/userio-frontend-artifact"
+          sha256sum userio-frontend-static.tar.gz | tee SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_SHA
+      - name: Upload exact frontend static artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: userio-frontend-static-${{ github.sha }}
+          path: ${{ runner.temp }}/userio-frontend-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
   changes:
     runs-on: ubuntu-latest
