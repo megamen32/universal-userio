@@ -60,3 +60,26 @@ def test_edit_recovers_exact_fresh_native_message_not_another_message():
         row=result['message_evidence'][0];old=row[key];row[key]=bad
         assert provider.readback_mutation(env,None) is None
         row[key]=old
+
+def test_reaction_recovery_checks_exact_account_peer_message_and_own_selection():
+    calls=[]
+    result=dict(account_id=ACCOUNT,peer_id=PEER,message_id='77',ok=True,
+                provider_readback_verified=True,own_reactions=['👍'])
+    def read_reaction(**kwargs):
+        calls.append(kwargs);return result
+    provider=TelegramMirrorProvider(SimpleNamespace(telegram_outbox=SimpleNamespace(
+        read_reaction=read_reaction)),ACCOUNT,USER)
+    env=envelope('react');env['payload']={'emoji':'👍'}
+    assert provider.supports_mutation_readback(env)
+    receipt=provider.readback_mutation(env,None)
+    assert receipt['provider_message_id']=='77'
+    assert calls==[dict(account_ref=ACCOUNT,peer_id=PEER,message_id='77',emoji='👍')]
+    for key,bad in {'account_id':'telegram:43','peer_id':'456','message_id':'78',
+                    'provider_readback_verified':False,'own_reactions':['❤️'],'ok':False}.items():
+        old=result[key];result[key]=bad
+        assert provider.readback_mutation(env,None) is None
+        result[key]=old
+    env['payload']['emoji']=''
+    assert provider.readback_mutation(env,None) is None
+    result['own_reactions']=[]
+    assert provider.readback_mutation(env,None)['provider_message_id']=='77'
