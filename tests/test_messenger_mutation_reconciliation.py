@@ -73,41 +73,36 @@ def test_no_effect_without_proof_stays_unknown(case):
     assert not written
 
 
-def test_exact_proven_absence_allows_one_same_intent_retry(case):
+def test_negative_read_result_never_dispatches_a_generic_retry(case):
     provider = case[2]
     attempts = []
-    effects = []
-
+    retry_calls = []
     def execute(envelope):
         attempts.append(envelope['action_id'])
         raise TimeoutError("known transport lost connection")
-
+    # Artificial/malicious result: even a receipt-shaped negative result is
+    # not proof of success or authorization to mutate. No production provider
+    # declares a generic retry; native idempotency remains provider-owned.
     def readback(envelope, receipt):
-        if effects:
-            return effects[0]
-        return {'outcome': 'not_applied', 'account_ref': envelope['account_ref'],
-                'action_id': envelope['action_id']}
-
+        return {'outcome':'not_applied','account_ref':envelope['account_ref'],
+                'action_id':envelope['action_id'],'peer_id':envelope['peer_id'],
+                'provider_message_id':'900719925474099311','receipt':'not-a-positive-receipt'}
     def retry(envelope):
-        attempts.append(envelope['action_id'])
-        result = {'account_ref': envelope['account_ref'], 'peer_id': envelope['peer_id'],
-                  'provider_message_id': '900719925474099311', 'receipt': 'owned-receipt'}
-        effects.append(result)
-        return result
-
-    provider.execute = execute
-    provider.supports_mutation_readback = lambda envelope: True
-    provider.readback_mutation = readback
-    provider.retry_mutation = retry
-    _, action = proposal(case)
-    approval = {'action_id': action['id'], 'expected_hash': action['hash'], 'confirm': True}
-    result = dispatch(case, 'approve', approval)
-    assert result['ok'] and result['action']['status']=='accepted'
-    assert attempts == [action['id'], action['id']]
-    assert len(effects) == 1
-    dispatch(case, 'get', {'action_id': action['id']})
-    dispatch(case, 'approve', approval)
-    assert attempts == [action['id'], action['id']]
+        retry_calls.append(envelope['action_id'])
+        return {'account_ref':envelope['account_ref'],'peer_id':envelope['peer_id'],
+                'provider_message_id':'900719925474099311','receipt':'unexpected-retry'}
+    provider.execute=execute
+    provider.supports_mutation_readback=lambda envelope: True
+    provider.readback_mutation=readback
+    provider.retry_mutation=retry
+    _,action=proposal(case)
+    approval={'action_id':action['id'],'expected_hash':action['hash'],'confirm':True}
+    for result in (dispatch(case,'approve',approval),dispatch(case,'get',{'action_id':action['id']}),
+                   dispatch(case,'approve',approval)):
+        assert result['ok'] and result['action']['status']=='sending'
+        assert result['action']['reconciliation']=='pending'
+        assert result['action']['receipt'] is None
+    assert attempts==[action['id']] and retry_calls==[]
 
 
 def test_pending_ack_survives_reopen_and_wrong_identity_is_not_success(case):

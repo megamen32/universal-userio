@@ -91,32 +91,36 @@ def test_two_workers_and_get_share_one_reader_lease(case):
     assert len(written)==1 and len(reads)==2  # initial negative, worker positive
 
 
-def test_background_negative_proof_retries_only_original_id_once(case):
-    action, approval, written, reads, visible=setup_effect(case,crash_before_effect=True)
+def test_worker_never_retries_even_legacy_authorization_and_malicious_negative_receipt(case):
+    action,approval,written,reads,visible=setup_effect(case,crash_before_effect=True)
     dispatch(case,'approve',approval)
     provider=case[2]
     attempts=[]
-
     def read(e,r):
-        if written:
-            return written[0][1]
-        return {'outcome':'not_applied','account_ref':e['account_ref'],'action_id':e['action_id']}
-
+        return {'outcome':'not_applied','account_ref':e['account_ref'],'action_id':e['action_id'],
+                'peer_id':e['peer_id'],'provider_message_id':'900719925474099311',
+                'receipt':'not-a-positive-receipt'}
     def retry(e):
         attempts.append(e['action_id'])
         result={'account_ref':e['account_ref'],'peer_id':e['peer_id'],
-                'provider_message_id':'900719925474099311','receipt':'same-intent'}
+                'provider_message_id':'900719925474099311','receipt':'unexpected-write'}
         written.append((e['action_id'],result))
         return result
-
     provider.readback_mutation=read
     provider.retry_mutation=retry
+    # A row created before migration may still carry the obsolete permission.
+    # It must not grant a background process write authority.
+    with case[0]._connection:
+        case[0]._connection.execute(
+            'UPDATE messenger_mutation_readback_schedule SET retry_authorized=1 WHERE action_id=?',
+            (action['id'],))
     worker=TelegramDeliveryReconciliationWorker(case[1],clock=lambda:10**12)
     assert worker.run_once()==1
     assert worker.run_once()==0
-    assert attempts==[action['id']] and len(written)==1
-    assert case[0]._connection.execute('SELECT status FROM messenger_actions WHERE id=?',
-        (action['id'],)).fetchone()[0]=='accepted'
+    assert attempts==[] and written==[]
+    state=case[0]._connection.execute('SELECT status,receipt FROM messenger_actions WHERE id=?',
+        (action['id'],)).fetchone()
+    assert state['status']=='sending' and not state['receipt']
 
 
 def test_unresolved_worker_backs_off_and_scoped_origin_never_retries(case):
