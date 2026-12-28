@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 import shutil
 import tarfile
 import wave
@@ -53,7 +54,7 @@ def test_interrupted_publish_resumes_existing_archive_once_without_duplicate(tmp
             self.delivered.append(message.copy())
     publisher = Publisher()
     ingress = ArchiveIngress(source,publisher,archive=tmp_path/'archive',state=tmp_path/'state.json')
-    with pytest.raises(ConnectionError): ingress.sync_once()
+    assert ingress.sync_once() == 0
     assert (tmp_path/'archive'/CALL/'caller.wav').is_file()
     assert json.loads((tmp_path/'state.json').read_text())['calls'][CALL]['published'] is False
     assert ingress.sync_once() == 1
@@ -71,7 +72,9 @@ def test_invalid_pcm_is_never_committed_or_published(tmp_path):
     class Publisher:
         def publish(self, message): pytest.fail('invalid audio must not reach inbox')
     ingress = ArchiveIngress(source,Publisher(),archive=tmp_path/'archive',state=tmp_path/'state.json')
-    with pytest.raises(ValueError,match='source recording'): ingress.sync_once()
+    assert ingress.sync_once() == 0
+    assert ingress.sync_once() == 0
+    assert source.copies == 1
     assert not (tmp_path/'archive'/CALL).exists()
     assert list((tmp_path/'archive').iterdir()) == []
 
@@ -83,7 +86,7 @@ def test_existing_foreign_archive_is_preserved(tmp_path):
     class Publisher:
         def publish(self, message): pytest.fail('collision must not reach inbox')
     ingress = ArchiveIngress(source,Publisher(),archive=tmp_path/'archive',state=tmp_path/'state.json')
-    with pytest.raises(ValueError,match='collision'): ingress.sync_once()
+    assert ingress.sync_once() == 0
     assert (folder/'caller.wav').read_bytes() == b'owned by another producer'
     assert source.copies == 0
 
@@ -277,3 +280,227 @@ def test_mixed_local_archives_import_nonphone_and_isolate_bad_recording(tmp_path
     assert source.copies == before
     assert len(publisher.messages) == 1
     assert sum(broken in row.getMessage() for row in caplog.records) == 1
+
+
+def test_existing_native_archive_preserved_and_absent_account_is_quiet(tmp_path, caplog):
+    native = '11111111-2222-4333-8444-555555555555'
+    unbound = '22222222-3333-4444-8555-666666666662'
+    source_root = tmp_path / 'source'
+    _native_fixture(source_root, native, 'telegram-fixture', '12345')
+    _native_fixture(source_root, unbound, None, 'fixture-unbound')
+    archive = tmp_path / 'archive'
+    prior = _native_fixture(archive, native, 'telegram-fixture', '12345')
+    (prior / 'transcript.txt').write_text('existing evidence, not the incoming copy')
+    files = {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in prior.iterdir()}
+    source = _OrderedLocalArchives(source_root, [native, unbound])
+    publisher = _CollectPublisher()
+    state = tmp_path / 'state.json'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=state, min_free_bytes=0)
+
+    assert ingress.sync_once() == 1
+    assert ingress.sync_once() == 0
+    assert source.copies == [] and publisher.messages == []
+    assert files == {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in prior.iterdir()}
+    assert not (prior / 'reserve-source.json').exists()
+    assert not (archive / unbound).exists()
+    saved = json.loads(state.read_text())
+    assert saved['calls'][native]['done'] and not saved['calls'][native]['published']
+    assert unbound not in saved['calls']
+    assert not caplog.records
+
+
+def test_bad_native_source_is_reconsidered_after_content_changes(tmp_path, caplog):
+    native = '11111111-2222-4333-8444-555555555555'
+    source_root = tmp_path / 'source'
+    folder = _native_fixture(source_root, native, 'matrix:fixture', '!synthetic:fixture.invalid',
+                             broken=True)
+    source = _OrderedLocalArchives(source_root, [native])
+    publisher = _CollectPublisher()
+    archive, state = tmp_path / 'archive', tmp_path / 'state.json'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=state, min_free_bytes=0)
+    assert ingress.sync_once() == 0
+    # Restart creates another ingress instance but reads the same durable state.
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=state, min_free_bytes=0)
+    assert ingress.sync_once() == 0
+    assert source.copies == [native]
+    with wave.open(str(folder / 'caller.wav'), 'wb') as audio:
+        audio.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+        audio.writeframes(b'\x01\x00' * 80)
+    assert ingress.sync_once() == 1
+    assert source.copies == [native, native]
+    assert (archive / native / 'caller.wav').is_file()
+    assert publisher.messages == []
+    assert sum(native in row.getMessage() for row in caplog.records) == 1
+
+
+def test_malformed_identity_and_existing_native_collision_do_not_block_phone(tmp_path, caplog):
+    collision = '11111111-2222-4333-8444-555555555555'
+    malformed = '22222222-3333-4444-8555-666666666662'
+    phone = '33333333-4444-4555-8666-777777777777'
+    source_root = tmp_path / 'source'
+    _native_fixture(source_root, collision, 'matrix:fixture', '!synthetic:fixture.invalid')
+    broken = _native_fixture(source_root, malformed, 'telegram-fixture', '12345')
+    manifest = json.loads((broken / 'manifest.json').read_text())
+    manifest['peerFields'] = ['not', 'a', 'mapping']
+    (broken / 'manifest.json').write_text(json.dumps(manifest))
+    _native_fixture(source_root, phone, 'phone100', PEER)
+    archive = tmp_path / 'archive'
+    prior = _native_fixture(archive, collision, 'matrix:foreign', '!foreign:fixture.invalid')
+    before = (prior / 'manifest.json').read_bytes()
+    source = _OrderedLocalArchives(source_root, [collision, malformed, phone])
+    publisher = _CollectPublisher()
+    state = tmp_path / 'state.json'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=state, min_free_bytes=0)
+
+    assert ingress.sync_once() == 1
+    assert ingress.sync_once() == 0
+    assert source.copies == [phone]
+    assert (prior / 'manifest.json').read_bytes() == before
+    assert not (archive / malformed).exists()
+    assert len(publisher.messages) == 1
+    assert sum(collision in row.getMessage() for row in caplog.records) == 1
+    assert sum(malformed in row.getMessage() for row in caplog.records) == 1
+    assert set(json.loads(state.read_text())['calls']) == {phone}
+
+
+def test_disk_budget_stops_round_before_copying_later_items(tmp_path):
+    native = '11111111-2222-4333-8444-555555555555'
+    phone = '33333333-4444-4555-8666-777777777777'
+    source_root = tmp_path / 'source'
+    _native_fixture(source_root, native, 'matrix:fixture', '!synthetic:fixture.invalid')
+    _native_fixture(source_root, phone, 'phone100', PEER)
+    source = _OrderedLocalArchives(source_root, [native, phone])
+    publisher = _CollectPublisher()
+    archive = tmp_path / 'archive'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=tmp_path / 'state.json',
+                             disk_budget=1, min_free_bytes=0)
+    with pytest.raises(OSError, match='disk reserve/budget'):
+        ingress.sync_once()
+    assert source.copies == [] and publisher.messages == []
+    assert not list(archive.iterdir())
+
+
+def test_archive_changed_during_copy_does_not_block_other_items_and_can_recover(tmp_path, caplog):
+    changed = '11111111-2222-4333-8444-555555555555'
+    phone = '33333333-4444-4555-8666-777777777777'
+    source_root = tmp_path / 'source'
+    _native_fixture(source_root, changed, 'telegram-fixture', '12345')
+    _native_fixture(source_root, phone, 'phone100', PEER)
+    class ChangedOnce(_OrderedLocalArchives):
+        def copy(self, item, destination):
+            if item['call_id'] == changed and not self.copies:
+                self.copies.append(changed)
+                raise ValueError('archive changed')
+            return super().copy(item, destination)
+    source = ChangedOnce(source_root, [changed, phone])
+    publisher = _CollectPublisher()
+    archive = tmp_path / 'archive'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=tmp_path / 'state.json',
+                             min_free_bytes=0)
+    assert ingress.sync_once() == 1
+    assert not (archive / changed).exists()
+    assert ingress.sync_once() == 1
+    assert ingress.sync_once() == 0
+    assert (archive / changed / 'manifest.json').is_file()
+    assert len(publisher.messages) == 1
+    assert sum(changed in row.getMessage() for row in caplog.records) == 1
+
+
+def test_same_size_and_mtime_corrupt_wav_is_rejected_then_repaired(tmp_path, caplog):
+    native = '11111111-2222-4333-8444-555555555555'
+    source_root = tmp_path / 'source'
+    folder = _native_fixture(source_root, native, 'matrix:fixture', '!synthetic:fixture.invalid')
+    wav = folder / 'caller.wav'
+    original = wav.read_bytes()
+    stat = wav.stat()
+    class SameStatChange(_OrderedLocalArchives):
+        def copy(self, item, destination):
+            if not self.copies:
+                wav.write_bytes(b'NOPE' + original[4:])
+                os.utime(wav, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                assert wav.stat().st_size == stat.st_size
+                assert wav.stat().st_mtime_ns == stat.st_mtime_ns
+            return super().copy(item, destination)
+    source = SameStatChange(source_root, [native])
+    publisher = _CollectPublisher()
+    archive, state = tmp_path / 'archive', tmp_path / 'state.json'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=state, min_free_bytes=0)
+    assert ingress.sync_once() == 0
+    assert not (archive / native).exists()
+    assert ingress.sync_once() == 0
+    assert source.copies == [native]
+    # Even though the inexpensive metadata fingerprint stays identical,
+    # repairing the invalid header must permit retry on a mounted source.
+    wav.write_bytes(original)
+    os.utime(wav, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert ingress.sync_once() == 1
+    assert source.copies == [native, native]
+    assert (archive / native / 'caller.wav').read_bytes() == original
+    assert publisher.messages == []
+    assert sum(native in row.getMessage() for row in caplog.records) == 1
+
+
+def test_existing_structurally_invalid_native_archive_is_not_overwritten(tmp_path, caplog):
+    native = '11111111-2222-4333-8444-555555555555'
+    source_root = tmp_path / 'source'
+    _native_fixture(source_root, native, 'telegram-fixture', '12345')
+    archive = tmp_path / 'archive'
+    prior = _native_fixture(archive, native, 'telegram-fixture', '12345', broken=True)
+    before = (prior / 'caller.wav').read_bytes()
+    source = _OrderedLocalArchives(source_root, [native])
+    publisher = _CollectPublisher()
+    state = tmp_path / 'state.json'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=state, min_free_bytes=0)
+    assert ingress.sync_once() == 0
+    assert ingress.sync_once() == 0
+    assert source.copies == [] and publisher.messages == []
+    assert (prior / 'caller.wav').read_bytes() == before
+    assert native not in json.loads(state.read_text())['calls']
+    assert sum(native in row.getMessage() for row in caplog.records) == 1
+
+
+def test_round_is_not_limited_to_eight_native_archives(tmp_path):
+    source_root = tmp_path / 'source'
+    order = [f'11111111-2222-4333-8444-55555555555{i}' for i in range(9)]
+    for call_id in order:
+        _native_fixture(source_root, call_id, 'telegram-fixture', '12345')
+    source = _OrderedLocalArchives(source_root, order)
+    publisher = _CollectPublisher()
+    archive = tmp_path / 'archive'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=tmp_path / 'state.json',
+                             min_free_bytes=0)
+    assert ingress.sync_once() == 9
+    assert ingress.sync_once() == 0
+    assert source.copies == order and publisher.messages == []
+    assert not list(archive.glob('*/reserve-source.json'))
+
+
+def test_phone_publisher_failure_isolated_and_receipt_retried_without_recopy(tmp_path, caplog):
+    first = '11111111-2222-4333-8444-555555555555'
+    second = '33333333-4444-4555-8666-777777777777'
+    source_root = tmp_path / 'source'
+    _native_fixture(source_root, first, 'phone100', PEER)
+    _native_fixture(source_root, second, 'phone100', PEER)
+    source = _OrderedLocalArchives(source_root, [first, second])
+    class Publisher(_CollectPublisher):
+        def __init__(self):
+            super().__init__()
+            self.attempts = []
+        def publish(self, message):
+            self.attempts.append(message['message_id'])
+            if len(self.attempts) == 1:
+                raise RuntimeError('fixture ingress response not accepted')
+            super().publish(message)
+    publisher = Publisher()
+    archive, state = tmp_path / 'archive', tmp_path / 'state.json'
+    ingress = ArchiveIngress(source, publisher, archive=archive, state=state, min_free_bytes=0)
+    assert ingress.sync_once() == 1
+    assert not json.loads(state.read_text())['calls'][first]['published']
+    assert json.loads(state.read_text())['calls'][second]['published']
+    assert ingress.sync_once() == 1
+    assert ingress.sync_once() == 0
+    assert source.copies == [first, second]
+    assert publisher.attempts == ['agentcall-archive-' + first, 'agentcall-archive-' + second,
+                                  'agentcall-archive-' + first]
+    assert len(publisher.messages) == 2
+    assert sum(first in row.getMessage() for row in caplog.records) == 1
