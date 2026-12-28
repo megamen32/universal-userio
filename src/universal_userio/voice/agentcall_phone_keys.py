@@ -24,9 +24,10 @@ CALL_SECONDS = 7200
 
 
 def phone_command(address: str, port: int) -> str:
-    """Runs on the phone and ends when this side closes the connection."""
-    read = ("logcat -v raw -T \"$(date '+%m-%d %H:%M:%S.000')\" -e '^DTMF Event' -s StackIF:I & "
-            "cat > /dev/null; kill $!")
+    """Runs on the phone and ends when this side closes the connection or the log can no longer be read."""
+    read = ("exec 3<&0; logcat -v raw -T \"$(date '+%m-%d %H:%M:%S.000')\" -e '^DTMF Event' -s StackIF:I & log=$!; "
+            "cat <&3 > /dev/null & link=$!; "
+            "while kill -0 $log && kill -0 $link; do sleep 2; done 2> /dev/null; kill $log $link 2> /dev/null")
     serve = f"timeout {CALL_SECONDS} toybox nc -l -s {address} -p {port} sh -c {shlex.quote(read)}"
     return f"su -c {shlex.quote(serve)}"
 
