@@ -61,20 +61,26 @@ def extract_binary(payload: bytes) -> bytes:
     return binary
 
 
-def acquire(output_dir: Path) -> None:
+def context_inputs():
+    prefix = "deploy/containers/external/"
     binary = extract_binary(download_verified(RELEASE_URL, ARCHIVE_SHA256, ARCHIVE_SIZE))
     licenses = {
-        name: download_verified(f"{LICENSE_BASE}/{name}", digest)
+        prefix + "himalaya-licenses/" + name: download_verified(f"{LICENSE_BASE}/{name}", digest)
         for name, digest in LICENSES.items()
     }
+    return {prefix + "himalaya": binary, **licenses}
+
+
+def acquire(output_dir: Path) -> None:
+    prefix = "deploy/containers/external/"
+    inputs = context_inputs()
     output_dir.mkdir(parents=True, exist_ok=True)
-    license_dir = output_dir / "himalaya-licenses"
-    license_dir.mkdir(exist_ok=True)
-    for name, payload in licenses.items():
-        (license_dir / name).write_bytes(payload)
-    executable = output_dir / "himalaya"
-    executable.write_bytes(binary)
-    executable.chmod(0o755)
+    for name, payload in inputs.items():
+        path = output_dir / name.removeprefix(prefix)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        if path.name == "himalaya":
+            path.chmod(0o755)
 
 
 def main() -> None:

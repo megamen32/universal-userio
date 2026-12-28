@@ -17,8 +17,8 @@ keys (actual signature fingerprints
 0146DC6D4A0B2914BDED34DB648ACFD622F3D138 and
 A7236886F3CCCAAD148A27F80E98404D386FA1D9). Do not use an untrusted key downloaded
 from the same archive, disable signature checks, or substitute another snapshot.
-Server-88 had no Debian keyring, so signature validation and generation are
-not run there. Exact index and package metadata hashes were read from official
+The local development fixture runner had no independently trusted Debian keyring,
+so signature validation and generation were not run there. Exact index and package metadata hashes were read from official
 Debian HTTPS snapshot.
 
 Output: asterisk-input.json and context-relative files mapping expected by

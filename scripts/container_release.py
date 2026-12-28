@@ -587,9 +587,10 @@ def _dispatcher_context(public_core, private_dispatcher_context, artifact, revis
 def _host_additions():
     """Host binaries the image carries next to the published source."""
     from voice_container import asterisk_client_inputs
+    from acquire_himalaya import context_inputs
 
     return {
-        'deploy/containers/external/himalaya': Path('/home/roomhacker/.cargo/bin/himalaya').read_bytes(),
+        **context_inputs(),
         **asterisk_client_inputs(),
     }
 

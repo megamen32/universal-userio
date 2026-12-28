@@ -55,6 +55,7 @@ COPY --chmod=u=rwX,go=rX src /opt/universal-userio/src
 COPY --chmod=u=rwX,go=rX deploy/whatsapp-qr-connector /opt/userio-whatsapp-qr
 COPY --chmod=0644 deploy/matrix-provider-bridge/bridge.py /opt/userio-matrix-bridge/bridge.py
 COPY --chmod=0755 deploy/containers/external/asterisk deploy/containers/external/himalaya /opt/userio-migration-deps/
+COPY --chmod=0644 deploy/containers/external/himalaya-licenses/* /opt/userio-migration-deps/himalaya-licenses/
 COPY --chmod=0644 deploy/containers/external/asterisk-libs/*.so* /opt/userio-migration-deps/asterisk-libs/
 COPY --chmod=0644 deploy/containers/external/userio_hermes_dispatcher.py /opt/userio-migration-deps/
 COPY --chmod=0644 deploy/containers/release.json /opt/universal-userio/.userio-release.json

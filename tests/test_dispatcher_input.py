@@ -123,6 +123,15 @@ class DispatcherInputTests(unittest.TestCase):
             self.assertEqual(result.getmember(MEMBER).mode, 0o644)
         self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o600)
 
+    def test_legacy_himalaya_inputs_are_pinned_not_host_copy(self):
+        module = release_module()
+        fake_public = {'deploy/containers/external/himalaya': b'pinned fixture',
+                       'deploy/containers/external/himalaya-licenses/LICENSE-MIT': b'license fixture'}
+        fake_modules = {'voice_container': types.SimpleNamespace(asterisk_client_inputs=lambda: {}),
+                        'acquire_himalaya': types.SimpleNamespace(context_inputs=lambda: fake_public)}
+        with patch.dict(sys.modules, fake_modules), patch.object(Path, 'read_bytes', side_effect=AssertionError('host binary read')):
+            self.assertEqual(module._host_additions(), fake_public)
+
     def test_public_core_never_reads_host_binary_inputs(self):
         module = release_module()
         p1, p2, p3, _ = self.context_fixture(module)
