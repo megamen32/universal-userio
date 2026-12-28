@@ -2,13 +2,13 @@
 //! No connector calls, listeners, credentials, or write authority.
 use serde_json::{json, Value};
 
-use crate::read_contract;
+use crate::{delivery_command, read_contract};
 
 fn error(id: &Value, code: &str) -> Value {
     json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}})
 }
 
-fn keys(value: &Value, expected: &[&str]) -> bool {
+pub(crate) fn keys(value: &Value, expected: &[&str]) -> bool {
     value.as_object().is_some_and(|object| {
         object.len() == expected.len() && expected.iter().all(|key| object.contains_key(*key))
     })
@@ -25,12 +25,12 @@ pub fn execute_pure(request: &Value) -> Value {
         return error(id, "invalid_request");
     }
     let input = &request["input"];
-    let valid = match request["operation"].as_str() {
+    let result = match request["operation"].as_str() {
         Some("read.validate_one") => {
             if !keys(input, &["target", "result"]) || !input["target"].is_object() {
                 return error(id, "invalid_request");
             }
-            read_contract::read_one(&input["target"], &input["result"])
+            json!({"valid":read_contract::read_one(&input["target"], &input["result"])})
         }
         Some("history.validate_stored") => {
             if !keys(input, &["account_ref", "target", "result"]) || !input["target"].is_object() {
@@ -39,9 +39,13 @@ pub fn execute_pure(request: &Value) -> Value {
             let Some(account) = input["account_ref"].as_str() else {
                 return error(id, "invalid_request");
             };
-            read_contract::stored_history(account, &input["target"], &input["result"])
+            json!({"valid":read_contract::stored_history(account, &input["target"], &input["result"])})
         }
+        Some("delivery.record_reconciliation") => match delivery_command::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         _ => return error(id, "unsupported_operation"),
     };
-    json!({"version":1,"request_id":id,"ok":true,"result":{"valid":valid}})
+    json!({"version":1,"request_id":id,"ok":true,"result":result})
 }

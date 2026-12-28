@@ -139,3 +139,107 @@ def test_reference_fixture_matches_authoritative_python_store(tmp_path):
         assert reference_tsv(store)==REFERENCE.read_text()
     finally:
         store.close()
+
+
+def state_wire_cases():
+    """Versioned DTOs derived from actual Python row/audit fixtures."""
+    lines=REFERENCE.read_text().splitlines()
+    fields=lines[0].split("\t")
+    result=[]
+    for line in lines[1:]:
+        data=dict(zip(fields,line.split("\t"),strict=True))
+
+        def maybe(key,convert=str):
+            return None if data[key]=="~" else convert(data[key])
+
+        def boolean(key):
+            assert data[key] in ("true","false")
+            return data[key]=="true"
+
+        def metadata(prefix):
+            if prefix=="row":
+                return {"attempts":int(data["attempts"]),"next_check_at":maybe("old_next",float),
+                        "last_checked_at":maybe("old_last",float),"reason":data["old_reason"],
+                        "evidence_json":data["row_evidence"]}
+            return {"attempts":int(data["final_attempts"]),"next_check_at":maybe("final_next",float),
+                    "last_checked_at":maybe("final_last",float),"reason":data["final_reason"],
+                    "evidence_json":data["final_evidence"]}
+
+        check={"now":float(data["now"]),"automatic":boolean("automatic"),
+               "terminal_unknown":boolean("terminal_unknown"),"next_check_at":maybe("next_check",float),
+               "previous_status":maybe("prior_status"),"previous_delivery_state":maybe("prior_state"),
+               "expected_generation":maybe("expected_generation",int),
+               "expected_lease_owner":maybe("expected_lease_owner"),"resolution":maybe("resolution"),
+               "receipt":maybe("receipt"),"reason":maybe("reason"),"evidence_json":data["payload"]}
+        lease=None if data["lease_worker"]=="~" else {
+            "worker_id":data["lease_worker"],"lease_until":float(data["lease_until"])}
+        initial={"status":data["row_status"],"delivery_state":data["row_state"],
+                 "generation":int(data["generation"]),"receipt":data["row_receipt"],
+                 "metadata":metadata("row")}
+        final={**initial,"status":data["final_status"],"delivery_state":data["final_state"],
+               "metadata":metadata("final")}
+        mode=data["write_mode"]
+        write={"kind":"mark_delivery_unknown" if mode=="unknown" else mode}
+        if mode!="none":
+            write["metadata"]=metadata("final")
+        event={"checked_at":float(data["event_checked_at"]),"automatic":boolean("event_automatic"),
+               "previous_status":data["event_prev_status"],"previous_delivery_state":data["event_prev_state"],
+               "new_status":data["event_new_status"],"new_delivery_state":data["event_new_state"],
+               "resolution":data["event_resolution"],"reason":data["event_reason"],
+               "evidence_json":data["event_evidence"]}
+        request_id="state-"+data["name"]
+        request={"version":1,"request_id":request_id,"operation":"delivery.record_reconciliation",
+                 "input":{"row":initial,"lease":lease,"check":check}}
+        expected={"version":1,"request_id":request_id,"ok":True,"result":{
+                  "row_write":write,"final_state":final,"event":event,
+                  "stale_reason":data["event_reason"] if boolean("stale") else None}}
+        result.append((request,expected))
+    return result
+
+
+def shared_wire_cases():
+    source=json.loads((REFERENCE.parent/"read_contract_v1.json").read_text())
+    rows=[]
+    for i,case in enumerate(source["cases"]):
+        read=case["operation"]=="channels.read"
+        payload={"target":case["target"],"result":case["result"]}
+        if not read:
+            payload["account_ref"]=case["account_ref"]
+        request_id=f"read-{i}"
+        request={"version":1,"request_id":request_id,
+                 "operation":"read.validate_one" if read else "history.validate_stored","input":payload}
+        expected={"version":1,"request_id":request_id,"ok":True,"result":{"valid":case["valid"]}}
+        rows.append((request,expected))
+    return rows+state_wire_cases()
+
+
+def test_shared_wire_fixture_round_trips_without_transport():
+    rows=shared_wire_cases()
+    assert len(rows)==56
+    assert len({request["request_id"] for request,_ in rows})==56
+    assert {request["operation"] for request,_ in rows}=={
+        "read.validate_one","history.validate_stored","delivery.record_reconciliation"}
+    # This proves the Python JSON DTOs, not the compiled Rust evaluator.
+    for request,expected in rows:
+        assert json.loads(_json(request))==request
+        assert json.loads(_json(expected))==expected
+
+
+def verify_compiled_shared_stdio(binary):
+    import subprocess
+    rows=shared_wire_cases()
+    result=subprocess.run([str(Path(binary).resolve())],
+        input="".join(_json(request)+"\n" for request,_ in rows),
+        capture_output=True,text=True,check=True,timeout=15)
+    actual=[json.loads(line) for line in result.stdout.splitlines()]
+    assert len(actual)==len(rows)
+    for response,(request,expected) in zip(actual,rows):
+        assert response==expected,request["request_id"]
+
+
+if __name__=="__main__":
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--binary",required=True)
+    verify_compiled_shared_stdio(parser.parse_args().binary)
+    print("Rust shared stdio read/state parity: 56 actual Python fixture cases passed")

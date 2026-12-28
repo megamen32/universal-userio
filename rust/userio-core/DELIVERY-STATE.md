@@ -42,8 +42,9 @@ row-write mode, stale reason and audit fields, plus an integer overflow
 boundary (no wrapped SQLite INTEGER write). The Python reference test and
 six existing targeted delivery reconciliation tests passed on server88,
 no Rust compiler is installed there; the Rust tests are **not executed
-locally**. The domain lane owns the Cargo manifest/lib.rs; it must export
-`pub mod delivery_state;` before full hosted integration compile and
+locally**. The integrated core crate now exports `pub mod delivery_state;` and
+`delivery.record_reconciliation` through the same command envelope as the
+read validators. Run the full hosted integration compile and
 `cargo test --manifest-path rust/userio-core/Cargo.toml --test delivery_state`.
 Do not claim Rust parity until that run passes.
 
