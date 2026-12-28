@@ -464,7 +464,7 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp
 
     class Participant:
         async def publish_track(self, track, options):
-            return None
+            return types.SimpleNamespace(wait_for_subscription=lambda: asyncio.sleep(0))
 
     class Room:
         def __init__(self):

@@ -431,13 +431,17 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         published = True
         if crypto:
             await crypto.start(room, hang_up)
-        await room.local_participant.publish_track(
+        publication = await room.local_participant.publish_track(
             rtc.LocalAudioTrack.create_audio_track("UserIO Secretary", source),
             rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE),
         )
 
         if crypto:
             await crypto.wait_ready()
+        try:  # words spoken before the caller's client takes the track are lost to him
+            await asyncio.wait_for(publication.wait_for_subscription(), 5)
+        except asyncio.TimeoutError:
+            pass
         greeting = OWNER_GREETING if owner else "Здравствуйте. Я голосовой секретарь. Слушаю вас."
         greeting_pcm = READY_SPEECH.get(text_for_speech(greeting)) or await asyncio.to_thread(
             LocalSpeechPipeline(config).synthesize, greeting)
