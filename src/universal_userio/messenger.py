@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import time
+import uuid
 
 from .connector_contract import ConnectorError
 from .contracts import DeliveryNotSubmittedError, ProviderAuthenticationRequiredError
@@ -39,6 +40,7 @@ class Messenger:
     def __init__(self, store, service, principal):
         self.store, self.service, self.principal = store, service, principal
         self.user = principal.user_id
+        self._readback_owner = uuid.uuid4().hex
 
     def _account(self, account_ref):
         if (self.principal.messenger_accounts is not None
@@ -501,6 +503,8 @@ class Messenger:
                 state TEXT NOT NULL, candidate TEXT NOT NULL DEFAULT '',
                 retry_claimed INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(user_id,action_id))''')
+            from .mutation_readback_schedule import initialize
+            initialize(self.store._connection)
 
     @staticmethod
     def _payload(action, payload):
@@ -993,6 +997,15 @@ class Messenger:
                 "INSERT INTO messenger_mutation_readback (user_id,action_id,state) "
                 "VALUES (?,?,'pending') ON CONFLICT(user_id,action_id) DO NOTHING",
                 (self.user, envelope['action_id']))
+            from .mutation_readback_schedule import begin_write
+            # A background write retry may use only an actual unscoped
+            # approval. Token/scoped grants and old rows are read-only here.
+            retry_authorized = (not self.principal.read_only
+                and self.principal.token_id is None
+                and self.principal.messenger_accounts is None
+                and self.principal.messenger_grants is None)
+            begin_write(self.store._connection,self.user,envelope['action_id'],
+                        self._readback_owner,time.time(),retry_authorized)
 
     def _save_candidate(self, action_id, result):
         with self.store._lock, self.store._connection:
@@ -1006,6 +1019,9 @@ class Messenger:
         self.store._connection.execute(
             "DELETE FROM messenger_mutation_readback WHERE user_id=? AND action_id=? "
             "AND state='pending' AND candidate=''", (self.user, action_id))
+        self.store._connection.execute(
+            "DELETE FROM messenger_mutation_readback_schedule WHERE user_id=? AND action_id=?",
+            (self.user,action_id))
 
     def _validate_mutation_receipt(self, provider, e, result):
         if (not isinstance(result,dict) or result.get('account_ref')!=e['account_ref']
@@ -1051,6 +1067,9 @@ class Messenger:
                     "UPDATE messenger_mutation_readback SET state=? "
                     "WHERE user_id=? AND action_id=? AND state='pending'",
                     (reconciliation,self.user,action_id))
+                self.store._connection.execute(
+                    "DELETE FROM messenger_mutation_readback_schedule WHERE user_id=? AND action_id=?",
+                    (self.user,action_id))
             if changed and 'upload_id' in e['payload']:
                 self.store._connection.execute(
                     'UPDATE messenger_uploads SET data=NULL WHERE user_id=? AND id=?',
@@ -1063,7 +1082,22 @@ class Messenger:
                 except Exception: pass
         return self.get(action_id)
 
-    def _readback_action(self, action, provider=None, *, allow_retry=False):
+    def _readback_action(self, action, provider=None, *, allow_retry=False,
+                         lease_owner=None, clock=time.time, retry_guard=None):
+        from .mutation_readback_schedule import acquire, release
+        if action.get('reconciliation') != 'pending' or action['status'] != 'sending':
+            return action
+        owner=lease_owner or self._readback_owner
+        if not acquire(self.store,self.user,action['id'],owner,clock()):
+            return self.get(action['id'])
+        try:
+            return self._readback_owned(self.get(action['id']),provider,
+                                        allow_retry=allow_retry,lease_owner=owner,clock=clock,retry_guard=retry_guard)
+        finally:
+            release(self.store,self.user,action['id'],owner,clock())
+
+    def _readback_owned(self, action, provider=None, *, allow_retry=False, lease_owner, clock, retry_guard=None):
+        from .mutation_readback_schedule import owns
         e = action['envelope']
         if action.get('reconciliation') != 'pending' or action['status'] != 'sending':
             return action
@@ -1081,7 +1115,8 @@ class Messenger:
             # effect (e.g. accepted by SMTP, not delivered to recipient).
             # It is never labeled verified by a counter-read.
             authority = getattr(provider,'authoritative_mutation_ack',None)
-            if candidate is not None and callable(authority):
+            if candidate is not None and callable(authority) and owns(
+                    self.store,self.user,action['id'],lease_owner,clock()):
                 try:
                     self._validate_mutation_receipt(provider,e,candidate)
                     if authority(e,candidate) is True:
@@ -1098,14 +1133,19 @@ class Messenger:
                 retry=getattr(provider,'retry_mutation',None)
                 if (not allow_retry or candidate is not None or not callable(retry)
                         or result.get('account_ref')!=e['account_ref']
-                        or result.get('action_id')!=action['id']):
+                        or result.get('action_id')!=action['id']
+                        or not owns(self.store,self.user,action['id'],lease_owner,clock())):
+                    return self.get(action['id'])
+                if retry_guard is not None and not retry_guard():
                     return self.get(action['id'])
                 with self.store._lock,self.store._connection:
                     claimed=self.store._connection.execute(
                         "UPDATE messenger_mutation_readback SET retry_claimed=1 "
                         "WHERE user_id=? AND action_id=? AND state='pending' "
-                        "AND candidate='' AND retry_claimed=0",
-                        (self.user,action['id'])).rowcount
+                        "AND candidate='' AND retry_claimed=0 AND EXISTS("
+                        "SELECT 1 FROM messenger_mutation_readback_schedule s WHERE "
+                        "s.user_id=? AND s.action_id=? AND s.lease_owner=? AND s.lease_until>?)",
+                        (self.user,action['id'],self.user,action['id'],lease_owner,clock())).rowcount
                 if claimed != 1:
                     return self.get(action['id'])
                 try:
@@ -1114,7 +1154,8 @@ class Messenger:
                     self._save_candidate(action['id'],retried)
                 except Exception:
                     pass
-                return self._readback_action(self.get(action['id']),provider)
+                return self._readback_owned(self.get(action['id']),provider,
+                                            lease_owner=lease_owner,clock=clock)
             self._validate_mutation_receipt(provider,e,result)
             if candidate is not None:
                 for key in ('provider_message_id','peer_id','operation'):
@@ -1123,7 +1164,37 @@ class Messenger:
         except Exception:
             # A failed read cannot invalidate an ACK or permit another write.
             return self.get(action['id'])
+        if not owns(self.store,self.user,action['id'],lease_owner,clock()):
+            return self.get(action['id'])
         return self._finish_mutation(action,provider,result,reconciliation='verified')
+
+    def _background_retry_allowed(self, action):
+        """Recheck current unscoped policy; never retry a held question/admin."""
+        e=action['envelope']
+        try:
+            if e['action'] not in {'reply','edit','react','sticker','file'}:
+                return False
+            if not self.store.send_enabled(user_id=self.user):
+                return False
+            self._allow(e['account_ref'],e['action'])
+            conv=self._conversation(e['account_ref'],e['conversation_id'])
+            if str(conv['peer_id'])!=e['peer_id'] or not self.store.route_allowed(
+                    user_id=self.user,source=conv['source'],route_id=conv['route_id']):
+                return False
+            with self.store._lock:
+                self._source_still_current(conv,e)
+                if self.store._table_exists('question_coordination'):
+                    held=self.store._connection.execute("""
+                        SELECT 1 FROM question_coordination
+                        WHERE user_id=? AND account_ref=? AND conversation_id=?
+                          AND message_id=? AND tenant='userio' LIMIT 1
+                        """,(self.user,e['account_ref'],e['conversation_id'],
+                             e['source_message_id'])).fetchone()
+                    if held is not None:
+                        return False
+            return True
+        except Exception:
+            return False
 
     def action_status(self, action_id):
         action = self.get(action_id)

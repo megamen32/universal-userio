@@ -35,3 +35,22 @@ only when actual native readback is implemented. Unsupported operations need
 individual contracts; arbitrary remote API effects cannot have transactional
 atomicity with a local SQLite database. This patch supplies the durable,
 replay-safe mechanism, not a fictional provider guarantee.
+
+## Background recovery
+
+The existing runtime delivery-reconciliation worker also leases one due
+direct-message intent per iteration. A write claim owns the initial lease;
+manual status reads and worker reads share the same durable lease, so they
+do not concurrently poll the same provider. A crash releases ownership by
+expiry (120 seconds); checks back off from 5 seconds to a capped two hours.
+Ready or legacy rows are not polled. A provider with authoritative eventual
+read support can finish without a user opening status. A read failure never
+changes the original ACK into failure.
+
+Only a newly persisted, unscoped approval can opt into a background retry:
+current tenant, account, send policy, source snapshot and route are rechecked
+after a positive native non-application proof. Revocable/scoped token
+approvals, old journal rows, held questions and sensitive admin operations
+are read-only in the background. The provider must implement the same-intent
+idempotent retry contract and the durable single retry claim still applies.
+A successful provider acknowledgement may not prove downstream delivery.

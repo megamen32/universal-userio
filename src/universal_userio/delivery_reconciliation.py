@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 
 
 _LOG = logging.getLogger(__name__)
@@ -87,4 +88,36 @@ class TelegramDeliveryReconciliationWorker:
                 self.store.release_draft_delivery_reconciliation_claim(
                     draft_id, user_id=user_id, worker_id=self.worker_id,
                 )
+        # Share the already-running reconciliation loop. One due direct
+        # action per iteration, independently leased from the draft queue.
+        checked += self._run_messenger_once()
         return checked
+
+    def _run_messenger_once(self):
+        from .messenger import Messenger
+        from .mutation_readback_schedule import claim_due, release
+
+        lease_owner='readback:'+self.worker_id
+        item=claim_due(self.store,lease_owner,self.clock())
+        if item is None:
+            return 0
+        user_id,action_id=item['user_id'],item['action_id']
+        try:
+            principal=self.store.user(user_id)
+            if principal is None or principal.user_id!=user_id:
+                return 1
+            allow_retry=bool(item['retry_authorized'])
+            # Read under the exact owning user, not the global service owner.
+            # Only a persisted unscoped approval permits checking retry policy.
+            api=Messenger(self.store,self.service,
+                          principal if allow_retry else replace(principal,read_only=True))
+            action=api.get(action_id)
+            api._readback_action(action,allow_retry=allow_retry,
+                                 lease_owner=lease_owner,clock=self.clock,
+                                 retry_guard=lambda: api._background_retry_allowed(action))
+        except Exception as error:
+            _LOG.info("Direct mutation readback unavailable (%s)",type(error).__name__)
+        finally:
+            # Also release on missing user / denied read before the API runs.
+            release(self.store,user_id,action_id,lease_owner,self.clock())
+        return 1
