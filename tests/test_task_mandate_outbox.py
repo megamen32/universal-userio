@@ -716,19 +716,27 @@ def test_concurrent_claims_admit_the_same_draft_only_once(case):
     _store, _owner, _service, _catalog, outbox, _qualification, _mandate, _authority = case
     reserve(case)
     draft(case)
+    refused = threading.Event()
+    # Keep the first send in flight until the other claim is refused. A claim made
+    # after the send has finished reads the stored receipt instead.
+    outbox.during_send = lambda: refused.wait(10)
 
     def attempt(_index):
         try:
             return send(case).status
         except TaskMandateError as error:
+            refused.set()
             return str(error)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(attempt, (1, 2)))
 
+    assert refused.is_set()
     assert results.count("approved") == 1
     assert len(outbox.calls) == 1
     assert outbox.accepted == ["draft-task-000001"]
+    assert send(case).receipt == "fake-receipt:draft-task-000001"
+    assert len(outbox.calls) == 1
 
 
 def test_revocation_after_admission_preserves_the_existing_inflight_attempt(case):
