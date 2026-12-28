@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readOwnReaction, setOwnReaction, scopedReactionTarget } from './message-reaction.mjs';
+import { readOwnReaction, setOwnReaction, scopedReactionTarget, resolveReactionPeer } from './message-reaction.mjs';
 
 const api={messages:{SendReaction:class{constructor(args){Object.assign(this,args)}}},
   ReactionEmoji:class{constructor(args){Object.assign(this,args);this.className='ReactionEmoji'}}};
@@ -30,4 +30,13 @@ test('unscoped or partial native response cannot be proof',async()=>{
   f.message.id=78;assert.equal(await readOwnReaction(f),null);
   f.message.id=77;f.message.reactions.min=true;assert.equal(await readOwnReaction(f),null);
   await assert.rejects(setOwnReaction(f));assert.equal(f.calls.length,0);
+});
+
+test('same display label points at wrong peer: only exact native ID can be used',async()=>{
+  const item={client:{async getPeerId(peer){return peer.id}},labelPeers:{
+    idPeers:new Map([['123',{id:'123'}]]),labelPeers:new Map([['common name',{id:'456'}]])}};
+  assert.deepEqual(await resolveReactionPeer(item,'123'),{id:'123'});
+  assert.equal(await resolveReactionPeer(item,'456'),null);
+  item.labelPeers.idPeers.set('123',{id:'456'});
+  assert.equal(await resolveReactionPeer(item,'123'),null);
 });

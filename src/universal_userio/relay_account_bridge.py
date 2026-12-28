@@ -186,6 +186,12 @@ class RelayAccountBridge:
     def react(self, **kwargs):
         return self.fallback.react(**kwargs)
 
+    def supports_reaction_readback(self):
+        return callable(getattr(self.fallback, 'read_reaction', None))
+
+    def read_reaction(self, **kwargs):
+        return self.fallback.read_reaction(**kwargs)
+
     def upload_limit(self, *, account_ref: str) -> int:
         """Expose the connected account's native limit through this decorator."""
         method = getattr(self.fallback, "upload_limit", None)

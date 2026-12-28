@@ -373,6 +373,10 @@ class TelegramMirrorProvider:
     def supports_mutation_readback(self, envelope):
         outbox = getattr(self.service, 'telegram_outbox', None)
         action = envelope.get('action')
+        if action == 'react':
+            support = getattr(outbox, 'supports_reaction_readback', None)
+            return callable(getattr(outbox, 'read_reaction', None)) and (
+                not callable(support) or support() is True)
         # Formatted replies/edits need native entity proof as well as a body
         # hash. The existing direct path already checks entities; its recovery
         # records do not yet retain them.
@@ -391,12 +395,37 @@ class TelegramMirrorProvider:
             return None
         peer = str(envelope['peer_id'])
         source = str(envelope['source_provider_message_id'])
-        text = envelope['payload']['text']
         action = envelope['action']
         thread = str(envelope.get('thread_id') or '')
         if not source.isdigit() or not 0 < int(source) <= 0x7fffffff:
             return None
 
+        if action == 'react':
+            emoji = envelope['payload']['emoji']
+            if receipt is not None and (not isinstance(receipt, dict)
+                    or receipt.get('account_ref') != self.account_ref
+                    or str(receipt.get('peer_id')) != peer
+                    or str(receipt.get('provider_message_id')) != source):
+                return None
+            proof = receipt.get('receipt') if isinstance(receipt, dict) else None
+
+            def valid(proof):
+                return (isinstance(proof, dict) and proof.get('ok') is True
+                        and proof.get('account_id') == self.account_ref
+                        and str(proof.get('peer_id')) == peer
+                        and str(proof.get('message_id')) == source
+                        and proof.get('provider_readback_verified') is True
+                        and proof.get('own_reactions') == ([emoji] if emoji else []))
+
+            if not valid(proof):
+                proof = self.service.telegram_outbox.read_reaction(
+                    account_ref=self.account_ref, peer_id=peer, message_id=source, emoji=emoji)
+            if not valid(proof):
+                return None
+            return {'account_ref': self.account_ref, 'peer_id': peer,
+                    'provider_message_id': source, 'receipt': proof}
+
+        text = envelope['payload']['text']
         def valid_date(value):
             return type(value) in (float, int) and math.isfinite(value) and value > 0
 
