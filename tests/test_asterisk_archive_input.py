@@ -32,6 +32,30 @@ class InputTest(unittest.TestCase):
         a.extract_members(archive(entries), regular, links)
         return a.materialize(regular, links)
 
+    def test_release_signature_requires_pinned_debian_signer(self):
+        # The 2022 InRelease has two signatures. The Buster signing key was
+        # removed from the current distro keyring; Bullseye remains trusted.
+        good = ("[GNUPG:] GOODSIG 0E98404D386FA1D9 Debian Archive\n"
+                "[GNUPG:] VALIDSIG A7236886F3CCCAAD148A27F80E98404D386FA1D9 2022-02-12 1644697396 0 4 0 1 10 01 1F89983E0081FDE018F3CC9673A4F27B8DD47936\n")
+        retired = ("[GNUPG:] NEWSIG\n"
+                   "[GNUPG:] ERRSIG 648ACFD622F3D138 1 10 01 1644697393 9 0146DC6D4A0B2914BDED34DB648ACFD622F3D138\n"
+                   "[GNUPG:] NO_PUBKEY 648ACFD622F3D138\n")
+        self.assertIsNone(a.verify_release_status(2, retired + "[GNUPG:] NEWSIG\n" + good))
+        self.assertIsNone(a.verify_release_status(0, good))
+        for code, output in (
+            (2, retired), (2, good), (0, ""),
+            (2, retired.replace("648ACFD622F3D138", "1234567890123456") + good),
+            (2, retired.replace(" 9 ", " 4 ") + good),
+            (0, good.replace("A7236886F3CCCAAD148A27F80E98404D386FA1D9", "0" * 40)),
+            (0, good.replace("1F89983E0081FDE018F3CC9673A4F27B8DD47936", "0" * 40)),
+            (2, retired + good + "[GNUPG:] BADSIG 1234567890123456 Unknown\n"),
+            (0, good.replace("GOODSIG", "REVKEYSIG")),
+            (0, good.replace("GOODSIG", "EXPKEYSIG")),
+            (0, good + "[GNUPG:] NODATA 1\n"),
+        ):
+            with self.subTest(code=code, output=output), self.assertRaises(ValueError):
+                a.verify_release_status(code, output)
+
     def test_exact_loader_and_aliases(self):
         files = self.build([
             ("./usr/sbin/asterisk", "file", elf(b"binary")),

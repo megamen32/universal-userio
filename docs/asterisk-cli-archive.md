@@ -17,6 +17,13 @@ keys (actual signature fingerprints
 0146DC6D4A0B2914BDED34DB648ACFD622F3D138 and
 A7236886F3CCCAAD148A27F80E98404D386FA1D9). Do not use an untrusted key downloaded
 from the same archive, disable signature checks, or substitute another snapshot.
+The current authenticated Debian keyring no longer has the first historical
+signing key. Verification requires a successful GnuPG GOODSIG and VALIDSIG
+for the exact second subkey and the Debian 11 primary fingerprint
+1F89983E0081FDE018F3CC9673A4F27B8DD47936 (see
+https://ftp-master.debian.org/keys.html). A nonzero gpgv status is accepted
+only when the sole error is the known first signer's missing public key;
+bad, expired, revoked or unexpected signatures fail closed.
 The local development fixture runner had no independently trusted Debian keyring,
 so signature validation and generation were not run there. Exact index and package metadata hashes were read from official
 Debian HTTPS snapshot.

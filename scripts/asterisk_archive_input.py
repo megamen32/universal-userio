@@ -144,12 +144,57 @@ def fetch(url, limit):
     return data
 
 
+# Official Bullseye archive certificate (ftp-master.debian.org/keys.html)
+# and its signing subkey observed in this exact SHA256-pinned InRelease.
+DEBIAN_PRIMARY = "1F89983E0081FDE018F3CC9673A4F27B8DD47936"
+DEBIAN_SIGNER = "A7236886F3CCCAAD148A27F80E98404D386FA1D9"
+RETIRED_SIGNER = "0146DC6D4A0B2914BDED34DB648ACFD622F3D138"
+
+
+def verify_release_status(returncode, status):
+    """Require a successful trusted signature, including on a dual-signed snapshot.
+
+    The only tolerated nonzero gpgv result is the independently verified
+    Bullseye signature plus the expected historical signature whose public
+    key is no longer present in the authenticated distro keyring.
+    """
+    rows = [line[len("[GNUPG:] "):].split() for line in status.splitlines()
+            if line.startswith("[GNUPG:] ")]
+    if not rows or any(not row for row in rows):
+        raise ValueError("missing Debian signature verification status")
+    invalid = {"BADSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NODATA",
+               "BADARMOR", "ERROR", "FAILURE"}
+    if any(row[0] in invalid for row in rows):
+        raise ValueError("invalid Debian archive signature")
+    valid = [row for row in rows if row[0] == "VALIDSIG"]
+    good = [row for row in rows if row[0] == "GOODSIG"]
+    if (len(valid) != 1 or len(valid[0]) != 11 or
+            valid[0][1] != DEBIAN_SIGNER or valid[0][-1] != DEBIAN_PRIMARY or
+            len(good) != 1 or len(good[0]) < 2 or
+            good[0][1] not in {DEBIAN_SIGNER, DEBIAN_SIGNER[-16:]}):
+        raise ValueError("missing exact trusted Debian Bullseye signature")
+    errors = [row for row in rows if row[0] == "ERRSIG"]
+    missing = [row for row in rows if row[0] == "NO_PUBKEY"]
+    if returncode == 0 and not errors and not missing:
+        return
+    if (returncode == 2 and len(errors) == len(missing) == 1 and
+            len(errors[0]) == 8 and
+            errors[0][1] == RETIRED_SIGNER[-16:] and
+            errors[0][6] == "9" and errors[0][7] == RETIRED_SIGNER and
+            missing[0] == ["NO_PUBKEY", RETIRED_SIGNER[-16:]]):
+        return
+    raise ValueError("unexpected Debian signature verification failure")
+
+
 def signed_index(lock, keyring, scratch):
     root = lock["snapshot"] + "/dists/" + lock["suite"] + "/"
     release = verified(fetch(root + "InRelease", 1_000_000), lock["inrelease_sha256"])
     release_path = scratch / "InRelease"
     release_path.write_bytes(release)
-    subprocess.run(["gpgv", "--keyring", str(keyring), str(release_path)], check=True)
+    verification = subprocess.run(
+        ["gpgv", "--status-fd", "1", "--keyring", str(keyring), str(release_path)],
+        stdout=subprocess.PIPE, text=True, timeout=30)
+    verify_release_status(verification.returncode, verification.stdout)
     index_name = "main/binary-amd64/Packages.xz"
     checksums = release.decode("utf-8").split("SHA256:\n", 1)[1]
     matches = [line.split() for line in checksums.splitlines() if line.endswith(" " + index_name)]
