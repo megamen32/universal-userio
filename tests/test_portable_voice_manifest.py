@@ -23,7 +23,14 @@ SRC = {
     "deploy/containers/requirements-portable-voice.txt": b"dep==1",
 }
 ADAPTER = b"inert adapter fixture"
-ASTERISK = {EXT + "asterisk": b"binary fixture", EXT + "asterisk-libs/libfixture.so.1": b"library fixture"}
+LOCK = "deploy/containers/asterisk-debian-amd64.lock.json"
+LOCK_FIXTURE = {"schema": 1, "architecture": "amd64", "asterisk_version": "1:fixture",
+                "expected_cli_version": "Asterisk fixture",
+                "asterisk_source": {"fixture": "source"}}
+SRC[LOCK] = json.dumps(LOCK_FIXTURE, sort_keys=True).encode()
+ASTERISK = {EXT + "asterisk": b"binary fixture", EXT + "asterisk-libs/libfixture.so.1": b"library fixture",
+            EXT + "asterisk-libs/libc.so.6": b"libc fixture",
+            EXT + "asterisk-libs/ld-linux-x86-64.so.2": b"loader fixture"}
 
 
 def digest(blob):
@@ -108,6 +115,33 @@ class PortableVoiceManifest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.tracked_inputs(data, REV)
 
+    def test_receipt_must_bind_exact_tracked_debian_lock_and_verified_cli(self):
+        module = load()
+        expected = {name: digest(payload) for name, payload in ASTERISK.items()}
+        receipt = self.asterisk_receipt()
+        self.assertEqual(module.checked_asterisk_receipt(receipt, SRC), expected)
+        for override in (
+            {"schema": 2}, {"lock_sha256": "0"*64}, {"architecture": "arm64"},
+            {"asterisk_version": "1:other"}, {"cli_version": "different"},
+            {"source": {}}, {"loader_resolution": ["libc.so.6"]},
+            {"loader_resolution": receipt["loader_resolution"] + ["absent.so"]},
+            {"files": {EXT+"asterisk": digest(ASTERISK[EXT+"asterisk"])}},
+        ):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                module.checked_asterisk_receipt(dict(receipt, **override), SRC)
+        with self.assertRaises(ValueError):
+            module.checked_asterisk_receipt({"files": expected}, SRC)
+        with self.assertRaises(ValueError):
+            module.checked_asterisk_receipt(receipt, {k:v for k,v in SRC.items() if k != LOCK})
+
+    def asterisk_receipt(self):
+        return {"schema": 1, "lock_sha256": digest(SRC[LOCK]), "architecture": "amd64",
+                "asterisk_version": LOCK_FIXTURE["asterisk_version"],
+                "cli_version": LOCK_FIXTURE["expected_cli_version"],
+                "source": LOCK_FIXTURE["asterisk_source"],
+                "loader_resolution": ["ld-linux-x86-64.so.2", "libc.so.6", "libfixture.so.1"],
+                "files": {k:digest(v) for k,v in ASTERISK.items()}}
+
     def test_explicit_cli_writes_only_verified_manifest_and_never_overwrites(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -124,7 +158,7 @@ class PortableVoiceManifest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
             receipt = root / "receipt.json"
-            receipt.write_text(json.dumps({"files": {k:digest(v) for k,v in ASTERISK.items()}}))
+            receipt.write_text(json.dumps(self.asterisk_receipt()))
             result = root / "portable-release.json"
             module = load()
             argv = ["portable_voice_manifest.py", "--revision", REV,
@@ -138,6 +172,11 @@ class PortableVoiceManifest(unittest.TestCase):
                     module.main()
                 self.assertFalse(result.exists())
                 private.write_bytes(ADAPTER)
+                receipt.write_text(json.dumps({"files": self.asterisk_receipt()["files"]}))
+                with self.assertRaises(ValueError):
+                    module.main()
+                self.assertFalse(result.exists())
+                receipt.write_text(json.dumps(self.asterisk_receipt()))
                 module.main()
                 original = result.read_bytes()
                 self.assertEqual(original, self.generate())

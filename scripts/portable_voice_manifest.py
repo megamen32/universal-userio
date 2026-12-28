@@ -23,6 +23,7 @@ ADAPTER = EXTERNAL + "agentcall_secretary_voice.py"
 ASTERISK = EXTERNAL + "asterisk"
 LIBRARIES = EXTERNAL + "asterisk-libs/"
 MODULES = "src/universal_userio/voice/"
+ASTERISK_LOCK = "deploy/containers/asterisk-debian-amd64.lock.json"
 DEPENDENCIES = frozenset(("deploy/containers/requirements.txt",
                           "deploy/containers/requirements-portable-voice.txt"))
 
@@ -112,7 +113,7 @@ def tracked_inputs(archive, revision):
             if name in seen:
                 raise ValueError("duplicate tracked archive path")
             seen.add(name)
-            if name in DEPENDENCIES or (name.startswith(MODULES) and name.endswith(".py")):
+            if name in DEPENDENCIES or name == ASTERISK_LOCK or (name.startswith(MODULES) and name.endswith(".py")):
                 if not member.isfile():
                     raise ValueError("manifest source input is not a regular file")
                 selected[name] = tar.extractfile(member).read()
@@ -182,6 +183,41 @@ def _read_regular(path):
         return stream.read()
 
 
+def checked_asterisk_receipt(receipt, tracked_source):
+    """Bind the explicit operator receipt to the exact source archive lock.
+
+    This checks provenance metadata and the recorded resolver closure. It
+    does not turn an unauthenticated receipt into proof of its generation;
+    the operator must obtain it from the independently verified CI step.
+    """
+    if not isinstance(receipt, dict) or ASTERISK_LOCK not in tracked_source:
+        raise ValueError("Asterisk receipt and tracked lock required")
+    lock_bytes = tracked_source[ASTERISK_LOCK]
+    lock = json.loads(lock_bytes)
+    if (lock.get("schema") != 1 or receipt.get("schema") != 1 or
+            lock.get("architecture") != "amd64" or
+            receipt.get("architecture") != lock["architecture"] or
+            receipt.get("lock_sha256") != _sha(lock_bytes) or
+            not lock.get("asterisk_version") or
+            receipt.get("asterisk_version") != lock["asterisk_version"] or
+            not lock.get("expected_cli_version") or
+            receipt.get("cli_version") != lock["expected_cli_version"] or
+            not lock.get("asterisk_source") or receipt.get("source") != lock["asterisk_source"]):
+        raise ValueError("Asterisk receipt does not match exact tracked lock")
+    files = receipt.get("files")
+    resolved = receipt.get("loader_resolution")
+    if (not isinstance(files, dict) or ASTERISK not in files or
+            any(not _asterisk_path(name) for name in files) or
+            not isinstance(resolved, list) or not all(isinstance(name, str) for name in resolved) or
+            not {"libc.so.6", "ld-linux-x86-64.so.2"}.issubset(resolved) or
+            sorted(set(resolved)) != resolved or
+            any(LIBRARIES + name not in files for name in resolved)):
+        raise ValueError("Asterisk receipt has incomplete resolver closure")
+    for value in files.values():
+        _digest(value)
+    return files
+
+
 def read_asterisk_files(root, expected):
     if not isinstance(expected, dict) or not expected or any(not _asterisk_path(name) for name in expected):
         raise ValueError("invalid Asterisk artifact receipt")
@@ -218,11 +254,11 @@ def main():
     # Import the current published pin, not an operator-supplied substitute.
     from voice_container import ADAPTER_REVISION, ADAPTER_SHA
     receipt = json.loads(_read_regular(args.asterisk_receipt))
-    expected = receipt["files"]
-    artifacts = read_asterisk_files(args.artifact_root, expected)
     adapter = _read_regular(args.adapter)
     with args.source_archive.open("rb") as archive:
         source = tracked_inputs(archive, args.revision)
+        expected = checked_asterisk_receipt(receipt, source)
+        artifacts = read_asterisk_files(args.artifact_root, expected)
         payload = build_manifest(
             revision=args.revision, tracked_files=source,
             adapter_revision=ADAPTER_REVISION, adapter_sha256=ADAPTER_SHA,
