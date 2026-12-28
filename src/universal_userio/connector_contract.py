@@ -295,6 +295,41 @@ class MessengerConnector:
                 raise DeliveryNotSubmittedError(str(error)) from error
             raise
 
+    def resolve_username(self, username):
+        """Existing username history uses the registered read-only identity RPC.
+
+        The caller applies the existing account-wide identity/history scope.
+        Unlike the legacy mixed /resolve route, this never supports phone input.
+        """
+        from .messenger_telegram_mirror import IdentityReadUnavailable
+        if not isinstance(username, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{4,31}', username):
+            raise ValueError('invalid_telegram_username')
+        account = next((row for row in self.store.accounts(user_id=self.authorized_user)
+                        if row['id'] == self.account_ref), None)
+        if (not account or account['provider'] != 'telegram' or not account['enabled']
+                or 'read' not in account['capabilities']
+                or not self.store.capability_enabled('read', user_id=self.authorized_user)):
+            raise PermissionError('contact_resolution_forbidden')
+        try:
+            result = self.registry.execute(self.authorized_user, self.account_ref,
+                                           'contact.resolve', {'username': username})
+        except ConnectorError as error:
+            if str(error) == 'forbidden':
+                raise PermissionError('contact_resolution_forbidden') from None
+            # V1 generic errors do not prove a particular native RPC code or
+            # retry interval; preserve UNKNOWN instead of inventing absence.
+            raise IdentityReadUnavailable() from None
+        peer = result.get('peer_id')
+        if (not isinstance(peer, str) or not re.fullmatch(r'[1-9][0-9]{0,18}', peer)
+                or not isinstance(result.get('username'), str)
+                or result['username'].casefold() != username.casefold()
+                or any(key in result and result[key] != self.account_ref
+                       for key in ('account_ref', 'account_id'))):
+            raise IdentityReadUnavailable('INVALID_RESPONSE')
+        # The native result need not repeat account_ref: the registry
+        # selects exactly the configured user/account and verifies request id.
+        return {'account_ref': self.account_ref, 'peer_id': peer}
+
     def media(self, projected, *, attachment_index=0):
         connector = self.registry.select(self.authorized_user, self.account_ref, 'download')
         max_bytes, max_index = http_download_policy(*getattr(connector, 'http_download_policy', (DEFAULT_HTTP_BYTES, 99)))
