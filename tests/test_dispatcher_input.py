@@ -123,6 +123,15 @@ class DispatcherInputTests(unittest.TestCase):
             self.assertEqual(result.getmember(MEMBER).mode, 0o644)
         self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o600)
 
+    def test_public_core_never_reads_host_binary_inputs(self):
+        module = release_module()
+        p1, p2, p3, _ = self.context_fixture(module)
+        dest = self.root / 'public-clean.tar'
+        with p1, p2, p3, patch.object(module, '_host_additions', side_effect=AssertionError('host input')):
+            module.build_context(dest, public_core=True)
+        with tarfile.open(dest) as result:
+            self.assertFalse(any(name.startswith('deploy/containers/external/') for name in result.getnames()))
+
     def test_tracked_dispatcher_rejected_before_public_output(self):
         module = release_module()
         p1, p2, p3, p4 = self.context_fixture(module, tracked_dispatcher=True)

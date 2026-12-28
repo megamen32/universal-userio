@@ -621,7 +621,8 @@ def build_context(destination: Path, *, portable_voice=False, revision=None,
     identity = {key: manifest[key] for key in ('schema_version', 'commit', 'manifest_sha256')}
     additions = {'deploy/containers/release.json': json.dumps(identity).encode(),
                  **dispatcher_additions}
-    additions.update(_host_additions())
+    if not public_core:
+        additions.update(_host_additions())
     if pinned:
         _require_published_tip(revision)
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'

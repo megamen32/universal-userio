@@ -9,11 +9,14 @@ on:
       - 'scripts/portable_voice_source.py'
       - 'scripts/portable_voice_manifest.py'
       - 'scripts/acquire_himalaya.py'
+      - 'scripts/dispatcher_input.py'
+      - 'scripts/container_release.py'
       - 'deploy/containers/requirements*.txt'
       - 'tests/test_portable_voice_source.py'
       - 'tests/test_voice_core_stage.py'
       - 'tests/test_portable_voice_manifest.py'
       - 'tests/test_acquire_himalaya.py'
+      - 'tests/test_dispatcher_input.py'
       - '.github/workflows/portable-voice-core.yml'
 
 permissions:
@@ -45,7 +48,7 @@ jobs:
       - name: Verify the deterministic source and explicit artifact contracts
         run: |
           set -euo pipefail
-          for test in test_portable_voice_source.py test_voice_core_stage.py test_portable_voice_manifest.py test_acquire_himalaya.py; do
+          for test in test_portable_voice_source.py test_voice_core_stage.py test_portable_voice_manifest.py test_acquire_himalaya.py test_dispatcher_input.py; do
             python -B -m unittest discover -s tests -p "$test"
           done
 
