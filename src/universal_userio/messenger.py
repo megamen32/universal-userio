@@ -593,6 +593,23 @@ class Messenger:
             data_base64=data_base64,sha256=sha256,request_id=request_id,
             max_bytes=self._upload_limit(provider))
 
+    def upload_status(self, account_ref, conversation_id, source_message_id, *, request_id):
+        # Match the original write's local authority, not current provider availability.
+        account=self._account(account_ref)
+        if self.principal.read_only:
+            raise PermissionError('read_only_token')
+        if not account['enabled'] or 'reply' not in account['capabilities']:
+            raise PermissionError('account_capability_disabled')
+        if not self.store.capability_enabled('send',user_id=self.user):
+            raise PermissionError('user_capability_disabled')
+        conv=self.store.conversation(conversation_id,user_id=self.user)
+        if not conv or conv['account_ref']!=account_ref:
+            raise KeyError('conversation_not_found')
+        from .messenger_uploads import MessengerUploads
+        scope={'account_ref':account_ref,'conversation_id':conv['id'],
+               'source_message_id':source_message_id}
+        return MessengerUploads.status_for(self.store,self.user,scope,request_id)
+
     def upload_bytes(self,account_ref,conversation_id,source_message_id,*,filename,mime_type,data,request_id):
         self._allow(account_ref,'file_upload')
         self._allow(account_ref,'file')
@@ -1165,6 +1182,7 @@ def dispatch(store, service, principal, name, arguments):
         if op == 'media': return {'ok':True,**api.media(**arguments)}
         if op == 'events': return {'ok':True,**api.events(**arguments)}
         if op == 'upload': return {'ok':True,'upload':api.upload(**arguments)}
+        if op == 'upload_status': return {'ok':True,'upload':api.upload_status(**arguments)}
         if op == 'safe_action': return {'ok':True,'action':api.safe_action(**arguments)}
         if op == 'button_click': return {'ok':True,'action':api.click_button(**arguments)}
         if op == 'propose': return {'ok':True,'action':api.propose(**arguments)}

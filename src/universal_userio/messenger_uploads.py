@@ -83,6 +83,34 @@ class MessengerUploads:
                 (self.user,uid,request_id,canonical(binding).decode(),canonical(metadata).decode(),identity,data,expiry))
         return {**metadata,'expires_at':expiry}
 
+    @classmethod
+    def status_for(cls, store, user, scope, request_id):
+        """Read the durable local identity without staging or contacting a provider."""
+        if not isinstance(request_id,str) or not re.fullmatch(r'[a-zA-Z0-9:_-]{16,128}', request_id):
+            raise ValueError('request_id_required')
+        with store._lock:
+            if not store._table_exists('messenger_uploads'):
+                return {'state':'absent'}
+            row=store._connection.execute(
+                'SELECT * FROM messenger_uploads WHERE user_id=? AND request_id=?',
+                (user,request_id)).fetchone()
+            if row is None:
+                return {'state':'absent'}
+            binding=json.loads(row['binding'])
+            if any(binding.get(key)!=value for key,value in scope.items()):
+                raise ValueError('upload_source_conflict')
+            metadata=json.loads(row['metadata'])
+            if digest({'binding':binding,'metadata':metadata})!=row['hash']:
+                raise ValueError('upload_metadata_conflict')
+            if row['data'] is not None:
+                cls._verify(row)
+            expired=row['expires_at']<=time.time()
+            state=('expired_or_consumed' if row['data'] is None and expired
+                   else 'consumed' if row['data'] is None else 'expired' if expired
+                   else 'bound' if row['action_id'] else 'staged')
+            return {**metadata,'state':state,'expires_at':row['expires_at'],
+                    'action_id':row['action_id'] or None}
+
     def _row(self, upload_id):
         row=self.store._connection.execute('SELECT * FROM messenger_uploads WHERE user_id=? AND id=?',(self.user,upload_id)).fetchone()
         if row is None: raise KeyError('upload_not_found')

@@ -44,3 +44,44 @@ export const supportsFileUpload = (source: string, accountRef: string, mode?: 'm
   mode ? mode === 'messenger' :
   (source === 'telegram' && /^telegram:[1-9]\d*$/.test(accountRef)) ||
   (source === 'max' && /^max(?::.*)?$/.test(accountRef)) || (source === 'vk' && /^vk:\d+$/.test(accountRef))
+
+
+export type UploadReceipt = {
+  upload_id: string
+  filename: string
+  mime_type: string
+  size: number
+  sha256?: string
+  state?: string
+}
+type UploadStatus = UploadReceipt | {state:'absent'}
+type ExpectedUpload = Pick<UploadReceipt,'filename'|'mime_type'|'size'|'sha256'>
+
+// A missing acknowledgement is not a failed staging operation. Read the
+// original request first; only a proven absent row allows the same write.
+export async function stageWithCounterRead(write:()=>Promise<UploadReceipt>,
+  read:()=>Promise<UploadStatus>,expected:ExpectedUpload):Promise<UploadReceipt> {
+  try {
+    return await write()
+  } catch (originalError) {
+    const status=await read()
+    if (status.state==='absent') {
+      try {return await write()}
+      catch { // The retry itself may have committed before losing its response.
+        const replay=await read()
+        if (replay.state==='absent') throw originalError
+        return matchingReceipt(replay,expected)
+      }
+    }
+    return matchingReceipt(status,expected)
+  }
+}
+
+function matchingReceipt(status:UploadStatus,expected:ExpectedUpload):UploadReceipt {
+  if (!('upload_id' in status) || status.state!=='staged' ||
+      status.filename!==expected.filename || status.mime_type!==expected.mime_type ||
+      status.size!==expected.size || (expected.sha256 && status.sha256!==expected.sha256)) {
+    throw new Error('upload_receipt_conflict')
+  }
+  return status
+}

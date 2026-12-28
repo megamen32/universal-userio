@@ -2660,6 +2660,44 @@ def handler(
                     return
                 self._reply(200, search_coverage(service._store, user_id=user_id))
                 return
+            if path.startswith('/v1/conversations/') and path.endswith('/uploads'):
+                if principal.service_account or principal.read_only or not service._store.capability_enabled('send',user_id=user_id):
+                    self._reply(403,{'error':'send_capability_disabled'});return
+                cid=unquote(path.removeprefix('/v1/conversations/').removesuffix('/uploads').strip('/'))
+                conv=service._store.conversation(cid,user_id=user_id)
+                if not conv:
+                    self._reply(404,{'error':'conversation_not_found'});return
+                if set(query)-{'request_id','source_message_id'} or any(len(v)!=1 for v in query.values()):
+                    self._reply(400,{'error':'invalid_upload_status_query'});return
+                req=query.get('request_id',[''])[0]
+                source=query.get('source_message_id',[''])[0]
+                try:
+                    if source:
+                        from .messenger import Messenger
+                        result=Messenger(service._store,service,principal).upload_status(
+                            str(conv['account_ref']),cid,source,request_id=req)
+                    else:
+                        # Old MAX/VK UI uploads use the conversation binding, not
+                        # a source message. Read persisted metadata without a client.
+                        if conv['source'] not in service.connector_registry.draft_upload_factories:
+                            raise ValueError('source_message_id_required')
+                        from .messenger_uploads import MessengerUploads
+                        result=MessengerUploads.status_for(service._store,user_id,
+                            {k:conv[k] for k in ('id','account_ref','peer_id')},req)
+                    self._reply(200,result,{'Cache-Control':'no-store'})
+                except PermissionError as error:
+                    self._reply(403,{'error':str(error)})
+                except (ValueError,KeyError) as error:
+                    self._reply(409,{'error':str(error).strip("'")})
+                return
+            if path == '/v1/drafts/status':
+                if any(len(v)!=1 for v in query.values()):
+                    self._reply(400,{'error':'invalid_draft_status_query'});return
+                from .draft_status import read_draft_status
+                result=read_draft_status(service._store,principal,{k:v[0] for k,v in query.items()})
+                self._reply(200 if result['ok'] else 409,
+                    result.get('draft',result),{'Cache-Control':'no-store'})
+                return
             if path == "/v1/drafts/pending":
                 if not service._store.capability_enabled("read", user_id=user_id):
                     self._reply(403, {"error": "read_capability_disabled"}); return

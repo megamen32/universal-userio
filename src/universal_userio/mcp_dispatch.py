@@ -58,6 +58,9 @@ class UserIOToolDispatcher:
             from .mcp_company_search import dispatch
             return dispatch(name, arguments, store=self._store, principal=principal,
                             call=lambda child, args: self.dispatch(child, args, principal=principal))
+        if name == 'userio.draft.status':
+            from .draft_status import read_draft_status
+            return read_draft_status(self._store,principal,arguments)
         if name.startswith("userio.messenger.question."):
             if (principal.read_only or principal.meeting_recorder
                     or (principal.messenger_grants is not None

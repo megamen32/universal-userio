@@ -277,7 +277,17 @@ def test_max_web_upload_stages_original_bytes_without_provider_send(web,filename
     request,cid,reads,transport=web
     payload={'filename':filename,'mime_type':mime,'data_base64':base64.b64encode(data).decode(),
              'sha256':hashlib.sha256(data).hexdigest(),'request_id':'web-upload-fixture-00001'}
+    status_path=f'/v1/conversations/{cid}/uploads?request_id='+payload['request_id']
+    absent=request(status_path)
+    assert absent[0]==200 and json.loads(absent[2])=={'state':'absent'}
     first=request(f'/v1/conversations/{cid}/uploads',method='POST',payload=payload)
+    recovered=request(status_path)
+    assert recovered[0]==200
+    receipt=json.loads(recovered[2])
+    assert receipt['state']=='staged' and receipt['sha256']==payload['sha256']
+    assert receipt['upload_id']==json.loads(first[2])['upload_id']
+    assert request(status_path,authenticated=False)[0]==401
+
     replay=request(f'/v1/conversations/{cid}/uploads',method='POST',payload=payload)
     assert first[0]==replay[0]==201
     meta=json.loads(first[2]);assert meta['filename']==filename and meta['size']==len(data)
