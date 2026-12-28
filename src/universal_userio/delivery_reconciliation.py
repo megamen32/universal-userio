@@ -106,15 +106,12 @@ class TelegramDeliveryReconciliationWorker:
             principal=self.store.user(user_id)
             if principal is None or principal.user_id!=user_id:
                 return 1
-            allow_retry=bool(item['retry_authorized'])
             # Read under the exact owning user, not the global service owner.
-            # Only a persisted unscoped approval permits checking retry policy.
-            api=Messenger(self.store,self.service,
-                          principal if allow_retry else replace(principal,read_only=True))
+            # A historical approval or obsolete persisted retry flag can never
+            # grant the background direct-mutation reader write authority.
+            api=Messenger(self.store,self.service,replace(principal,read_only=True))
             action=api.get(action_id)
-            api._readback_action(action,allow_retry=allow_retry,
-                                 lease_owner=lease_owner,clock=self.clock,
-                                 retry_guard=lambda: api._background_retry_allowed(action))
+            api._readback_action(action,lease_owner=lease_owner,clock=self.clock)
         except Exception as error:
             _LOG.info("Direct mutation readback unavailable (%s)",type(error).__name__)
         finally:
