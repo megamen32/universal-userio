@@ -1,0 +1,702 @@
+[
+  {
+    "id": 1,
+    "raw": {
+      "source": "yandex",
+      "account_ref": "yandex:1",
+      "peer_id": "peer",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "yandex",
+      "account_ref": "yandex:1",
+      "peer_id": "peer",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "yandex:yandex:1:peer"
+  },
+  {
+    "id": 2,
+    "raw": {
+      "source": "yandex",
+      "account_ref": "wrong",
+      "peer_id": "peer",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "yandex",
+      "account_ref": "wrong",
+      "peer_id": "peer",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "yandex:author"
+  },
+  {
+    "id": 3,
+    "raw": {
+      "source": "yandex",
+      "account_ref": "yandex:1",
+      "peer_id": "",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "yandex",
+      "account_ref": "yandex:1",
+      "peer_id": "",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "yandex:author"
+  },
+  {
+    "id": 4,
+    "raw": {
+      "source": "max",
+      "account_ref": "max:1",
+      "peer_id": "peer",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "max",
+      "account_ref": "max:1",
+      "peer_id": "peer",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "max:max:1:peer"
+  },
+  {
+    "id": 5,
+    "raw": {
+      "source": "max",
+      "account_ref": "different:1",
+      "peer_id": "peer",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "max",
+      "account_ref": "different:1",
+      "peer_id": "peer",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "max:different:1:peer"
+  },
+  {
+    "id": 6,
+    "raw": {
+      "source": "max",
+      "account_ref": "",
+      "peer_id": "peer",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "max",
+      "account_ref": "",
+      "peer_id": "peer",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "max:author"
+  },
+  {
+    "id": 7,
+    "raw": {
+      "source": "vk",
+      "account_ref": "vk:1",
+      "peer_id": "-2",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "vk",
+      "account_ref": "vk:1",
+      "peer_id": "-2",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": true,
+      "native_sms": false
+    },
+    "expected": "vk:vk:1:-2"
+  },
+  {
+    "id": 8,
+    "raw": {
+      "source": "vk",
+      "account_ref": "wrong",
+      "peer_id": "-2",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "vk",
+      "account_ref": "wrong",
+      "peer_id": "-2",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": true,
+      "native_sms": false
+    },
+    "expected": "vk:author"
+  },
+  {
+    "id": 9,
+    "raw": {
+      "source": "dion",
+      "account_ref": "dion:1",
+      "peer_id": "peer",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "dion",
+      "account_ref": "dion:1",
+      "peer_id": "peer",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "dion:dion:1:peer"
+  },
+  {
+    "id": 10,
+    "raw": {
+      "source": "dion",
+      "account_ref": "dion:1",
+      "peer_id": "",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "dion",
+      "account_ref": "dion:1",
+      "peer_id": "",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "dion:author"
+  },
+  {
+    "id": 11,
+    "raw": {
+      "source": "sms",
+      "account_ref": "sms:1",
+      "peer_id": "native",
+      "sender": "+700000001",
+      "native_sms": true
+    },
+    "lexemes": {
+      "source": "sms",
+      "account_ref": "sms:1",
+      "peer_id": "native",
+      "sender": "+700000001",
+      "sender_folded": "+700000001",
+      "telegram_numeric_peer": false,
+      "native_sms": true
+    },
+    "expected": "sms:+700000001"
+  },
+  {
+    "id": 12,
+    "raw": {
+      "source": "sms",
+      "account_ref": "sms:1",
+      "peer_id": "native",
+      "sender": "+700000001",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "sms",
+      "account_ref": "sms:1",
+      "peer_id": "native",
+      "sender": "+700000001",
+      "sender_folded": "+700000001",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "sms:sms:1:native"
+  },
+  {
+    "id": 13,
+    "raw": {
+      "source": "sms",
+      "account_ref": "sms:1",
+      "peer_id": "",
+      "sender": "sender",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "sms",
+      "account_ref": "sms:1",
+      "peer_id": "",
+      "sender": "sender",
+      "sender_folded": "sender",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "sms:sms:1:sender"
+  },
+  {
+    "id": 14,
+    "raw": {
+      "source": "sms",
+      "account_ref": "wrong",
+      "peer_id": "native",
+      "sender": "sender",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "sms",
+      "account_ref": "wrong",
+      "peer_id": "native",
+      "sender": "sender",
+      "sender_folded": "sender",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "sms:sender"
+  },
+  {
+    "id": 15,
+    "raw": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "-100",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "-100",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": true,
+      "native_sms": false
+    },
+    "expected": "telegram:tg:1:-100"
+  },
+  {
+    "id": 16,
+    "raw": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "--100",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "--100",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": true,
+      "native_sms": false
+    },
+    "expected": "telegram:tg:1:--100"
+  },
+  {
+    "id": 17,
+    "raw": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "@author",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "@author",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "telegram:author"
+  },
+  {
+    "id": 18,
+    "raw": {
+      "source": "telegram",
+      "account_ref": "",
+      "peer_id": "123",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "",
+      "peer_id": "123",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": true,
+      "native_sms": false
+    },
+    "expected": "telegram:author"
+  },
+  {
+    "id": 19,
+    "raw": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "²",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "²",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": true,
+      "native_sms": false
+    },
+    "expected": "telegram:tg:1:²"
+  },
+  {
+    "id": 20,
+    "raw": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "Ⅷ",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "Ⅷ",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "telegram:author"
+  },
+  {
+    "id": 21,
+    "raw": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "١٢٣",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "١٢٣",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": true,
+      "native_sms": false
+    },
+    "expected": "telegram:tg:1:١٢٣"
+  },
+  {
+    "id": 22,
+    "raw": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "-",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "-",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "telegram:author"
+  },
+  {
+    "id": 23,
+    "raw": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "+123",
+      "sender": "author",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "+123",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "telegram:author"
+  },
+  {
+    "id": 24,
+    "raw": {
+      "source": "email:box",
+      "account_ref": "email:box",
+      "peer_id": "peer",
+      "sender": "Straße <TEST@EXAMPLE.COM>",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "email:box",
+      "account_ref": "email:box",
+      "peer_id": "peer",
+      "sender": "Straße <TEST@EXAMPLE.COM>",
+      "sender_folded": "strasse <test@example.com>",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "email:box:strasse <test@example.com>"
+  },
+  {
+    "id": 25,
+    "raw": {
+      "source": "email",
+      "account_ref": "account",
+      "peer_id": "peer",
+      "sender": "ΟΣ@EXAMPLE.COM",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "email",
+      "account_ref": "account",
+      "peer_id": "peer",
+      "sender": "ΟΣ@EXAMPLE.COM",
+      "sender_folded": "οσ@example.com",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "email:οσ@example.com"
+  },
+  {
+    "id": 26,
+    "raw": {
+      "source": "gmail",
+      "account_ref": "gmail:1",
+      "peer_id": "peer",
+      "sender": "İ@EXAMPLE.COM",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "gmail",
+      "account_ref": "gmail:1",
+      "peer_id": "peer",
+      "sender": "İ@EXAMPLE.COM",
+      "sender_folded": "i̇@example.com",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "email:i̇@example.com"
+  },
+  {
+    "id": 27,
+    "raw": {
+      "source": "gmail:box",
+      "account_ref": "gmail:box",
+      "peer_id": "peer",
+      "sender": "ẞ@EXAMPLE.COM",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "gmail:box",
+      "account_ref": "gmail:box",
+      "peer_id": "peer",
+      "sender": "ẞ@EXAMPLE.COM",
+      "sender_folded": "ss@example.com",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "email:ss@example.com"
+  },
+  {
+    "id": 28,
+    "raw": {
+      "source": "mail",
+      "account_ref": "account",
+      "peer_id": "peer",
+      "sender": "CAPS@EXAMPLE.COM",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "mail",
+      "account_ref": "account",
+      "peer_id": "peer",
+      "sender": "CAPS@EXAMPLE.COM",
+      "sender_folded": "caps@example.com",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "mail:CAPS@EXAMPLE.COM"
+  },
+  {
+    "id": 29,
+    "raw": {
+      "source": "EMAIL",
+      "account_ref": "account",
+      "peer_id": "peer",
+      "sender": "CAPS@EXAMPLE.COM",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "EMAIL",
+      "account_ref": "account",
+      "peer_id": "peer",
+      "sender": "CAPS@EXAMPLE.COM",
+      "sender_folded": "caps@example.com",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "EMAIL:CAPS@EXAMPLE.COM"
+  },
+  {
+    "id": 30,
+    "raw": {
+      "source": "matrix:home",
+      "account_ref": "matrix:home",
+      "peer_id": "!room:example",
+      "sender": "@author:example",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "matrix:home",
+      "account_ref": "matrix:home",
+      "peer_id": "!room:example",
+      "sender": "@author:example",
+      "sender_folded": "@author:example",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "matrix:home:!room:example"
+  },
+  {
+    "id": 31,
+    "raw": {
+      "source": "matrix:home",
+      "account_ref": "matrix:home",
+      "peer_id": "",
+      "sender": "@author:example",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "matrix:home",
+      "account_ref": "matrix:home",
+      "peer_id": "",
+      "sender": "@author:example",
+      "sender_folded": "@author:example",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "matrix:home:@author:example"
+  },
+  {
+    "id": 32,
+    "raw": {
+      "source": "matrix",
+      "account_ref": "matrix:home",
+      "peer_id": "!room:example",
+      "sender": "@author:example",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "matrix",
+      "account_ref": "matrix:home",
+      "peer_id": "!room:example",
+      "sender": "@author:example",
+      "sender_folded": "@author:example",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "matrix:@author:example"
+  },
+  {
+    "id": 33,
+    "raw": {
+      "source": "  telegram\u001c",
+      "account_ref": "  tg:1 ",
+      "peer_id": "-2\u001f",
+      "sender": " author ",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "telegram",
+      "account_ref": "tg:1",
+      "peer_id": "-2",
+      "sender": "author",
+      "sender_folded": "author",
+      "telegram_numeric_peer": true,
+      "native_sms": false
+    },
+    "expected": "telegram:tg:1:-2"
+  },
+  {
+    "id": 34,
+    "raw": {
+      "source": " other ",
+      "account_ref": "acct",
+      "peer_id": "peer",
+      "sender": " sender ",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "other",
+      "account_ref": "acct",
+      "peer_id": "peer",
+      "sender": "sender",
+      "sender_folded": "sender",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": "other:sender"
+  },
+  {
+    "id": 35,
+    "raw": {
+      "source": "",
+      "account_ref": "",
+      "peer_id": "",
+      "sender": "",
+      "native_sms": false
+    },
+    "lexemes": {
+      "source": "",
+      "account_ref": "",
+      "peer_id": "",
+      "sender": "",
+      "sender_folded": "",
+      "telegram_numeric_peer": false,
+      "native_sms": false
+    },
+    "expected": ":"
+  }
+]
