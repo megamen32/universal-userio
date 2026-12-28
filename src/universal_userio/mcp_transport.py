@@ -50,6 +50,7 @@ class ResourceSubscriptionHub:
                 self._condition.wait(timeout)
             return self._events[user_id].popleft() if self._events[user_id] else None
 
+# REMOVE_AFTER 2027-03-21: replace old Python MCP JSON-RPC dispatch envelope after Rust protocol/schema/notification parity.
 def json_rpc_response(
     surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None, subscription_hub: ResourceSubscriptionHub | None = None
 ) -> dict[str, Any] | None:
@@ -188,6 +189,7 @@ def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
+# REMOVE_AFTER 2027-03-21: replace Python stdio MCP transport once Rust framing, authentication and resource subscriptions match.
 class StdioJsonRpcTransport:
     def __init__(self, surface: UserIOMcpSurface, input_stream: TextIO, output_stream: TextIO) -> None:
         self._surface, self._input, self._output = surface, input_stream, output_stream

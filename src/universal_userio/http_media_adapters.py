@@ -104,6 +104,7 @@ def telegram_raw(service, user_id, conv, message, index):
     except (AdapterNotSupported, ValueError) as error: return 503, {'error': str(error)}
 
 
+# REMOVE_AFTER 2027-01-24: remove download-on-metadata compatibility behavior; registered metadata must not fetch file bytes.
 def telegram_metadata(service, user_id, conv, attachments, payload, index):
     status, result = telegram_raw(service, user_id, conv, {'message_id': payload['message_id'], 'source': 'telegram'}, index)
     if status != 200:
@@ -114,6 +115,7 @@ def telegram_metadata(service, user_id, conv, attachments, payload, index):
     return 200, payload
 
 
+# REMOVE_AFTER 2027-01-24: remove this source-keyed raw/metadata fallback table and LocalMedia selection; register owned capabilities.
 RAW = {'max': max_raw, 'dion': dion_raw, 'vk': vk_raw, 'telegram': telegram_raw}
 METADATA = {'max': max_metadata, 'dion': dion_metadata, 'vk': vk_metadata, 'telegram': telegram_metadata}
 METADATA_WITHOUT_ATTACHMENTS = frozenset({'telegram'})

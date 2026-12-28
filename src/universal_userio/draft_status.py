@@ -11,6 +11,7 @@ def manual_draft_id(user, request_id):
     return 'draft_web_' + hashlib.sha256(f"{user}:{request_id}".encode()).hexdigest()
 
 
+# REMOVE_AFTER 2027-02-28: replace Python counter-read with the Rust draft query boundary once the same journal and scope gates are authoritative.
 def read_draft_status(store, principal, arguments):
     # Drafts can contain unsent content. Use the same write-authority scope
     # as prepare/update/delete, even though this operation is read-only.

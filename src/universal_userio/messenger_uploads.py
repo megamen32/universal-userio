@@ -22,6 +22,7 @@ MAX_STORAGE_BYTES = 1_000_000_000
 TTL_SECONDS = 900
 
 
+# REMOVE_AFTER 2027-02-28: replace Python staging journal with shared Rust file journal after atomic claim, hash, TTL and counter-read parity.
 class MessengerUploads:
     def __init__(self, store, user):
         self.store, self.user = store, user

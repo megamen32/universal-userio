@@ -19,6 +19,7 @@ def max_mcp_file_bytes():
     return limits_from_sources(os.environ).mcp_file_bytes
 
 
+# REMOVE_AFTER 2027-02-28: replace Python indexed file cache/projection with Rust file resource boundary and equivalent authorization recheck.
 def indexed_download(store, principal, channel, provider_ref, attachment_index, download, include_images):
     """Index only an unchanged, locally owned attachment after its authorized download."""
     from .search import normalize
@@ -156,6 +157,7 @@ def _video_blocks(data: bytes, *, include_images: bool) -> tuple[dict, list[dict
     return result, blocks
 
 
+# REMOVE_AFTER 2027-02-28: move MCP attachment presentation to bounded Rust worker; preserve exact download and extraction limits.
 def mcp_attachment(file: ChannelFile, *, include_images: bool = True, limits: Limits | None = None) -> tuple[dict, list[dict]]:
     limits = limits or limits_from_sources(os.environ)
     """Return extracted text and MCP media blocks without exceeding byte caps."""

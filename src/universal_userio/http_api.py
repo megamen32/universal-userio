@@ -132,6 +132,7 @@ def _disconnect_telegram_qr(*, token: str, user_id: str, account_id: str,
         raise RuntimeError("Telegram did not confirm logout")
 
 
+# REMOVE_AFTER 2027-03-21: remove Python HTTP server handler after Rust route/auth/streaming parity and deployment rollback proof.
 def handler(
     service: UserIOService, *, token: str, vkid_app_id: str = "",
     trusted_proxy_token: str = "", runtime_identity: Mapping[str, object] | None = None,
@@ -1716,6 +1717,7 @@ def handler(
                         self._reply(201,result);return
                     if int(self.headers.get('Content-Length','0'))>3*1024*1024:
                         self._reply(413,{'error':'Вложение должно быть не больше 2 МБ'});return
+                    # REMOVE_AFTER 2027-01-24: remove source-keyed draft upload fallback; stage via the owned account's file capability.
                     factory = service.connector_registry.draft_upload_factories.get(conv['source'])
                     if factory:
                         self._reply(201, factory(service, user_id).stage(cid, self._json())); return
@@ -2677,6 +2679,7 @@ def handler(
                         result=Messenger(service._store,service,principal).upload_status(
                             str(conv['account_ref']),cid,source,request_id=req)
                     else:
+                        # REMOVE_AFTER 2027-01-24: replace source-keyed legacy upload-status lookup with account-bound staging identity.
                         # Old MAX/VK UI uploads use the conversation binding, not
                         # a source message. Read persisted metadata without a client.
                         if conv['source'] not in service.connector_registry.draft_upload_factories:
@@ -2915,6 +2918,7 @@ def handler(
                     except (KeyError, ValueError, RuntimeError, OSError):
                         self._reply(503, {'error': 'Не удалось скачать вложение. Допустимый размер — до 2 МБ. Попробуйте позже.'}); return
                     self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
+                # REMOVE_AFTER 2027-01-24: remove local/provider-name raw download fallback after registered download parity.
                 local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
                                              source_hint, 'http.media.download') if registry else None
                 if local is not None:
@@ -3011,6 +3015,7 @@ def handler(
                             connector=metadata_claims[0]) if metadata_claims else None)
                     except (PermissionError, KeyError, ValueError):
                         self._reply(403, {'error': 'attachment access denied'}); return
+                    # REMOVE_AFTER 2027-01-24: remove registered presentation's provider-name metadata fallback; declare metadata capability.
                     local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
                                                         source_hint, 'http.media.metadata', presentation=True) if metadata is None else None
                     if local is not None:
@@ -3028,6 +3033,7 @@ def handler(
                         payload.update({key: metadata[key] for key in ('filename', 'content_type', 'size')})
                     payload['reason'] = ''
                     self._reply(200, payload); return
+                # REMOVE_AFTER 2027-01-24: remove unregistered local and direct-provider metadata fallback; use owned registered capability.
                 local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
                                              source_hint, 'http.media.metadata') if registry else None
                 if local is not None and (attachments or getattr(local, 'metadata_without_attachments', False)):
@@ -3170,6 +3176,7 @@ def handler(
     return UserIOHandler
 
 
+# REMOVE_AFTER 2027-01-24: remove source-dispatched attachment adapter helper after all owned downloads are account-registered.
 def _adapter_for_message(service, message: dict[str, object], user_id: str):
     """Pick the StoredChannelAdapter that owns this message's source."""
     from .adapters import (
