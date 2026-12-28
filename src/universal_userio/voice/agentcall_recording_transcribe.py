@@ -20,6 +20,7 @@ from universal_userio.limits import Limits, limits_from_sources
 
 CHUNK_SECONDS=60
 JOB_SECONDS=1100
+SUBMIT_MAX_ATTEMPTS=3
 
 
 def write_bytes(path, payload):
@@ -66,33 +67,60 @@ def validate_manifest(value):
     return path,data
 
 
+def _start_transcription(job):
+    if os.environ.get('USERIO_VOICE_ROLE') in {'calls-primary', 'standby'}:
+        # Portable voice owns the same durable queue as the container
+        # worker; it has no host systemd inside its image.
+        from universal_userio.container_platform import submit
+        submit(['start', '--no-block', job['unit']])
+    else:
+        subprocess.run(['systemctl','start','--no-block',job['unit']],check=True,
+                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+
+
+def _write_json_locked(path, data):
+    temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
+    fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            f.write(json.dumps(data,ensure_ascii=False,indent=2).encode())
+            f.flush();os.fsync(f.fileno())
+        owner=path.parent.stat()
+        if os.geteuid()==0:os.chown(temporary,owner.st_uid,owner.st_gid)
+        os.replace(temporary,path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def submit_transcription(value):
     path,data=validate_manifest(value)
     from agentcall_recording import archive_guard
     claim=path.parent/'transcription-job.json'
-    job={'callId':data['callId'],'status':'QUEUED','unit':'agentcall-transcribe@'+data['callId']+'.service'}
-    payload=json.dumps(job).encode()
     with archive_guard(path.parent.parent,0):
-        if claim.exists():return json.loads(claim.read_text())
-    with archive_guard(path.parent.parent,len(payload)):
-        try:fd=os.open(claim,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        except FileExistsError:return json.loads(claim.read_text())
-        with os.fdopen(fd,'wb') as f:
-            f.write(payload);f.flush();os.fsync(f.fileno())
-        owner=path.parent.stat()
-        if os.geteuid()==0:os.chown(claim,owner.st_uid,owner.st_gid)
-    try:
-        if os.environ.get('USERIO_VOICE_ROLE') in {'calls-primary', 'standby'}:
-            # Portable voice owns the same durable queue as the container
-            # worker; it has no host systemd inside its image.
-            from universal_userio.container_platform import submit
-            submit(['start', '--no-block', job['unit']])
+        if claim.exists():
+            job=json.loads(claim.read_text())
+            if job.get('status') != 'SUBMIT_FAILED':
+                return job
+            attempts=int(job.get('submitAttempts',1))
+            if attempts >= SUBMIT_MAX_ATTEMPTS:
+                return job
         else:
-            subprocess.run(['systemctl','start','--no-block',job['unit']],check=True,
-                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+            job={'callId':data['callId'],
+                 'unit':'agentcall-transcribe@'+data['callId']+'.service',
+                 'submitAttempts':0}
+        job['submitAttempts']=int(job.get('submitAttempts',0))+1
+        job['status']='QUEUED'
+        _write_json_locked(claim,job)
+    reserved_attempt=job['submitAttempts']
+    try:
+        _start_transcription(job)
     except Exception as error:
-        job.update(status='SUBMIT_FAILED',error=type(error).__name__)
-        write_json(claim,job)
+        with archive_guard(path.parent.parent,0):
+            current=json.loads(claim.read_text())
+            if (current.get('status') == 'QUEUED'
+                    and current.get('submitAttempts') == reserved_attempt):
+                current.update(status='SUBMIT_FAILED',error=type(error).__name__)
+                _write_json_locked(claim,current)
         raise RuntimeError('post-call transcription could not be queued') from None
     return job
 

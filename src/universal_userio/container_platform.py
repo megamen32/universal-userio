@@ -23,6 +23,18 @@ RECORDINGS = Path('/var/lib/agentcall/recordings')
 JOBS = RECORDINGS / '.container-jobs'
 UNIT = 'agentcall-gatewayd.service'
 HELPER = '/usr/local/lib/userio-container-platform.py'
+_HANDOVER_WARNINGS = {}
+
+def _warn_once(key, reason, message, *, exc_info=False):
+    if _HANDOVER_WARNINGS.get(key) == reason:
+        return
+    _HANDOVER_WARNINGS[key] = reason
+    LOG.warning(message, exc_info=exc_info)
+
+def next_scan_at(now, did_work):
+    return now + (1 if did_work else 60)
+
+
 HANDOVER_FILES = ('manifest.json', 'caller.wav', 'assistant.wav', 'transcript.json',
                   'transcript.txt', 'timeline.md', 'transcription-job.json')
 HANDOVER_MIN_FREE = 20 * 1024 ** 3
@@ -130,6 +142,86 @@ def submit(args):
     return 0
 
 
+
+def _create_queue(queue, record):
+    try:
+        fd = os.open(queue, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(record, stream)
+        stream.flush(); os.fsync(stream.fileno())
+    return True
+
+
+def recover_transcription_jobs():
+    JOBS.mkdir(mode=0o700, exist_ok=True)
+    for folder in sorted(RECORDINGS.iterdir()):
+        if not folder.is_dir() or folder.name == JOBS.name:
+            continue
+        manifest_path = folder / 'manifest.json'
+        claim = folder / 'transcription-job.json'
+        if not manifest_path.is_file() or not claim.is_file():
+            continue
+        try:
+            manifest = json.loads(manifest_path.read_text())
+            record = json.loads(claim.read_text())
+        except (OSError, ValueError, TypeError):
+            continue
+        if manifest.get('complete') is not True:
+            continue
+        # Existing transcript evidence means active or terminal work; never
+        # relaunch it from a stale claim.
+        if (folder / 'transcript.json').is_file():
+            continue
+        if record.get('status') != 'SUBMIT_FAILED':
+            continue
+        try:
+            attempts = int(record.get('submitAttempts', 1))
+        except (TypeError, ValueError):
+            continue
+        if attempts < 1 or (record.get('status') == 'SUBMIT_FAILED' and attempts >= 3):
+            continue
+        queue = JOBS / f'{folder.name}.json'
+        if _create_queue(queue, {'id': folder.name, 'status': 'QUEUED', 'submitted_at': time.time()}):
+            return 1
+    return 0
+
+
+
+def next_scan_at(now, did_work):
+    return now + (1 if did_work else 60)
+
+def process_transcription_round(now, scan_at):
+    did_work = False
+    if now >= scan_at:
+        handover_dir = os.environ.get('USERIO_CALL_HANDOVER_DIR')
+        if handover_dir:
+            try:
+                uid = int(os.environ.get('USERIO_CALL_HANDOVER_UID', '1000'))
+                gid = int(os.environ.get('USERIO_CALL_HANDOVER_GID', '1000'))
+                did_work = bool(hand_over_finished(RECORDINGS, handover_dir, uid, gid))
+            except Exception as error:
+                _warn_once('round', type(error).__name__, 'call handover round failed', exc_info=True)
+        did_work = bool(recover_transcription_jobs()) or did_work
+        scan_at = next_scan_at(now, did_work)
+    for path in sorted(JOBS.glob('*.json')):
+        record = json.loads(path.read_text())
+        if record['status'] != 'QUEUED':
+            continue
+        record['status'] = 'RUNNING'; private_write(path, record)
+        try:
+            result = subprocess.run([sys.executable,
+                '/usr/local/lib/agentcall/agentcall_recording_transcribe.py',
+                str(RECORDINGS / record['id'] / 'manifest.json')], timeout=1200)
+            record['status'] = 'COMPLETE' if result.returncode == 0 else 'FAILED'
+        except subprocess.TimeoutExpired:
+            record['status'] = 'UNKNOWN'
+        private_write(path, record)
+        return now
+    return scan_at
+
+
 def _handover_uuid(name):
     import uuid
     try:
@@ -148,7 +240,14 @@ def _handover_state(path):
 
 
 def _handover_save_state(path, handed):
-    private_write(path, {'handed': sorted(handed)})
+    value = {'handed': sorted(handed)}
+    try:
+        if json.loads(path.read_text()) == value:
+            return False
+    except (FileNotFoundError, OSError, ValueError, TypeError):
+        pass
+    private_write(path, value)
+    return True
 
 
 def _handover_remove_tree(path):
@@ -192,11 +291,11 @@ def hand_over_finished(source, target, uid=1000, gid=1000):
                     _handover_remove_tree(entry)
                     handed.add(call_id)
             except OSError:
-                LOG.warning('call handover retention failed for %s', entry, exc_info=True)
+                _warn_once(f'retention:{entry.name}', 'retention', f'call handover retention failed for {entry}', exc_info=True)
     _handover_save_state(state_path, handed)
 
     if shutil.disk_usage(target).free < HANDOVER_MIN_FREE:
-        LOG.warning('call handover skipped: archive disk below 20 GB free')
+        _warn_once('disk', 'low-free', 'call handover skipped: archive disk below 20 GB free')
         return 0
 
     for entry in sorted(source.iterdir(), key=lambda item: item.name):
@@ -243,12 +342,13 @@ def hand_over_finished(source, target, uid=1000, gid=1000):
             _handover_save_state(state_path, handed)
             return 1
         except Exception:
-            LOG.warning('call handover skipped %s', call_id, exc_info=True)
+            _warn_once(f'call:{call_id}', 'invalid', f'call handover skipped {call_id}', exc_info=True)
             try:
                 if temporary.exists() or temporary.is_symlink():
                     _handover_remove_tree(temporary)
             except OSError:
-                LOG.warning('call handover cleanup failed for %s', temporary, exc_info=True)
+                _warn_once(f'cleanup:{temporary.name}', 'cleanup', f'call handover cleanup failed for {temporary}', exc_info=True)
+
     return 0
 
 
@@ -263,28 +363,11 @@ def transcriptions():
         record = json.loads(path.read_text())
         if record['status'] == 'RUNNING':
             record['status'] = 'UNKNOWN'; private_write(path, record)
+    scan_at = 0
     while not stopping:
-        handover_dir = os.environ.get('USERIO_CALL_HANDOVER_DIR')
-        if handover_dir:
-            try:
-                uid = int(os.environ.get('USERIO_CALL_HANDOVER_UID', '1000'))
-                gid = int(os.environ.get('USERIO_CALL_HANDOVER_GID', '1000'))
-                hand_over_finished(RECORDINGS, handover_dir, uid, gid)
-            except Exception:
-                LOG.warning('call handover round failed', exc_info=True)
-        for path in sorted(JOBS.glob('*.json')):
-            record = json.loads(path.read_text())
-            if record['status'] != 'QUEUED' or stopping: continue
-            record['status'] = 'RUNNING'; private_write(path, record)
-            try:
-                result = subprocess.run([sys.executable,
-                    '/usr/local/lib/agentcall/agentcall_recording_transcribe.py',
-                    str(RECORDINGS / record['id'] / 'manifest.json')], timeout=1200)
-                record['status'] = 'COMPLETE' if result.returncode == 0 else 'FAILED'
-            except subprocess.TimeoutExpired:
-                record['status'] = 'UNKNOWN'
-            private_write(path, record)
-        time.sleep(1)
+        now = time.monotonic()
+        scan_at = process_transcription_round(now, scan_at)
+        time.sleep(max(0, scan_at - time.monotonic()))
     return 0
 
 
