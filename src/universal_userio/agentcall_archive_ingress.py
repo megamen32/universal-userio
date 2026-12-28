@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -34,7 +35,7 @@ MAX_METADATA_BYTES = 2 * 1024 * 1024
 # Sent on stdin to the existing remote Python, never installed or daemonized.
 REMOTE = r'''
 import hashlib, json, os, pathlib, stat, sys, tarfile, uuid
-ROOT = pathlib.Path('/var/lib/agentcall/recordings')
+ROOT = pathlib.Path(REQUEST['root']).resolve()
 FILES = ('manifest.json','caller.wav','assistant.wav','transcript.json',
          'transcript.txt','timeline.md','transcription-job.json')
 def metadata(call_id):
@@ -57,7 +58,7 @@ def metadata(call_id):
         or not isinstance(transcript.get('tracks'),dict)):
         return None
     fingerprint = hashlib.sha256(json.dumps(stats,sort_keys=True).encode()).hexdigest()
-    return dict(call_id=call_id, fingerprint=fingerprint, bytes=sum(x[0] for x in stats.values()),
+    return dict(call_id=call_id, recording_host=manifest.get('recordingHost'), fingerprint=fingerprint, bytes=sum(x[0] for x in stats.values()),
                 manifest=manifest, manifest_sha256=hashlib.sha256((folder/'manifest.json').read_bytes()).hexdigest(),
                 transcript_sha256=hashlib.sha256((folder/'transcript.json').read_bytes()).hexdigest())
 if REQUEST['operation'] == 'list':
@@ -111,17 +112,22 @@ def deadline(seconds):
 
 
 class SSHArchives:
-    def __init__(self, host, *, user='roomhacker'):
+    def __init__(self, host, *, user='roomhacker', root='/var/lib/agentcall/recordings'):
         if not re.fullmatch(r'[a-zA-Z0-9.-]+', host) or not re.fullmatch(r'[a-zA-Z0-9_-]+', user):
             raise ValueError('configured SSH host/user required')
+        root = str(root)
+        if not os.path.isabs(root) or os.path.normpath(root) != root:
+            raise ValueError('configured archive directory must be absolute and normalized')
         self.command = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                         '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=10',
                         '-o', 'ServerAliveCountMax=1', '-o', 'ControlPath=none',
                         '-o', 'ClearAllForwardings=yes', user+'@'+host, 'sudo -n python3 -']
         if os.getuid() == 0:
             self.command = ['runuser', '-u', user, '--'] + self.command
+        self.root = root
 
     def script(self, request):
+        request = dict(request, root=self.root)
         return ('REQUEST = '+repr(request)+'\n'+REMOTE).encode()
 
     def list(self):
@@ -151,6 +157,78 @@ class SSHArchives:
                 finally:
                     if process.poll() is None: process.kill(); process.wait()
 
+
+class LocalArchives:
+    """Read completed archives from a mounted, read-only local directory."""
+    def __init__(self, root):
+        self.root = Path(root).expanduser().resolve()
+
+    def _folder(self, call_id):
+        folder = (self.root / str(uuid.UUID(call_id))).resolve()
+        if folder.parent != self.root or folder.is_symlink():
+            raise ValueError('archive path outside configured source')
+        return folder
+
+    def _metadata(self, call_id):
+        folder = self._folder(call_id)
+        if not folder.is_dir():
+            return None
+        stats = {}
+        for name in FILES:
+            path = folder / name
+            if path.is_symlink() or path.resolve().parent != folder:
+                raise ValueError('archive path outside configured source')
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError('not a regular file')
+            limit = 256 * 1024 * 1024 if name.endswith('.wav') else 131072
+            if info.st_size > limit:
+                raise ValueError('archive file exceeds limit')
+            stats[name] = [info.st_size, info.st_mtime_ns]
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        job = json.loads((folder / 'transcription-job.json').read_text())
+        transcript = json.loads((folder / 'transcript.json').read_text())
+        if (manifest.get('callId') != call_id or manifest.get('complete') is not True
+                or job.get('callId') != call_id or job.get('status') != 'COMPLETE'
+                or transcript.get('callId') != call_id
+                or not isinstance(transcript.get('tracks'), dict)):
+            return None
+        return dict(call_id=call_id, recording_host=manifest.get('recordingHost'),
+                    fingerprint=hashlib.sha256(json.dumps(stats, sort_keys=True).encode()).hexdigest(),
+                    bytes=sum(item[0] for item in stats.values()), manifest=manifest,
+                    manifest_sha256=hashlib.sha256((folder / 'manifest.json').read_bytes()).hexdigest(),
+                    transcript_sha256=hashlib.sha256((folder / 'transcript.json').read_bytes()).hexdigest())
+
+    def list(self):
+        if not self.root.is_dir():
+            raise OSError('configured archive source directory unavailable')
+        result = []
+        for index, entry in enumerate(self.root.iterdir()):
+            if index >= 4096:
+                raise ValueError('source archive directory budget exceeded')
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            try:
+                call_id = str(uuid.UUID(entry.name))
+                if call_id == entry.name:
+                    item = self._metadata(call_id)
+                    if item:
+                        result.append(item)
+            except (OSError, ValueError, KeyError, json.JSONDecodeError):
+                continue
+        return result
+
+    def copy(self, item, destination):
+        folder = self._folder(item['call_id'])
+        current = self._metadata(item['call_id'])
+        if not current or current['fingerprint'] != item['fingerprint']:
+            raise ValueError('archive changed')
+        for name in FILES:
+            source = folder / name
+            target = destination / name
+            with source.open('rb') as stream, target.open('xb') as output:
+                shutil.copyfileobj(stream, output, length=65536)
+                output.flush(); os.fsync(output.fileno())
 
 def receive_tar(stream, destination):
     seen, total = set(), 0
@@ -188,10 +266,15 @@ def archive_message(item, account_ref):
 class ArchiveIngress:
     def __init__(self, source, publisher, *, archive=ARCHIVE,
                  state=Path('/var/lib/universal-userio/agentcall-reserve44.json'),
-                 account_ref='phone100', disk_budget=5*1024**3):
+                 account_ref='phone100', disk_budget=5*1024**3,
+                 recording_host='server-44', min_free_bytes=20*1024**3):
         self.source, self.publisher = source, publisher
         self.archive, self.state = Path(archive), Path(state)
         self.account_ref, self.disk_budget = account_ref, disk_budget
+        self.min_free_bytes = min_free_bytes
+        if not re.fullmatch(r'[a-zA-Z0-9.-]+', recording_host):
+            raise ValueError('configured recording host required')
+        self.recording_host = recording_host
 
     def sync_once(self):
         state = json.loads(self.state.read_text()) if self.state.exists() else {'calls':{}}
@@ -199,6 +282,9 @@ class ArchiveIngress:
         self.archive.mkdir(parents=True, exist_ok=True, mode=0o700)
         for item in self.source.list():
             call_id = str(uuid.UUID(item['call_id']))
+            source_host = item.get('recording_host')
+            if source_host is not None and source_host != self.recording_host:
+                continue
             message = archive_message(item, self.account_ref)
             previous = calls.get(call_id, {})
             if previous.get('fingerprint') == item['fingerprint'] and previous.get('published'):
@@ -206,7 +292,7 @@ class ArchiveIngress:
             folder = self.archive/call_id
             if not folder.exists():
                 if (sum(c.get('bytes',0) for c in calls.values()) + item['bytes'] > self.disk_budget
-                    or shutil.disk_usage(self.archive).free < 20*1024**3 + item['bytes']):
+                    or shutil.disk_usage(self.archive).free < self.min_free_bytes + item['bytes']):
                     raise OSError('archive disk reserve/budget unavailable')
                 temporary = Path(tempfile.mkdtemp(prefix='.reserve44-', dir=self.archive))
                 try:
@@ -216,7 +302,7 @@ class ArchiveIngress:
                     for name, key in [('manifest.json','manifest_sha256'),('transcript.json','transcript_sha256')]:
                         if hashlib.sha256((staged/name).read_bytes()).hexdigest() != item[key]:
                             raise ValueError('archive changed during transfer')
-                    save_json(staged/'reserve-source.json', {'host':'server-44','fingerprint':item['fingerprint']})
+                    save_json(staged/'reserve-source.json', {'host':self.recording_host,'fingerprint':item['fingerprint']})
                     # Existing identity/sample/frame checks also protect the live HTTP path.
                     conv = {'source':'phone','id':'archive-check','account_ref':self.account_ref,'peer_id':message['peer_id']}
                     audio = recording(conv, dict(message, conversation_id=conv['id']), root=temporary)
@@ -246,8 +332,16 @@ def main():
     token = os.environ.get('USERIO_BEARER_TOKEN') or os.environ.get('USERIO_API_TOKEN')
     if not token: raise SystemExit('existing UserIO ingress credential required')
     account = os.environ.get('USERIO_ACCOUNT_ID','phone100')
-    ingress = ArchiveIngress(SSHArchives(os.environ['USERIO_ARCHIVE_SSH_HOST']),
-        UserIOIngressClient(userio_url_from_environment(), token, account_id=account), account_ref=account)
+    recording_host = os.environ.get('USERIO_ARCHIVE_RECORDING_HOST', 'server-44')
+    local_root = os.environ.get('USERIO_ARCHIVE_LOCAL_DIR')
+    if local_root:
+        source = LocalArchives(local_root)
+    else:
+        source = SSHArchives(os.environ.get('USERIO_ARCHIVE_SSH_HOST', 'server-44'),
+                             root=os.environ.get('USERIO_ARCHIVE_SOURCE_DIR', str(ARCHIVE)))
+    ingress = ArchiveIngress(source,
+        UserIOIngressClient(userio_url_from_environment(), token, account_id=account),
+        account_ref=account, recording_host=recording_host)
     while True:
         try:
             count = ingress.sync_once()

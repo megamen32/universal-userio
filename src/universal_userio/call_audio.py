@@ -15,6 +15,13 @@ TRACKS = {'caller': 'Собеседник', 'assistant': 'Телефон'}
 MAX_RECORDING_PCM_BYTES = 48000 * 2 * 7200
 
 
+def recording_host():
+    value = os.environ.get('USERIO_ARCHIVE_RECORDING_HOST', 'server-44')
+    if not re.fullmatch(r'[a-zA-Z0-9.-]+', value):
+        raise ValueError('configured recording host required')
+    return value
+
+
 def archive_for(conversation):
     return ARCHIVE
 
@@ -74,7 +81,7 @@ def _owned_archive_receipt(folder, conversation, message, user_id, call_id, bind
         if len(raw) != info.st_size:
             return False
         receipt = json.loads(raw, object_pairs_hook=_unique_pairs)
-    if (not isinstance(receipt, dict) or receipt.get('host') != 'server-44'
+    if (not isinstance(receipt, dict) or receipt.get('host') not in {recording_host(), 'server-44'}
             or not isinstance(receipt.get('fingerprint'), str)
             or re.fullmatch(r'[0-9a-f]{64}', receipt['fingerprint']) is None):
         return False

@@ -11,6 +11,8 @@ WorkingDirectory=/opt/universal-userio
 Environment=PYTHONPATH=/opt/universal-userio/src
 Environment=USERIO_ACCOUNT_ID=phone100
 Environment=USERIO_ARCHIVE_SSH_HOST=192.168.2.5
+Environment=USERIO_ARCHIVE_SOURCE_DIR=/var/lib/agentcall/recordings
+Environment=USERIO_ARCHIVE_RECORDING_HOST=server-44
 EnvironmentFile=/etc/universal-userio.env
 ExecStart=/usr/bin/python3 -m universal_userio.agentcall_archive_ingress
 Restart=on-failure
