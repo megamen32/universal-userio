@@ -392,6 +392,13 @@ TOOL_SPECS = (
 )
 
 
+_ENTITIES = {'type':'array','maxItems':100,
+    'description':'Optional styles over the exact text: bold, italic, link (with url) or quote. Offset and length '
+                  'count UTF-16 units. A connector that cannot show them, or a broken span, sends plain text.',
+    'items':{'type':'object','additionalProperties':False,'required':['type','offset','length'],
+        'properties':{'type':{'type':'string','enum':['bold','italic','link','quote']},
+            'offset':{'type':'integer','minimum':0},'length':{'type':'integer','minimum':1},
+            'url':{'type':'string','maxLength':2048}}}}
 _ACCOUNT_FIELDS = {
     'account_ref': {'type':'string'}, 'peer_ref': {'type':'string'}, 'conversation_id': {'type':'string'},
     'request_id': {'type':'string'}, 'query': {'type':'string'}, 'limit': {'type':'integer','minimum':1,'maximum':100},
@@ -404,7 +411,7 @@ MESSENGER_SPECS = (
     ToolSpec('userio.messenger.account_write',
         'Confirm one mutation. Join with original search query, delete own message by message_ref, or forward original {peer_ref,message_ref} with text. Do not repeat unknown effects.',
         schema({**_ACCOUNT_FIELDS,'operation':{'type':'string','enum':['join_group','delete_own','forward']},
-            'message_ref':{'type':'string'},'confirm':{'type':'boolean'},'text':{'type':'string'},
+            'message_ref':{'type':'string'},'confirm':{'type':'boolean'},'text':{'type':'string'},'entities':_ENTITIES,
             'original':schema({'peer_ref':{'type':'string'},'message_ref':{'type':'string'}},['peer_ref','message_ref'])},
             ['account_ref','operation','request_id','confirm'])),
     ToolSpec('userio.messenger.has_contacted',
@@ -588,6 +595,7 @@ MESSAGE_PREPARE_SPECS = (
             'account_ref':{'type':'string','maxLength':128},
             'identifier':{'type':'string','minLength':1,'maxLength':256},
             'text':{'type':'string','maxLength':65536},
+            'entities':_ENTITIES,
             'media':{'type':'array','minItems':1,'maxItems':10,'description':'Telegram: ordered photos, MP4 videos or documents. Use text as caption (empty allowed).',
                 'items':schema({key:{'type':'string'} for key in ('filename','mime_type','data_base64','sha256')},['filename','mime_type','data_base64','sha256'])},
             'reply_to':{'type':'object','additionalProperties':False,

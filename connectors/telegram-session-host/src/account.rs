@@ -8,6 +8,9 @@ pub(super) fn capabilities(g: &V) -> Vec<&'static str> {
     }
     if rpc("send_message") {
         caps.extend(["reply", "first_contact"]);
+        if format::host_formats(g) {
+            caps.push("formatting");
+        }
     }
     if rpc("get_entity") {
         caps.extend(["profile", "contact.resolve"]);
@@ -285,11 +288,10 @@ impl App {
                     request,
                 )?;
                 let forwarded = id(&sent[0]["id"])?;
-                let note = self.mutate(
-                    "send_message",
-                    json!({"entity":p,"message":text,"reply_to":forwarded,"parse_mode":null}),
-                    request,
-                )?;
+                let plain =
+                    json!({"entity":p,"message":text,"reply_to":forwarded,"parse_mode":null});
+                let args = format::styled(plain, x, &self.refresh(None)?);
+                let note = self.mutate("send_message", args, request)?;
                 Ok(
                     json!({"message_ref":forwarded.to_string(),"text_ref":id(&note["id"])?.to_string()}),
                 )

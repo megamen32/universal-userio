@@ -5,7 +5,7 @@ from . import stored_account
 
 READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation')
 WRITE = ('delete_own', 'join_group', 'forward')
-FLAGS = (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts')
+FLAGS = (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts', 'formatting')
 
 
 def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=False, **data):
@@ -48,6 +48,12 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
             raise ValueError('request_id_required')
         if operation in ('reconcile', 'forward'):
             data['request_id'] = 'draft_web_' + hashlib.sha256(f'{api.user}:{key}'.encode()).hexdigest()
+    if 'entities' in data:
+        # Styles reach only a connector, and only when they fit the text.
+        from . import draft_formatting
+        spans = draft_formatting.normalize(str(data.get('text') or ''), data.pop('entities'))
+        if spans and registered and operation == 'forward':
+            data['entities'] = spans
     if registered and operation != 'conversation':
         identifier = data.pop('identifier', None)
         if operation == 'profile' and identifier:
