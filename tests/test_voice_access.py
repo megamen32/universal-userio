@@ -254,3 +254,65 @@ def test_the_tail_of_the_pound_key_does_not_end_the_next_try():
     for key in "2468#":
         entry.press(key)
     assert entry.ready() and entry.digits == "2468"
+
+
+@pytest.mark.parametrize("utterance, unknown", [
+    ("Покажи место на 80 сервере", True),
+    ("Перезапусти nginx на сервере 80", True),
+    ("посмотри нагрузку на восьмидесятом сервере", True),
+    ("Покажи место на 88-м сервере", False),
+    ("посмотри нагрузку на восемьдесят восьмом сервере", False),
+    ("Сравни сервер 100 и сервер 44", False),
+    ("Проверь все 3 сервера", False),
+    ("Сколько было ошибок 500 на сервере?", False),
+    ("Да", False),
+])
+def test_a_server_that_does_not_exist_is_asked_again(tmp_path, utterance, unknown):
+    state = call(tmp_path)
+    refusal = state.check("agentcall__run_command", {"server": "88", "command": "df -h"}, utterance)[1]
+    assert ("44, 88 и 100" in refusal) == unknown
+
+
+def test_a_made_up_server_is_asked_again(tmp_path):
+    assert "44, 88 и 100" in call(tmp_path).check("agentcall__run_command", {"server": "80", "command": "df -h"}, "")[1]
+
+
+@pytest.mark.parametrize("command, reads", [
+    ("df -h / && free -m 2>/dev/null", True), ("cd ~/app && git log --oneline -5", True), ("docker ps", True),
+    ("sudo journalctl -k -n 1", True), ("sudo systemctl restart nginx", False), ("mkdir ~/x", False),
+    ("cd ~/app && git pull", False), ("ls > /tmp/list", False), ("python3 fix.py", False), ("rm x", False),
+])
+def test_reading_is_told_from_changing(command, reads):
+    assert access.command_reads(command) == reads
+
+
+def test_the_small_model_asks_only_before_a_change(tmp_path):
+    state = call(tmp_path)
+    mkdir = ("agentcall__run_command", {"server": "88", "command": "mkdir ~/reports"})
+    assert state.check(*mkdir, "создай папку")[1] == ""  # the large model heard it
+    state.update(rough=True)
+    assert state.check("agentcall__run_command", {"server": "88", "command": "df -h"}, "место на 88 сервере")[1] == ""
+    assert "назови сервер" in state.check(*mkdir, "да, создай папку")[1]
+    state.next_turn()
+    assert "назови сервер" in state.check(mkdir[0], dict(mkdir[1], server="44"), "да")[1]  # another server, another question
+    state.next_turn()
+    assert state.check(mkdir[0], dict(mkdir[1], server="44"), "да")[1] == ""
+
+
+def test_the_small_model_and_the_code(tmp_path):
+    state = call(tmp_path)
+    state.update(rough=True)
+    assert "нужен код" in state.check(*SUDO, "перезапусти")[1]
+    state.update(code="open")
+    state.next_turn()
+    assert "назови сервер" in state.check(*SUDO, "(это не владелец, а телефон) Код верный.")[1]
+    state.next_turn()
+    assert state.check(*SUDO, "да")[1] == ""
+
+
+@pytest.mark.parametrize("answer, rough", [
+    ({"text": "да", "served_model": "large-v3"}, False), ({"text": "да", "served_model": "gigaam-v3-cpu"}, True), ({"text": "да"}, False)])
+def test_the_answer_names_the_model_that_heard(answer, rough):
+    assert bridge.heard_by_small_model(answer) == rough
+    heard = bridge.HeardText(answer["text"], rough=bridge.heard_by_small_model(answer))
+    assert bridge.RecognizedSpeech(heard, 1.0, 0.1).rough == rough

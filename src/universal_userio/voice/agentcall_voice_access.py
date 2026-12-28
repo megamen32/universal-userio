@@ -67,12 +67,41 @@ NOTICE_PLACE_TOOLS = frozenset(prefix + name for prefix in ("", "noticeplace_") 
     "send_message ask_human call set_mute answer work_finished incident_progress attach_pid attach_query "
     "kill_job").split())
 YES = re.compile(r"(?i)^\W*(?:да|ага|угу|давай|подтверждаю|верно|правильно|точно|делай|выполняй|конечно|окей|ок|хорошо)\b")
+# Programs of ORDINARY that change something, and the git words that only read.
+WRITES = frozenset("cp mkdir mv touch make cargo npm pnpm uv opencode codex claude gh omniroute-k3s".split())
+GIT_READS = frozenset("status log diff show remote rev-parse blame describe".split())
+SERVERS = ("44", "88", "100")
+SERVER_NUMBER = re.compile(r"(?i)\b(\d+)(?:-?[а-яё]{1,3})?\s+сервер|\bсервер[а-яё]*\s+(?:номер\s+)?(\d+)\b")
+# A round number right before «сервер»; «восемьдесят восьмом сервере» ends in another word.
+SERVER_WORDS = re.compile(r"(?i)\b(?:сороков|восьмидесят|девяност|пятидесят|шестидесят|семидесят|тридцат|двадцат)[а-яё]*\s+сервер")
 NO = re.compile(r"(?i)\b(?:нет|не надо|не нужно|не делай|не стоит|стой|стоп|отмен\w*|подожди|погоди|передумал\w*)\b")
 
 
 def agrees(utterance: str) -> bool:
     text = " ".join(str(utterance or "").split())
     return bool(YES.search(text)) and not NO.search(text) and len(text) <= 80
+
+
+def unknown_server(utterance: str) -> bool:
+    """He named a server by a number that no server of his has: most likely it was misheard."""
+    text = str(utterance or "")
+    named = [first or second for first, second in SERVER_NUMBER.findall(text)]
+    # «все 3 сервера» counts them and names none.
+    wrong = [number for number in named if number not in SERVERS and int(number) > len(SERVERS)]
+    return bool(wrong or SERVER_WORDS.search(text)) and not any(number in SERVERS for number in named)
+
+
+def command_reads(command: str) -> bool:
+    """True only when every program of the line is known to read and nothing else."""
+    text = re.sub(r"\bsudo\s+(?:-n\s+)?", "", str(command or ""))
+    if classify_command(text) != PLAIN or re.search(r">\s*/tmp/", text):
+        return False
+    for words in _command_parts(text) or [["?"]]:
+        if WRITES.intersection(word.rsplit("/", 1)[-1] for word in words):
+            return False
+        if "git" in words and next((word for word in words[words.index("git") + 1:] if not word.startswith("-")), "") not in GIT_READS:
+            return False
+    return True
 
 
 def _command_parts(text: str) -> list[list[str]] | None:
@@ -222,7 +251,7 @@ class CallAccess:
         access = cls(Path(path), policy)
         code = "open" if policy["level"] == "none" else ("ask" if policy["code_hash"] and keypad else "unavailable")
         access.write({"level": policy["level"], "code": code, "keypad": keypad, "wrong": 0, "turn": 0,
-                      "wanted": False, "pending": None, "jobs": []})
+                      "wanted": False, "pending": None, "jobs": [], "rough": False})
         return access
 
     def read(self) -> dict:
@@ -246,6 +275,11 @@ class CallAccess:
     def check(self, tool: str, arguments: dict | None, utterance: str) -> tuple[str, str]:
         """(kind, refusal). An empty refusal lets the call through."""
         kind, state = classify(tool, arguments), self.read()
+        given = arguments if isinstance(arguments, dict) else {}
+        on_server = str(tool).rpartition("__")[2] == "run_command"
+        if on_server and (unknown_server(utterance) or re.sub(r"\D", "", str(given.get("server", ""))) not in SERVERS):
+            return kind, ("Не выполнено: сервера с таким номером нет, есть 44, 88 и 100. Не угадывай: коротко переспроси, "
+                          "на каком из них.")
         needs_code = state["code"] != "open" and (
             kind in (ROOT, IRREVERSIBLE) or state["level"] == "all" and kind != READ)
         if needs_code:
@@ -257,13 +291,18 @@ class CallAccess:
                    "unavailable": ("код ещё не задан" if state["keypad"] else "в этом звонке нет клавиатуры для кода")
                    }.get(state["code"], "код не принят")
             return kind, f"Не выполнено: {why}. Скажи об этом и не ищи другого пути."
-        if kind == IRREVERSIBLE:
+        # The small recognition model mishears numbers, so a change of a server is said back first.
+        misheard = state.get("rough") and on_server and not command_reads(given.get("command", ""))
+        if kind == IRREVERSIBLE or misheard:
             digest = hashlib.sha256((tool + json.dumps(arguments or {}, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()
             pending = state["pending"] or {}
             if pending.get("digest") == digest and state["turn"] == pending["turn"] + 1 and agrees(utterance):
                 self.update(pending=None)
                 return kind, ""
             self.update(pending={"digest": digest, "turn": state["turn"]})
+            if kind != IRREVERSIBLE:
+                return kind, ("Не выполнено: речь сейчас распознаётся менее точно. Одной короткой фразой назови сервер и что на нём сделаешь, "
+                              "и спроси, верно ли. После «да» повтори этот же вызов с теми же аргументами, ничего в них не меняя.")
             return kind, ("Не выполнено: это нельзя отменить. Скажи вслух, что именно сделаешь и с чем, и спроси, "
                           "выполнять ли. После «да» повтори этот же вызов с теми же аргументами, ничего в них не меняя.")
         return kind, ""
