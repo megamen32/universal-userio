@@ -16,7 +16,9 @@ def read_draft_status(store, principal, arguments):
     # Drafts can contain unsent content. Use the same write-authority scope
     # as prepare/update/delete, even though this operation is read-only.
     try:
-        if principal.read_only or principal.meeting_recorder:
+        if principal.read_only:
+            raise PermissionError('read_only_token')
+        if principal.meeting_recorder:
             raise PermissionError('draft_scope_denied')
         user=principal.user_id
         if not store.capability_enabled('send',user_id=user):

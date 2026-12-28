@@ -25,7 +25,10 @@ def test_draft_prepare_update_delete_counter_read(case,legacy):
     assert invoke('draft.status',exact)==read
     assert invoke('draft.update',{'draft_id':draft.id,'body':'edited'})['ok']
     assert invoke('draft.status',exact)['draft']['body']=='edited'
-    assert not invoke('draft.status',exact,replace(store.owner(),read_only=True))['ok']
+    assert invoke('draft.status',exact,replace(store.owner(),read_only=True)) == {
+        'ok':False,'error':'read_only_token'}
+    # Denied reads do not disclose the draft or alter its unsent content.
+    assert invoke('draft.status',exact)['draft']['body']=='edited'
     assert not invoke('draft.status',{**exact,'conversation_id':'other-conversation'})['ok']
     assert invoke('draft.delete',{'draft_id':draft.id})['ok']
     assert invoke('draft.status',exact)=={'ok':True,'draft':{'state':'absent'}}
