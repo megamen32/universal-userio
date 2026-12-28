@@ -97,6 +97,11 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
                   'attachments': attachments}
         if when is not None:
             target['schedule_date'] = when
+        from . import draft_formatting
+        spans = draft_formatting.load(store, draft.id, user_id=user_id) if operation == 'reply' else []
+        if spans:
+            # Additive: a connector that cannot show styles sends the same plain text.
+            target['entities'] = spans
         if conversation.get('source') == 'whatsapp':
             try:
                 store.pin_whatsapp_connector_attempt(draft.id, user_id=user_id, account_ref=account_ref,

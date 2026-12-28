@@ -15,6 +15,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 mod account;
 mod events;
+mod format;
 
 struct App {
     client: Client,
@@ -183,7 +184,8 @@ impl App {
             Some(None) => self.settle(self.lookup(key)?)?,
             None => {
                 *uncertain = false;
-                let mut args = json!({"entity":peer,"message":input["text"],"parse_mode":null});
+                let plain = json!({"entity":peer,"message":input["text"],"parse_mode":null});
+                let mut args = format::styled(plain, input, &self.refresh(None)?);
                 let anchor = &input["reply_to"];
                 if !anchor.is_null() {
                     let mid: i32 = anchor["message_ref"].as_str().context("ref")?.parse()?;
