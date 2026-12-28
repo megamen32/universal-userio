@@ -565,14 +565,23 @@ def _require_published_tip(revision: str) -> None:
         raise RuntimeError('origin/main moved while the release context was generated')
 
 
-def _dispatcher_input():
-    """The current published standalone dispatcher, as a pinned input."""
-    foreign = Path('/home/roomhacker/agents-projects/hermes-unified-inbox')
-    script = 'scripts/userio_hermes_dispatcher.py'
-    payload = subprocess.check_output(repo_git_argv(foreign, 'show', 'HEAD:' + script))
-    if payload != (foreign / script).read_bytes():
-        raise RuntimeError('dispatcher has uncommitted changes; its owner must supply a published input')
-    return payload, output(repo_git_argv(foreign, 'rev-parse', 'HEAD'))
+def _dispatcher_input(artifact, revision, sha256):
+    """Explicit pinned input from the authorized private producer, not host Git."""
+    from dispatcher_input import read_pinned_dispatcher
+
+    return read_pinned_dispatcher(artifact, revision, sha256)
+
+
+def _dispatcher_context(public_core, private_dispatcher_context, artifact, revision, sha256):
+    supplied = any(value is not None for value in (artifact, revision, sha256))
+    if public_core:
+        if private_dispatcher_context or supplied:
+            raise RuntimeError('public core context cannot contain a private dispatcher')
+        return {}, None
+    if not private_dispatcher_context or any(value is None for value in (artifact, revision, sha256)):
+        raise RuntimeError('choose --public-core (no dispatcher), or an explicitly private dispatcher context with artifact, revision and SHA-256')
+    payload, receipt = _dispatcher_input(artifact, revision, sha256)
+    return {'deploy/containers/external/userio_hermes_dispatcher.py': payload}, receipt
 
 
 def _host_additions():
@@ -585,37 +594,59 @@ def _host_additions():
     }
 
 
-def build_context(destination: Path, *, portable_voice=False, revision=None):
+def build_context(destination: Path, *, portable_voice=False, revision=None,
+                  public_core=False, private_dispatcher_context=False,
+                  dispatcher_artifact=None, dispatcher_revision=None, dispatcher_sha256=None):
     revision, pinned = _resolve_published_revision(revision)
     archive = subprocess.check_output(repo_git_argv(ROOT, 'archive', '--format=tar', revision))
+    with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source:
+        if any(PurePosixPath(name).name == 'userio_hermes_dispatcher.py'
+               for name in source.getnames()):
+            raise RuntimeError('private dispatcher must not be tracked in the source archive')
     if portable_voice:
+        if public_core or private_dispatcher_context or any(value is not None for value in
+                (dispatcher_artifact, dispatcher_revision, dispatcher_sha256)):
+            raise RuntimeError('portable voice does not accept a dispatcher context or input')
         from voice_container import build_context as portable_context
         if pinned:
             _require_published_tip(revision)
         portable_context(ROOT, revision, archive, destination)
         return
-    # Preserve the current published standalone dispatcher as a pinned input.
-    payload, dispatcher_commit = _dispatcher_input()
+    dispatcher_additions, dispatcher_receipt = _dispatcher_context(
+        public_core, private_dispatcher_context, dispatcher_artifact, dispatcher_revision, dispatcher_sha256)
     sys.path.insert(0, str(ROOT / 'scripts'))
     from runtime_release import build_manifest
     # The manifest describes the very same committed tree the archive carries.
     manifest = build_manifest(ROOT, revision=revision) if pinned else build_manifest(ROOT)
     identity = {key: manifest[key] for key in ('schema_version', 'commit', 'manifest_sha256')}
-    additions = {'deploy/containers/external/userio_hermes_dispatcher.py': payload,
-                 'deploy/containers/release.json': json.dumps(identity).encode()}
+    additions = {'deploy/containers/release.json': json.dumps(identity).encode(),
+                 **dispatcher_additions}
     additions.update(_host_additions())
     if pinned:
         _require_published_tip(revision)
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
-    with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
-        for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'Dockerfile', '.dockerignore'):
-                target.addfile(member, source.extractfile(member) if member.isfile() else None)
+    def write_tar(target):
+        with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source:
+            for member in source:
+                if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'Dockerfile', '.dockerignore'):
+                    target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
             info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o755 if name.endswith('/himalaya') else 0o644
             target.addfile(info, io.BytesIO(data))
+
+    if dispatcher_receipt:
+        # Private contexts are never made world-readable, never overwrite a
+        # preexisting artifact, and cannot follow an output symlink.
+        fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, 'wb') as stream, tarfile.open(fileobj=stream, mode=mode) as target:
+            write_tar(target)
+    else:
+        with tarfile.open(destination, mode) as target:
+            write_tar(target)
     print(json.dumps({'context': str(destination), 'commit': revision,
-        'dispatcher_commit': dispatcher_commit,
+        'dispatcher_commit': dispatcher_receipt['revision'] if dispatcher_receipt else None,
+        'dispatcher_mode': 'private-context' if dispatcher_receipt else 'external-runtime',
+        'dispatcher_input': dispatcher_receipt,
         'context_sha256': hashlib.sha256(destination.read_bytes()).hexdigest()}))
 
 
@@ -2196,7 +2227,15 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=('prepare', 'prepare_voice', 'context', 'cutover', 'rollback', 'finalize', 'replace-backend', 'reconcile-backend', 'rollback-completed-backend', 'archive-voice', 'install-voice'))
-    parser.add_argument('--portable-voice', action='store_true')
+    context_kind = parser.add_mutually_exclusive_group()
+    context_kind.add_argument('--portable-voice', action='store_true')
+    context_kind.add_argument('--public-core', action='store_true',
+                              help='omit private dispatcher; inject it only as a verified private runtime input when required')
+    context_kind.add_argument('--private-dispatcher-context', action='store_true',
+                              help='legacy private build only; never publish this context or its resulting image publicly')
+    parser.add_argument('--dispatcher-artifact', type=Path)
+    parser.add_argument('--dispatcher-revision')
+    parser.add_argument('--dispatcher-sha256')
     parser.add_argument('--role', choices=('standby', 'calls-primary'))
     parser.add_argument('--name', default='userio-voice')
     parser.add_argument('--config-dir', default='/etc/userio-voice')
@@ -2255,7 +2294,10 @@ def main():
     if args.action == 'context':
         if not args.output:
             parser.error('context requires --output')
-        build_context(args.output, portable_voice=args.portable_voice, revision=args.revision)
+        build_context(args.output, portable_voice=args.portable_voice, revision=args.revision,
+                      public_core=args.public_core, private_dispatcher_context=args.private_dispatcher_context,
+                      dispatcher_artifact=args.dispatcher_artifact, dispatcher_revision=args.dispatcher_revision,
+                      dispatcher_sha256=args.dispatcher_sha256)
     else:
         globals()[args.action]()
 

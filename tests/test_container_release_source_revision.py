@@ -82,7 +82,6 @@ def _release_helper(tmp_path, monkeypatch, repository):
     """The release helper bound to a temporary published repository."""
     module = _release_module()
     monkeypatch.setattr(module, 'ROOT', repository)
-    monkeypatch.setattr(module, '_dispatcher_input', lambda: (b'dispatcher\n', 'dispatcher-sha'))
     monkeypatch.setattr(module, '_host_additions', lambda: {})
     scripts = str(PROJECT_ROOT / 'scripts')
     if scripts not in sys.path:
@@ -98,12 +97,13 @@ def test_an_explicit_published_revision_builds_from_the_committed_tree(tmp_path,
     (repository / 'src/universal_userio/service.py').write_text('UNCOMMITTED = True\n')
     destination = tmp_path / 'context.tar'
 
-    module.build_context(destination, revision=revision)
+    module.build_context(destination, revision=revision, public_core=True)
 
     with tarfile.open(destination) as archive:
         names = archive.getnames()
         body = archive.extractfile('src/universal_userio/service.py').read().decode()
         identity = json.loads(archive.extractfile('deploy/containers/release.json').read())
+    assert 'deploy/containers/external/userio_hermes_dispatcher.py' not in names
     assert 'src/universal_userio/service.py' in names
     assert 'tools/dion-call-helper/go.mod' in names
     assert 'connectors/telegram-grammers/Cargo.toml' in names
@@ -120,7 +120,7 @@ def test_a_stale_or_non_tip_revision_is_refused(tmp_path, monkeypatch):
     assert _git(repository, 'rev-parse', 'origin/main') != stale
 
     with pytest.raises(RuntimeError):
-        module.build_context(tmp_path / 'context.tar', revision=stale)
+        module.build_context(tmp_path / 'context.tar', revision=stale, public_core=True)
 
 
 def test_a_symbolic_or_non_commit_revision_is_refused(tmp_path, monkeypatch):
@@ -129,9 +129,9 @@ def test_a_symbolic_or_non_commit_revision_is_refused(tmp_path, monkeypatch):
     tree = _git(repository, 'rev-parse', 'origin/main^{tree}')
 
     with pytest.raises(RuntimeError):
-        module.build_context(tmp_path / 'context.tar', revision='main')
+        module.build_context(tmp_path / 'context.tar', revision='main', public_core=True)
     with pytest.raises(RuntimeError):
-        module.build_context(tmp_path / 'context.tar', revision=tree)
+        module.build_context(tmp_path / 'context.tar', revision=tree, public_core=True)
 
 
 def test_a_moving_origin_main_is_refused_before_the_context_is_written(tmp_path, monkeypatch):
@@ -143,13 +143,13 @@ def test_a_moving_origin_main_is_refused_before_the_context_is_written(tmp_path,
         # The published tip moves while the context is being generated.
         (repository / 'pyproject.toml').write_text('[project]\nname = "userio-moved"\n')
         _publish(repository, 'published while building')
-        return b'dispatcher\n', 'dispatcher-sha'
+        return {}
 
-    monkeypatch.setattr(module, '_dispatcher_input', advance_origin_main)
+    monkeypatch.setattr(module, '_host_additions', advance_origin_main)
     destination = tmp_path / 'context.tar'
 
     with pytest.raises(RuntimeError):
-        module.build_context(destination, revision=revision)
+        module.build_context(destination, revision=revision, public_core=True)
     assert not destination.exists()
 
 
@@ -159,7 +159,7 @@ def test_the_default_context_still_requires_the_published_checkout(tmp_path, mon
     destination = tmp_path / 'context.tar'
 
     # The checkout itself is the published commit: the default path is unchanged.
-    module.build_context(destination)
+    module.build_context(destination, public_core=True)
     assert destination.exists()
     with tarfile.open(destination) as archive:
         identity = json.loads(archive.extractfile('deploy/containers/release.json').read())
@@ -170,4 +170,4 @@ def test_the_default_context_still_requires_the_published_checkout(tmp_path, mon
     _git(repository, 'add', '-A')
     _git(repository, 'commit', '-qm', 'unpublished local commit')
     with pytest.raises(RuntimeError):
-        module.build_context(tmp_path / 'later.tar')
+        module.build_context(tmp_path / 'later.tar', public_core=True)
