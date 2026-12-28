@@ -37,7 +37,7 @@ def test_real_guard_remote_shell(tmp_path, monkeypatch, scenario, allowed):
         'hostname': 'echo test-host',
         'systemctl': 'echo inactive',
         'ps': '[ "$SCENARIO" != host_ps_failed ] || exit 1; echo systemd; echo postgres',
-        'sudo': 'shift; if { [ "$SCENARIO" = vanished_process ] || [ "$SCENARIO" = vanished_probe ] || [ "$SCENARIO" = vanished_cgroup ]; } && [ "$1" = test ] && [ "$3" = /proc/124/stat ]; then exit 1; fi; exec "$@"',
+        'sudo': 'shift; if { [ "$SCENARIO" = vanished_process ] || [ "$SCENARIO" = vanished_probe ] || [ "$SCENARIO" = vanished_cgroup ]; } && [ "$1" = test ] && [ "$3" = /proc/124/stat ]; then exit 1; fi; if [ "$1" = test ] && [ "$3" = /proc/123/stat ]; then exit 0; fi; exec "$@"',
         'ss': '''[ "$SCENARIO" != ss_empty ] || exit 0
           if [ "$SCENARIO" = ss_malformed ]; then echo garbage; exit 0; fi
           echo 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port'

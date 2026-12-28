@@ -11,7 +11,7 @@ from .adapters import inbox_message_from_envelope
 def native_client(token,device_id):
     proxy=os.environ.get('USERIO_MAX_SOCKS','').strip()
     host,_,port=proxy.rpartition(':') if proxy else ('','','0')
-    return MaxClient(token,device_id,app_version='26.10.3',
+    return MaxClient(token,device_id,
         transport=MaxTransport(socks_host=host,socks_port=int(port or 0),web_auth=True))
 
 

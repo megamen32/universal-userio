@@ -322,7 +322,8 @@ def test_matching_snapshot_claim_blocks_edit_and_duplicate_send(tmp_path):
                                       route_id="reply", account_ref="matrix:1")
     class SyntheticRegistry:
         def has_account(self, user, account): return account == 'matrix:1'
-        def execute(self, user, account, operation, target, request_id=None):
+        def select(self, user, account, operation): return self
+        def execute(self, user, account, operation, target, request_id=None, connector=None):
             return {'status': 'sent', 'peer_ref': target['peer_ref'],
                     'message_ref': outbox.send_reply()}
     service.connector_registry = SyntheticRegistry()
@@ -365,7 +366,8 @@ def test_uncertain_delivery_keeps_claim_and_blocks_retry(tmp_path, fail_receipt)
                                       route_id="reply", account_ref="matrix:1")
     class SyntheticRegistry:
         def has_account(self, user, account): return account == 'matrix:1'
-        def execute(self, user, account, operation, target, request_id=None):
+        def select(self, user, account, operation): return self
+        def execute(self, user, account, operation, target, request_id=None, connector=None):
             return {'status': 'sent', 'peer_ref': target['peer_ref'], 'message_ref': outbox.send_reply()}
     service.connector_registry = SyntheticRegistry()
     surface = UserIOMcpSurface(store, service)

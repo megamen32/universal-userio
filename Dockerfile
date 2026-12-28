@@ -22,6 +22,20 @@ WORKDIR /build
 COPY tools/userio-archive-intake /build
 RUN cargo build --release --locked
 
+# Mail client with the exact version and features the running service uses.
+FROM rust:1.95-trixie AS himalaya-build
+RUN cargo install himalaya --version 2.0.0 --locked --root /out
+
+# Only the `asterisk -rx` client: it talks to a PBX on the host through
+# /run/asterisk. The package and its library closure come from Ubuntu, so the
+# build needs no installed PBX. Glibc stays with the final image.
+FROM ubuntu:22.04 AS asterisk-client
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends asterisk \
+    && mkdir -p /out/asterisk-libs && cp /usr/sbin/asterisk /out/asterisk \
+    && ldd /usr/sbin/asterisk | awk '$2 == "=>" && $3 ~ /^\// {print $3}' \
+        | grep -Ev '/lib(c|m|pthread|rt|dl)\.so' | xargs -I{} cp -L {} /out/asterisk-libs/ \
+    && chmod 0755 /out/asterisk && chmod 0644 /out/asterisk-libs/*
+
 FROM python:3.12-slim-trixie AS backend
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/opt/universal-userio/src \
@@ -54,10 +68,12 @@ COPY --chmod=0644 pyproject.toml /opt/universal-userio/
 COPY --chmod=u=rwX,go=rX src /opt/universal-userio/src
 COPY --chmod=u=rwX,go=rX deploy/whatsapp-qr-connector /opt/userio-whatsapp-qr
 COPY --chmod=0644 deploy/matrix-provider-bridge/bridge.py /opt/userio-matrix-bridge/bridge.py
-COPY --chmod=0755 deploy/containers/external/asterisk deploy/containers/external/himalaya /opt/userio-migration-deps/
-COPY --chmod=0644 deploy/containers/external/asterisk-libs/*.so* /opt/userio-migration-deps/asterisk-libs/
-COPY --chmod=0644 deploy/containers/external/userio_hermes_dispatcher.py /opt/userio-migration-deps/
-COPY --chmod=0644 deploy/containers/release.json /opt/universal-userio/.userio-release.json
+COPY --from=himalaya-build /out/bin/himalaya /opt/userio-migration-deps/himalaya
+COPY --from=asterisk-client /out/ /opt/userio-migration-deps/
+# Site add-ons: a public clone has only the README of this directory and no
+# release.json. scripts/container_release.py puts them into its release context.
+COPY --chmod=u=rwX,go=rX deploy/containers/external/ /opt/userio-migration-deps/
+COPY --chmod=0644 deploy/containers/release.jso[n] /opt/universal-userio/.userio-release.json
 COPY deploy/universal-userio-gmail-password /usr/local/bin/universal-userio-gmail-password
 RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \
     && chmod 755 /usr/sbin/asterisk /opt/userio-migration-deps/asterisk-libs \
@@ -128,10 +144,9 @@ LABEL com.userio.portable-voice="1" org.opencontainers.image.revision=$USERIO_RE
 COPY pyproject.toml /opt/universal-userio/
 COPY src /opt/universal-userio/src
 COPY scripts /opt/universal-userio/scripts
-COPY deploy/containers/external/agentcall_secretary_voice.py /usr/local/lib/agentcall/agentcall_secretary_voice.py
-COPY deploy/containers/external/asterisk /opt/userio-migration-deps/asterisk
-COPY deploy/containers/external/asterisk-libs /opt/userio-migration-deps/asterisk-libs
-COPY deploy/containers/portable-release.json /opt/universal-userio/.userio-portable-release.json
+COPY --from=asterisk-client /out/ /opt/userio-migration-deps/
+# Optional external Secretary adapter; a public clone builds without it.
+COPY deploy/containers/external/ /usr/local/lib/agentcall/
 RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \
     && chmod 755 /usr/sbin/asterisk /opt/userio-migration-deps/asterisk \
     && /usr/sbin/asterisk -V \
@@ -139,41 +154,13 @@ RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs 
     && ln -s /usr/local /opt/universal-userio/.venv \
     && find /opt/universal-userio/src/universal_userio/voice -maxdepth 1 -name '*.py' \
         -exec ln -s '{}' /usr/local/lib/agentcall/ \; \
-    && python -c 'import aiohttp,websockets,pydantic; from livekit import rtc; import agentcall_secretary_voice, agentcall_realtime_bridge' \
+    && python -c 'import aiohttp,websockets,pydantic; from livekit import rtc; import agentcall_realtime_bridge' \
     && /opt/universal-userio/.venv/bin/python -c 'from livekit import rtc; from fast_agent.core.fastagent import FastAgent' \
     && pip check
-# Package installation may restore an older release manifest from its data set.
-# The release context is authoritative for the installed image identity.
-COPY deploy/containers/portable-release.json /opt/universal-userio/.userio-portable-release.json
+# The release context is authoritative for the image identity. A public clone
+# has none, so the image describes the modules it carries.
+COPY deploy/containers/portable-release.jso[n] /opt/universal-userio/.userio-portable-release.json
+RUN USERIO_REVISION="$USERIO_REVISION" python /opt/universal-userio/scripts/voice_container.py describe \
+    && python /opt/universal-userio/scripts/voice_container.py payload
 ENTRYPOINT ["python", "/opt/universal-userio/scripts/voice_container.py"]
 CMD ["serve"]
-
-# Reuse the verified portable runtime; only controller and published SDK adapter change.
-FROM ghcr.io/megamen32/universal-userio-voice@sha256:4c280012e94f4a19beea807cb056436053941e4ab1951266473d3ab3ef2dafcc AS portable-voice-controller
-ARG USERIO_REVISION
-LABEL org.opencontainers.image.revision=$USERIO_REVISION
-COPY scripts /opt/universal-userio/scripts
-COPY deploy/containers/external/agentcall_secretary_voice.py /usr/local/lib/agentcall/agentcall_secretary_voice.py
-COPY deploy/containers/portable-release.json /opt/universal-userio/.userio-portable-release.json
-RUN python /opt/universal-userio/scripts/voice_container.py payload
-
-# Reuse the currently installed portable runtime and its verified SDK adapter.
-# Only the durable transcription submission and its supervisor change.
-FROM ghcr.io/megamen32/universal-userio-voice@sha256:a008585bdb32e626db5779ed8e820f0e59424057c1be96733ebdba3145f28e93 AS portable-voice-transcription
-ARG USERIO_REVISION
-LABEL org.opencontainers.image.revision=$USERIO_REVISION
-COPY scripts/voice_container.py /opt/universal-userio/scripts/voice_container.py
-COPY src/universal_userio/voice/agentcall_recording_transcribe.py /opt/universal-userio/src/universal_userio/voice/agentcall_recording_transcribe.py
-COPY src/universal_userio/voice/agentcall_realtime_bridge.py src/universal_userio/voice/stt_provider.py /opt/universal-userio/src/universal_userio/voice/
-COPY deploy/containers/portable-release.json /opt/universal-userio/.userio-portable-release.json
-RUN python /opt/universal-userio/scripts/voice_container.py payload
-
-# Incoming host Answer/AudioSocket contract fix; reuse verified dependencies and SDK adapter.
-FROM ghcr.io/megamen32/universal-userio-voice@sha256:cdea3f878124267aed2fce266a48f6a09fbbf366794fbcdb4d8219dbd16e9317 AS portable-voice-socket
-ARG USERIO_REVISION
-LABEL org.opencontainers.image.revision=$USERIO_REVISION
-COPY src/universal_userio/voice/agentcall_realtime_bridge.py /opt/universal-userio/src/universal_userio/voice/agentcall_realtime_bridge.py
-COPY src/universal_userio/voice/agentcall_recording_transcribe.py src/universal_userio/voice/stt_provider.py /opt/universal-userio/src/universal_userio/voice/
-COPY scripts/voice_container.py /opt/universal-userio/scripts/voice_container.py
-COPY deploy/containers/portable-release.json /opt/universal-userio/.userio-portable-release.json
-RUN python /opt/universal-userio/scripts/voice_container.py payload

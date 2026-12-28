@@ -169,6 +169,7 @@ def test_relay_wrapper_exposes_fallback_reply_and_admin_except_bound_reply_chat(
         def reply_message(self,**kwargs):return {'ok':True,'kwargs':kwargs}
         def edit_message(self,**kwargs):return {'ok':True}
         def react(self,**kwargs):return {'ok':True}
+        def contact_resolution_status(self,account_ref):return {'resolvable':True}
         def telegram_admin_prepare(self,**kwargs):return {'ok':True,'operation':kwargs['operation']}
         def telegram_admin_execute(self,**kwargs):return {'ok':True,'operation':kwargs['operation']}
     fallback=Fallback(); token=tmp_path/'relay-token';token.write_text('fixture')

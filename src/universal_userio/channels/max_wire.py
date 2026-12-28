@@ -1,7 +1,7 @@
-"""Current official MAX Web binary frames (web26.10.3 ere/$ne).
+"""Current official MAX Web binary frames (web 26.12.10).
 
 Web auth uses a10-byte header, MessagePack payload and optional raw LZ4 block.
-The established ws-api JSON transport is independent of this codec.
+The explicit legacy ws-api JSON transport is independent of this codec.
 """
 import struct
 

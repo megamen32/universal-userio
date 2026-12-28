@@ -93,3 +93,16 @@ def test_recovery_does_not_replace_existing_complete_queue(tmp_path, monkeypatch
     monkeypatch.setattr(platform, 'JOBS', jobs)
     assert platform.recover_transcription_jobs() == 0
     assert json.loads(queue.read_text())['status'] == 'COMPLETE'
+
+def test_next_scan_at_uses_slow_idle_interval():
+    assert platform.next_scan_at(100.0, False) == 160.0
+    assert platform.next_scan_at(100.0, True) == 101.0
+
+
+def test_handover_state_write_only_when_changed(tmp_path):
+    path = tmp_path / '.handed.json'
+    assert platform._handover_save_state(path, {'a'}) is True
+    before = path.stat().st_mtime_ns
+    assert platform._handover_save_state(path, {'a'}) is False
+    assert path.stat().st_mtime_ns == before
+    assert platform._handover_save_state(path, {'a', 'b'}) is True
