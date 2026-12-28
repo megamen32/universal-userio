@@ -70,7 +70,7 @@ def call(bridge, act, *, sample_rate=8000, **options):
         caller = Caller(sample_rate)
         acting = asyncio.create_task(act(caller))
         outcome = await asyncio.wait_for(
-            dot.talk_to_dot(caller.reader, caller, ("127.0.0.1", *ports), **options), 5)
+            dot.talk_to_dot(caller.reader, caller, dot.Dot("First", "Firstly", "127.0.0.1", *ports), **options), 5)
         acting.cancel()
         await asyncio.wait_for(closed.wait(), 2)  # the dot is always told that the call is over
         for server in servers:
@@ -124,8 +124,9 @@ def test_no_bridge_or_no_dot_is_the_assistant_at_once(there):
         if there:
             server = await asyncio.start_server(absent, "127.0.0.1", 0)
             port = server.sockets[0].getsockname()[1]
-        return await asyncio.wait_for(dot.talk_to_dot(caller.reader, caller, ("127.0.0.1", port, 1)), 3)
+        return await asyncio.wait_for(dot.talk_to_dot(caller.reader, caller, dot.Dot("First", "Firstly", "127.0.0.1", port, 1)), 3)
     assert asyncio.run(run()) == "no_answer"
+    assert not dot.wants_assistant()  # a busy dot is asked again when he calls again
 
 
 @pytest.mark.parametrize("low, high", [(941, 1336), (941, 1209)])
@@ -159,15 +160,34 @@ def test_a_call_dropped_at_once_and_repeated_is_for_the_assistant(monkeypatch):
     assert not dot.wants_assistant(130)
 
 
-def test_the_switch_is_read_for_every_call(tmp_path, monkeypatch):
+TWO = "First Firstly 192.0.2.1:9092:9096; Second Second 192.0.2.2:9192:9196"
+
+
+def test_the_switch_names_the_dot_and_is_read_for_every_call(tmp_path, monkeypatch):
     switch = tmp_path / "incoming-dot"
     monkeypatch.setenv("AGENTCALL_DOT_SWITCH", str(switch))
-    monkeypatch.setenv("AGENTCALL_DOT_BRIDGE", "192.0.2.1:9092:9096")
-    assert dot.dot_address() is None
+    monkeypatch.setenv("AGENTCALL_DOTS", TWO)
+    assert dot.phone_dot() is None
     switch.write_text("on\n")
-    assert dot.dot_address() == ("192.0.2.1", 9092, 9096)
+    assert dot.phone_dot() == ("First", "Firstly", "192.0.2.1", 9092, 9096)
+    switch.write_text("Second\n")
+    assert dot.phone_dot().host == "192.0.2.2"
     switch.write_text("off\n")
-    assert dot.dot_address() is None
+    assert dot.phone_dot() is None
+
+
+def test_a_broken_entry_does_not_hide_the_other_dots(monkeypatch):
+    monkeypatch.setenv("AGENTCALL_DOTS", "Broken; " + TWO + ";")
+    assert [one.name for one in dot.dots()] == ["First", "Second"]
+    assert "Firstly" in dot.dots()[0].words["asked"]
+
+
+def test_he_hears_the_words_first_and_then_the_ringing():
+    async def silent(reader, writer):
+        await reader.read()
+    outcome, caller = call(silent, talks, answer_seconds=0.2, words=SPEECH * 3)
+    assert outcome == "no_answer" and caller.heard[:4] == [SPEECH] * 3 + [dot.ringing(0)]
+
 
 def test_matrix_audio_uses_48k_frames_in_both_directions():
     incoming = struct.pack("<960h", *(int(6000 * math.sin(2 * math.pi * 300 * i / 48000)) for i in range(960)))
@@ -208,10 +228,10 @@ def test_matrix_no_answer_keeps_fallback_and_valid_ringing():
 def test_matrix_gets_the_dot_only_for_the_named_pair(tmp_path, monkeypatch):
     switch = tmp_path / "incoming-dot-matrix"
     monkeypatch.setenv("AGENTCALL_MATRIX_DOT_SWITCH", str(switch))
-    monkeypatch.setenv("AGENTCALL_DOT_BRIDGE", "192.0.2.1:9092:9096")
+    monkeypatch.setenv("AGENTCALL_DOTS", TWO)
     owner, bot = "@owner:matrix.example", "@bot:matrix.example"
-    assert dot.matrix_dot_address(owner, bot) is None
-    switch.write_text(f"{owner} {bot}\n")
-    assert dot.matrix_dot_address(owner, bot) == ("192.0.2.1", 9092, 9096)
-    assert dot.matrix_dot_address(bot, owner) is None
-    assert dot.matrix_dot_address("@who:matrix.example", bot) is None
+    assert dot.matrix_dot(owner, bot) is None
+    switch.write_text(f"{owner} {bot} Second\n")
+    assert dot.matrix_dot(owner, bot).name == "Second"
+    assert dot.matrix_dot(bot, owner) is None
+    assert dot.matrix_dot("@who:matrix.example", bot) is None

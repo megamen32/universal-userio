@@ -177,7 +177,6 @@ def call_peer_snapshot(account_ref: str, actual_peer: str) -> tuple[str, str]:
 
 
 OWNER_GREETING = "Алло, я ваш личный помощник. Чем могу помочь?"
-DOT_OPENINGS = {'no_answer': 'Гоша не берёт трубку, вместо него я.', 'dot_left': 'Гоша отключился, дальше я.'}
 LOADING_WORDS = ('Распознавание речи ещё загружается. Говорите, я запомню и отвечу.',
                  'Ещё загружается, не кладите трубку.', 'Нужно ещё немного времени, я на линии.')
 WAITING_WORDS = ('Ещё смотрю.', 'Пока работаю над этим.', 'Нужно ещё немного времени.')
@@ -2340,7 +2339,7 @@ class PreparedCall:
     # Host gateway-incoming executes Answer before connecting this prepared UUID.
     host_answered_incoming: bool = False
     # Only trusted host preparation may opt this individual call into the Dot: its bridge, (host, port, port).
-    dot_address: tuple | None = None
+    dot: tuple | None = None  # agentcall_dot.Dot
     # The admitted Matrix callee has no physical phone key event source.
     matrix_inbound_transport: bool = False
 
@@ -3084,10 +3083,10 @@ class CallController:
     def prepare_incoming(self, caller: str) -> dict[str, Any]:
         expected = normalized_peer_digits(self.config.outbound_target)
         owner = len(expected) >= 8 and normalized_peer_digits(caller) == expected
-        address = None
+        dot = None
         if owner:
-            from agentcall_dot import dot_address
-            address = dot_address()
+            from agentcall_dot import phone_dot
+            dot = phone_dot()
         account_ref, peer_ref = call_peer_snapshot(self.config.peer_account_ref, caller)
         peer_label = '+' + normalized_peer_digits(caller) if account_ref else ''
         self._prune()
@@ -3106,7 +3105,7 @@ class CallController:
             'Владелец сам позвонил личному помощнику. Выясни его задачу, не предполагай цель звонка.' if owner else '',
             sanitize_agent_context({'call_mode':'incoming' if owner else 'incoming_guest'}), time.time(), wait_prompts,
             account_ref=account_ref, peer_ref=peer_ref,
-            peer_label=peer_label, host_answered_incoming=True, dot_address=address,
+            peer_label=peer_label, host_answered_incoming=True, dot=dot,
         )
         _log(f"incoming prepared call={call_id} mode={'owner' if owner else 'guest'}")
         return {'ok':True, 'call_id':call_id}
@@ -4300,19 +4299,21 @@ async def handle_call(
             from agentcall_phone_keys import PhoneKeys
             phone_keys = PhoneKeys()
             phone_keys.start(config.fast_agent_home)
-        if host_answered_incoming and not qa and prepared.dot_address is not None:
+        if host_answered_incoming and not qa and prepared.dot is not None:
             from agentcall_dot import talk_to_dot, wants_assistant
             if wants_assistant():
                 _log(f'call={call_id} dialed again at once: the assistant answers')
             else:
                 # ChatGPT keeps its own record of a talk with the dot, so none is made here.
                 asked = time.monotonic()
-                outcome = await talk_to_dot(reader, writer, prepared.dot_address, phone=phone_keys)
+                words = prepared.dot.words
+                outcome = await talk_to_dot(reader, writer, prepared.dot, phone=phone_keys,
+                                            words=READY_SPEECH.get(text_for_speech(words['asked']), b''))
                 _log(f'call={call_id} dot outcome={outcome}')
                 if outcome == 'hung_up':
                     termination_reason = 'caller_hung_up'
                     return
-                opening = DOT_OPENINGS.get(outcome, '')
+                opening = words.get(outcome, '')
                 if time.monotonic() - asked > 90 and recognition_ready.is_set():  # unloaded during a long talk
                     loading.append(asyncio.create_task(load_recognition()))
                     await asyncio.sleep(0)
@@ -4858,7 +4859,9 @@ async def prepare_fixed_speech(config: BackendConfig) -> None:
     """Speak the known phrases once, so that a call needs neither synthesis nor ffmpeg nor the disk for them."""
     controller = CallController(config, {})
     greeting_wav = Path(config.incoming_greeting_wav)
-    for phrase in (OWNER_GREETING, *DOT_OPENINGS.values(), *LOADING_WORDS, *WAITING_WORDS, *CODE_WORDS):
+    from agentcall_dot import dots
+    about_dots = [phrase for dot in dots() for phrase in dot.words.values()]
+    for phrase in (OWNER_GREETING, *about_dots, *LOADING_WORDS, *WAITING_WORDS, *CODE_WORDS):
         text = text_for_speech(phrase)
         while text not in READY_SPEECH:
             try:

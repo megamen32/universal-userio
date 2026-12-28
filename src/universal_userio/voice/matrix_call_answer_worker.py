@@ -442,9 +442,9 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         greeting_pcm = READY_SPEECH.get(text_for_speech(greeting)) or await asyncio.to_thread(
             LocalSpeechPipeline(config).synthesize, greeting)
         try:
-            from .agentcall_dot import matrix_dot_address
+            from .agentcall_dot import matrix_dot
         except ImportError:  # pragma: no cover - the flat runtime layout
-            from agentcall_dot import matrix_dot_address
+            from agentcall_dot import matrix_dot
         prepared = PreparedCall(
             greeting, greeting_pcm, "", bytes(320),
             "Владелец звонит личному помощнику через Matrix. Выясни его задачу, не предполагай цель звонка." if owner else "",
@@ -454,7 +454,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             account_ref=str(account.get("id") or ""), peer_ref=room_id, peer_label=caller,
             host_answered_incoming=True,
             matrix_inbound_transport=True,
-            dot_address=matrix_dot_address(caller, own_user_id),
+            dot=matrix_dot(caller, own_user_id),
         )
         media_tasks.add(asyncio.create_task(watch_call(room, caller, hang_up, writer)))
         audio_reader.feed_data(pack_audiosocket_frame(UUID_KIND, uuid.UUID(engine_call_id).bytes))

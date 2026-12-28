@@ -482,12 +482,12 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp
         def on(self, event):
             return lambda function: function
 
-    monkeypatch.setenv("AGENTCALL_DOT_BRIDGE", "192.0.2.1:9092:9096")
+    monkeypatch.setenv("AGENTCALL_DOTS", "First First 192.0.2.1:9092:9096")
     monkeypatch.setenv("AGENTCALL_MATRIX_DOT_SWITCH", str(tmp_path / "switch"))
     if variant in {"dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript"}:
         (tmp_path / "switch").write_text(" ".join((
             fixture_caller if variant != "dot_wrong_caller" else "@other-caller:matrix.example",
-            fixture_callee if variant != "dot_wrong_callee" else "@other:matrix.example")) + "\n")
+            fixture_callee if variant != "dot_wrong_callee" else "@other:matrix.example", "First")) + "\n")
     frames = []
     class Source:
         async def capture_frame(self, frame):
@@ -574,8 +574,7 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp
     async def fake_handle(reader, writer, broker, config, prepared):
         call_id = next(iter(prepared))
         assert prepared[call_id].matrix_inbound_transport is True
-        assert prepared[call_id].dot_address == (
-            ("192.0.2.1", 9092, 9096) if variant in {"dot_owner", "dot_pcm_without_transcript"} else None)
+        assert (prepared[call_id].dot is not None) is (variant in {"dot_owner", "dot_pcm_without_transcript"})
         # A registered caller who is not the owner gets no commands and no incidents.
         assert prepared[call_id].agent_context["call_mode"] == ("incoming_guest" if variant == "exact" else "incoming")
         if variant == "dot_pcm_without_transcript":

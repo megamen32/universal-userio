@@ -13,6 +13,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from typing import NamedTuple
 
 AUDIO, MATRIX_AUDIO, HANGUP, CALL_ID = 0x10, 0x16, 0x00, 0x01
 ANSWER_SECONDS = 15
@@ -24,31 +25,56 @@ _last_dot_call = (0.0, 0.0)  # when it ended, how long it lasted
 STATE = "/var/lib/agentcall/phone-line/state/"
 
 
-def dot_address() -> tuple[str, int, int] | None:
-    """Host, request port and sound port of the dot; None when the owner's calls go straight to the assistant."""
-    switch = Path(os.environ.get("AGENTCALL_DOT_SWITCH", STATE + "incoming-dot"))
+class Dot(NamedTuple):
+    name: str
+    whom: str  # the same name after "Переключаю на"
+    host: str
+    request_port: int
+    sound_port: int
+
+    @property
+    def words(self) -> dict[str, str]:
+        """What the caller hears from us about this dot; spoken beforehand by prepare_fixed_speech."""
+        return {"asked": f"Переключаю на {self.whom}.",
+                "no_answer": f"{self.name} не берёт трубку, отвечаю я.",
+                "dot_left": f"{self.name} уже не на линии, дальше я."}
+
+
+def dots() -> list[Dot]:
+    """AGENTCALL_DOTS: "Гоша Гошу 192.0.2.1:9092:9096; Пэт Пэт 192.0.2.1:9192:9196". One more dot is one more entry."""
+    found = []
+    for entry in os.environ.get("AGENTCALL_DOTS", "").split(";"):
+        try:
+            name, whom, address = entry.split()
+            host, request, sound = address.split(":")
+            found.append(Dot(name, whom, host, int(request), int(sound)))
+        except ValueError:
+            if entry.strip():
+                print("[agentcall] a dot in AGENTCALL_DOTS is not understood", file=sys.stderr, flush=True)
+    return found
+
+
+def _named(name: str) -> Dot | None:
+    """`on` is the first dot of the list."""
+    return next((dot for dot in dots() if name in (dot.name, "on")), None)
+
+
+def phone_dot() -> Dot | None:
+    """The dot for the owner's phone calls. The switch is a file with its name; without it the assistant answers."""
     try:
-        return bridge_address() if switch.read_text().strip() == "on" else None
+        return _named(Path(os.environ.get("AGENTCALL_DOT_SWITCH", STATE + "incoming-dot")).read_text().strip())
     except OSError:
         return None
 
 
-def bridge_address() -> tuple[str, int, int] | None:
-    try:
-        host, request, sound = os.environ["AGENTCALL_DOT_BRIDGE"].split(":")
-        return host, int(request), int(sound)
-    except (KeyError, ValueError):
-        return None
-
-
-def matrix_dot_address(caller: str, callee: str) -> tuple[str, int, int] | None:
-    """The same for a Matrix call. The switch is a file with lines "<who calls> <whom>": nobody else gets the dot."""
+def matrix_dot(caller: str, callee: str) -> Dot | None:
+    """The same for a Matrix call: lines "<who calls> <whom> <name of the dot>". Nobody else gets a dot."""
     switch = Path(os.environ.get("AGENTCALL_MATRIX_DOT_SWITCH", STATE + "incoming-dot-matrix"))
     try:
-        pairs = [line.split() for line in switch.read_text().splitlines()]
+        lines = [line.split() for line in switch.read_text().splitlines()]
     except OSError:
         return None
-    return bridge_address() if [caller, callee] in pairs else None
+    return next((_named(line[2]) for line in lines if len(line) == 3 and line[:2] == [caller, callee]), None)
 
 
 def wants_assistant(now: float | None = None) -> bool:
@@ -122,26 +148,25 @@ class _CallerPCM:
         return frame(self.kind, converted)
 
 
-async def talk_to_dot(reader, writer, address, *, phone=None, answer_seconds: float = ANSWER_SECONDS) -> str:
+async def talk_to_dot(reader, writer, dot: Dot, *, words: bytes = b"", phone=None, answer_seconds: float = ANSWER_SECONDS) -> str:
     """Join the caller with the dot. Returns 'hung_up', or why the assistant takes over:
-    'no_answer', 'key' or 'dot_left'. `phone` reports keys that never become a sound (PhoneKeys)."""
+    'no_answer', 'key' or 'dot_left'. `words` (8 kHz speech) are heard before the ringing. `phone` reports keys that never become a sound (PhoneKeys)."""
     global _last_dot_call
     try:
         pcm = _CallerPCM(getattr(writer, 'sample_rate', 8000))
     except ValueError:
         return 'no_answer'
     from agentcall_voice_access import ToneDetector
-    host, request_port, sound_port = address
     keys = ToneDetector(blocks=4)  # longer than any vowel keeps two pure tones
     started, answered = time.monotonic(), asyncio.Event()
-    dot_writer, tasks, stopping = None, [], False
+    dot_writer, tasks, stopping, outcome = None, [], False, ''
     sent = started  # the bridge takes thirty seconds without a frame for a dead line
     picked_up, spoken = None, 0  # for the log: seconds until the answer, frames with sound in them
 
     async def connect():
         nonlocal dot_writer, picked_up, spoken
-        call_id = await ask_for_dot(host, request_port)
-        dot_reader, dot_writer = await asyncio.open_connection(host, sound_port)
+        call_id = await ask_for_dot(dot.host, dot.request_port)
+        dot_reader, dot_writer = await asyncio.open_connection(dot.host, dot.sound_port)
         dot_writer.write(frame(CALL_ID, call_id))
         while True:
             kind, body = await _read(dot_reader)
@@ -198,12 +223,12 @@ async def talk_to_dot(reader, writer, address, *, phone=None, answer_seconds: fl
         return "key"
 
     async def ring():
-        index = 0
+        index, said = 0, len(words) // 320
         while not answered.is_set():
             if index * 0.02 >= answer_seconds:
                 return "no_answer"
             try:
-                writer.write(pcm.to_caller(ringing(index)))
+                writer.write(pcm.to_caller(words[index * 320:(index + 1) * 320] if index < said else ringing(index - said)))
                 await writer.drain()
             except OSError:
                 return "hung_up"
@@ -217,7 +242,8 @@ async def talk_to_dot(reader, writer, address, *, phone=None, answer_seconds: fl
     try:
         tasks = [asyncio.create_task(side()) for side in (caller_side, dot_side, key_side, ring)]
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        return next(task for task in tasks if task in done).result()
+        outcome = next(task for task in tasks if task in done).result()
+        return outcome
     finally:
         stopping = True
         if tasks:
@@ -227,6 +253,8 @@ async def talk_to_dot(reader, writer, address, *, phone=None, answer_seconds: fl
         await asyncio.gather(*tasks, return_exceptions=True)
         if dot_writer is not None:
             dot_writer.close()
-        _last_dot_call = (time.monotonic(), time.monotonic() - started)
+        lasted = time.monotonic() - started
+        if outcome == "hung_up":
+            _last_dot_call = (time.monotonic(), lasted)
         print(f"[agentcall] dot picked_up={'no' if picked_up is None else f'{picked_up:.1f}s'} spoke={spoken / 50:.1f}s "
-              f"lasted={_last_dot_call[1]:.1f}s", file=sys.stderr, flush=True)
+              f"lasted={lasted:.1f}s", file=sys.stderr, flush=True)
