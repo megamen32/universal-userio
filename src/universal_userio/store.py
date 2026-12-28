@@ -6114,6 +6114,11 @@ class SQLiteUserIOStore:
                 (scoped_user, conversation_id))
             if cursor.rowcount:
                 self._bump_workspace_policy(scoped_user)
+        # Confirm the desired scoped absence after commit. A row count alone
+        # says nothing about the current exclusion state.
+        if any(item["conversation_id"] == conversation_id
+               for item in self.workspace_exclusions(user_id=scoped_user)):
+            raise RuntimeError("workspace exclusion removal not observed")
         return cursor.rowcount > 0
 
     def automatic_ai_paused(self, *, user_id: str | None = None) -> bool:
@@ -6293,6 +6298,10 @@ class SQLiteUserIOStore:
                 (scoped_user, event["seq"], worker, action, now,
                  None if prior_status is None else str(prior_status)),
             )
+        self._verify_workspace_claim_log(
+            user_id=scoped_user, event_seq=int(event["seq"]), worker_id=worker,
+            action=action, at=now,
+        )
         return {
             "event": event | {
                 "batch_messages": self.automatic_batch_events(int(event["seq"]), user_id=scoped_user) if automatic else [],
@@ -6373,6 +6382,10 @@ class SQLiteUserIOStore:
                 (scoped_user, event_seq, worker, action, now, detail),
             )
             attempts = int(row["attempts"])
+        self._verify_workspace_claim_log(
+            user_id=scoped_user, event_seq=event_seq, worker_id=worker,
+            action=action, at=now,
+        )
         return {
             "event_seq": event_seq, "worker_id": worker, "status": status,
             "lease_expires_at": expires_at, "attempts": attempts,
@@ -6387,6 +6400,19 @@ class SQLiteUserIOStore:
 
     def fail_workspace_claim(self, **kwargs: object) -> dict[str, object]:
         return self._workspace_claim_transition(action="failed", **kwargs)
+
+    def _verify_workspace_claim_log(
+        self, *, user_id: str, event_seq: int, worker_id: str, action: str, at: float,
+    ) -> None:
+        # Read the committed attempt, not just the current state: a failed
+        # attempt can be reclaimed by another worker between commit and read.
+        receipt = self.workspace_claim_log(event_seq=event_seq, user_id=user_id)
+        if not any(
+            row["event_seq"] == event_seq and row["worker_id"] == worker_id
+            and row["action"] == action and row["at"] == at
+            for row in receipt["log"]
+        ):
+            raise RuntimeError("workspace claim attempt not persisted")
 
     def workspace_claim_log(
         self, *, event_seq: int, user_id: str | None = None,
