@@ -1,5 +1,7 @@
 # Connector unification rollout
 
+The staged dates across all runtime domains are indexed in the [Rust migration roadmap](rust-migration-roadmap.md). The existing dated code markers, not a separate reminder process, enforce retirement.
+
 Living plan, 2026-12-15. Owner-approved direction; all steps pending unless
 marked otherwise. Authority for product boundaries, account ownership and
 contact policy: [communications architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md).
