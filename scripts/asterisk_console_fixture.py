@@ -15,10 +15,11 @@ from asterisk_archive_input import LOADER, PREFIX, verify_cli
 def loaded_libraries(trace: str, root: Path) -> set[str]:
     """Fail if the loader actually mapped or initialized a host library."""
     found = set()
+    unresolved_sonames = set()
     for line in trace.splitlines():
-        match = re.search(r"calling (?:init|fini):\s+(\S+)", line)
-        if not match:
-            match = re.search(r"file=(\S+)\s+\[\d+\];\s+generating link map", line)
+        initialization = re.search(r"calling (?:init|fini):\s+(\S+)", line)
+        mapping = re.search(r"file=(\S+)\s+\[\d+\];\s+generating link map", line)
+        match = initialization or mapping
         if not match:
             continue
         name = match.group(1)
@@ -27,10 +28,15 @@ def loaded_libraries(trace: str, root: Path) -> set[str]:
         if not re.search(r"\.so(?:\.|$)", Path(name).name):
             continue
         path = Path(name)
+        if mapping and not initialization and path.parent == Path("."):
+            # glibc describes the requested SONAME in this event, not the
+            # resolved path. Require a later explicit bundled-path event.
+            unresolved_sonames.add(path.name)
+            continue
         if path.parent != root or path.name in {"", ".", ".."}:
             raise ValueError(f"outside locked library closure: {name}")
         found.add(path.name)
-    if "libc.so.6" not in found:
+    if "libc.so.6" not in found or unresolved_sonames - found:
         raise ValueError("incomplete actual library load trace")
     return found
 
