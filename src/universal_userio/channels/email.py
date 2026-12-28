@@ -205,6 +205,8 @@ def _sent_mailbox_argument(rows: list) -> bytes | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
+# REMOVE_AFTER 2027-02-28: replace the Python SMTP/IMAP transport with the Rust mail adapter;
+# preserve accepted DATA evidence, native Sent UID readback and attachment limits.
 class SmtpImapTransport:
     """Blocking stdlib SMTP/IMAP transport; :class:`EmailChannel` runs it in a thread."""
 
@@ -406,6 +408,8 @@ class EmailOperatorReceipt:
     out: bool = True
 
 
+# REMOVE_AFTER 2027-02-28: retire the Python direct email channel/account config path after
+# registered Rust mail capabilities preserve stable operator IDs, native readback and media parity.
 class EmailChannel:
     """Universal email channel over an injected SMTP/IMAP transport."""
 

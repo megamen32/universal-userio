@@ -871,6 +871,8 @@ class TelegramQrHttpOutbox:
 _GMAIL_PREFIX = "himalaya:"
 
 
+# REMOVE_AFTER 2027-02-28: retire the Python Himalaya SMTP outbox and separate Sent append
+# wrapper after the Rust mail adapter preserves stable IDs and truthful submission evidence.
 class HimalayaGmailOutbox:
     """Send one explicitly approved Gmail reply through the configured Himalaya SMTP account.
 

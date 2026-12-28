@@ -13,6 +13,8 @@ from email.utils import getaddresses, parseaddr
 from typing import Any
 
 
+# REMOVE_AFTER 2027-02-28: retire the Python/Himalaya Sent verifier after the Rust mail
+# adapter performs a bounded exact same-account native lookup without replaying sends.
 def _cmd(outbox: Any, argv: list[str], *, timeout: int = 15) -> bytes:
     result = outbox._runner(argv, capture_output=True, timeout=timeout,
                             check=False)

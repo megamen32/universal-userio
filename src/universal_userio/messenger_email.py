@@ -18,6 +18,8 @@ def mail_address(value):
     return isinstance(value, str) and parseaddr(value)[1] == value and bool(re.fullmatch(r'[^\s@<>]+@[^\s@<>]+', value))
 
 
+# REMOVE_AFTER 2027-02-14: retire the Python Gmail messenger provider after the Rust account
+# connector serves the same owned mirror, native receipt reconciliation and reply contract.
 class GmailMessengerProvider:
     operations = frozenset({'reply'})  # Inbox history is the maintained mirror, not live IMAP refresh.
 

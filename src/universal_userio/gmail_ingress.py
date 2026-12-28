@@ -63,6 +63,8 @@ class NoticePlaceEmailNotifier:
                 raise RuntimeError(f"NoticePlace returned HTTP {response.status}")
 
 
+# REMOVE_AFTER 2027-03-14: retire the Python Gmail ingress worker and HTTP sink after Rust
+# owns account enrollment, durable cursor writes, notification dedup and partial poll counters.
 class UserIOIngressClient:
     def __init__(self, base_url: str, token: str, *, notifier: object | None = None) -> None:
         self.base_url, self.token = base_url.rstrip("/"), token

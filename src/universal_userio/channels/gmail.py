@@ -194,6 +194,8 @@ def _himalaya_operation(args: tuple[str, ...]) -> str:
     return "unknown"
 
 
+# REMOVE_AFTER 2027-03-14: replace the Python Himalaya polling subprocess wrapper with the
+# Rust bounded mailbox reader; preserve cursor/UID semantics and sanitized failure classification.
 class HimalayaReader:
     def __init__(
         self, binary: str, account: str, *, mailbox: str = "Inbox",
