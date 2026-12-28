@@ -22,7 +22,7 @@ class MaxQrLogin:
             raise ValueError('exact expected MAX account required')
         self.expected_user=expected_user
         self.device_id=str(uuid.uuid4())
-        self.client=client or MaxClient('',self.device_id,app_version='26.10.3',
+        self.client=client or MaxClient('',self.device_id,
             transport=MaxTransport(socks_host=socks_host,socks_port=socks_port,web_auth=True))
         self._track='';self._ready=False;self._completed=False
 
