@@ -37,6 +37,9 @@ _UNVERIFIED_IDENTITY = MappingProxyType(
 )
 
 
+# REMOVE_AFTER 2027-02-14: retire this Python retention timer once the Rust supervisor
+# owns one monotonic bounded sweep and the canonical store retention port is ready.
+# Never run two sweepers or change retained user data as part of the language cutover.
 class SummaryCacheMaintenance:
     """Bounded periodic retention sweep driven by HTTPServer.service_actions."""
 

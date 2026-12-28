@@ -28,6 +28,9 @@ class MeshOutcomeUnknown(RuntimeError):
         self.task_id = task_id
 
 
+# REMOVE_AFTER 2027-02-21: replace the Python Unix HTTP task transport and run_task
+# with the Rust Mesh task adapter, preserving exact task IDs and unavailable versus
+# post-submission unknown outcomes. Keep current endpoint/model configuration unchanged.
 class UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, path: str, timeout: float):
         super().__init__("localhost", timeout=timeout)

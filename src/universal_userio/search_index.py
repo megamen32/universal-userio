@@ -45,6 +45,10 @@ def _seconds(value: str, default: int, *, maximum: int) -> float:
         return float(default)
 
 
+# REMOVE_AFTER 2027-04-30: retire the Python indexing supervisor after the Rust
+# single-writer worker preserves per-user opt-in, budgets, cursors and WAL policy.
+# Coordinate with the scoped semantic/Qwen migration; no index deletion or re-embedding
+# is implied by removing this scheduler.
 class IndexWorker:
     """One bounded worker for every owner who explicitly opted in.
 

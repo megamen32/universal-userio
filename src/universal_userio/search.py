@@ -14,6 +14,9 @@ from functools import lru_cache
 SEARCH_BACKFILL_BATCH = 1_000
 
 
+# REMOVE_AFTER 2027-03-15: replace the Python search normalization/UDF with a native
+# Rust function only after golden Unicode/phone fixtures and persisted FTS trigger
+# compatibility pass. Preserve existing search indexes and message identities.
 def normalize(value: object) -> str:
     text = unicodedata.normalize('NFKC', str(value or '')).casefold().replace('ё', 'е')
     # Telephone formatting and @ are presentation, not identity.
@@ -449,6 +452,9 @@ def text_coverage(store: Any, *, user_id: str) -> dict[str, Any]:
     return {"messages": int(messages), "conversations": int(conversations), "exact": True}
 
 
+# REMOVE_AFTER 2027-03-31: retire the Python message/conversation query execution
+# boundary after Rust read parity (scope, ranking, paging, live-row revalidation,
+# coverage and semantic fallback). Preserve the current SQLite/Qdrant namespaces.
 def search_messages(store: Any, query: str, *, source: str | None = None, account_ref: str | None = None,
                     limit: int = 50, user_id: str | None = None, match_type: str = 'all',
                     offset: int = 0, conversation_ids: Sequence[str] = (), mode: str = 'text',
