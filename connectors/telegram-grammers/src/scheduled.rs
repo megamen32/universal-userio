@@ -1,4 +1,5 @@
-use crate::{native::hash, store::Config};
+use crate::{native::{hash, OwnershipGuard}, scheduled_receipts::Ledger, store::Config};
+use grammers_tl_types::Serializable;
 use grammers_tl_types::{enums as e, functions::messages as api, types as t};
 use opentele2_grammers::client::Invoker;
 use rusqlite::{params, Connection};
@@ -143,6 +144,16 @@ mod reconciliation_tests {
     }
 
     #[test]
+    fn scheduled_queue_readback_requires_all_exact_correlated_ids() {
+        let rows=vec![json!({"message_id":77,"text":"first","schedule_date":2000}),
+                      json!({"message_id":78,"text":"","schedule_date":2000})];
+        assert!(verify_schedule(&rows,&[77,78],"first",2000));
+        assert!(!verify_schedule(&rows,&[77,79],"first",2000));
+        assert!(!verify_schedule(&rows,&[78,77],"first",2000));
+        assert!(!verify_schedule(&rows,&[77,78],"first",2001));
+    }
+
+    #[test]
     fn lost_cancel_ack_needs_absent_future_id() {
         assert_eq!(cancel_readback(&[],77,false,Some(2000),1000).unwrap(),json!({"cancelled":true,"message_id":77}));
         assert!(cancel_readback(&[json!({"message_id":77})],77,false,Some(2000),1000).is_err());
@@ -237,6 +248,7 @@ pub(crate) async fn execute<I: Invoker>(
     client: Option<&grammers_client::Client>,
     peer: e::InputPeer,
     c: &Config,
+    owner: &OwnershipGuard,
     v: Value,
 ) -> Result<Value> {
     if v["op"].as_str().unwrap_or("").starts_with("scheduled_") {
@@ -247,6 +259,10 @@ pub(crate) async fn execute<I: Invoker>(
     let message = v["text"].as_str().ok_or("invalid_request")?.to_string();
     let key = hash(format!("post:{}:{}:{}", c.user, c.account, v["request_id"]).as_bytes());
     let random_id = i64::from_str_radix(&key[..15], 16).unwrap();
+    let schedule_date = v.get("schedule_date").map(date).transpose()?;
+    let peer_ref=v["peer_ref"].as_str().ok_or("invalid_request")?;
+    let randoms=(0..count).map(|idx|random_id+idx as i64).collect::<Vec<_>>();
+    let binding=hash(format!("schedule:{}:{}:{}",c.user,c.account,v).as_bytes());
     let mut multi_media = vec![];
     for (idx, file) in files.into_iter().enumerate() {
         let mut media = upload(client.ok_or("unavailable")?, file).await?;
@@ -274,7 +290,16 @@ pub(crate) async fn execute<I: Invoker>(
             entities: None,
         });
     }
-    let schedule_date = v.get("schedule_date").map(date).transpose()?;
+    if let Some(when)=schedule_date {
+        let fresh={
+            let mut ledger=Ledger::open(owner,&c.account,true)?.ok_or("unknown")?;
+            ledger.reserve(&binding,peer_ref,&randoms)?
+        };
+        if !fresh {
+            let ids=recover_schedule(i,peer.clone(),owner,&c.account,&binding,peer_ref,&randoms,&message,when).await?;
+            return Ok(schedule_result(&ids,peer_ref,"scheduled"));
+        }
+    }
     let updates = match multi_media.len() {
         0 => {
             i.invoke(&api::SendMessage {
@@ -349,14 +374,27 @@ pub(crate) async fn execute<I: Invoker>(
             })
             .await
         }
-    }
-    .map_err(|error| match error {
+    };
+    let updates=match updates {
+        Ok(value)=>value,
+        Err(error)=>{
+            let reason=match &error {
         grammers_mtsender::InvocationError::Rpc(rpc) if matches!(rpc.name.as_str(),"MEDIA_INVALID"|"MEDIA_GROUPED_INVALID"|"PHOTO_INVALID_DIMENSIONS"|"PHOTO_EXT_INVALID"|"SCHEDULE_DATE_TOO_LATE"|"SCHEDULE_TOO_MUCH"|"CHAT_WRITE_FORBIDDEN"|"CHAT_ADMIN_REQUIRED"|"CHAT_SEND_MEDIA_FORBIDDEN"|"MESSAGE_TOO_LONG"|"MEDIA_CAPTION_TOO_LONG") => {
             eprintln!("Telegram rejected post: {}",rpc.name);
             "invalid_request"
         }
         _=>"unknown"
-    })?;
+            };
+            if reason=="unknown" {
+                if let Some(when)=schedule_date {
+                    let ids=recover_schedule(i,peer.clone(),owner,&c.account,&binding,peer_ref,&randoms,&message,when).await?;
+                    return Ok(schedule_result(&ids,peer_ref,"scheduled"));
+                }
+            }
+            return Err(reason);
+        }
+    };
+    let response_hash=hash(&updates.to_bytes());
     let mut ids = vec![0; count];
     let mut scheduled_ids = Vec::new();
     let list = match updates {
@@ -366,6 +404,7 @@ pub(crate) async fn execute<I: Invoker>(
             ids[0] = x.id;
             vec![]
         }
+        _ if schedule_date.is_some()=>vec![],
         _ => return Err("unknown"),
     };
     for u in list {
@@ -380,25 +419,65 @@ pub(crate) async fn execute<I: Invoker>(
             }
         }
     }
+    let mut used_unkeyed=false;
     if schedule_date.is_some() && scheduled_ids.len()==count && ids.iter().all(|id|*id==0) {
         ids=scheduled_ids;
-    }
-    if ids.iter().any(|id| *id <= 0) {
-        return Err("unknown");
+        used_unkeyed=true;
     }
     if let Some(when) = schedule_date {
-        let rows = history(i, peer).await?;
-        for (n, id) in ids.iter().enumerate() {
-            if !rows.iter().any(|r| {
-                r["message_id"] == *id
-                    && r["schedule_date"] == when
-                    && (n != 0 || r["text"] == message)
-            }) {
-                return Err("unknown");
+        // A direct response and its exact IDs are persisted before history.
+        // For albums, never infer a random-ID mapping from unkeyed scheduled
+        // update order: the catch-up stream can supply the exact mappings.
+        let keyed=count==1 || !used_unkeyed;
+        if keyed {
+            let ledger=Ledger::open(owner,&c.account,false)?.ok_or("unknown")?;
+            for (&random,&id) in randoms.iter().zip(&ids) {ledger.map(random,id,&response_hash)?;}
+        }
+        if used_unkeyed && count>1 {
+            // The successful original RPC's own scheduled update vector is
+            // still sufficient for the existing response contract after exact
+            // queue readback. It is not an independent random-ID mapping.
+            if verify_schedule(&history(i,peer.clone()).await?,&ids,&message,when) {
+                return Ok(schedule_result(&ids,peer_ref,"scheduled"));
             }
         }
+        let ids=recover_schedule(i,peer,owner,&c.account,&binding,peer_ref,&randoms,&message,when).await?;
+        return Ok(schedule_result(&ids,peer_ref,"scheduled"));
     }
-    Ok(
-        json!({"message_ref":ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),"peer_ref":v["peer_ref"],"status":if schedule_date.is_some(){"scheduled"}else{"sent"}}),
-    )
+    if ids.iter().any(|id| *id<=0) {return Err("unknown")}
+    Ok(schedule_result(&ids,peer_ref,"sent"))
+}
+
+fn schedule_result(ids:&[i32],peer:&str,status:&str)->Value {
+    json!({"message_ref":ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),
+           "peer_ref":peer,"status":status})
+}
+
+fn verify_schedule(rows:&[Value],ids:&[i32],message:&str,when:i32)->bool {
+    !ids.is_empty() && ids.iter().enumerate().all(|(n,id)|rows.iter().any(|row|
+        row["message_id"]==*id && row["schedule_date"]==when
+        && row["text"]==(if n==0 {message} else {""})))
+}
+
+async fn recover_schedule<I:Invoker>(
+    i:&I, peer:e::InputPeer, owner:&OwnershipGuard, account:&str,
+    binding:&str, peer_ref:&str, randoms:&[i64], text:&str, when:i32,
+)->Result<Vec<i32>> {
+    for attempt in 0..6 {
+        let ids={
+            let ledger=Ledger::open(owner,account,false)?.ok_or("unknown")?;
+            ledger.ids(binding,peer_ref,randoms)?
+        };
+        if let Some(ids)=ids {
+            if let Ok(rows)=history(i,peer.clone()).await {
+                if verify_schedule(&rows,&ids,text,when) {
+                    let mut ledger=Ledger::open(owner,account,false)?.ok_or("unknown")?;
+                    ledger.mark_verified(binding,peer_ref,randoms,&ids)?;
+                    return Ok(ids)
+                }
+            }
+        }
+        if attempt!=5 {tokio::time::sleep(std::time::Duration::from_millis(250)).await;}
+    }
+    Err("unknown") // no claim of absence or another send
 }
