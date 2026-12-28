@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from io import BytesIO
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Tuple
 from urllib.parse import parse_qs, urlparse
 
@@ -372,30 +374,106 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
             return None
         return self._contact_from_entity(entity)
 
-    async def add_contact(self, contact: Contact) -> Contact:
-        """Import a phone contact into the Telegram address book."""
+    async def _read_address_book(self) -> dict[int, Contact] | None:
+        """A full provider GetContacts result, never local entity-cache absence."""
+        try:
+            result = await self.client(functions.contacts.GetContactsRequest(hash=0))
+            refs, users = getattr(result, "contacts", None), getattr(result, "users", None)
+            if not isinstance(refs, list) or not isinstance(users, list):
+                return None
+            ids = [int(item.user_id) for item in refs]
+            if any(value <= 0 for value in ids) or len(set(ids)) != len(ids):
+                return None
+            by_id = {}
+            for row in users:
+                contact = self._contact_from_entity(row)
+                if contact is not None and type(contact.id) is int and contact.id in ids:
+                    if contact.id in by_id:
+                        return None
+                    by_id[contact.id] = contact
+            return by_id if set(by_id) == set(ids) else None
+        except Exception:
+            return None
 
-        phone = str(contact.phone or "").strip()
-        if not phone:
+    @staticmethod
+    def _phone_digits(phone) -> str:
+        value = str(phone or "")
+        return "".join(char for char in value if char.isascii() and char.isdigit())
+
+    async def _counter_mutation(self, verify, mutate):
+        """Check exact desired state, write once, then establish actual state.
+
+        A second attempt is allowed only after a failed first response AND a
+        full authoritative counter-read proving the same desired state absent.
+        Successful ACK plus ambiguous read never dispatches another mutation.
+        """
+        if await verify() is True:
+            return
+        for _ in range(2):
+            acknowledged = False
+            try:
+                await mutate()
+                acknowledged = True
+            except ChatOperationError:
+                # A scope conflict must not be replayed as a transport failure.
+                raise
+            except Exception:
+                pass
+            observed = await verify()
+            if observed is True:
+                return
+            if observed is None or acknowledged:
+                break
+        raise ChatOperationError("Telegram mutation readback could not verify the exact requested state")
+
+    async def add_contact(self, contact: Contact) -> Contact:
+        """Import by stable phone identity and read back the exact address-book entry."""
+        raw_phone=str(contact.phone or "").strip()
+        digits = self._phone_digits(raw_phone)
+        if not re.fullmatch(r"[+0-9 ()\-.]+",raw_phone) or not 7 <= len(digits) <= 15:
             raise ValueError("Telegram add_contact requires phone")
+        phone = "+" + digits
         first_name, last_name = self._contact_names(contact)
-        result = await self.client(
-            functions.contacts.ImportContactsRequest(
-                contacts=[
-                    types.InputPhoneContact(
-                        client_id=stable_ref_id(phone),
-                        phone=phone,
-                        first_name=first_name,
-                        last_name=last_name,
-                    )
-                ]
-            )
-        )
-        users = list(getattr(result, "users", ()) or ())
-        imported = self._contact_from_entity(users[0]) if users else None
-        if imported is None:
-            raise ChatOperationError(f"Telegram did not import contact: {phone}")
-        return imported
+        expected = int(contact.id) if contact.id is not None else None
+        if expected is not None and expected <= 0:
+            raise ValueError("Telegram contact ID is invalid")
+        client_id = stable_ref_id(phone)
+        observed = None
+        async def verify():
+            nonlocal observed
+            book = await self._read_address_book()
+            if book is None:
+                return None
+            matches = [row for row in book.values() if self._phone_digits(row.phone) == digits]
+            if expected is not None and any(row.id != expected for row in matches):
+                raise ChatOperationError("Telegram contact identity changed")
+            if len(matches) > 1:
+                raise ChatOperationError("Telegram contact identity ambiguous")
+            row = matches[0] if matches else (book.get(expected) if expected is not None else None)
+            if row is not None and (expected is None or row.id == expected):
+                # If an owned row hides its phone, the exact acknowledged ID
+                # is still sufficient for a name edit; never match a name alone.
+                if row.phone and self._phone_digits(row.phone) != digits:
+                    raise ChatOperationError("Telegram contact phone identity changed")
+                if (row.first_name or "", row.last_name or "") == (first_name, last_name):
+                    observed = row
+                    return True
+            return False
+        async def mutate():
+            nonlocal expected
+            result = await self.client(functions.contacts.ImportContactsRequest(
+                contacts=[types.InputPhoneContact(client_id=client_id,phone=phone,
+                                                   first_name=first_name,last_name=last_name)]))
+            matches = [int(item.user_id) for item in (getattr(result, "imported", ()) or ())
+                       if int(item.client_id) == client_id]
+            if len(matches) > 1 or (matches and expected is not None and expected != matches[0]):
+                raise ChatOperationError("Telegram import receipt identity conflict")
+            if matches:
+                expected = matches[0]
+        await self._counter_mutation(verify, mutate)
+        if observed is None:
+            raise ChatOperationError("Telegram contact readback unavailable")
+        return observed
 
     async def edit_contact(
         self,
@@ -415,6 +493,10 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
         current = await self.get_contact(contact)
         if current is None:
             raise LookupError(f"contact not found: {contact!r}")
+        if phone is not None and self._phone_digits(phone)!=self._phone_digits(current.phone):
+            # Importing a different number may target a different Telegram
+            # identity. A name edit cannot change the remote user's phone.
+            raise AdapterNotSupported("Telegram contact edit cannot change the provider phone identity")
         if display_name is not None and first_name is None and last_name is None:
             first_name, separator, parsed_last = display_name.strip().partition(" ")
             last_name = parsed_last if separator else ""
@@ -431,44 +513,120 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
         )
 
     async def remove_contact(self, contact: ContactRef) -> bool:
-        """Remove a peer from the Telegram address book."""
-
+        """Remove the exact peer and verify the full address-book counter-read."""
         entity = await self.client.get_entity(contact)
-        await self.client(functions.contacts.DeleteContactsRequest(id=[entity]))
+        if not isinstance(entity, types.User):
+            raise ChatOperationError("Telegram contact must be a user")
+        async def verify():
+            book = await self._read_address_book()
+            return None if book is None else entity.id not in book
+        async def mutate():
+            await self.client(functions.contacts.DeleteContactsRequest(id=[entity]))
+        await self._counter_mutation(verify, mutate)
         return True
 
-    async def add_contact_to_group(
-        self, contact: ContactRef, group: ChatRef
-    ) -> bool:
-        """Invite a contact to a Telegram group."""
-
-        member = await self.client.get_entity(contact)
-        target = await self.client.get_entity(self._chat_id(group))
-        if isinstance(target, types.Chat):
-            request = functions.messages.AddChatUserRequest(
-                chat_id=target.id, user_id=member, fwd_limit=0
-            )
-        else:
-            request = functions.channels.InviteToChannelRequest(
-                channel=target, users=[member]
-            )
+    async def _group_member_state(self, target, member) -> tuple[bool, bool] | None:
+        """Return (present, banned) only after exact authoritative participant read."""
         try:
-            await self.client(request)
-        except UserAlreadyParticipantError:
-            return True
-        return True
+            if isinstance(target, types.Chat):
+                result=await self.client(functions.messages.GetFullChatRequest(chat_id=target.id))
+                full=getattr(result,"full_chat",None)
+                participants=getattr(full,"participants",None)
+                if (getattr(full,"id",None)!=target.id
+                        or not isinstance(participants,types.ChatParticipants)
+                        or participants.chat_id!=target.id):
+                    return None
+                ids=[int(item.user_id) for item in participants.participants]
+                if len(set(ids))!=len(ids) or any(value<=0 for value in ids):
+                    return None
+                return member.id in ids, False
+            if not getattr(target,"megagroup",False):
+                return None
+            result=await self.client(GetParticipantRequest(target,member))
+            row=getattr(result,"participant",None)
+            if getattr(row,"user_id",getattr(getattr(row,"peer",None),"user_id",None))!=member.id:
+                return None
+            kind=type(row).__name__
+            if kind=="ChannelParticipantBanned":
+                banned=bool(getattr(row.banned_rights,"view_messages",False))
+                return not bool(getattr(row,"left",False)) and not banned,banned
+            if kind=="ChannelParticipantLeft":
+                return False,False
+            if kind in {"ChannelParticipant","ChannelParticipantSelf","ChannelParticipantAdmin","ChannelParticipantCreator"}:
+                return True,False
+            return None
+        except errors.UserNotParticipantError:
+            return False,False
+        except Exception:
+            return None
 
-    async def remove_contact_from_group(
-        self, contact: ContactRef, group: ChatRef
-    ) -> bool:
-        """Remove a contact from a group without leaving it permanently banned."""
-
+    async def add_contact_to_group(self, contact: ContactRef, group: ChatRef) -> bool:
+        """Invite an exact contact; success is an exact member, not the mutation ACK."""
         member = await self.client.get_entity(contact)
         target = await self.client.get_entity(self._chat_id(group))
-        kick = getattr(self.client, "kick_participant", None)
-        if kick is None:
-            raise AdapterNotSupported("Telegram client does not support removing group members")
-        await kick(target, member)
+        if not isinstance(member,types.User):
+            raise ChatOperationError("Telegram group participant must be a user")
+        if isinstance(target, types.Chat):
+            request=functions.messages.AddChatUserRequest(chat_id=target.id,user_id=member,fwd_limit=0)
+        elif getattr(target,"megagroup",False):
+            request=functions.channels.InviteToChannelRequest(channel=target,users=[member])
+        else:
+            raise ChatOperationError("Telegram group target is not a group")
+        async def verify():
+            state=await self._group_member_state(target,member)
+            if state is None or state[1]:
+                return None
+            return state[0]
+        async def mutate():
+            try:
+                await self.client(request)
+            except UserAlreadyParticipantError:
+                # Still require an exact member read, not only an RPC label.
+                pass
+        await self._counter_mutation(verify,mutate)
+        return True
+
+    async def remove_contact_from_group(self, contact: ContactRef, group: ChatRef) -> bool:
+        """Remove an exact member without silently leaving a permanent ban."""
+        member = await self.client.get_entity(contact)
+        target = await self.client.get_entity(self._chat_id(group))
+        if not isinstance(member,types.User):
+            raise ChatOperationError("Telegram group participant must be a user")
+        if isinstance(target,types.Chat):
+            async def verify():
+                state=await self._group_member_state(target,member)
+                return None if state is None else not state[0]
+            async def mutate():
+                await self.client(functions.messages.DeleteChatUserRequest(
+                    chat_id=target.id,user_id=member,revoke_history=False))
+            await self._counter_mutation(verify,mutate)
+            return True
+        if not getattr(target,"megagroup",False):
+            raise ChatOperationError("Telegram group target is not a group")
+        original=await self._group_member_state(target,member)
+        if original is None:
+            raise ChatOperationError("Telegram membership readback unavailable before removal")
+        if not original[0]:
+            # Never remove a pre-existing, separately imposed ban.
+            return True
+        async def banned():
+            state=await self._group_member_state(target,member)
+            return None if state is None else not state[0] and state[1]
+        async def ban():
+            await self.client(functions.channels.EditBannedRequest(channel=target,participant=member,
+                # Even a process failure between the verified ban and unban
+                # cannot strand the member under a permanent ban.
+                banned_rights=types.ChatBannedRights(
+                    until_date=datetime.now(timezone.utc)+timedelta(minutes=5),view_messages=True)))
+        await self._counter_mutation(banned,ban)
+        async def absent_unbanned():
+            state=await self._group_member_state(target,member)
+            return None if state is None else not state[0] and not state[1]
+        async def unban():
+            await self.client(functions.channels.EditBannedRequest(channel=target,participant=member,
+                banned_rights=types.ChatBannedRights(until_date=None)))
+        # Each of the two provider writes in kick is paired with its own read.
+        await self._counter_mutation(absent_unbanned,unban)
         return True
 
     async def send_message(
@@ -586,25 +744,49 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
             yield
 
     async def join_channel(self, link: str) -> bool:
-        """Join a channel or chat using either an invite or a public link."""
-        try:
-            if link.startswith("tg://join?"):
-                invite = parse_qs(urlparse(link).query).get("invite", [""])[0]
-                if not invite:
-                    return False
-                await self.client(ImportChatInviteRequest(invite))
-            elif "+" in link or "joinchat" in link:
-                invite = link.rsplit("/", 1)[-1].split("+")[-1]
-                await self.client(ImportChatInviteRequest(invite))
-            else:
-                username = link.rsplit("/", 1)[-1].lstrip("@")
-                await self.client(JoinChannelRequest(username))
-        except UserAlreadyParticipantError:
-            return True
-        except Exception:  # pragma: no cover - logging only
-            logger.exception("Failed to join %s:", link, exc_info=True)
+        """Join only after a negative read, and verify the actual membership."""
+        if link.startswith("tg://join?"):
+            invite=parse_qs(urlparse(link).query).get("invite",[""])[0]
+        elif "+" in link or "joinchat" in link:
+            invite=link.rsplit("/",1)[-1].split("+")[-1]
+        else:
+            username=link.rsplit("/",1)[-1].lstrip("@")
+            if not username:
+                return False
+            try:
+                return (await self.request_membership(username)).status is MembershipStatus.JOINED
+            except ChatOperationError:
+                return False
+        if not invite:
             return False
-        return True
+        async def verify():
+            try:
+                info=await self.client(functions.messages.CheckChatInviteRequest(hash=invite))
+                if isinstance(info,types.ChatInviteAlready):
+                    return True
+                if isinstance(info,types.ChatInvite):
+                    return False
+                return None
+            except Exception:
+                return None
+        before=await verify()
+        if before is None:
+            return False  # an unreadable invite is not proof of non-membership
+        if before is True:
+            return True
+        for _ in range(2):
+            acknowledged=False;requested=False
+            try:
+                await self.client(ImportChatInviteRequest(invite));acknowledged=True
+            except Exception as exc:
+                requested=type(exc).__name__=="InviteRequestSentError"
+            after=await verify()
+            if after is True:
+                return True
+            if after is None or requested or acknowledged:
+                return False
+            # Only an exact negative invite counter-read permits one reapply.
+        return False
 
     async def click_button(
         self, chat: ChatRef, message: Any, row: int, column: int
@@ -728,32 +910,80 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
     @staticmethod
     def _membership_from_error(channel: str, exc: Exception) -> MembershipResult:
         text = str(exc)
-        if "USER_BANNED_IN_CHANNEL" in text:
-            status = MembershipStatus.BANNED
-        elif "requested to join this chat" in text:
-            status = MembershipStatus.REQUESTED
+        if "USER_BANNED_IN_CHANNEL" in text or type(exc).__name__=="UserBannedInChannelError":
+            status=MembershipStatus.BANNED
+        elif "requested to join this chat" in text or type(exc).__name__=="InviteRequestSentError":
+            status=MembershipStatus.REQUESTED
+        elif isinstance(exc,errors.UserNotParticipantError):
+            status=MembershipStatus.NOT_SUBSCRIBED
         else:
-            status = MembershipStatus.NOT_SUBSCRIBED
-        return MembershipResult(channel=channel, status=status)
+            raise ChatOperationError("Telegram membership readback unavailable") from exc
+        return MembershipResult(channel=channel,status=status)
+
+    async def _inspect_membership_entity(self,channel,entity,actor_id) -> MembershipResult:
+        try:
+            actor=await self.client.get_me()
+            if actor.id!=actor_id:
+                raise ChatOperationError("Telegram membership actor changed")
+            read=await self.client(GetParticipantRequest(entity,"me"))
+            row=getattr(read,"participant",None)
+            if getattr(row,"user_id",getattr(getattr(row,"peer",None),"user_id",None))!=actor_id:
+                raise ChatOperationError("Telegram membership readback identity mismatch")
+            kind=type(row).__name__
+            if kind=="ChannelParticipantBanned":
+                status=MembershipStatus.BANNED if bool(getattr(row.banned_rights,"view_messages",False)) else (
+                    MembershipStatus.NOT_SUBSCRIBED if getattr(row,"left",False) else MembershipStatus.JOINED)
+            elif kind=="ChannelParticipantLeft":
+                status=MembershipStatus.NOT_SUBSCRIBED
+            elif kind in {"ChannelParticipant","ChannelParticipantSelf","ChannelParticipantAdmin","ChannelParticipantCreator"}:
+                status=MembershipStatus.JOINED
+            else:
+                raise ChatOperationError("Telegram membership readback incomplete")
+            return MembershipResult(channel=channel,status=status)
+        except ChatOperationError:
+            raise
+        except Exception as exc:
+            return self._membership_from_error(channel,exc)
 
     async def inspect_membership(self, channel: str) -> MembershipResult:
         try:
-            entity = await self.client.get_entity(channel)
-            await self.client(GetParticipantRequest(entity, "me"))
-            return MembershipResult(channel=channel, status=MembershipStatus.JOINED)
+            entity=await self.client.get_entity(channel)
+            actor=await self.client.get_me()
         except Exception as exc:
-            return self._membership_from_error(channel, exc)
+            return self._membership_from_error(channel,exc)
+        return await self._inspect_membership_entity(channel,entity,actor.id)
 
     async def request_membership(self, channel: str) -> MembershipResult:
-        current = await self.inspect_membership(channel)
+        # Keep the resolved peer and actor across both mutation and counter-read.
+        # A reassigned username must not let us verify a different channel.
+        try:
+            entity=await self.client.get_entity(channel)
+            actor=await self.client.get_me()
+        except Exception as exc:
+            raise ChatOperationError("Telegram join target could not be resolved") from exc
+        current=await self._inspect_membership_entity(channel,entity,actor.id)
         if current.status is not MembershipStatus.NOT_SUBSCRIBED:
             return current
-        try:
-            entity = await self.client.get_entity(channel)
-            await self.client(JoinChannelRequest(entity))
-            return MembershipResult(channel=channel, status=MembershipStatus.JOINED)
-        except Exception as exc:
-            return self._membership_from_error(channel, exc)
+        for _ in range(2):
+            acknowledged=False;requested=False
+            try:
+                await self.client(JoinChannelRequest(entity));acknowledged=True
+            except Exception as exc:
+                try:
+                    disposition=self._membership_from_error(channel,exc)
+                    requested=disposition.status is MembershipStatus.REQUESTED
+                    if disposition.status is MembershipStatus.BANNED:
+                        return disposition
+                except ChatOperationError:
+                    pass
+            current=await self._inspect_membership_entity(channel,entity,actor.id)
+            if current.status is not MembershipStatus.NOT_SUBSCRIBED:
+                return current
+            if requested:
+                return MembershipResult(channel=channel,status=MembershipStatus.REQUESTED)
+            if acknowledged:
+                break
+        raise ChatOperationError("Telegram join readback did not confirm membership")
 
     @staticmethod
     def _telegram_context(manager: "DialogueManager") -> dict[str, Any]:
