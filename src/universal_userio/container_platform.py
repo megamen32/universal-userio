@@ -123,6 +123,70 @@ def submit(args):
     return 0
 
 
+def _create_queue(queue, record):
+    try:
+        fd = os.open(queue, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(record, stream)
+        stream.flush(); os.fsync(stream.fileno())
+    return True
+
+
+def recover_transcription_jobs():
+    JOBS.mkdir(mode=0o700, exist_ok=True)
+    for folder in sorted(RECORDINGS.iterdir()):
+        if not folder.is_dir() or folder.name == JOBS.name:
+            continue
+        manifest_path = folder / 'manifest.json'
+        claim = folder / 'transcription-job.json'
+        if not manifest_path.is_file() or not claim.is_file():
+            continue
+        try:
+            manifest = json.loads(manifest_path.read_text())
+            record = json.loads(claim.read_text())
+        except (OSError, ValueError, TypeError):
+            continue
+        if manifest.get('complete') is not True:
+            continue
+        # Existing transcript evidence means active or terminal work; never
+        # relaunch it from a stale claim.
+        if (folder / 'transcript.json').is_file():
+            continue
+        if record.get('status') != 'SUBMIT_FAILED':
+            continue
+        try:
+            attempts = int(record.get('submitAttempts', 1))
+        except (TypeError, ValueError):
+            continue
+        if attempts < 1 or (record.get('status') == 'SUBMIT_FAILED' and attempts >= 3):
+            continue
+        queue = JOBS / f'{folder.name}.json'
+        if _create_queue(queue, {'id': folder.name, 'status': 'QUEUED', 'submitted_at': time.time()}):
+            return 1
+    return 0
+
+
+def process_transcription_round():
+    recover_transcription_jobs()
+    for path in sorted(JOBS.glob('*.json')):
+        record = json.loads(path.read_text())
+        if record['status'] != 'QUEUED':
+            continue
+        record['status'] = 'RUNNING'; private_write(path, record)
+        try:
+            result = subprocess.run([sys.executable,
+                '/usr/local/lib/agentcall/agentcall_recording_transcribe.py',
+                str(RECORDINGS / record['id'] / 'manifest.json')], timeout=1200)
+            record['status'] = 'COMPLETE' if result.returncode == 0 else 'FAILED'
+        except subprocess.TimeoutExpired:
+            record['status'] = 'UNKNOWN'
+        private_write(path, record)
+        return 1
+    return 0
+
+
 def transcriptions():
     JOBS.mkdir(mode=0o700, exist_ok=True)
     stopping = False
@@ -135,18 +199,7 @@ def transcriptions():
         if record['status'] == 'RUNNING':
             record['status'] = 'UNKNOWN'; private_write(path, record)
     while not stopping:
-        for path in sorted(JOBS.glob('*.json')):
-            record = json.loads(path.read_text())
-            if record['status'] != 'QUEUED' or stopping: continue
-            record['status'] = 'RUNNING'; private_write(path, record)
-            try:
-                result = subprocess.run([sys.executable,
-                    '/usr/local/lib/agentcall/agentcall_recording_transcribe.py',
-                    str(RECORDINGS / record['id'] / 'manifest.json')], timeout=1200)
-                record['status'] = 'COMPLETE' if result.returncode == 0 else 'FAILED'
-            except subprocess.TimeoutExpired:
-                record['status'] = 'UNKNOWN'
-            private_write(path, record)
+        process_transcription_round()
         time.sleep(1)
     return 0
 
