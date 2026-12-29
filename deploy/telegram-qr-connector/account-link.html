@@ -1,0 +1,46 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Доступ к Telegram · UserIO</title>
+<main><h1>UserIO · Telegram</h1><p id="product"></p>
+<p>Приложение сможет читать нужные ему чаты и отправлять сообщения от вашего имени. Подключение бесплатно. Доступ можно отозвать на этой странице или завершить сеанс в Telegram.</p>
+<p id="notice" role="status"></p>
+<button id="consent" hidden>Разрешить и показать QR-код</button>
+<img id="scan" hidden alt="Откройте Telegram → Настройки → Устройства и отсканируйте код">
+<form hidden><label>Облачный пароль Telegram <input required type="password" autocomplete="off"></label><button>Войти</button></form>
+<button id="cancel" hidden>Отменить</button><button id="revoke" hidden>Отозвать доступ</button>
+<a id="back" hidden>Вернуться в приложение</a></main>
+<script nonce="__NONCE__">
+const el=id=>document.getElementById(id), form=document.querySelector('form'), password=document.querySelector('input');
+let request_id=new URLSearchParams(location.search).get('request_id'),timer,seq=0;
+const ticket=location.hash.slice(1);
+history.replaceState(null,'',location.pathname+location.search);
+async function run(op,extra={}){
+  const n=++seq;
+  clearTimeout(timer);
+  try {
+    const response=await fetch('./'+op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id,...extra})});
+    if(!response.ok) throw Error();
+    const v=await response.json();
+    if(n!==seq)return;
+    request_id=v.request_id;
+    history.replaceState(null,'','?request_id='+request_id);
+    el('product').textContent='Приложение: '+v.name;
+    const waiting=v.state==='awaiting_person';
+    el('consent').hidden=!waiting||v.consent;
+    el('cancel').hidden=!waiting;
+    el('scan').hidden=!v.image;
+    if(v.image)el('scan').src=v.image;else el('scan').removeAttribute('src');
+    form.hidden=!v.password_needed;
+    el('revoke').hidden=v.state!=='connected';
+    el('back').hidden=waiting;
+    el('back').href=v.return_url;
+    el('notice').textContent=({connected:'Подключено. Сохраните эту страницу для отзыва доступа.',expired:'Ссылка истекла.',
+      cancelled:'Подключение отменено.',failed:v.reason==='account_in_use'?'Аккаунт уже подключён в UserIO.':'Войти не удалось.',
+      disconnected:v.reason==='logout_pending'?'Доступ закрыт. Проверяем выход.':'Доступ закрыт.'})[v.state]||
+      (v.retry?'Неверный пароль. Повторите ввод.':v.image?'В Telegram откройте Настройки → Устройства и отсканируйте код.':'');
+    if(waiting||v.reason==='logout_pending')timer=setTimeout(()=>run(v.reason==='logout_pending'?'revoke':'status'),1800);
+  }catch{el('notice').textContent='Ссылка недоступна. Откройте страницу в исходном браузере.';}
+}
+for(const op of ['consent','cancel','revoke'])el(op).onclick=()=>run(op);
+form.onsubmit=e=>{e.preventDefault();run('password',{password:password.value});password.value=''};
+run(ticket?'claim':'status',{ticket});
+</script></html>

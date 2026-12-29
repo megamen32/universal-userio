@@ -61,6 +61,7 @@ import { httpConnectOptions } from './http-connect-socket.mjs';
 import { ConnectionTCPObfuscated } from 'telegram/network/connection/TCPObfuscated.js';
 import { telegramTransportOptions } from './transport-options.mjs';
 import { logoutTelegramClient } from './account-disconnect.mjs';
+import {accountLinkHandler,beginLogin,logoutVerified,openSession,sealSession} from './account-link.mjs';
 import { chooseLoginSlot } from './login-slot.mjs';
 import { entityLabel, entityName, resolveDialogLabel } from "./dialog-label.mjs";
 import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin, readTelegramAdminStatus } from "./telegram-admin.mjs";
@@ -182,7 +183,19 @@ async function profileState(browserOwner) {
   rows.push(...raw.filter(row => !row.accountId && !["connected", "connected-unregistered"].includes(row.status)));
   return rows.sort((a, b) => (a.profileNumber || 999999) - (b.profileNumber || 999999));
 }
+const linkSecret=process.env.USERIO_LINK_SECRET;
+const linkControls=new Map();
+const linkedSlot=slot=>enrollmentOwners.owner(slot).startsWith('link_');
+const linkHandler=accountLinkHandler({secret:linkSecret,origin:process.env.USERIO_LINK_ORIGIN,
+  base:userIoUrl,body:readJsonBody,start:startLink,control:linkControl});
 for (const file of readdirSync(sessionsDir)) {
+  const grant=/^(account-\d+)\.grant$/.exec(file);
+  if(grant){
+    const slot=grant[1];
+    nextSlot=Math.max(nextSlot,Number(slot.slice(8))+1);
+    if(linkSecret && linkedSlot(slot)) void restoreGrant(slot).catch(()=>{});
+    continue;
+  }
   const match = /^account-(\d+)\.session$/.exec(file);
   if (!match) continue;
   const id = `account-${match[1]}`;
@@ -601,6 +614,126 @@ async function startQr(slot) {
     if (client) await disconnectAndRelease(client, releaseAdmission);
     else releaseAdmission?.();
   }
+}
+
+async function grantCore(op,slot,id){
+  const response=await fetch(new URL('/v1/account-links/internal/'+op,userIoUrl),{
+    method:'POST',redirect:'error',headers:{Authorization:'Bearer '+linkSecret,'Content-Type':'application/json'},
+    body:JSON.stringify({request_id:id,slot}),signal:AbortSignal.timeout(10000)});
+  if(!response.ok) throw Error('link_unavailable');
+  return response.json();
+}
+
+async function restoreGrant(slot){
+  const id=enrollmentOwners.owner(slot).slice(5);
+  const {state,account_ref,reason}=await grantCore('restore',slot,id);
+  if(state==='connected' && account_ref===slotProfiles[slot]) await syncAccountReady(slot);
+  else if(reason==='logout_pending'||state!=='connected') await linkControl(id,true);
+}
+
+function grantSession(slot){
+  return openSession(linkSecret,slot,readFileSync(`${sessionsDir}/${slot}.grant`,'utf8'));
+}
+
+async function verifiedExit(client){
+  return logoutVerified(()=>probeAuthorization(client,Api),()=>logoutTelegramClient(client,Api));
+}
+
+async function startLink(state,id,core){
+  const admission=acquireUnknownAdmission(ownershipLockDir);
+  if(!admission) throw Error('busy');
+  let client,release,slot,saved=false,authorized=false;
+  try {
+    client=newClient();
+    client.setLogLevel('none');
+    state.stop=()=>{if(!authorized) void client.disconnect().catch(()=>{})};
+    await beginLogin(state,{client,credentials:credentials(),render:uri=>QRCode.toDataURL(uri),
+      finish:async identity=>{
+        authorized=true;
+        const ref=identity.account_ref;
+        if(state.cancelled) throw Error('cancelled');
+        release=acquireAccountLock(ownershipLockDir,ref);
+        if(!release||Object.values(slotProfiles).includes(ref)){
+          await core('fail',{reason:'account_in_use'});
+          return;
+        }
+        slot=`account-${nextSlot++}`;
+        enrollmentOwners.bind(slot,{user_id:'link_'+id,can_manage:true},{});
+        enrollmentOwners.registered(slot);
+        saveSlotProfile(slot,ref);
+        writeFileSync(`${sessionsDir}/${slot}.grant`,sealSession(linkSecret,slot,client.session.save()),{flag:'wx',mode:0o600});
+        saved=true;
+        const view=await core('finish',{...identity,slot,route_id:routeId}).catch(()=>core('status'));
+        if(view.state!=='connected') saved=false;
+      }});
+  } finally {
+    try {
+      if(authorized&&!saved && await verifiedExit(client) && slot) removeGrant(slot);
+    } finally {
+      delete state.stop;
+      if(client) await disconnectAndRelease(client,admission);else admission();
+      release?.();
+      if(saved) await restoreGrant(slot);
+    }
+  }
+}
+
+function removeGrant(slot){
+  const path=`${sessionsDir}/${slot}.grant`;
+  if(existsSync(path)) unlinkSync(path);
+  clearSlot(slot);
+}
+
+async function linkControl(id,logout){
+  if(!/^[a-f0-9]{32}$/.test(id)) throw Error('invalid');
+  if(linkControls.has(id)){
+    const result=await linkControls.get(id);
+    return logout&&result==='active'?linkControl(id,true):result;
+  }
+  const operation=controlGrant(id,logout);
+  linkControls.set(id,operation);
+  try {return await operation} finally {linkControls.delete(id)}
+}
+
+async function controlGrant(id,logout){
+  const slot=Object.keys(enrollmentOwners.owners).find(s=>enrollmentOwners.owner(s)==='link_'+id);
+  if(!slot){
+    if(existsSync(`${sessionsDir}/${id}.ended`)) return logout?'revoked':'ended';
+    throw Error('unavailable');
+  }
+  let client=liveSlots.get(slot)?.client,release,unlock;
+  try {
+    if(!client){
+      if(!logout) throw Error('offline');
+      await stopSync(slot);
+      release=acquireAccountLock(ownershipLockDir,slotProfiles[slot]);
+      if(!release) throw Error('busy');
+      client=newSyncClient(grantSession(slot));
+      client.setLogLevel('none');
+      unlock=await lockSavedTelegramSession(client);
+      await client.connect();
+    }
+    if(logout){
+      if(!await verifiedExit(client)) throw Error('logout_pending');
+    } else {
+      const auth=await probeAuthorization(client,Api);
+      if(auth.authorized) return 'active';
+      if(auth.code!=='revoked_auth_key') throw Error('unavailable');
+    }
+    await stopSync(slot);
+    recordEnded(slot,id);
+    return logout?'revoked':'ended';
+  } finally {
+    if(release){
+      if(client) await disconnectAndRelease(client,unlock);
+      release();
+    }
+  }
+}
+
+function recordEnded(slot,id){
+  writeFileSync(`${sessionsDir}/${id}.ended`,'',{mode:0o600});
+  removeGrant(slot);
 }
 
 async function startPhone(slot) {
@@ -1327,7 +1460,8 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
       releaseAccount=lease ? lease.take(known) : known ? acquireAccountLock(ownershipLockDir,known) : acquireUnknownAdmission(ownershipLockDir);
       lease=null;
       if (!releaseAccount) throw Error('telegram_account_owned_by_another_worker');
-      client = newSyncClient(readFileSync(file, "utf8"));
+      client = newSyncClient(linkedSlot(slot)?grantSession(slot):readFileSync(file, "utf8"));
+      if(linkedSlot(slot)) client.setLogLevel('none');
       releaseSession = await lockSavedTelegramSession(client);
       control.client = client;
       if (control.stopped) break;
@@ -1350,6 +1484,7 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
       const me = await client.getMe();
       if (control.stopped || disconnectedSlots.has(slot)) break;
       const accountId = `telegram:${me.id}`;
+      if(linkedSlot(slot)&&accountId!==slotProfiles[slot]) throw Error('identity mismatch');
       saveSlotProfile(slot, accountId);
       const displayName = [me.firstName, me.lastName].filter(Boolean).join(" ") || me.username || accountId;
       rememberProfile(slot, accountId, displayName);
@@ -1405,6 +1540,13 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
       resolveReady(false);
       if (control.stopped || disconnectedSlots.has(slot)) break;
       const authFailure = classifyAuthError(error);
+      if(linkedSlot(slot) && (error.authCode==='revoked_auth_key'||authFailure.code==='revoked_auth_key')){
+        const id=enrollmentOwners.owner(slot).slice(5);
+        recordEnded(slot,id);
+        void grantCore('session-ended',slot,id).catch(()=>{});
+        break;
+      }
+      if(linkedSlot(slot)) error=new Error('linked account unavailable');
       authTerminal ||= authFailure.terminal;
       setSync(slot, { status: authTerminal ? "relogin-required" : "retrying",
         lastError: String((error && error.message) || error),
@@ -1736,6 +1878,7 @@ function respondSafely(handler) {
 http.createServer(respondSafely(async (req, res) => {
   if (await boardDotHandler(req, res)) return;
   const url = new URL(req.url, `http://${req.headers.host}`);
+  if(url.pathname.startsWith('/link/')) return linkHandler(req,res,url.pathname);
   const slot = url.searchParams.get("slot");
   let browserOwner=null;
   if(['/','/state','/new','/phone','/code','/password','/start','/remove','/import-session','/profiles/logout','/bot/reconnect','/bot/enroll-from-botfather','/bot/enroll','/dot-group/settings','/dot-group/replay','/dot-group/reconcile-incoming','/dot/replay','/dot/resync-preview','/dot/resync'].includes(url.pathname)){

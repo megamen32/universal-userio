@@ -1,4 +1,3 @@
-import json
 import pytest
 from universal_userio.store import SQLiteUserIOStore
 from universal_userio.personal_tokens import PersonalTokens
@@ -68,3 +67,38 @@ def test_consent_grant_and_removal(setup, end):
     assert links.product(one, 'read', rid)['state'] == 'disconnected'
     assert linked_principal(links.store, one, 'history', args) == one
     assert ('logout' in events) == (end != 'phone')
+
+
+def test_messenger_reply_is_bound_to_grant(setup):
+    from universal_userio.contracts import InboxMessage
+    from universal_userio.mcp_dispatch import UserIOToolDispatcher
+    from universal_userio.service import UserIOService
+    from test_messenger_telegram_reply import ReplyOutbox
+
+    links, one, two, start, _ = setup
+    first = links.product(one,'start',start)
+    browser = dict(request_id=first['request_id'],browser='a'*64)
+    links.browser('claim',dict(ticket=first['link'].split('#')[1],browser=browser['browser']))
+    links.browser('consent',browser)
+    ref = 'telegram:2'
+    links.browser('finish',dict(**browser, account_ref=ref, display_name='Fixture', slot='account-2'))
+    store = links.store
+    outbox = ReplyOutbox()
+    service = UserIOService(store,object(),object(),telegram_outbox=outbox)
+    user = store.ingress_user(source='telegram',account_id=ref)
+    message = InboxMessage(source='telegram',message_id=ref+'|3:77',sender='3',body='original',
+                           received_at=100,direction='incoming',peer_id='3',conversation_kind='direct')
+    chat,_ = service.receive(message,route_id='telegram',account_ref=ref,user_id=user)
+    api = UserIOToolDispatcher(store,service)
+    def call(key,op,**args):
+        return api.dispatch('userio.messenger.'+op,args,principal=key)
+    assert not call(two,'history',account_ref=ref,conversation_id=chat)['ok']
+    assert call(one,'history',account_ref=ref,conversation_id=chat,refresh=False)['ok']
+    action = call(one,'propose',account_ref=ref,conversation_id=chat,source_message_id=message.message_id,
+                  action='reply',payload={'text':'answer'},request_id='synthetic-reply-0001')['action']
+    approval = dict(action_id=action['id'],expected_hash=action['hash'],confirm=True)
+    assert not call(two,'approve',**approval)['ok']
+    assert call(one,'approve',**approval)['ok']
+    assert len(outbox.calls)==1
+    links.product(one,'revoke',{'request_id':first['request_id']})
+    assert not call(one,'history',account_ref=ref,conversation_id=chat)['ok']

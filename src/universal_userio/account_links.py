@@ -125,13 +125,18 @@ class Links:
             require(row['state'] in {'connected','disconnected'},409)
             if row['state']=='connected':
                 self.db.execute('DELETE FROM provider_accounts WHERE user_id=?',('link_'+rid,))
+                self.db.execute('DELETE FROM channel_routes WHERE user_id=?',('link_'+rid,))
                 self._end(rid,'disconnected','session_ended' if op=='ended' else 'logout_pending')
 
     def _readback(self,rid,person):
         with self.store._lock, self.db:
             row = self._row(rid)
         if row['reason']=='logout_pending':
-            if self.connector('logout',rid)=='revoked':
+            try:
+                confirmed = self.connector('logout',rid)=='revoked'
+            except OSError:
+                confirmed = False
+            if confirmed:
                 with self.store._lock, self.db:
                     self._end(rid,'disconnected','revoked')
         elif row['state']=='connected' and self.connector('probe',rid)=='ended':
@@ -141,6 +146,14 @@ class Links:
             return self._view(rid,person)
 
     def browser(self,op,data):
+        if op in {'restore','session-ended'}:
+            with self.store._lock, self.db:
+                rid = data['request_id']
+                row = self._row(rid)
+                require(not row['slot'] or row['slot']==data['slot'],403)
+                if op=='session-ended':
+                    self._transition(rid,'ended')
+                return self._view(rid,True)
         browser = data['browser']
         require(re.fullmatch('[0-9a-f]{64}',browser))
         with self.store._lock, self.db:
@@ -167,7 +180,8 @@ class Links:
                     else: self._finish(rid,data)
             else:
                 self._transition(rid,op)
-            if op!='revoke': return self._view(rid,True)
+            if op!='revoke' and not (op=='status' and r['state']=='connected'):
+                return self._view(rid,True)
         return self._readback(rid,True)
 
     def _finish(self,rid,data):
@@ -186,6 +200,7 @@ class Links:
             (user,user,secrets.token_bytes(16),secrets.token_bytes(32),now,now))
         self.db.execute("INSERT INTO provider_accounts VALUES(?,?,'telegram',?,1,1,?,1)",
                         (user,ref,data['display_name'],'telegram-qr:'+slot))
+        self.db.execute("INSERT INTO channel_routes VALUES(?,'telegram',?)",(user,data.get('route_id','telegram')))
         self.db.execute("UPDATE account_links SET state='connected',account=?,name=?,premium=?,slot=? WHERE id=?",
                         (ref,data['display_name'],data.get('premium'),slot,rid))
 
