@@ -1,7 +1,7 @@
 """One registered contact projection adapter, selected by the existing core mode."""
 import re
 
-from .rust_core_binding import CoreBindingError, evaluate_result
+from .rust_core_binding import CoreBindingError, evaluate_result, native_batch_evaluator_for
 
 
 # REMOVE_AFTER 2027-02-21: retire the explicit Python reference mode for
@@ -50,13 +50,17 @@ def project_registered_telegram_contact(evaluate, account_ref, requested_usernam
     if evaluate is None:
         projection = _python_reference(account_ref, requested_username, result)
     else:
+        companion = native_batch_evaluator_for(evaluate)
+        if companion is not None:
+            return project_registered_telegram_contact_object(
+                companion, account_ref, requested_username, result)
         projection = evaluate_result(evaluate, "contact.telegram_projection",
                                      _contact_input(account_ref, requested_username, result))
     return _checked_contact_projection(result, projection)
 
 
 def project_registered_telegram_contact_object(evaluate_many, account_ref, requested_username, result):
-    """Unselected one-operation object path for the actual contact consumer.
+    """One-operation object path for the same selected native contact consumer.
 
     It uses the same pure operation, payload and validation as the existing
     byte binding, without a mode switch, reference fallback or provider effect.

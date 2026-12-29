@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import sys
+from types import BuiltinFunctionType, ModuleType
 import uuid
 
 
@@ -48,6 +50,35 @@ def evaluate_result(evaluate, operation, payload):
         return result["result"]
     except Exception:
         # Never report binder exceptions/payloads, which may contain private data.
+        raise CoreBindingError() from None
+
+
+def native_batch_evaluator_for(evaluate):
+    """Object companion of the *same* selected native evaluator.
+
+    The configured mode and callable are already fixed by the caller.
+    Explicitly injected Python byte evaluators (including test fixtures) retain
+    their existing contract; a genuine loaded extension cannot silently use
+    the old byte path if its object companion is missing or malformed.
+    """
+    if evaluate is None:
+        return None
+    try:
+        module = sys.modules.get("_userio_core")
+        native_callable = (isinstance(evaluate, BuiltinFunctionType)
+                           and getattr(evaluate, "__module__", None) == "_userio_core")
+        if module is not None and getattr(module, "evaluate", None) is evaluate:
+            companion = getattr(module, "evaluate_batch", None)
+            if callable(companion):
+                return companion
+            if native_callable or isinstance(module, ModuleType):
+                raise CoreBindingError()
+        elif native_callable:
+            # The extension callable must remain correlated to its module,
+            # not pick up a replacement module's evaluator or another path.
+            raise CoreBindingError()
+        return None
+    except Exception:
         raise CoreBindingError() from None
 
 
