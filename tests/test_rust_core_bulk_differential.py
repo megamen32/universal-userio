@@ -2,10 +2,14 @@
 
 These are synthetic legacy-shaped rows, not provider history or an end-to-end
 voice/delivery test. Both reference and compiled native evaluations use the
-same wrapper and inputs; timing includes the native JSON round trip.
+same wrappers and inputs. Batch timings use their actual captured pure calls,
+not a hand-built approximation. Report consumer and ABI timings separately:
+the batch wrapper consumes prepared calls, not the full Python consumer path.
 """
 from collections import defaultdict
+import json
 import os
+from statistics import median
 from time import perf_counter
 
 import pytest
@@ -17,6 +21,7 @@ from universal_userio.source_projection import canonical_author, canonical_sourc
 
 
 N = 1000
+TIMING_REPEATS = 7
 CHANNELS = ("telegram", "sms", "chatgpt", "max", "whatsapp", "matrix", "gmail")
 # Empty, decomposed and composed characters, non-Latin, unusual Unicode
 # whitespace, and a bounded large field. No real contacts or identifiers.
@@ -134,10 +139,29 @@ def outcome(project, row, evaluator):
         return ("refused", None)
 
 
-def timed_projection(project, rows, evaluator):
-    start = perf_counter()
-    outcomes = [outcome(project, row, evaluator) for row in rows]
-    return outcomes, (perf_counter() - start) * 1000
+def projection_outcomes(project, rows, evaluator):
+    return [outcome(project, row, evaluator) for row in rows]
+
+
+def wire_json(request):
+    return json.dumps(request, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def repeated_medians(cases):
+    """Warm each whole workload, rotate order, then report medians and ranges."""
+    samples = {name: [] for name, _ in cases}
+    for _, run in cases:
+        run()
+    for iteration in range(TIMING_REPEATS):
+        offset = iteration % len(cases)
+        for name, run in cases[offset:] + cases[:offset]:
+            start = perf_counter()
+            result = run()
+            elapsed_ms = (perf_counter() - start) * 1000
+            samples[name].append(elapsed_ms)
+            del result
+    return {name: (median(values), min(values), max(values))
+            for name, values in samples.items()}
 
 
 def changed_fields(before, after, path="result"):
@@ -178,35 +202,82 @@ def test_bulk_reference_corpus_validity():
 
 @pytest.mark.skipif(os.environ.get("USERIO_TEST_NATIVE_CORE") != "1",
                     reason="compiled extension gate not requested")
-def test_bulk_native_reference_parity_and_timings(monkeypatch, capsys):
+def test_bulk_native_reference_parity_and_timings(capsys):
     import _userio_core
+    from universal_userio.rust_core_binding import evaluate_batch, evaluate_result
 
-    groups = (("message", list(message_rows()), message_projection),
-              ("contact", list(contact_rows()), contact_projection),
-              ("search", list(search_rows()), search_projection))
+    groups = (("message", list(message_rows()), message_projection, 2),
+              ("contact", list(contact_rows()), contact_projection, 1),
+              ("search", list(search_rows()), search_projection, 2))
     differences = defaultdict(list)
     timing = {}
-    for family, rows, project in groups:
+    for family, rows, project, calls_per_row in groups:
         assert len(rows) == N
-        # Both selectors are explicit, not inherited from the CI environment.
-        # Passing None selects the retained Python reference; the real
-        # compiled callable crosses the same consumer boundary for Rust.
-        monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "python")
-        outcome(project, rows[0], None)  # exclude one warm-up from timing
-        reference, python_ms = timed_projection(project, rows, None)
-        monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "rust")
-        outcome(project, rows[0], _userio_core.evaluate)
-        native, rust_ms = timed_projection(project, rows, _userio_core.evaluate)
-        timing[family] = (python_ms, rust_ms)
+        reference = projection_outcomes(project, rows, None)
+        wire_requests, wire_replies = [], []
+
+        def capture(raw):
+            response = _userio_core.evaluate(raw)
+            wire_requests.append(raw)
+            wire_replies.append(response)
+            return response
+
+        # Capture the actual command inputs from existing validated consumers.
+        # This is outside the measurement and includes rows refused by the
+        # consumer (just as in the retained reference workload).
+        native = projection_outcomes(project, rows, capture)
+        assert len(wire_requests) == len(wire_replies) == N * calls_per_row
+        requests = [json.loads(raw) for raw in wire_requests]
+        replies = [json.loads(raw) for raw in wire_replies]
+        assert len({request["request_id"] for request in requests}) == len(requests)
+        assert all(reply.get("ok") is True for reply in replies), family
+        calls = [(request["operation"], request["input"]) for request in requests]
+        expected_values = [reply["result"] for reply in replies]
+
+        # Compare ordered exact typed replies, including the native ABI
+        # response correlation and all refusal-producing pure results.
+        native_batch = _userio_core.evaluate_batch(requests)
+        assert not changed_fields(replies, native_batch), family
+        wrapper_batch = evaluate_batch(_userio_core.evaluate_batch, calls)
+        assert not changed_fields(expected_values, wrapper_batch), family
+        wrapper_per_row = [evaluate_result(_userio_core.evaluate, op, payload)
+                           for op, payload in calls]
+        assert not changed_fields(expected_values, wrapper_per_row), family
+
         for index, (left, right) in enumerate(zip(reference, native)):
             for field in changed_fields(left, right):
                 differences[(family, field)].append(index)
-    # Visible on a successful normal pytest run, not only on failure; no
-    # artificial wall-clock assertion susceptible to noisy shared CI runners.
+
+        cases = (
+            ("PythonConsumer", lambda: projection_outcomes(project, rows, None)),
+            ("RustRowConsumer", lambda: projection_outcomes(project, rows, _userio_core.evaluate)),
+            ("RustRowWrapper", lambda: [evaluate_result(_userio_core.evaluate, op, payload)
+                                        for op, payload in calls]),
+            ("RustBatchWrapper", lambda: evaluate_batch(_userio_core.evaluate_batch, calls)),
+            ("PythonJSONEncode", lambda: [wire_json(request) for request in requests]),
+            ("PythonJSONDecode", lambda: [json.loads(raw) for raw in wire_replies]),
+            ("RustRowABI", lambda: [_userio_core.evaluate(raw) for raw in wire_requests]),
+            ("RustBatchABI", lambda: _userio_core.evaluate_batch(requests)),
+        )
+        timing[family] = (len(calls), repeated_medians(cases))
+
+    # RustRowABI includes native parsing/calculation/encoding; RustBatchABI
+    # includes object conversion/calculation. Neither isolates Rust computation
+    # alone, so subtracting phases would be misleading. Prepared-call wrapper
+    # numbers are comparable to one another, not full consumer measurements.
     with capsys.disabled():
-        for family, (python_ms, rust_ms) in timing.items():
+        for family, (call_count, values) in timing.items():
+            python_ms = values["PythonConsumer"][0]
+            rust_ms = values["RustRowConsumer"][0]
             print(f"bulk parity timing {family} {N} rows: "
-                  f"Python={python_ms:.3f}ms Rust={rust_ms:.3f}ms")
+                  f"Python={python_ms:.3f}ms Rust={rust_ms:.3f}ms "
+                  f"(median of {TIMING_REPEATS} warmed runs)")
+            print(f"bulk native batch timing {family} {N} rows, {call_count} calls: "
+                  + " ".join(f"{name}={mid:.3f}ms[{low:.3f},{high:.3f}]"
+                             for name, (mid, low, high) in values.items()))
+    # Require exact parity, not a fragile elapsed-time condition before hosted
+    # release-wheel evidence. For cutover, first establish a repeatable median
+    # batch-wrapper improvement and separately measure the real consumer path.
     assert not differences, "\n".join(
         f"{family} {field}: row indices {indices}"
         for (family, field), indices in sorted(differences.items())
