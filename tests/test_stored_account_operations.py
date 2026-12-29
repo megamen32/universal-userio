@@ -166,3 +166,32 @@ def test_a_forward_is_reconciled_under_the_key_it_was_sent_with():
                            original={'peer_ref': '7', 'message_ref': '1'}, text='hi')
     account_operations.run(api, 'account_read', ACCOUNT, 'reconcile', peer_ref=PEER, request_id=KEY)
     assert [name for name, _ in keys] == ['forward', 'reconcile'] and keys[0][1] == keys[1][1]
+
+
+def test_event_native_projection_failure_does_not_skip_event_or_advance_cursor(world):
+    import json
+    from universal_userio.source_projection import canonical_author, canonical_source
+    store,_,read,message=world
+    assert read('account_events',after=0)['result']['head']==0
+    message(2,'synthetic incoming')
+    expected=read('account_events',after=0)
+    assert len(expected['result']['events'])==1
+    calls=[]
+    fail=False
+    def evaluate(raw):
+        req=json.loads(raw)
+        kind=req['operation'].removeprefix('message.project_')
+        calls.append((kind,req['input'][kind]['peer_id']))
+        if fail and kind=='source':
+            raise RuntimeError('private synthetic binder error')
+        project=canonical_author if kind=='author' else canonical_source
+        result=project(**req['input'][kind],routing=req['input']['routing'])
+        return json.dumps({'version':1,'request_id':req['request_id'],'ok':True,'result':result}).encode()
+    store._core_read_evaluator=evaluate
+    assert read('account_events',after=0)==expected
+    assert calls==[('author',PEER),('source',PEER)]
+    fail=True
+    assert read('account_events',after=0)=={'ok':False,'error':'unknown'}
+    fail=False
+    assert read('account_events',after=0)==expected
+    assert calls==[('author',PEER),('source',PEER)]*3

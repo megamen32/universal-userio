@@ -19,6 +19,9 @@ on:
       - "scripts/validate_agent_plugin.py"
       - ".github/workflows/agent-plugin-package.yml"
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   validate:
     runs-on: ubuntu-latest

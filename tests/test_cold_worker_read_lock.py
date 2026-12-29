@@ -8,7 +8,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from tempfile import TemporaryDirectory
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 from unittest.mock import patch
 
 from universal_userio.delivery_reconciliation import TelegramDeliveryReconciliationWorker
@@ -75,7 +75,9 @@ class ColdWorkerReadLock(unittest.TestCase):
                     def get_accounts(token):
                         request = Request(f"http://127.0.0.1:{server.server_port}/v1/accounts",
                             headers={"Authorization": "Bearer " + token})
-                        with urlopen(request, timeout=2) as response:
+                        # This synthetic loopback request must not inherit a cached
+                        # process proxy after the fixture clears NO_PROXY.
+                        with build_opener(ProxyHandler({})).open(request, timeout=2) as response:
                             return response.status
                     with ThreadPoolExecutor(max_workers=2) as pool:
                         requests = [pool.submit(get_accounts, token) for token in ("fixture-service", access)]

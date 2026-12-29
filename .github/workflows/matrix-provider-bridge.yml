@@ -1,7 +1,7 @@
 name: Проверки Matrix-моста MAX и VK
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['**', '!archive/**']
     paths:
       - 'deploy/matrix-provider-bridge/**'
@@ -14,8 +14,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: matrix-provider-bridge-${{ github.ref }}
-  cancel-in-progress: true
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   unit:
     name: Python 3.10 и 3.12 — проверки моста
