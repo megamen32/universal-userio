@@ -165,6 +165,12 @@ def _media_url(conversation_id: str, message_id: str, index: int) -> str:
     return f"{base}?attachment_index={index}" if index else base
 
 
+def _attachment_kind(attachment: Mapping[str, Any]) -> str:
+    # Stored providers can preserve mixed case. Count and render the same
+    # media kind so voice transcripts and missing-transcript markers agree.
+    return str(attachment.get("kind") or "").lower()
+
+
 def _render_message(row: Mapping[str, Any], attachments: Sequence[Mapping[str, Any]],
                     names: Mapping[str, str], conversation_id: str, *,
                     include_images: bool) -> list[str]:
@@ -195,7 +201,7 @@ def _render_message(row: Mapping[str, Any], attachments: Sequence[Mapping[str, A
     lines = [marker]
 
     body = str(row["body"] or "").strip()
-    voice = [a for a in attachments if str(a.get("kind") or "") in {"voice", "audio"}]
+    voice = [a for a in attachments if _attachment_kind(a) in {"voice", "audio"}]
     transcript = ""
     model = ""
     status = ""
@@ -229,7 +235,7 @@ def _render_message(row: Mapping[str, Any], attachments: Sequence[Mapping[str, A
         lines.append(body)
 
     for attachment in attachments:
-        kind = str(attachment.get("kind") or "").lower()
+        kind = _attachment_kind(attachment)
         if not kind or kind in HIDDEN_ATTACHMENT_KINDS:
             continue
         if kind in {"voice", "audio"}:
@@ -325,7 +331,7 @@ def export_conversation(store: Any, conversation_id: str, *, user_id: str | None
         key = (str(message["source"]), str(message["message_id"]))
         items = grouped.get(key, [])
         for attachment in items:
-            kind = str(attachment.get("kind") or "").lower()
+            kind = _attachment_kind(attachment)
             if kind in {"voice", "audio"}:
                 voice_count += 1
                 if not str(attachment.get("transcript") or "").strip():

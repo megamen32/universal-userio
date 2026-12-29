@@ -125,6 +125,17 @@ class QuestionCallStore:
                                attempt_id, *frm, *((owner,) if owner else ()))).rowcount == 1
 
 
+def _adapter_ready(adapter) -> bool:
+    """An adapter with ``ready()`` must prove it can place and hold the call now."""
+    check = getattr(adapter, 'ready', None)
+    if check is None:
+        return True
+    try:
+        return check() is True
+    except Exception:
+        return False
+
+
 class QuestionCallRoute:
     def __init__(self, database, adapter, config: Config, *, clock=time.time):
         self.store, self.adapter, self.config, self.clock = QuestionCallStore(database), adapter, config, clock
@@ -132,7 +143,7 @@ class QuestionCallRoute:
         self._drain = threading.Lock()
 
     def readiness(self) -> dict:
-        if not config_ready(self.config) or self.adapter is None:
+        if not config_ready(self.config) or self.adapter is None or not _adapter_ready(self.adapter):
             return {'ready': False, 'dial_deadline': False, 'confirmed_answer': False, 'reason': NOT_READY}
         return {'ready': True, 'dial_deadline': True, 'confirmed_answer': True, 'protocol': PROTOCOL}
 
@@ -164,6 +175,10 @@ class QuestionCallRoute:
             return never_admitted(str(attempt_id))
         if row['status'] != 'admitted':
             return self._view(row)
+        if not self.config.enabled:
+            self.store.finish(attempt_id, 'not_dialled', receipt_for(_intent(row), row['call_id'], 'not_dialled'),
+                              'disabled', frm=('admitted',))
+            return self.readback(attempt_id)
         intent, now = _intent(row), self.clock()
         if within_allowed_hours(self.config, now) and self.store.claim(attempt_id, self.owner, now, self.config.store_generation):
             self._call(intent, row['call_id'])

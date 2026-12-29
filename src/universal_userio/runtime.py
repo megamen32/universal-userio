@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
+import threading
 import time
 from collections.abc import Callable, Mapping
 from http.server import ThreadingHTTPServer
@@ -18,6 +20,7 @@ from .channels.sms_gateway import AndroidSmsGatewayClient
 from .channels.whatsapp import WhatsAppBridgeClient
 from .native_fast_agent import FastAgentDraftGenerator
 from .channels.live_telegram import live_telegram_outbox_from_env
+from .graceful_stop import InFlight, install_stop_signals
 from .draft_notifications import TelegramDraftApprovalNotifier
 from .delivery_reconciliation import TelegramDeliveryReconciliationWorker
 from .http_api import handler
@@ -35,6 +38,68 @@ _UNVERIFIED_IDENTITY = MappingProxyType(
         "verified": False,
     }
 )
+
+
+class DatabaseWarmup:
+    """Read the SQLite database and WAL without taking the store lock."""
+
+    def __init__(self, path: str | Path, *, logger=None, record: Callable[[int], None] | None = None) -> None:
+        self._path = Path(path)
+        self._logger = logger or logging.getLogger(__name__)
+        self._record = record
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run,
+            name="userio-database-warmup",
+            daemon=True,
+        )
+
+    def start(self) -> "DatabaseWarmup":
+        self._thread.start()
+        return self
+
+    def join(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2)
+
+    def _run(self) -> None:
+        started = time.monotonic()
+        total = 0
+        for path in (self._path, Path(str(self._path) + "-wal")):
+            if self._stop.is_set():
+                break
+            try:
+                with path.open("rb") as stream:
+                    while not self._stop.is_set():
+                        chunk = stream.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+            except OSError as exc:
+                self._logger.warning("userio database warmup skipped %s: %s", path, exc)
+        elapsed = time.monotonic() - started
+        self._logger.info(
+            "userio database warmup complete: bytes=%d seconds=%.3f",
+            total,
+            elapsed,
+        )
+        if self._record is not None:
+            self._record(total)
+
+
+def start_database_warmup(
+    path: str | Path,
+    *,
+    logger=None,
+    record: Callable[[int], None] | None = None,
+) -> DatabaseWarmup:
+    return DatabaseWarmup(path, logger=logger, record=record).start()
 
 
 # REMOVE_AFTER 2027-02-14: retire this Python retention timer once the Rust supervisor
@@ -229,6 +294,7 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
 
 def main() -> None:
     environment = os.environ
+    database_warmup = start_database_warmup(_required(environment, "USERIO_DB_PATH"))
     service = build_service(environment)
     token = _required(environment, "USERIO_API_TOKEN")
     runtime_identity = load_runtime_identity(
@@ -241,12 +307,18 @@ def main() -> None:
         ),
     )
 
+    inflight = InFlight()
+
     class UserIOHTTPServer(ThreadingHTTPServer):
         # The socketserver default listen backlog is 5. Under a burst of
         # internal sync/MCP connections the acceptor cannot drain it fast
         # enough, the kernel drops SYNs, and clients see connect timeouts
         # (curl 28) even though the process is alive. Let bursts queue instead.
         request_queue_size = 128
+
+        def process_request_thread(self, request, client_address) -> None:
+            with inflight.track():
+                super().process_request_thread(request, client_address)
 
         def service_actions(self) -> None:
             maintenance.run_if_due()
@@ -285,6 +357,9 @@ def main() -> None:
         interval_seconds=float(environment.get("USERIO_TELEGRAM_DELIVERY_RECONCILE_POLL_SECONDS", "5") or "5"),
     )
     telegram_delivery_reconciliation.start()
+    # Owner question calls: off unless enabled; drains waiting attempts once.
+    from .question_phone_gateway import install as install_question_phone
+    install_question_phone(service, environment)
     from .webhooks import WebhookDeliveryWorker
     webhook_delivery = WebhookDeliveryWorker(service._store)
     webhook_delivery.start()
@@ -294,9 +369,21 @@ def main() -> None:
         meetings_for(service).resume()
     except Exception:
         pass
+    # SIGTERM stops accepting; serve_forever returns and running requests get a
+    # bounded drain. A send still running after it stays durably "sending",
+    # which reconciliation resolves as unknown and never resends.
+    stop = threading.Event()
+    install_stop_signals(stop, lambda: threading.Thread(target=server.shutdown, daemon=True).start())
     try:
-        server.serve_forever()
+        if not stop.is_set():
+            server.serve_forever(poll_interval=0.2)
     finally:
+        abandoned = inflight.drain(
+            float(environment.get("USERIO_SHUTDOWN_DRAIN_SECONDS", "3") or "3"))
+        if abandoned:
+            logging.getLogger(__name__).warning(
+                "userio stop: %d request(s) still running after drain; sends stay unknown", abandoned)
+        database_warmup.close()
         webhook_delivery.close()
         telegram_delivery_reconciliation.close()
         connected_poller.stop.set()
@@ -308,6 +395,11 @@ def main() -> None:
                 client.close()
             service._max_owned_clients.clear()
         server.server_close()
+    if stop.is_set():
+        # Connector pool and daemon threads may sit in provider calls. Their
+        # exit hooks would outlast the rollout grace; state is already durable.
+        logging.shutdown()
+        os._exit(0)
 
 
 if __name__ == "__main__":

@@ -120,7 +120,8 @@ check and machine bearer. The pure part (`question_call_core.py`: admission
 parsing, stable call id, dialogue step function, receipt) is the piece the
 native runtime owner ports at milestone 9; the SQLite ledger and adapter glue
 (`question_phone_route.py`) are the I/O shell. Off by default
-(`USERIO_QUESTION_PHONE_ENABLED`), and readiness stays false until a gateway
+(`USERIO_QUESTION_PHONE_ENABLED`), constrained by the configured owner contact
+hours before admission and again before dialing, and readiness stays false until a gateway
 adapter is attached, so Notice Place keeps refusing with
 `userio_missing_dial_deadline_and_confirmed_answer` until then.
 
@@ -133,8 +134,20 @@ B2 (unknown is not retried). Not applicable here: A4/A5/A6 (no file ledger or
 stop route), B6/C9 (no provider-side lifecycle read yet), C3/C4 (no hangup
 route).
 
-Still open: the production gateway adapter (originate on the owner trunk, play
-prompts, collect DTMF/speech over the existing AudioSocket) and its readiness.
+Production adapter: `question_phone_gateway.GatewayAdapter` talks to the one
+AgentCall gateway over its existing control socket (`question_call`,
+`question_call_probe`); the gateway side is `voice/agentcall_question_call.py`,
+wired into `CallController` (same `channel originate ... AudioSocket` and the
+same AudioSocket listener as incident calls, existing speech output and
+recogniser). The gateway refuses a late originate with its own clock; a failed
+originate is unknown; no AudioSocket within the ring window is no_answer and a
+later one is hung up. Readiness is true only when the gateway reports it is
+enabled, has a target and the line is registered. Two switches, both off by
+default: `USERIO_QUESTION_PHONE_ENABLED=1` (API, plus optional
+`USERIO_QUESTION_PHONE_GATEWAY_SOCKET`) and `AGENTCALL_QUESTION_CALLS=1` with
+`AGENTCALL_QUESTION_TARGET_REF` (gateway; the number stays its configured
+outbound target). Wire-level tests with a fake Asterisk:
+`tests/test_question_phone_gateway.py`. Not rolled out.
 
 ### Dropped assertions contradicted by this contract
 

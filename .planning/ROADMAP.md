@@ -16,6 +16,12 @@ Prior roadmap: [v1.2](milestones/v1.2-ROADMAP.md). No historical action repeats.
   No provider-specific gateway implementation; preserve original request
   identity and authoritative readback. First verify conformance using a new
   synthetic provider with both single- and multi-provider configurations.
+  First version: `rust/userio-mcp-facade` (discovery, `read_chat`,
+  `read_history`, `send_text` with `reconcile` readback, `send_status`),
+  tested over MCP stdio with invented connectors. Left: Messenger action
+  envelope operations (react, file, edit, download), `history.refresh`,
+  HTTP MCP transport, per-principal authentication of MCP clients, composed
+  UserIO parity and deployment.
 - [ ] **ChatGPT integration:** verify remaining old CDP/Web consumers; prefer
   a thin Herder-backed connector or retire proven-unused paths only after
   compatibility/rollback. Do not duplicate Herder execution.

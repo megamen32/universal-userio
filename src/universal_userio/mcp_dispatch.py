@@ -9,6 +9,7 @@ from typing import Any
 from .adapters import AdapterNotSupported, UnifiedChannels
 from .contracts import InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
+from .rust_core_binding import store_read_evaluator
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
 from .mcp_catalog import TOOL_CAPABILITIES
 from .service import UserIOService
@@ -287,7 +288,7 @@ class UserIOToolDispatcher:
                 mode=arguments.get('mode','base64')
                 from .mcp_files import max_mcp_file_bytes
                 from .connector_download import configured_download
-                max_bytes = max_mcp_file_bytes()
+                max_bytes = max_mcp_file_bytes(store=self._store)
                 def fetch():
                     file = configured_download(self._store, self._service, principal, file_ref, attachment_index, max_bytes)
                     if file is not None:
@@ -617,7 +618,7 @@ class UserIOToolDispatcher:
         conversation = self._store.conversation(
             draft.conversation_id, user_id=principal.user_id
         ) or {}
-        delivery = delivery_fields(draft.receipt or "")
+        delivery = delivery_fields(draft.receipt or "", evaluator=store_read_evaluator(self._store))
         return {
             "ok": True,
             "draft": self._draft(draft),

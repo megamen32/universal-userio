@@ -6,6 +6,10 @@ on:
       - '.github/workflows/question-phone-route.yml'
       - 'src/universal_userio/question_call_core.py'
       - 'src/universal_userio/question_phone_route.py'
+      - 'src/universal_userio/question_phone_gateway.py'
+      - 'src/universal_userio/voice/agentcall_question_call.py'
+      - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+      - 'src/universal_userio/runtime.py'
       - 'src/universal_userio/noticeplace_calls.py'
       - 'src/universal_userio/http_api.py'
       - 'tests/test_question_phone_*.py'
@@ -14,6 +18,8 @@ on:
     paths:
       - 'src/universal_userio/question_call_core.py'
       - 'src/universal_userio/question_phone_route.py'
+      - 'src/universal_userio/question_phone_gateway.py'
+      - 'src/universal_userio/voice/agentcall_question_call.py'
       - 'tests/test_question_phone_*.py'
 
 permissions:
@@ -43,6 +49,6 @@ jobs:
         env:
           NOTICEPLACE_SRC: ${{ github.workspace }}/noticeplace
         run: |
-          python -m pytest -q -rs tests/test_question_phone_route.py tests/test_question_phone_http.py \
+          python -m pytest -q -rs tests/test_question_phone_route.py tests/test_question_phone_http.py tests/test_question_phone_gateway.py \
             tests/test_question_phone_noticeplace_contract.py tests/test_noticeplace_fenced_binding.py
           python -m pytest -q tests/test_question_phone_noticeplace_contract.py -rs | grep -q '3 passed'

@@ -1,7 +1,7 @@
 name: Reserve archive push offline
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['**', '!archive/**']
     paths:
       - 'src/universal_userio/agentcall_archive_wire.py'
@@ -34,6 +34,9 @@ on:
       - '.github/workflows/agentcall-archive-push.yml'
 permissions:
   contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:
     runs-on: ubuntu-latest

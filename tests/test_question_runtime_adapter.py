@@ -422,3 +422,249 @@ def test_actual_messenger_approve_requires_question_fence_before_fake_provider_i
         assert completed["receipt_ref"] == "messenger:" + action["id"]
     finally:
         store.close()
+
+
+def reference_acquire_evaluator(raw):
+    from universal_userio.question_coordination import _acquire_blocker
+    request = json.loads(raw)
+    facts = request["input"]
+    row = {"state":facts["state"], "delivery_state":facts["delivery_state"],
+           "receipt_ref":facts["has_receipt"], "result_ref":facts["has_result"]}
+    result = _acquire_blocker(row)
+    return json.dumps({"version":1, "request_id":request["request_id"],
+                       "ok":True, "result":{"blocker":result}}).encode()
+
+
+def check_actual_acquire_uses_selected_core(context, evaluator):
+    _runtime, store, seq, dot, manager, _cid, binding = context
+    seen = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        seen.append(request)
+        assert request["operation"] == "question.acquire_blocker"
+        assert set(request["input"]) == {"state", "delivery_state", "has_receipt", "has_result"}
+        return evaluator(raw)
+
+    # Compose the selected binding via the real service/registry, not by
+    # injecting a different evaluator into the coordinator test double.
+    import os
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION":"rust", "USERIO_CONNECTORS_V1":"[]"}), \
+         patch.dict(sys.modules, {"_userio_core":SimpleNamespace(evaluate=evaluate)}):
+        service = UserIOService(store, NoGenerator(), NoOutbox())
+    assert service.connector_registry.read_evaluator is evaluate
+    runtime = QuestionRuntime(store, key=b"synthetic-existing-lease-key-long-32",
+                              dot_binding_path=binding)
+    runtime.coordinator.clock = lambda: 1000.0
+
+    def acquire(principal, request_id):
+        return runtime.dispatch(principal, "acquire", {"event_seq":seq, "revision":"0",
+                                                       "request_id":request_id})
+
+    first = acquire(dot, "native-claim")
+    assert first["holder"] == "dot" and first["epoch"] == 1
+    assert seen[0]["input"] == {"state":None, "delivery_state":None,
+                               "has_receipt":False, "has_result":False}
+    assert acquire(dot, "native-claim")["idempotent"] is True
+    assert len(seen) == 1
+    with pytest.raises(AccessDenied):
+        acquire(None, "native-unauthorized")
+    assert len(seen) == 1
+    with pytest.raises(Busy, match="^already_claimed$"):
+        acquire(manager, "native-busy")
+    assert len(seen) == 2
+
+    # The same durable question is projected from synthetic snapshots. Existing
+    # authority, lease and journal operations are never delegated to the core.
+    cases = [
+        ("completed", "unknown", None, None, "question_unavailable"),
+        ("paused", "sent", None, None, "question_unavailable"),
+        ("handoff", "failed", "fixture-ref", None, "question_unavailable"),
+        ("transferring", "in_flight", None, None, "question_unavailable"),
+        ("active", "unknown", "fixture-ref", "fixture-result", "delivery_receipt_must_be_reconciled"),
+        ("active", "in_flight", None, None, "delivery_receipt_must_be_reconciled"),
+        ("active", "sent", None, "fixture-result", "terminal_delivery_receipt_incomplete"),
+        ("active", "failed", "fixture-ref", None, "terminal_delivery_receipt_incomplete"),
+    ]
+    for index, (state, delivery, receipt, result, reason) in enumerate(cases):
+        with store._connection:
+            store._connection.execute(
+                "UPDATE question_coordination SET state=?,delivery_state=?,receipt_ref=?,result_ref=?",
+                (state, delivery, receipt, result))
+        with pytest.raises(Busy, match="^"+reason+"$"):
+            acquire(manager, f"native-blocked-{index}")
+        assert seen[-1]["input"] == {"state":state, "delivery_state":delivery,
+                                      "has_receipt":bool(receipt), "has_result":bool(result)}
+        row = store._connection.execute(
+            "SELECT state,delivery_state,holder,epoch FROM question_coordination").fetchone()
+        assert tuple(row) == (state, delivery, "dot", 1)
+
+    # A settled expired claim can adopt completion only, not create a new send.
+    with store._connection:
+        store._connection.execute("UPDATE question_coordination SET state='active',delivery_state='sent',"
+                                  "receipt_ref='fixture-receipt',result_ref='fixture-result',lease_expires_at=999")
+    later = acquire(manager, "native-adopt")
+    assert later["holder"] == "manager" and later["epoch"] == 2
+    assert later["result_ref"] == "fixture-result"
+    assert len(seen) == 11
+
+
+def test_actual_acquire_uses_selected_core(context):
+    check_actual_acquire_uses_selected_core(context, reference_acquire_evaluator)
+
+
+@pytest.mark.parametrize("bad", [True, "already_claimed", [], {"private":"detail"}])
+def test_acquire_malformed_core_fails_closed_without_claiming(context, bad):
+    from universal_userio.rust_core_binding import CoreBindingError
+    _runtime, store, seq, dot, _manager, _cid, binding = context
+    def evaluate(raw):
+        req = json.loads(raw)
+        return json.dumps({"version":1, "request_id":req["request_id"],
+                           "ok":True, "result":{"blocker":bad}}).encode()
+    store._core_read_evaluator = evaluate
+    runtime = QuestionRuntime(store, key=b"synthetic-existing-lease-key-long-32", dot_binding_path=binding)
+    with pytest.raises(CoreBindingError):
+        runtime.dispatch(dot, "acquire", {"event_seq":seq, "revision":"0", "request_id":"native-malformed"})
+    assert store._connection.execute("SELECT count(*) FROM question_coordination").fetchone()[0] == 0
+    assert store._connection.execute("SELECT count(*) FROM question_operations").fetchone()[0] == 0
+
+
+def test_acquire_selected_blocker_is_used_without_fallback(context):
+    _runtime, store, seq, dot, _manager, _cid, binding = context
+    def evaluate(raw):
+        req = json.loads(raw)
+        return json.dumps({"version":1, "request_id":req["request_id"],
+                           "ok":True, "result":{"blocker":"question_unavailable"}}).encode()
+    store._core_read_evaluator = evaluate
+    runtime = QuestionRuntime(store, key=b"synthetic-existing-lease-key-long-32", dot_binding_path=binding)
+    with pytest.raises(Busy, match="^question_unavailable$"):
+        runtime.dispatch(dot, "acquire", {"event_seq":seq, "revision":"0", "request_id":"native-decline"})
+    assert store._connection.execute("SELECT count(*) FROM question_coordination").fetchone()[0] == 0
+    assert store._connection.execute("SELECT count(*) FROM question_operations").fetchone()[0] == 0
+
+
+def reference_completion_evaluator(raw):
+    req = json.loads(raw)
+    if req["operation"] == "question.acquire_blocker":
+        return reference_acquire_evaluator(raw)
+    assert req["operation"] == "question.complete_ready"
+    facts = req["input"]
+    ready = (facts["delivery_state"] in {"sent", "failed"}
+             and facts["has_receipt"] and facts["has_result"])
+    return json.dumps({"version":1, "request_id":req["request_id"],
+                       "ok":True, "result":{"ready":ready}}).encode()
+
+
+def check_actual_completion_uses_selected_core(context, evaluator):
+    _runtime, store, seq, dot, manager, _cid, binding = context
+    seen = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        if request["operation"] == "question.complete_ready":
+            assert set(request["input"]) == {"delivery_state", "has_receipt", "has_result"}
+            seen.append(request["input"])
+        return evaluator(raw)
+
+    import os
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION":"rust", "USERIO_CONNECTORS_V1":"[]"}), \
+         patch.dict(sys.modules, {"_userio_core":SimpleNamespace(evaluate=evaluate)}):
+        service = UserIOService(store, NoGenerator(), NoOutbox())
+    assert service.connector_registry.read_evaluator is evaluate
+    runtime = QuestionRuntime(store, key=b"synthetic-existing-lease-key-long-32", dot_binding_path=binding)
+    args = {"event_seq":seq, "revision":"0"}
+    lease = runtime.dispatch(manager, "acquire", {**args, "request_id":"complete-native-claim"})
+    fence = {"epoch":lease["epoch"], "lease_token":lease["lease_token"]}
+    def complete(req, principal=manager, proof=fence):
+        return runtime.dispatch(principal, "complete", {**args, **proof, "request_id":req})
+
+    with pytest.raises(Rejected, match="defined_delivery_and_result_required"):
+        complete("complete-no-result")
+    runtime.dispatch(manager, "result_saved", {
+        **args, **fence, "request_id":"complete-result", "result_ref":"messenger:action_fixture"})
+    runtime.coordinator.reserve_delivery(manager, seq, "0", fence["lease_token"], fence["epoch"],
+                                        "outgoing-fixture-id-123456")
+    with store._connection:
+        store._connection.execute("UPDATE messenger_actions SET status='sending' WHERE id='action_fixture'")
+    unknown = runtime.dispatch(manager, "reconcile", {**args, "request_id":"complete-unknown"})
+    assert unknown["delivery_state"] == "unknown" and unknown["receipt_ref"] is None
+    with pytest.raises(Rejected, match="defined_delivery_and_result_required"):
+        complete("complete-no-receipt")
+    before = list(seen)
+    with pytest.raises(AccessDenied):
+        complete("complete-foreign-holder", principal=dot)
+    with pytest.raises(AccessDenied):
+        complete("complete-wrong-token", proof={**fence, "lease_token":"not-the-lease"})
+    assert seen == before
+    assert store._connection.execute("SELECT state FROM question_coordination").fetchone()[0] == "active"
+    # Only the original persisted journal action supplies the exact receipt.
+    with store._connection:
+        store._connection.execute("UPDATE messenger_actions SET status='accepted',receipt=? WHERE id='action_fixture'",
+                                  ('{"receipt":"synthetic-only"}',))
+    settled = runtime.dispatch(manager, "reconcile", {**args, "request_id":"complete-settled"})
+    assert settled["delivery_state"] == "sent" and settled["receipt_ref"] == "messenger:action_fixture"
+    done = complete("complete-success")
+    assert done["state"] == "completed" and done["delivery_state"] == "sent"
+    assert done["result_ref"] == done["receipt_ref"] == "messenger:action_fixture"
+    replay = complete("complete-success")
+    assert replay == {**done, "idempotent":True}
+    assert store._connection.execute("SELECT count(*) FROM messenger_actions").fetchone()[0] == 1
+    assert seen == [
+        {"delivery_state":"none", "has_receipt":False, "has_result":False},
+        {"delivery_state":"unknown", "has_receipt":False, "has_result":True},
+        {"delivery_state":"sent", "has_receipt":True, "has_result":True},
+    ]
+
+
+def test_actual_completion_uses_selected_core(context):
+    check_actual_completion_uses_selected_core(context, reference_completion_evaluator)
+
+
+@pytest.mark.parametrize("bad", [True, 1, "true", None, {"private":"detail"}])
+def test_completion_invalid_or_forged_ready_cannot_create_terminal_evidence(context, bad):
+    from universal_userio.rust_core_binding import CoreBindingError
+    _runtime, store, seq, _dot, manager, _cid, binding = context
+
+    def evaluate(raw):
+        req = json.loads(raw)
+        if req["operation"] == "question.acquire_blocker":
+            return reference_acquire_evaluator(raw)
+        assert req["operation"] == "question.complete_ready"
+        return json.dumps({"version":1, "request_id":req["request_id"],
+                           "ok":True, "result":{"ready":bad}}).encode()
+
+    store._core_read_evaluator = evaluate
+    runtime = QuestionRuntime(store, key=b"synthetic-existing-lease-key-long-32", dot_binding_path=binding)
+    args = {"event_seq":seq, "revision":"0"}
+    lease = runtime.dispatch(manager, "acquire", {**args, "request_id":"complete-malformed-claim"})
+    with pytest.raises(CoreBindingError):
+        runtime.dispatch(manager, "complete", {**args, "request_id":"complete-malformed-response",
+                                                "epoch":lease["epoch"], "lease_token":lease["lease_token"]})
+    row = store._connection.execute(
+        "SELECT state,delivery_state,result_ref,receipt_ref FROM question_coordination").fetchone()
+    assert tuple(row) == ("active", "none", None, None)
+    assert store._connection.execute(
+        "SELECT count(*) FROM question_operations WHERE request_id='complete-malformed-response'").fetchone()[0] == 0
+
+
+def test_selected_completion_denial_never_falls_back_after_exact_receipt(context):
+    def deny(raw):
+        req = json.loads(raw)
+        if req["operation"] == "question.acquire_blocker":
+            return reference_acquire_evaluator(raw)
+        return json.dumps({"version":1, "request_id":req["request_id"],
+                           "ok":True, "result":{"ready":False}}).encode()
+    with pytest.raises(Rejected, match="defined_delivery_and_result_required"):
+        check_actual_completion_uses_selected_core(context, deny)
+    store = context[1]
+    row = store._connection.execute(
+        "SELECT state,delivery_state,result_ref,receipt_ref FROM question_coordination").fetchone()
+    assert tuple(row) == ("active", "sent", "messenger:action_fixture", "messenger:action_fixture")
+    assert store._connection.execute(
+        "SELECT count(*) FROM question_operations WHERE request_id='complete-success'").fetchone()[0] == 0

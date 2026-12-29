@@ -12,7 +12,7 @@ from universal_userio.question_call_core import Config, Conflict, Refused, PROTO
 from universal_userio.question_phone_route import QuestionCallRoute
 
 CONFIG = Config(enabled=True, account_ref='phone:fixture-gateway', target_ref='agentcall.configured_owner',
-                actor='fixture-owner', store_generation='gen-1', allowed_hours=(0, 1440))
+                actor='fixture-owner', store_generation='gen-1')
 YES = {'kind': 'input', 'method': 'dtmf', 'value': '1'}
 
 
@@ -325,7 +325,6 @@ def test_disabled_or_unwired_route_fails_closed(tmp_path):
         unwired.admit(payload())
     assert route(tmp_path, FakeAsterisk(clock), clock).readiness() == {
         'ready': True, 'dial_deadline': True, 'confirmed_answer': True, 'protocol': PROTOCOL}
-
 
 def test_admission_and_dial_are_rejected_outside_allowed_hours(tmp_path):
     clock = Clock(10 * 3600)

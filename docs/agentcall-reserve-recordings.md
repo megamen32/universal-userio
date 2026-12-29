@@ -65,7 +65,9 @@ Repeat `--call-id` for up to 100 distinct explicitly selected UUIDs. Dry-run
 opens SQLite in read-only mode, verifies the closed archive and existing
 account/room association, and reports the content fingerprint and
 `ready_for_apply_policy_check` where the writer's authorization check remains. It does not change the checkpoint
-or any archive. With the ordinary operator's authorization for this exact
+or any archive. Run both phases with the same `USERIO_CORE_READ_VALIDATION`
+mode as the installed backend; the command selects it once at startup and
+refuses a missing or failed native core rather than falling back. With the ordinary operator's authorization for this exact
 selection, add `--apply` to perform a bounded repair. The writer captures
 every archive member hash and revalidates the same evidence within its own SQLite transaction, checks the existing route
 permission, and writes a neutral **Запись входящего звонка Matrix** event and
