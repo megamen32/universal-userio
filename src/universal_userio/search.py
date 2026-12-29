@@ -476,11 +476,14 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
     ranked_ids = [int(row[0]) for row in db.execute(
         'SELECT rowid FROM search_fts WHERE search_fts MATCH ? ORDER BY rank',
         (' OR '.join(map(quoted, trigrams)),))] if trigrams else []
-    texts = ('SELECT d.id AS id,d.message_rowid AS message_rowid,d.text AS text,m.received_at AS received_at'
-             ' FROM search_documents d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id'
-             ' JOIN messages m ON m.rowid=d.message_rowid AND +m.user_id=d.user_id WHERE '
-             + ' AND '.join(where).replace('d.user_id=?', '+d.user_id=?').replace('m.user_id=?', '+m.user_id=?'))
-    found: list[tuple[int, float, int]] = []
+    # The messages themselves are read only for the answer: that is a slow disk read for each.
+    # An edited or a deleted message has no document with the old text.
+    scope = [clause for clause in where if not clause.startswith('m.')]
+    texts = ('SELECT d.id AS id,d.message_rowid AS message_rowid,d.text AS text'
+             ' FROM search_documents d CROSS JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id'
+             ' WHERE ' + ' AND '.join(scope).replace('d.user_id=?', '+d.user_id=?'))
+    found: list[tuple[int, int, int]] = []
+    scope_args = [args[0], *args[2:]]
     left = FUZZY_PAGE * max(4, min(64, 2 + (offset + limit) // 50))
     taken = 0
     cursor = None
@@ -492,11 +495,11 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
             if not page:
                 break
             rows = db.execute(texts + ' AND d.id IN (SELECT value FROM json_each(?))',
-                              [*args, json.dumps(page)]).fetchall()
+                              [*scope_args, json.dumps(page)]).fetchall()
         else:
             older = ' AND d.id<?' if cursor is not None else ''
             rows = db.execute(texts + older + ' ORDER BY d.id DESC LIMIT ?',
-                              [*args, *([cursor] if older else []), size]).fetchall()
+                              [*scope_args, *([cursor] if older else []), size]).fetchall()
             if not rows:
                 break
             cursor = int(rows[-1]['id'])
@@ -506,13 +509,15 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
                 continue
             score = _typo_score(str(row['text']), tokens, near)
             if score:
-                found.append((score, -float(row['received_at'] or 0), int(row['id'])))
+                found.append((score, -int(row['id']), int(row['id'])))
         if not trigrams and len(rows) < size:
             break
     page = sorted(found)[offset:offset + limit]
     scores = {document: score for score, _, document in page}
     rows = {int(row['document_id']): dict(row) for row in db.execute(
-        MESSAGE_SELECT + ' WHERE d.id IN (SELECT value FROM json_each(?))', (json.dumps(list(scores)),))}
+        MESSAGE_SELECT + ' WHERE d.id IN (SELECT value FROM json_each(?)) AND '
+        + ' AND '.join(where).replace('d.user_id=?', '+d.user_id=?').replace('m.user_id=?', '+m.user_id=?'),
+        [json.dumps(list(scores)), *args])}
     return [(rows[document], 1.0 / (1.0 + score)) for document, score in scores.items() if document in rows]
 
 
