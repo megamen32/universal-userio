@@ -40,7 +40,7 @@ resolves proc-macro2 and syn differently from the already compiled standalone
 core lock, so the real extension build and parity remain mandatory.
 No package installer or runtime image changed.
 
-Next hosted build gate: verify the resolved dependency Rust-version floor
+The existing public-build tests job now includes the gate: verify the resolved dependency Rust-version floor
 against the existing Rust 1.95.0 CI toolchain and Python 3.10+ ABI.
 Use the existing hosted build job with the committed lock:
 ```sh
@@ -56,5 +56,4 @@ pinned, reviewed PyO3-compatible maturin/setuptools-rust build on the target
 architecture. Verify wheel hash, import in final runtime and native test gate
 there. Do not copy a random debug .so into production. Add the source and lock
 to the container's actual release contexts/manifest and ensure image rollback
-before enabling. No runtime image/CI configuration changes in this
-candidate; phase switching is explicit only after real compiled binding parity.
+before enabling. No runtime image changes in this candidate; the public-build gate compiles a test-only artifact in the existing job. Phase switching is explicit only after real compiled binding parity.

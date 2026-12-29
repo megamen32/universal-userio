@@ -194,5 +194,11 @@ def test_existing_public_gate_runs_locked_shared_core_and_one_wire_fixture():
     assert step.count('cargo +1.95.0 build --locked --manifest-path rust/userio-core/Cargo.toml --bin userio-core')==1
     assert step.count('PYTHONPATH=src python tests/test_rust_delivery_state_reference.py --binary rust/userio-core/target/debug/userio-core')==1
     assert 'test_rust_core_read_contract_reference.py --binary' not in step
+    assert step.count('cargo +1.95.0 build --locked --manifest-path rust/userio-core-python/Cargo.toml')==1
+    assert 'lib_userio_core.so "$native_dir/_userio_core.abi3.so"' in step
+    assert 'USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py' in step
+    assert 'PYTHONPATH="$native_dir:src"' in step
+    assert 'trap' in step and 'mktemp -d' in step
+    assert (root/'rust/userio-core-python/Cargo.lock').is_file()
     assert not full_gate.strip()
     assert (root/'rust/userio-core/Cargo.lock').is_file()

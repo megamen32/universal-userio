@@ -84,12 +84,11 @@ reference binary is test-only; the core binding is one library artifact,
 not a provider-specific deployment. The existing full hosted suite
 runs once on the final integrated revision, not on this isolated commit.
 
-Current evidence: exact baseline f3f5e5f compiled on M1 (9/9 Rust tests).
-The new message projection slice adds 27 old Python cases (54 expected
-projections), and the combined DTO parity harness now has 145 cases
-(34 read, 35 peer, 22 state, 54 projection). Python reference and wire
-checks are green; actual Rust compile/parity of the new integrated slice
-is a pending hosted gate.
+Current evidence: exact source 22ba118 compiled offline on M1 using the
+pinned lock, 11/11 Rust tests green. The checked-in mixed CLI harness
+passed all 145 actual Python fixtures in one process (34 read, 35 peer,
+22 state, 54 message projections from 27 cases). The integrated hosted
+Rust 1.95.0 build and separate locked ABI3 import gate remain mandatory.
 
 
 ## One staged in-process binding (no packaging change yet)
