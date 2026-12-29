@@ -22,7 +22,7 @@ jobs:
       - run: python -m pip install '.[max]' pytest
       - run: cargo build
         working-directory: connectors/telegram-session-host
-      - run: python -m pytest -q test_offline.py ../../tests/test_inbound_connector_startup.py
+      - run: python -m pytest -q test_offline.py test_profile.py ../../tests/test_inbound_connector_startup.py
         working-directory: connectors/telegram-session-host
 
   # Built where the tests ran, so that nobody compiles it on a cluster node.

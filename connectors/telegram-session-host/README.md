@@ -25,6 +25,11 @@ Rust HTTP contract documents native `get_messages` pages (`limit`, `offset_id`);
 only gap repair uses these pages for known peers. No Telegram fallback. A gap
 cannot establish history for unknown chats. No media download is attempted.
 
+A refused operation answers `unknown`, as before. When the refusal holds back the
+whole account, its reason is kept in the CLAIMS store and `account_events` returns
+the newest 20 under `restrictions`; the shape is in `docs/connector-contract-v1.md`.
+Refusals before this version, and restrictions met by other clients, are not known.
+
 `deploy/k3s.yaml` runs the connector next to the host when UserIO is on another
 node. The release binary is an artifact of the CI run on `main`.
 
@@ -38,3 +43,5 @@ with UserIO installed. Only synthetic loopback servers and temporary stores are 
 Хост не сообщает устройство автора: `unattributed` означает своё сообщение без подтверждённой связи с отправкой коннектора. Прочтение — граница `through`, история после разрыва читается отдельно. Лента хранится в базе CLAIMS с момента обновления. Сохраняйте эту базу при перезапусках.
 
 Хост не умеет атомарно переслать оригинал с дополнительным текстом. Ссылка `original` состоит из `peer_ref` и `message_ref`; сначала идёт пересылка с автором, затем текст ответом на неё. При ошибке вторая часть может отсутствовать. Не повторяйте неопределённую операцию. Хост не гарантирует приём заявки в закрытую группу и не возвращает список удалённых сообщений: коннектор проверяет отсутствие сообщения отдельно.
+
+`own_profile` возвращает имя, описание, юзернейм, последнее фото аккаунта и пределы длины. `set_profile` меняет имя, описание и фото или убирает фото по `photo_ref`. Имя передаётся целиком в `display_name`. У каждой части свой ключ: повтор с тем же `request_id` доделывает недостающее и не загружает фото второй раз. Прежние фото остаются в профиле, поэтому удаление нового возвращает прежнее.
