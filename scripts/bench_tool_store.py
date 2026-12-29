@@ -13,6 +13,11 @@ def build(path):
         raise FileExistsError(path)
     store = SQLiteUserIOStore(path)
     service = UserIOService(store, object(), object())
+    with store._connection:
+        store._connection.execute(
+            "INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES(?,?,?,?,?,?,?,?)",
+            (store._user(None), "sms", "sms", "Synthetic SMS", 1, 1, "synthetic", 1),
+        )
     sources = ["sms", "telegram", "whatsapp", "max", "matrix", "chatgpt", "gmail:bench"]
     chats = []
     for index in range(2000):
