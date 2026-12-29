@@ -99,6 +99,16 @@ def test_partial_tar_does_not_pass_archive_completeness(tmp_path):
     stream.seek(0)
     with pytest.raises(ValueError,match='incomplete'): receive_tar(stream,tmp_path)
 
+
+def test_reserve_sync_deferral_uses_closed_static_reason_codes():
+    from universal_userio.agentcall_archive_ingress import deferred_reason
+
+    assert deferred_reason(TimeoutError('private detail')) == 'transfer_timeout'
+    assert deferred_reason(ConnectionError('private detail')) == 'connection_failed'
+    assert deferred_reason(OSError('private detail')) == 'io_failed'
+    assert deferred_reason(ValueError('private detail')) == 'validation_rejected'
+    assert deferred_reason(type('private-class-name', (ValueError,), {})('secret')) == 'validation_rejected'
+
 def _copy_fixture_to_local(tmp_path, *, complete=True, recording_host=None):
     source, item, folder = fixture_source(tmp_path)
     local = tmp_path / 'local'

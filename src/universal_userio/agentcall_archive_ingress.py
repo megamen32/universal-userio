@@ -33,6 +33,21 @@ FILES = {'manifest.json', 'caller.wav', 'assistant.wav', 'transcript.json',
 MAX_CALL_BYTES = 512 * 1024 * 1024
 MAX_METADATA_BYTES = 2 * 1024 * 1024
 
+
+def deferred_reason(error):
+    """Return a closed diagnostic code without exposing exception data."""
+    if isinstance(error, TimeoutError):
+        return 'transfer_timeout'
+    if isinstance(error, ConnectionError):
+        return 'connection_failed'
+    if isinstance(error, subprocess.SubprocessError):
+        return 'subprocess_failed'
+    if isinstance(error, tarfile.TarError):
+        return 'archive_invalid'
+    if isinstance(error, OSError):
+        return 'io_failed'
+    return 'validation_rejected'
+
 # Sent on stdin to the existing remote Python, never installed or daemonized.
 REMOTE = r'''
 import hashlib, json, os, pathlib, stat, sys, tarfile, uuid
@@ -526,7 +541,7 @@ def main():
             count = ingress.sync_once()
             if count: LOG.info('Completed call archives processed: %s', count)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
-            LOG.warning('Reserve archive sync deferred: %s', type(error).__name__)
+            LOG.warning('Reserve archive sync deferred: reason=%s', deferred_reason(error))
         time.sleep(15)
 
 
