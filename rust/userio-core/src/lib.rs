@@ -7,7 +7,7 @@ pub mod read_contract;
 mod archive_wav;
 mod archive_timeline;
 mod connector_capabilities;
-mod contact_projection;
+pub mod contact_projection;
 mod context_budget;
 mod draft_formatting;
 mod delivery_command;

@@ -86,3 +86,60 @@ def test_batch_shape_size_and_cycles_fail_closed():
     cyclic.append(cyclic)
     with pytest.raises(ValueError, match="^invalid_core_request$"):
         _userio_core.evaluate_batch([request(input={"tokens": cyclic})])
+
+def contact_request(result, account="telegram:fixture", requested="Fixture"):
+    return request(5, "contact.telegram_projection", {
+        "account_ref": account, "requested_username": requested, "result": result,
+    })
+
+
+@pytest.mark.parametrize("name", [None, "", " \x1cfixture\u2007 ", "Фикстура😀", 42, {}])
+def test_contact_object_path_has_exact_wire_projection_and_privacy(name):
+    result = {"peer_id": "123", "username": "fixture", "name": name,
+              "account_ref": "telegram:fixture",
+              "incidental": {"ignored": ["not projected", True, None, (1, 2)]}}
+    row = contact_request(result)
+    value = _userio_core.evaluate_batch([row])[0]
+    typed_equal(value, wire(row))
+    assert "incidental" not in value.get("result", {})
+
+
+@pytest.mark.parametrize("result", [
+    {}, None, {"peer_id": "0", "username": "fixture"},
+    {"peer_id": "123", "username": "bad"},
+    {"peer_id": "123", "username": "fixture", "account_id": None},
+    {"peer_id": "123", "username": "fixture", "account_ref": "other"},
+])
+def test_contact_object_path_exact_refusals_and_invalid_request(result):
+    rows = [contact_request(result), contact_request(result, account="")]
+    typed_equal(_userio_core.evaluate_batch(rows), [wire(row) for row in rows])
+
+
+@pytest.mark.parametrize("invalid", [
+    object(), {"unsupported": b"bytes"}, {"bad": float("nan")},
+    {"surrogate": "\ud800"}, {1: "not-string-key"},
+])
+def test_contact_object_path_preserves_incidental_graph_refusal(invalid):
+    row = contact_request({"peer_id": "123", "username": "fixture",
+                           "name": "valid", "incidental": invalid})
+    with pytest.raises(ValueError, match="^invalid_core_request$"):
+        _userio_core.evaluate_batch([contact_request({"peer_id": "456", "username": "fixture"}), row])
+
+
+def test_contact_object_path_preserves_graph_cycles_and_key_hooks():
+    cyclic = []
+    cyclic.append(cyclic)
+    row = contact_request({"peer_id": "123", "username": "fixture", "incidental": cyclic})
+    with pytest.raises(ValueError, match="^invalid_core_request$"):
+        _userio_core.evaluate_batch([row])
+
+    class NonPlainKey(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, _other):
+            raise AssertionError("unsupported key comparison must not be called")
+
+    row = request(1, "contact.telegram_projection", {})
+    row = {NonPlainKey(key): value for key, value in row.items()}
+    with pytest.raises(ValueError, match="^invalid_core_request$"):
+        _userio_core.evaluate_batch([row])

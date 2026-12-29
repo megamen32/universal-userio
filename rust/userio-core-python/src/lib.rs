@@ -137,6 +137,144 @@ fn evaluate<'py>(py: Python<'py>, raw: &Bound<'py, PyBytes>) -> PyResult<Bound<'
     Ok(PyBytes::new(py, &response))
 }
 
+// Borrow only exact, already validated Python strings. Missing/non-string
+// domain fields are handled by the same typed core as the JSON command.
+fn plain_string<'a>(value: Option<&'a Bound<'_, PyAny>>) -> Option<&'a str> {
+    value?.cast_exact::<PyString>().ok()?.to_str().ok()
+}
+
+fn validate_plain_keys(object: &Bound<'_, PyDict>) -> PyResult<()> {
+    for (key, _) in object.iter() {
+        key.cast_exact::<PyString>()
+            .map_err(|_| invalid_request())?
+            .to_str()
+            .map_err(|_| invalid_request())?;
+    }
+    Ok(())
+}
+
+// Fast path for the exact existing contact command only. Shape or type cases
+// outside the common form retain the generic v1 implementation, including its
+// correlated error encoding. No account discovery or effect dispatch is added.
+fn contact_object_response<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    use userio_core::contact_projection::{project, ContactFields};
+
+    let Ok(request) = request.cast_exact::<PyDict>() else {
+        return Ok(None);
+    };
+    if request.len() != 4 {
+        return Ok(None);
+    }
+    // Reject non-plain keys BEFORE lookup: dict lookup must never invoke
+    // equality/hash hooks on an unsupported Python key object.
+    validate_plain_keys(request)?;
+    let (Some(version), Some(id), Some(operation), Some(input)) = (
+        request.get_item("version")?,
+        request.get_item("request_id")?,
+        request.get_item("operation")?,
+        request.get_item("input")?,
+    ) else {
+        return Ok(None);
+    };
+    let Some(id) = plain_string(Some(&id)) else {
+        return Ok(None);
+    };
+    if version
+        .cast_exact::<PyInt>()
+        .ok()
+        .and_then(|v| v.extract::<u64>().ok())
+        != Some(1)
+        || id.is_empty()
+        || id.chars().count() > 512
+        || plain_string(Some(&operation)) != Some("contact.telegram_projection")
+    {
+        return Ok(None);
+    }
+    let Ok(input) = input.cast_exact::<PyDict>() else {
+        return Ok(None);
+    };
+    if input.len() != 3 {
+        return Ok(None);
+    }
+    validate_plain_keys(input)?;
+    let (Some(account), Some(requested), Some(result)) = (
+        input.get_item("account_ref")?,
+        input.get_item("requested_username")?,
+        input.get_item("result")?,
+    ) else {
+        return Ok(None);
+    };
+    let (Some(account), Some(requested)) =
+        (plain_string(Some(&account)), plain_string(Some(&requested)))
+    else {
+        return Ok(None);
+    };
+    let Ok(result) = result.cast_exact::<PyDict>() else {
+        return Ok(None);
+    };
+
+    // Preserve generic graph validation even for unused provider metadata.
+    // Common exact strings are validated without allocating a serde value;
+    // all other values use the existing recursive validator/converter at
+    // their original envelope depth. No unsupported graph is silently dropped.
+    for (key, value) in result.iter() {
+        key.cast_exact::<PyString>()
+            .map_err(|_| invalid_request())?
+            .to_str()
+            .map_err(|_| invalid_request())?;
+        if let Ok(value) = value.cast_exact::<PyString>() {
+            value.to_str().map_err(|_| invalid_request())?;
+        } else if !value.is_none() && value.cast_exact::<PyBool>().is_err() {
+            from_python(&value, 3)?;
+        }
+    }
+    let peer = result.get_item("peer_id")?;
+    let username = result.get_item("username")?;
+    let name = result.get_item("name")?;
+    let account_ref = result.get_item("account_ref")?;
+    let account_id = result.get_item("account_id")?;
+    let name = match name.as_ref() {
+        None => Some(None),
+        Some(value) if value.is_none() => Some(None),
+        Some(value) => plain_string(Some(value)).map(Some),
+    };
+    let account_matches = [account_ref.as_ref(), account_id.as_ref()]
+        .into_iter()
+        .all(|value| value.is_none() || plain_string(value) == Some(account));
+    let fields = ContactFields {
+        peer: plain_string(peer.as_ref()),
+        username: plain_string(username.as_ref()),
+        name,
+        account_matches,
+    };
+    let response = PyDict::new(py);
+    response.set_item("version", 1)?;
+    response.set_item("request_id", id)?;
+    match project(account, requested, Some(fields)) {
+        Err(code) => {
+            response.set_item("ok", false)?;
+            let error = PyDict::new(py);
+            error.set_item("code", code)?;
+            response.set_item("error", error)?;
+        }
+        Ok(value) => {
+            response.set_item("ok", true)?;
+            let result = PyDict::new(py);
+            result.set_item("valid", value.is_some())?;
+            if let Some(value) = value {
+                result.set_item("peer_id", value.peer)?;
+                result.set_item("username", value.username)?;
+                result.set_item("display_name", value.display_name.as_ref())?;
+            }
+            response.set_item("result", result)?;
+        }
+    }
+    Ok(Some(response.into_any()))
+}
+
 /// Evaluate independent v1 requests in order using the existing pure
 /// allowlist. Logical errors retain their own correlated envelopes; invalid
 /// Python object graphs abort the call with no partial result.
@@ -158,6 +296,10 @@ fn evaluate_batch<'py>(
         request
             .cast_exact::<PyDict>()
             .map_err(|_| invalid_request())?;
+        if let Some(response) = contact_object_response(py, &request)? {
+            responses.append(response)?;
+            continue;
+        }
         let request = from_python(&request, 0)?;
         responses.append(
             to_python(py, userio_core::command::execute_pure(&request))
