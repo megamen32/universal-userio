@@ -11,6 +11,7 @@ from typing import Any
 from .adapters import AdapterNotSupported, UnifiedChannels
 from .contracts import InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
+from .rust_core_binding import store_read_evaluator
 from .mcp_annotations import tool_annotations
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
 from .service import UserIOService
@@ -335,11 +336,14 @@ class UserIOMcpSurface:
 
     def tool_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        from .account_links import connected, LINK_TOOLS
+        linked = bool(principal.messenger_grants is not None and connected(self._store, principal))
         specs = tuple(
             spec for spec in TOOL_SPECS
             if (not principal.read_only or spec.name in READ_ONLY_TOOLS)
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
+                 or linked and spec.name in LINK_TOOLS
                  or spec.name in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.approve'}
                  and any(g.get('telegram_admin') for g in principal.messenger_grants))
             and (spec.name not in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose'}
@@ -639,9 +643,11 @@ class UserIOMcpSurface:
             from .mcp_company_search import dispatch
             return dispatch(name, arguments, store=self._store, principal=principal,
                             call=lambda child, args: self.dispatch(child, args, principal=principal))
-        if name == 'userio.draft.status':
-            from .draft_status import read_draft_status
-            return read_draft_status(self._store,principal,arguments)
+        from .account_links import LINK_TOOLS
+        if name == 'userio.draft.status' or (principal.messenger_accounts is not None and
+                (name in LINK_TOOLS or name == 'userio.accounts.list')):
+            from .mcp_dispatch import UserIOToolDispatcher
+            return UserIOToolDispatcher(self._store, self._service).dispatch(name, arguments, principal=principal)
         if name.startswith("userio.messenger.question."):
             if (principal.read_only or principal.meeting_recorder
                     or (principal.messenger_grants is not None
@@ -673,9 +679,6 @@ class UserIOMcpSurface:
             from .scoped_permissions import enforce, dispatch_scoped
             try:
                 enforce(self._store, principal, name, arguments)
-                if name == 'userio.accounts.list':
-                    return {'ok':True, 'accounts':[{k:v for k,v in a.items() if k!='credential_ref'}
-                        for a in self._store.accounts(user_id=principal.user_id) if a['id'] in principal.messenger_accounts]}
                 if name.startswith('userio.messenger.'):
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
                 if name.startswith('userio.channels.'):
@@ -1097,7 +1100,7 @@ class UserIOMcpSurface:
             expected_snapshot=snapshot,
         )
         conversation = self._store.conversation(draft.conversation_id, user_id=principal.user_id) or {}
-        delivery = delivery_fields(draft.receipt or "")
+        delivery = delivery_fields(draft.receipt or "", evaluator=store_read_evaluator(self._store))
         return {
             "ok": True, "draft": self._draft(draft),
             **delivery,

@@ -9,6 +9,7 @@ from typing import Any
 from .adapters import AdapterNotSupported, UnifiedChannels
 from .contracts import InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
+from .rust_core_binding import store_read_evaluator
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
 from .mcp_catalog import TOOL_CAPABILITIES
 from .service import UserIOService
@@ -58,6 +59,9 @@ class UserIOToolDispatcher:
             from .mcp_company_search import dispatch
             return dispatch(name, arguments, store=self._store, principal=principal,
                             call=lambda child, args: self.dispatch(child, args, principal=principal))
+        from .account_links import LINK_TOOLS, linked_principal, scoped_accounts
+        if name in LINK_TOOLS:
+            principal = linked_principal(self._store, principal, name.removeprefix('userio.messenger.'), arguments)
         if name == 'userio.draft.status':
             from .draft_status import read_draft_status
             return read_draft_status(self._store,principal,arguments)
@@ -90,9 +94,8 @@ class UserIOToolDispatcher:
             try:
                 enforce(self._store, principal, name, arguments)
                 if name == 'userio.accounts.list':
-                    return {'ok':True, 'accounts':[{k:v for k,v in a.items() if k!='credential_ref'}
-                        for a in self._store.accounts(user_id=principal.user_id) if a['id'] in principal.messenger_accounts]}
-                if name.startswith('userio.messenger.'):
+                    return scoped_accounts(self._store, principal)
+                if name.startswith('userio.messenger.') or name == 'userio.contacts.resolve':
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
                 if name == 'userio.messages.prepare':
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
@@ -615,7 +618,7 @@ class UserIOToolDispatcher:
         conversation = self._store.conversation(
             draft.conversation_id, user_id=principal.user_id
         ) or {}
-        delivery = delivery_fields(draft.receipt or "")
+        delivery = delivery_fields(draft.receipt or "", evaluator=store_read_evaluator(self._store))
         return {
             "ok": True,
             "draft": self._draft(draft),

@@ -378,6 +378,15 @@ class SQLiteUserIOStore:
                 scope TEXT
             );
             CREATE INDEX IF NOT EXISTS api_tokens_user_idx ON api_tokens(user_id,revoked_at);
+            CREATE TABLE IF NOT EXISTS account_links (
+                id TEXT PRIMARY KEY, token TEXT NOT NULL, attempt TEXT NOT NULL,
+                product_id TEXT NOT NULL, destination TEXT NOT NULL, expires INTEGER NOT NULL,
+                ticket TEXT UNIQUE, browser TEXT, consent INTEGER DEFAULT 0,
+                state TEXT DEFAULT 'awaiting_person', reason TEXT, account TEXT, name TEXT,
+                premium INTEGER, host_account TEXT, login INTEGER NOT NULL DEFAULT 0, UNIQUE(token,attempt)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS active_link ON account_links(account)
+                WHERE state='connected' OR reason='logout_pending';
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS oauth_clients (
                 id TEXT PRIMARY KEY,
@@ -484,6 +493,24 @@ class SQLiteUserIOStore:
         )
 
     def _bootstrap_owner(self) -> None:
+        # The existing bootstrap would only INSERT OR IGNORE this setting.
+        # A matching durable owner and setting are a read-only success, even
+        # while another process owns the WAL writer. Do not reinterpret a
+        # missing, malformed or mismatched owner setting.
+        configured = self._connection.execute(
+            """SELECT 1 FROM settings s JOIN users u ON u.id=s.value
+               WHERE s.key='service_owner_user_id'
+                 AND typeof(s.value)='text' AND typeof(u.id)='text'
+                 AND length(u.id)>0 AND u.role='owner'
+                 AND u.id=(SELECT id FROM users WHERE role='owner'
+                           ORDER BY created_at LIMIT 1)"""
+        ).fetchone()
+        if configured is not None:
+            return
+        # Bootstrap/repair still owns the writer and re-reads the actual
+        # owner, so competing first openers cannot both create one.
+        if not self._connection.in_transaction:
+            self._connection.execute("BEGIN IMMEDIATE")
         row = self._connection.execute(
             "SELECT id FROM users WHERE role='owner' ORDER BY created_at LIMIT 1"
         ).fetchone()
