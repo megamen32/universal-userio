@@ -476,8 +476,9 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
     trigrams = sorted({token[index:index + 3] for token in tokens if len(token) >= 6
                        for index in range(len(token) - 2)})
     near = lru_cache(maxsize=32768)(partial(_distance, evaluator=store_read_evaluator(store)))
-    ranked_ids = [int(row[0]) for row in db.execute(
-        'SELECT rowid FROM search_fts WHERE search_fts MATCH ? ORDER BY rank',
+    deadline = time.monotonic() + FUZZY_SECONDS
+    ranked_ids = [int(row[0]) for row in _rows_until(
+        deadline, db, 'SELECT rowid FROM search_fts WHERE search_fts MATCH ? ORDER BY rank',
         (' OR '.join(map(quoted, trigrams)),))] if trigrams else []
     # The messages themselves are read only for the answer: that is a slow disk read for each.
     # An edited or a deleted message has no document with the old text.
@@ -488,7 +489,6 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
     found: list[tuple[int, int, int]] = []
     scope_args = [args[0], *args[2:]]
     left = 2_000 * max(4, min(64, 2 + (offset + limit) // 50))
-    deadline = time.monotonic() + FUZZY_SECONDS
     taken = 0
     cursor = None
     while len(found) < offset + limit and left > 0 and time.monotonic() < deadline:
@@ -498,12 +498,12 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
             taken += len(page)
             if not page:
                 break
-            rows = db.execute(texts + ' AND d.id IN (SELECT value FROM json_each(?))',
-                              [*scope_args, json.dumps(page)]).fetchall()
+            rows = _rows_until(deadline, db, texts + ' AND d.id IN (SELECT value FROM json_each(?))',
+                               [*scope_args, json.dumps(page)])
         else:
             older = ' AND d.id<?' if cursor is not None else ''
-            rows = db.execute(texts + older + ' ORDER BY d.id DESC LIMIT ?',
-                              [*scope_args, *([cursor] if older else []), size]).fetchall()
+            rows = _rows_until(deadline, db, texts + older + ' ORDER BY d.id DESC LIMIT ?',
+                               [*scope_args, *([cursor] if older else []), size])
             if not rows:
                 break
             cursor = int(rows[-1]['id'])
@@ -523,6 +523,20 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
         + ' AND '.join(where).replace('d.user_id=?', '+d.user_id=?').replace('m.user_id=?', '+m.user_id=?'),
         [json.dumps(list(scores)), *args])}
     return [(rows[document], 1.0 / (1.0 + score)) for document, score in scores.items() if document in rows]
+
+
+def _rows_until(deadline: float, db: Any, sql: str, values: Sequence[object]) -> list[Any]:
+    """The rows of one query that were read before the deadline."""
+    rows: list[Any] = []
+    db.set_progress_handler(lambda: time.monotonic() > deadline, 100)
+    try:
+        rows.extend(db.execute(sql, values))
+    except sqlite3.OperationalError as error:
+        if time.monotonic() <= deadline or 'interrupted' not in str(error):
+            raise
+    finally:
+        db.set_progress_handler(None, 0)
+    return rows
 
 
 def _typo_score(text: str, tokens: Sequence[str], near: Any) -> int:

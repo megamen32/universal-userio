@@ -85,3 +85,12 @@ def test_an_answer_keeps_the_counts_for_a_short_time(history, monkeypatch):
     assert (kept["messages"], kept["age_seconds"]) == (1, 0)
     monkeypatch.setattr(search, "COVERAGE_SECONDS", 0.0)
     assert search_coverage_payload(store, user_id=uid)["text"]["messages"] == 2
+
+
+def test_the_pass_for_typos_stops_in_time_and_keeps_the_connection_usable(history, monkeypatch):
+    store, add = history
+    add((f"ремонт машыны {i}" for i in range(3_000)), 10)
+    monkeypatch.setattr(search, "FUZZY_SECONDS", 0.0)
+    assert search_messages(store, "ремонт машины", match_type="fuzzy", limit=10)["results"] == []
+    monkeypatch.undo()
+    assert len(search_messages(store, "ремонт машины", match_type="fuzzy", limit=10)["results"]) == 10
