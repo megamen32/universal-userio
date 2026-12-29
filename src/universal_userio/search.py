@@ -890,6 +890,36 @@ def search_coverage(store: Any, *, user_id: str | None = None,
     }
 
 
+def _conversation_context(
+    store: Any, user_id: str, conversation_ids: Sequence[str]
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    """Load latest message and unread count for many chats in two queries."""
+    ids = [str(value) for value in conversation_ids if str(value)]
+    if not ids:
+        return {}, {}
+    placeholders = ",".join("?" for _ in ids)
+    with store._read_connection() as db:
+        latest_rows = db.execute(
+            "SELECT conversation_id,message_id,body,received_at FROM ("
+            "SELECT conversation_id,message_id,body,received_at,"
+            "ROW_NUMBER() OVER (PARTITION BY conversation_id "
+            "ORDER BY received_at DESC,rowid DESC) AS rn "
+            "FROM messages WHERE user_id=? AND deleted_at IS NULL "
+            f"AND conversation_id IN ({placeholders})"
+            ") WHERE rn=1",
+            [user_id, *ids],
+        ).fetchall()
+        unread_rows = db.execute(
+            "SELECT conversation_id,COUNT(*) AS unread_count FROM messages "
+            "WHERE user_id=? AND deleted_at IS NULL AND seen_at IS NULL "
+            f"AND conversation_id IN ({placeholders}) GROUP BY conversation_id",
+            [user_id, *ids],
+        ).fetchall()
+    latest = {str(row["conversation_id"]): dict(row) for row in latest_rows}
+    unread = {str(row["conversation_id"]): int(row["unread_count"]) for row in unread_rows}
+    return latest, unread
+
+
 def search_conversations(store: Any, query: str, *, source: str|None=None, account_ref: str|None=None,
                          limit: int=100, user_id: str|None=None,
                          match_type: str='all', offset: int=0) -> list[dict[str,object]]:
@@ -1046,17 +1076,19 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
             fuzzy=[(r,'fuzzy') for _,r in sorted(found.values(),key=lambda x:x[0])]
             selected+=fuzzy[offset:offset+limit] if match_type=='fuzzy' else fuzzy[:max(0,limit-len(selected))]
         results=[]
-        with store._read_connection() as db:
-            for r,kind in selected:
-                cid=r['conversation_id']
-                latest=db.execute('''SELECT message_id,body,received_at FROM messages WHERE user_id=? AND conversation_id=? AND deleted_at IS NULL ORDER BY received_at DESC,rowid DESC LIMIT 1''',(uid,cid)).fetchone()
-                unread=db.execute('''SELECT COUNT(*) FROM messages WHERE user_id=? AND conversation_id=? AND seen_at IS NULL AND deleted_at IS NULL''',(uid,cid)).fetchone()[0]
-                message=r if r['kind']=='message' else (dict(latest) if latest else {})
-                results.append({'id':cid,'source':r['source'],'sender':r['sender'],'identity_id':r['identity_id'],
-                  'display_name':r['display_name'],'account_ref':r['account_ref'],'preview':str(message.get('body') or '')[:300],
-                  'unread_count':unread,'last_at':message.get('received_at') or r['updated_at'],
-                  'match_message_id':message.get('message_id') or '', 'match_body':str(message.get('body') or '')[:500],
-                  'match_type':kind,'match_field':'contact' if r['kind']=='contact' else 'message'})
+        latest_by_chat, unread_by_chat = _conversation_context(
+            store, uid, [str(row['conversation_id']) for row, _ in selected]
+        )
+        for r,kind in selected:
+            cid=r['conversation_id']
+            latest=latest_by_chat.get(str(cid))
+            unread=unread_by_chat.get(str(cid), 0)
+            message=r if r['kind']=='message' else (dict(latest) if latest else {})
+            results.append({'id':cid,'source':r['source'],'sender':r['sender'],'identity_id':r['identity_id'],
+              'display_name':r['display_name'],'account_ref':r['account_ref'],'preview':str(message.get('body') or '')[:300],
+              'unread_count':unread,'last_at':message.get('received_at') or r['updated_at'],
+              'match_message_id':message.get('message_id') or '', 'match_body':str(message.get('body') or '')[:500],
+              'match_type':kind,'match_field':'contact' if r['kind']=='contact' else 'message'})
         return results
 
 
