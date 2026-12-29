@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -126,11 +127,25 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 guarded_root=tmp_path / 'guarded-state'
                 guarded_root.mkdir(mode=0o700)
                 assert run_fixture('sequence-seed',guarded_root).returncode == 0
+                (guarded_root / 'token').write_text('synthetic')
+                for name in ('old', 'candidate', 'bad'):
+                    with sqlite3.connect(guarded_root / f'{name}.sqlite') as fixture:
+                        fixture.executescript("""
+                            CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,enabled INTEGER);
+                            CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT);
+                            CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at TEXT,seen_at TEXT,edited_at TEXT,provider_read INTEGER,provider_reply_to TEXT,provider_thread_id TEXT,deleted_at TEXT);
+                            CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER,kind TEXT,content_type TEXT,filename TEXT,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,transcript TEXT,transcription_status TEXT,transcription_model TEXT);
+                            INSERT INTO provider_accounts VALUES('synthetic','telegram:123','telegram',1,1);
+                            INSERT INTO conversations VALUES('synthetic','room','telegram:123','telegram');
+                        """)
+                        fixture.execute('INSERT INTO messages(user_id,source,message_id,conversation_id,body) VALUES(?,?,?,?,?)', ('synthetic','telegram','fixture','room',name))
+                        if name == 'bad': fixture.execute('UPDATE provider_accounts SET can_read=0')
                 substitute[0]='barrier'
                 handover_binary=os.environ['USERIO_HANDOVER_FIXTURE_BINARY']
                 guarded=subprocess.Popen([handover_binary,str(guarded_root),'receipt-barrier',binary,str(observer.server_port),str(secret),rust_chat],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
                 stop_requested=threading.Event()
                 stop_completed=threading.Event()
+                transition_started=threading.Event()
                 second_accepted=threading.Event()
                 output=[]
                 def read_guarded():
@@ -138,13 +153,14 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                         output.append(line)
                         if 'stop_requested=true' in line: stop_requested.set()
                         if 'stop_completed=true' in line: stop_completed.set()
+                        if 'transition_started=true' in line: transition_started.set()
                         if 'second_accepted=true' in line: second_accepted.set()
                 reader=threading.Thread(target=read_guarded)
                 reader.start()
                 try:
                     assert receipt_entered.wait(5), 'guarded consumer did not reach receipt'
-                    assert second_accepted.wait(5), 'second input was not accepted'
                     assert stop_requested.wait(5), 'actual stop not requested'
+                    assert transition_started.wait(5), 'coordinator did not start transition'
                     assert not stop_completed.wait(1), 'actual stop acknowledged before receipt'
                     assert guarded.poll() is None, 'stop completed before receipt'
                     contender=run_fixture('sequence',guarded_root)
@@ -157,6 +173,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 stderr=guarded.stderr.read()
                 assert guarded.returncode == 0, (stdout,stderr)
                 assert 'stop_drained=true' in stdout
+                assert 'candidate_read=true' in stdout, stdout
+                assert 'rollback_read=true' in stdout, stdout
                 state=run_fixture('sequence-inspect',guarded_root).stdout
                 assert 'stream_pts=12' in state and 'stream_qts=1' in state
                 substitute[0]=None

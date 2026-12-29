@@ -51,12 +51,36 @@ fn main() {
     let root = std::env::args().nth(1).unwrap();
     if std::env::args().nth(2).as_deref()==Some("receipt-barrier") {
         let args:Vec<_>=std::env::args().collect();
-        let mut child=Command::new(&args[3]).args([&args[4],&args[5],"guarded-stop",&root,&args[6]])
-            .stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let mut child=Command::new(&args[3]).args([&args[4],&args[5],"guarded-handover",&root,&args[6]])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
         let stdout=child.stdout.take().unwrap();
-        for line in BufReader::new(stdout).lines() { let line=line.unwrap(); println!("{line}"); io::stdout().flush().unwrap(); }
-        let status=child.wait().unwrap();
-        if !status.success() { std::process::exit(1); }
+        let mut lines=BufReader::new(stdout).lines();
+        while let Some(Ok(line))=lines.next() {
+            println!("{line}"); io::stdout().flush().unwrap();
+            if line=="child_received=true" { break; }
+        }
+        println!("transition_started=true"); io::stdout().flush().unwrap();
+        enum Held { Guarded(Child), Connector(Owner) }
+        let mut owner=Some(Held::Guarded(child));
+        let lines=Mutex::new(lines);
+        let stop_owner=|owner| match owner {
+            Held::Connector(owner)=>{ stop(owner); Ok(()) },
+            Held::Guarded(mut child)=>{
+                child.stdin.as_mut().ok_or(())?.write_all(b"stop\n").map_err(|_| ())?;
+                for line in &mut *lines.lock().map_err(|_| ())? { let line=line.map_err(|_| ())?; println!("{line}"); io::stdout().flush().map_err(|_| ())?; }
+                child.wait().map_err(|_| ())?.success().then_some(()).ok_or(())
+            }
+        };
+        let read=|owner:&Held| match owner { Held::Connector(owner)=>scoped_read(owner), Held::Guarded(_)=>None };
+        let outcome=transition_scoped(&mut owner, &stop_owner,
+            || start(&root,"candidate","candidate",false).map(Held::Connector).ok_or(StartFailure::Stopped), read, "fixture",
+            || start(&root,"old","old",false).map(Held::Connector).ok_or(()));
+        println!("candidate_read={}",matches!(outcome,Outcome::Candidate) && owner.as_ref().and_then(read).is_some_and(|v|v["result"]["message"]["body"]=="candidate"));
+        let outcome=transition_scoped(&mut owner, &stop_owner,
+            || start(&root,"candidate","bad",false).map(Held::Connector).ok_or(StartFailure::Stopped), read, "fixture",
+            || start(&root,"old","old",false).map(Held::Connector).ok_or(()));
+        println!("rollback_read={}",matches!(outcome,Outcome::RolledBack) && owner.as_ref().and_then(read).is_some_and(|v|v["result"]["message"]["body"]=="old"));
+        if let Some(owner)=owner { stop_owner(owner).unwrap(); }
         return;
     }
     let active = Arc::new(Mutex::new(Some(start(&root, "old","old",false).unwrap())));
