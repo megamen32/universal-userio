@@ -296,9 +296,13 @@ fn evaluate_batch<'py>(
         request
             .cast_exact::<PyDict>()
             .map_err(|_| invalid_request())?;
-        if let Some(response) = contact_object_response(py, &request)? {
-            responses.append(response)?;
-            continue;
+        // The selected contact consumer makes exactly one independent call.
+        // Leave the generic multi-operation path untouched.
+        if requests.len() == 1 {
+            if let Some(response) = contact_object_response(py, &request)? {
+                responses.append(response)?;
+                continue;
+            }
         }
         let request = from_python(&request, 0)?;
         responses.append(

@@ -113,6 +113,8 @@ def test_contact_object_path_has_exact_wire_projection_and_privacy(name):
 def test_contact_object_path_exact_refusals_and_invalid_request(result):
     rows = [contact_request(result), contact_request(result, account="")]
     typed_equal(_userio_core.evaluate_batch(rows), [wire(row) for row in rows])
+    for row in rows:
+        typed_equal(_userio_core.evaluate_batch([row])[0], wire(row))
 
 
 @pytest.mark.parametrize("invalid", [
@@ -122,6 +124,8 @@ def test_contact_object_path_exact_refusals_and_invalid_request(result):
 def test_contact_object_path_preserves_incidental_graph_refusal(invalid):
     row = contact_request({"peer_id": "123", "username": "fixture",
                            "name": "valid", "incidental": invalid})
+    with pytest.raises(ValueError, match="^invalid_core_request$"):
+        _userio_core.evaluate_batch([row])
     with pytest.raises(ValueError, match="^invalid_core_request$"):
         _userio_core.evaluate_batch([contact_request({"peer_id": "456", "username": "fixture"}), row])
 
