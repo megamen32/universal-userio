@@ -380,7 +380,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let writable:bool=conn.query_row("SELECT enabled=1 AND can_reply=1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram'",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false);
                     if !writable { return Err("forbidden") }
                     let reference=config.scoped_message(&id).map_err(|_|"scope unavailable")?.ok_or("scope forbidden")?;
-                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let message_id=stored_message_id(&reference.message_id,&account,&reference.peer_id).ok_or("scope forbidden")?;
                     let scope=Scope {account_ref:account.clone(),peer:peer.id.into(),input_peer:peer.into()};
                     let message=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_|"unknown")?;
