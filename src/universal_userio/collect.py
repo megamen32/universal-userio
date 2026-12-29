@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+from .rust_core_binding import CoreBindingError, evaluate_result
+
 TASKS_FILE = Path(os.environ.get("USERIO_COLLECT_TASKS_FILE", "/var/lib/universal-userio/collect-tasks.json"))
 RESULTS_FILE = Path(os.environ.get("USERIO_COLLECT_RESULTS_FILE", "/var/lib/universal-userio/collect-results.jsonl"))
 MAX_RESULT_BYTES = 1_000_000
@@ -80,7 +82,55 @@ def append_result(payload: dict, *, user: str) -> None:
             handle.write(encoded + "\n")
 
 
-def read_results(task_id: str | None = None, *, limit: str = "50") -> dict:
+_RESULT_PAGE_BATCH = 256
+
+
+def _result_task_descriptor(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        # External JSONL may decode an escaped lone surrogate. It cannot
+        # match a valid UTF-8 query and must not poison the other descriptors.
+        return None
+    return value
+
+
+def _select_result_page(records: list[dict], task_id: str | None, limit: int, *, evaluator=None) -> list[dict]:
+    """Select a newest-first page from an already parsed bounded object batch."""
+    if not records or limit <= 0:
+        return []
+    if evaluator is None:
+        # REMOVE_AFTER 2027-01-31: retire the Python selector after compiled
+        # authenticated collection result page parity and selected core cutover.
+        return [record for record in records if not task_id or record.get("task_id") == task_id][:limit]
+    # Only matching identifiers cross the local pure ABI, never result bodies,
+    # errors, users or timestamps. A non-string ID cannot match a string filter.
+    task_ids = [_result_task_descriptor(record.get("task_id")) if task_id else None
+                for record in records]
+    result = evaluate_result(evaluator, "collect.select_result_page", {
+        "task_ids": task_ids, "task_id": task_id or None, "limit": limit,
+    })
+    if type(result) is not dict or set(result) != {"indices"} or type(result["indices"]) is not list:
+        raise CoreBindingError()
+    indices = result["indices"]
+    if len(indices) > limit:
+        raise CoreBindingError()
+    previous = -1
+    selected = []
+    for index in indices:
+        # Recheck shape, ordering and the exact requested filter before
+        # projecting any stored record out of the authenticated adapter.
+        if (type(index) is not int or not previous < index < len(records)
+                or (task_id and task_ids[index] != task_id)):
+            raise CoreBindingError()
+        selected.append(records[index])
+        previous = index
+    return selected
+
+
+def read_results(task_id: str | None = None, *, limit: str = "50", evaluator=None) -> dict:
     try:
         count = int(limit)
     except (TypeError, ValueError):
@@ -90,13 +140,23 @@ def read_results(task_id: str | None = None, *, limit: str = "50") -> dict:
         lines = RESULTS_FILE.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         lines = []
+    # Read from the newest physical line first, preserving append order. A
+    # parseable JSON scalar or list is still not a collection result object.
+    # Keep the pure ABI bounded and never transmit stored payloads.
     results = []
-    for line in lines:
+    batch = []
+    for line in reversed(lines):
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if task_id and record.get("task_id") != task_id:
+        if not isinstance(record, dict):
             continue
-        results.append(record)
-    return {"results": results[::-1][:count]}
+        batch.append(record)
+        if len(batch) == _RESULT_PAGE_BATCH:
+            results.extend(_select_result_page(batch, task_id, count-len(results), evaluator=evaluator))
+            if len(results) == count:
+                return {"results": results}
+            batch = []
+    results.extend(_select_result_page(batch, task_id, count-len(results), evaluator=evaluator))
+    return {"results": results}

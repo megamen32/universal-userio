@@ -1,0 +1,18 @@
+[
+  {"id":"unsupported","input":{"code":"unsupported_operation","effect":"none"},"expected":{"code":"unsupported_operation","effect":"none"}},
+  {"id":"invalid","input":{"code":"invalid_request","effect":"none"},"expected":{"code":"invalid_request","effect":"none"}},
+  {"id":"forbidden","input":{"code":"forbidden","effect":"none"},"expected":{"code":"forbidden","effect":"none"}},
+  {"id":"not_found","input":{"code":"not_found","effect":"none"},"expected":{"code":"not_found","effect":"none"}},
+  {"id":"unavailable","input":{"code":"unavailable","effect":"none"},"expected":{"code":"unavailable","effect":"unknown"}},
+  {"id":"unknown","input":{"code":"unknown","effect":"none"},"expected":{"code":"unknown","effect":"unknown"}},
+  {"id":"missing_effect","input":{"code":"not_found","effect":null},"expected":{"code":"not_found","effect":"unknown"}},
+  {"id":"wrong_effect","input":{"code":"forbidden","effect":"accepted"},"expected":{"code":"forbidden","effect":"unknown"}},
+  {"id":"object_effect","input":{"code":"forbidden","effect":{"none":true}},"expected":{"code":"forbidden","effect":"unknown"}},
+  {"id":"array_effect","input":{"code":"forbidden","effect":["none"]},"expected":{"code":"forbidden","effect":"unknown"}},
+  {"id":"array_code","input":{"code":["not_found"],"effect":"none"},"expected":{"code":"unknown","effect":"unknown"}},
+  {"id":"object_code","input":{"code":{"code":"forbidden"},"effect":"none"},"expected":{"code":"unknown","effect":"unknown"}},
+  {"id":"number_code","input":{"code":42,"effect":"none"},"expected":{"code":"unknown","effect":"unknown"}},
+  {"id":"boolean_code","input":{"code":true,"effect":"none"},"expected":{"code":"unknown","effect":"unknown"}},
+  {"id":"missing_code","input":{"code":null,"effect":"none"},"expected":{"code":"unknown","effect":"unknown"}},
+  {"id":"private_code","input":{"code":"synthetic-other","effect":"none"},"expected":{"code":"unknown","effect":"unknown"}}
+]

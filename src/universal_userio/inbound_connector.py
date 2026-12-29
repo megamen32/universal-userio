@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .adapters import inbox_message_from_envelope
 from .contact_keys import peer_conversation_key
+from .rust_core_binding import store_read_evaluator
 
 
 def outbound_credential_in_use(secret, connector_registry):
@@ -95,7 +96,8 @@ def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
     owned = next((a for a in service._store.accounts(user_id=user) if a['id'] == account), None)
     if not owned or owned['provider'] != message.source or not owned['enabled'] or 'read' not in owned['capabilities']:
         raise PermissionError('inbound_scope_denied')
-    key = peer_conversation_key(message.source, account, message.peer_id, message.sender)
+    key = peer_conversation_key(message.source, account, message.peer_id, message.sender,
+                                evaluator=store_read_evaluator(service._store))
     cid = service._store.conversation_id_for_key(key, user_id=user)
     room = service._store.conversation(cid, user_id=user) if cid else None
     if (payload['route_id'] != 'telegram'

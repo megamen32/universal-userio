@@ -66,9 +66,10 @@ class NoticePlaceEmailNotifier:
 # REMOVE_AFTER 2027-03-14: retire the Python Gmail ingress worker and HTTP sink after Rust
 # owns account enrollment, durable cursor writes, notification dedup and partial poll counters.
 class UserIOIngressClient:
-    def __init__(self, base_url: str, token: str, *, notifier: object | None = None) -> None:
+    def __init__(self, base_url: str, token: str, *, notifier: object | None = None, mail_body_evaluator=None) -> None:
         self.base_url, self.token = base_url.rstrip("/"), token
         self.notifier = notifier
+        self._mail_body_evaluator = mail_body_evaluator
         self._recent_message_ids: dict[str, frozenset[str]] = {}
 
     def _json(self, request: urllib.request.Request) -> dict[str, Any]:
@@ -151,7 +152,7 @@ class UserIOIngressClient:
         self.send_message(
             source=source, account_id=account_id, route_id="gmail-read-only",
             message_id=message.message_id, sender=message.sender,
-            body=readable_message_body(message, account),
+            body=readable_message_body(message, account, evaluator=self._mail_body_evaluator),
             peer_id=message.sender, provider_reply_to=message.reply_to,
             provider_thread_id=message.reply_to or message.message_id,
         )
@@ -224,8 +225,10 @@ def main(argv: list[str] | None = None) -> int:
     }
     # The maintained secretary dispatcher owns analysis and delivery. Notifying
     # here would send an unanalysed subject-only card before its substantive one.
+    from .rust_core_binding import configured_read_evaluator
     sink = UserIOIngressClient(
         os.environ.get("USERIO_INGRESS_URL", "http://127.0.0.1:18093"), token,
+        mail_body_evaluator=configured_read_evaluator(),
     )
     logging.basicConfig(level=os.environ.get("USERIO_LOG_LEVEL", "INFO"))
     stop = threading.Event()

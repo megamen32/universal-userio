@@ -241,3 +241,74 @@ def test_legacy_null_recording_failure_remains_supported(scenario):
     manifest["recordingFailure"]=None
     path.write_text(json.dumps(manifest))
     assert project(scenario)=="projected" and len(rows(store))==1
+
+
+def _peer_core_fixture(calls, fail_on=None):
+    def evaluate(raw):
+        request=json.loads(raw)
+        assert request["operation"] == "peer.conversation_key"
+        assert request["input"] == {
+            "source":ACCOUNT,"account_ref":ACCOUNT,"peer_id":ROOM,"sender":CALL,
+            "sender_folded":CALL.casefold(),"telegram_numeric_peer":False,"native_sms":False,
+        }
+        calls.append(request["input"])
+        if len(calls) == fail_on:
+            raise RuntimeError("synthetic native failure")
+        return json.dumps({"version":1,"request_id":request["request_id"],"ok":True,
+                           "result":{"conversation_key":ACCOUNT+":"+ROOM}}).encode()
+    return evaluate
+
+
+def test_archive_planner_uses_selected_core_and_rolls_back_failed_readback(scenario):
+    store,_,_,_=scenario
+    calls=[]
+    store._core_read_evaluator=_peer_core_fixture(calls,fail_on=3)
+    assert project(scenario,apply=False)=="ready"
+    assert len(calls)==1
+    assert project(scenario)=="skipped_projection_failed"
+    assert len(calls)==3 and rows(store)==[]
+    assert not store._connection.execute("SELECT 1 FROM settings WHERE key=?",
+                                         ("matrix_archive_history_v1:"+CALL,)).fetchone()
+    store._core_read_evaluator=_peer_core_fixture(calls)
+    assert project(scenario)=="projected" and len(rows(store))==1
+    assert project(scenario)=="already_projected" and len(calls)==6
+
+
+@pytest.mark.parametrize("apply",[False,True])
+def test_archive_cli_selects_core_once_for_exact_ids(scenario,monkeypatch,capsys,apply):
+    import sys
+    from universal_userio import matrix_archive_history
+    from universal_userio import rust_core_binding
+    store,archive,_,_=scenario
+    calls=[]; selections=[]
+    def select():
+        selections.append(True)
+        return _peer_core_fixture(calls)
+    monkeypatch.setattr(rust_core_binding,"configured_read_evaluator",select)
+    cmd=["archive-history","--database",store._path,"--archive",str(archive),"--call-id",CALL]
+    monkeypatch.setattr(sys,"argv",cmd+(["--apply"] if apply else []))
+    matrix_archive_history.main()
+    assert selections==[True]
+    assert len(calls)==(2 if apply else 1)
+    assert json.loads(capsys.readouterr().out)["status"] == ("projected" if apply else "ready_for_apply_policy_check")
+    assert len(rows(store))==int(apply)
+
+
+def test_archive_cli_native_binding_unavailable_refuses_before_opening_db(scenario,monkeypatch):
+    import sys
+    from universal_userio import matrix_archive_history
+    from universal_userio import rust_core_binding
+    store,archive,_,_=scenario
+    monkeypatch.setenv("USERIO_CORE_READ_VALIDATION","rust")
+    def missing(module):
+        assert module=="_userio_core"
+        raise ImportError("synthetic missing native module")
+    monkeypatch.setattr(rust_core_binding.importlib,"import_module",missing)
+    for apply in (False,True):
+        cmd=["archive-history","--database",store._path,"--archive",str(archive),"--call-id",CALL]
+        monkeypatch.setattr(sys,"argv",cmd+(["--apply"] if apply else []))
+        with pytest.raises(RuntimeError,match="rust_core_binding_unavailable"):
+            matrix_archive_history.main()
+        assert rows(store)==[]
+    assert not store._connection.execute("SELECT 1 FROM settings WHERE key=?",
+                                         ("matrix_archive_history_v1:"+CALL,)).fetchone()
