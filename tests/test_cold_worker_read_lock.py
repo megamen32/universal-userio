@@ -33,7 +33,12 @@ class ColdWorkerReadLock(unittest.TestCase):
                 needle = "FROM workspace_events AS e"
             else:
                 worker = TelegramDeliveryReconciliationWorker(service)
-                needle = "FROM drafts d JOIN conversations c"
+                if kind == "mutation":
+                    from universal_userio.messenger import Messenger
+                    Messenger(store, service, store.owner())._init_actions()
+                    needle = "FROM messenger_mutation_readback r"
+                else:
+                    needle = "FROM drafts d JOIN conversations c"
             entered, release = threading.Event(), threading.Event()
             errors = []
             results = []
@@ -90,6 +95,9 @@ class ColdWorkerReadLock(unittest.TestCase):
 
     def test_draft(self):
         self.check_worker("draft")
+
+    def test_idle_direct_mutation_scan(self):
+        self.check_worker("mutation")
 
     def test_draft_candidate_revalidation(self):
         """A fetched candidate is not authority to claim if its generation,
