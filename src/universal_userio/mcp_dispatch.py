@@ -562,6 +562,10 @@ class UserIOToolDispatcher:
     ) -> dict[str, Any]:
         """Return an agent-sized failure with an actionable next step."""
         clean = message.strip("'") or "unknown_error"
+        if clean == "unknown":
+            # The outcome is unknown: it must be verified first, so never
+            # suggest that repeating the call is safe.
+            return {"ok": False, "error": clean}
         if next_step is None:
             field = clean.removesuffix(" is required")
             next_step = f"Provide {field} and call the same tool again." if field != clean else (
