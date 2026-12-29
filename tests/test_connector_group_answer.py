@@ -16,7 +16,7 @@ class Connector:
         self.sent = []
 
     def capabilities(self):
-        return ['history_page', 'reply', 'reconcile']
+        return ['history_page', 'reply', 'reconcile', 'profile']
 
     def execute(self, request):
         data = request['input']
@@ -26,6 +26,9 @@ class Connector:
                 {'message_ref': mid, 'peer_ref': data['peer_ref'], 'text': self.rows[mid], 'outgoing': False,
                  'sender': 604, 'date': '2026-12-25T16:14:36Z', 'service': None, 'reply_to': None}
                 for mid in older[:data['limit']]]}
+        elif request['operation'] == 'profile':
+            peer = int(data['peer_ref'])
+            result = {'profile': {'id': peer, 'kind': 'user' if peer > 0 else 'channel', 'username': None}}
         else:
             self.sent.append(data)
             result = {'status': 'sent', 'peer_ref': data['peer_ref'], 'message_ref': '10540'}
@@ -73,3 +76,22 @@ def test_an_answer_in_a_new_group_goes_out_threaded(world):
 def test_a_deleted_message_is_not_replaced_by_an_older_one(world):
     surface, _ = world
     assert resolve(surface, '10319') == {'ok': False, 'error': 'provider_source_not_found'}
+
+
+def test_a_person_without_a_username_seen_in_a_group_gets_a_first_message(world):
+    surface, connector = world
+
+    def chat(peer):
+        return surface.dispatch('userio.messenger.account_read', {
+            'account_ref': ACCOUNT, 'operation': 'conversation', 'peer_ref': peer})
+    found = chat('604')
+    assert found['ok'] and found == chat('604') and connector.sent == []
+    draft = surface.dispatch('userio.messages.prepare', {
+        'account_ref': ACCOUNT, 'conversation_id': found['result']['conversation_id'], 'text': 'Привет!',
+        'request_id': 'b' * 32})
+    sent = surface.dispatch('userio.messages.send', {
+        'draft_id': draft['draft_id'], 'confirm': True, 'expected_text': 'Привет!',
+        'expected_chat_id': draft['conversation_id'], 'expected_attachments': []})
+    assert sent['ok'] and sent['delivery_status'] == 'delivered'
+    assert [item['peer_ref'] for item in connector.sent] == ['604']
+    assert not chat(GROUP)['ok'], 'a group is not opened this way'
