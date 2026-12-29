@@ -18,6 +18,7 @@ from .contact_keys import is_email_source, mail_address, peer_conversation_key
 from .contact_start import ContactStartError
 from .contracts import DeliveryNotSubmittedError, DraftGenerator, InboxMessage, OutboxClient, ReplyDraft
 from .store import SQLiteUserIOStore
+from .rust_core_binding import store_read_evaluator
 
 
 _LOG = logging.getLogger(__name__)
@@ -553,16 +554,16 @@ class UserIOService:
         return previous
 
     @staticmethod
-    def _bounded_batch(events: list[dict[str, object]], token_budget: int) -> dict[str, object]:
+    def _bounded_batch(events: list[dict[str, object]], token_budget: int, *, evaluator=None) -> dict[str, object]:
         from .store import _estimated_tokens, _prefix_for_tokens
         remaining = max(64, token_budget // 2)
         messages = []
         for event in events:
             text = str(event["body"])
-            body = _prefix_for_tokens(text, min(4000, remaining))
+            body = _prefix_for_tokens(text, min(4000, remaining), evaluator=evaluator)
             if not body and text:
                 break
-            remaining -= _estimated_tokens(body)
+            remaining -= _estimated_tokens(body, evaluator=evaluator)
             messages.append({key: event[key] for key in ("seq", "source", "message_id", "sender", "received_at")} |
                 {"body": body, "body_truncated": body != text})
             if remaining <= 0:
@@ -730,7 +731,7 @@ class UserIOService:
                 history=history, max_drafts=max_drafts,
                 actor_context={**(self._triage_actor_context(event, resolved_user) or {}),
                     **({"owner_messages_after_current": owner_followups} if owner_followups else {}),
-                    **({"incoming_batch": self._bounded_batch(batch_events, int(context_settings["max_token_budget"]))} if batch_events else {})} or None,
+                    **({"incoming_batch": self._bounded_batch(batch_events, int(context_settings["max_token_budget"]), evaluator=store_read_evaluator(self._store))} if batch_events else {})} or None,
                 history_reader=_older_context,
                 cached_summary=cached_summary,
                 initial_context_messages=int(context_settings["message_count"]),

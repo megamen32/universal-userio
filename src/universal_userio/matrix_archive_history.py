@@ -1,8 +1,8 @@
-"""Explicit, bounded repair of already-imported incoming Matrix recordings.
+"""Explicit, bounded repair of completed incoming Matrix recordings.
 
 Never contact Matrix, import files, re-answer a call or infer a call-ended
-receipt. The importer checkpoint, exact complete archive and an existing
-owned room are independent evidence for a neutral recording-available event.
+receipt. The exact closed native archive and an existing owned room are
+evidence for a neutral recording-available event, independent of import age.
 """
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from .call_audio import validate_completed_recording, recorded_track_bytes
 PREFIX = "matrix_archive_history_v1:"
 EVENT_PREFIX = "matrixcall-archive-"
 BODY = "Запись входящего звонка Matrix"
-MAX_CHECKPOINT_BYTES = 8 * 1024 * 1024
 MAX_EXPLICIT_CALLS = 100
 
 
@@ -51,6 +50,29 @@ def _read(path, limit):
                 or before.st_mtime_ns != after.st_mtime_ns):
             raise ValueError("evidence changed")
     return raw
+
+
+def _member_hash(path, limit):
+    """Stream bounded archive evidence, including the WAV contents."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        before = os.fstat(f.fileno())
+        if not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= limit:
+            raise ValueError("invalid archive member")
+        digest = hashlib.sha256()
+        total = 0
+        while chunk := f.read(1024 * 1024):
+            total += len(chunk)
+            if total > before.st_size:
+                raise ValueError("archive member grew")
+            digest.update(chunk)
+        after = os.fstat(f.fileno())
+        named = path.lstat()
+        def stamp(meta):
+            return meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns
+        if total != before.st_size or stamp(before) != stamp(after) or stamp(after) != stamp(named):
+            raise ValueError("archive member changed")
+        return total, digest.hexdigest()
 
 
 def _json(raw):
@@ -78,7 +100,7 @@ def _identity(value, prefix):
             and value == value.strip() and not any(ord(c) <= 32 or ord(c) == 127 for c in value))
 
 
-def _evidence(archive, checkpoint, call_id, *, checkpoint_state=None):
+def _evidence(archive, call_id):
     if not isinstance(call_id, str) or str(uuid.UUID(call_id)) != call_id:
         raise ValueError("noncanonical call ID")
     root = Path(archive)
@@ -87,40 +109,18 @@ def _evidence(archive, checkpoint, call_id, *, checkpoint_state=None):
     folder = root / call_id
     if folder.is_symlink() or not folder.is_dir() or (folder / "reserve-source.json").exists() or (folder / "reserve-source.json").is_symlink():
         raise ValueError("not a native archive")
-    state = (_json(_read(Path(checkpoint), MAX_CHECKPOINT_BYTES))
-             if checkpoint_state is None else checkpoint_state)
-    entry = state.get("calls", {}).get(call_id)
-    if (not isinstance(entry, dict) or entry.get("kind") != "native"
-            or entry.get("done") is not True or entry.get("published") is not False):
-        raise ValueError("completed native import not proven")
-    signature = entry.get("source_signature")
-    if (not isinstance(signature, list) or len(signature) != 3
-            or any(not isinstance(x, str) or re.fullmatch(r"[0-9a-f]{64}", x) is None for x in signature)
-            or entry.get("fingerprint") != signature[0]):
-        raise ValueError("missing exact import signature")
-    actual_bytes = 0
-    for name in FILES:
-        data = (folder / name).lstat()
-        bound = 256 * 1024**2 if name.endswith(".wav") else 131072
-        if not stat.S_ISREG(data.st_mode) or not 0 <= data.st_size <= bound:
-            raise ValueError("invalid imported archive member")
-        actual_bytes += data.st_size
-    if (type(entry.get("bytes")) is not int or not 0 < actual_bytes <= MAX_CALL_BYTES
-            or entry["bytes"] != actual_bytes):
-        raise ValueError("imported archive byte count differs")
     manifest_raw = _read(folder/"manifest.json", 65536)
     transcript_raw = _read(folder/"transcript.json", 131072)
-    if hashlib.sha256(manifest_raw).hexdigest() != signature[1] or hashlib.sha256(transcript_raw).hexdigest() != signature[2]:
-        raise ValueError("archive differs from imported evidence")
+    job_raw = _read(folder/"transcription-job.json", 131072)
     manifest, transcript = _json(manifest_raw), _json(transcript_raw)
-    job = _json(_read(folder/"transcription-job.json", 131072))
+    job = _json(job_raw)
     peer = manifest.get("peerFields")
     if not isinstance(peer, dict):
         raise ValueError("missing exact archive peer")
     account, room = peer.get("accountRef"), peer.get("peerRef")
     if (manifest.get("callId") != call_id or manifest.get("direction") != "incoming"
             or manifest.get("complete") is not True or manifest.get("state") != "complete"
-            or manifest.get("recordingFailure") is not None
+            or manifest.get("recordingFailure") not in (None, "")
             or transcript.get("callId") != call_id or not isinstance(transcript.get("tracks"), dict)
             or job.get("callId") != call_id or job.get("status") != "COMPLETE"
             or not _identity(account, "matrix:") or not _identity(room, "!")
@@ -134,10 +134,39 @@ def _evidence(archive, checkpoint, call_id, *, checkpoint_state=None):
     if (not validate_completed_recording(conv,message,root)
             or not all(recorded_track_bytes(call_id,track,root) > 0 for track in ("caller","assistant"))):
         raise ValueError("completed audio not verified")
-    return {"schema":"matrix-imported-recording-v1","call_id":call_id,"account_ref":account,
+    file_hashes = {}
+    actual_bytes = 0
+    for name in sorted(FILES):
+        bound = 256 * 1024**2 if name.endswith(".wav") else 131072
+        size, digest = _member_hash(folder/name, bound)
+        actual_bytes += size
+        file_hashes[name] = digest
+    if not 0 < actual_bytes <= MAX_CALL_BYTES:
+        raise ValueError("archive byte budget exceeded")
+    for name, raw in (("manifest.json",manifest_raw),("transcript.json",transcript_raw),("transcription-job.json",job_raw)):
+        if file_hashes[name] != hashlib.sha256(raw).hexdigest():
+            raise ValueError("archive metadata changed during verification")
+    fingerprint = hashlib.sha256(json.dumps(file_hashes,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    return {"schema":"matrix-archived-recording-v2","call_id":call_id,"account_ref":account,
             "peer_ref":room,"message_id":EVENT_PREFIX+call_id,"started_at":manifest["startedAt"],
-            "finished_at":manifest["finishedAt"],"fingerprint":signature[0],
-            "manifest_sha256":signature[1],"transcript_sha256":signature[2]}, started
+            "finished_at":manifest["finishedAt"],"fingerprint":fingerprint,
+            "manifest_sha256":file_hashes["manifest.json"],"transcript_sha256":file_hashes["transcript.json"],
+            "file_sha256":file_hashes}, started
+
+
+def _same_binding(stored, binding):
+    try:
+        old = _json(stored)
+    except (ValueError,TypeError):
+        return False
+    if old.get("schema") == "matrix-imported-recording-v1":
+        fingerprint = old.get("fingerprint")
+        if not isinstance(fingerprint,str) or re.fullmatch(r"[0-9a-f]{64}",fingerprint) is None:
+            return False
+        legacy = {key:value for key,value in binding.items() if key != "file_sha256"}
+        legacy.update(schema="matrix-imported-recording-v1",fingerprint=fingerprint)
+        return old == legacy
+    return old == binding
 
 
 def _plan(db, evidence, when):
@@ -154,7 +183,6 @@ def _plan(db, evidence, when):
         return "skipped_room_unproven",None,None
     conversation = rooms[0]
     binding = {**evidence,"user_id":user,"conversation_id":conversation["id"]}
-    raw = json.dumps(binding,sort_keys=True,separators=(",",":"))
     receipt = db.execute("SELECT value FROM settings WHERE key=?",(PREFIX+call_id,)).fetchone()
     # A phone-owned archive UUID is never repurposed by this repair.
     from .agentcall_archive_ownership import PREFIX as PHONE_PREFIX
@@ -163,7 +191,7 @@ def _plan(db, evidence, when):
     exact = db.execute("""SELECT sender,body,direction,received_at,conversation_id,deleted_at FROM messages
         WHERE user_id=? AND source=? AND message_id=?""",(user,account,evidence["message_id"])).fetchone()
     if receipt is not None:
-        if (receipt[0] == raw and exact is not None and exact["deleted_at"] is None
+        if (_same_binding(receipt[0],binding) and exact is not None and exact["deleted_at"] is None
                 and exact["sender"] == call_id and exact["body"] == BODY and exact["direction"] == "system"
                 and exact["received_at"] == when and exact["conversation_id"] == conversation["id"]):
             return "already_projected",None,None
@@ -178,10 +206,14 @@ def _plan(db, evidence, when):
     return "ready",binding,conversation
 
 
-def project_imported_archive(store, *, archive, checkpoint, call_id, apply=False, _checkpoint_state=None):
-    """An explicit single UUID; no discovery, provider call, or new grant."""
+def project_imported_archive(store, *, archive, call_id, checkpoint=None, apply=False):
+    """An explicit single UUID; no discovery, provider call, or new grant.
+
+    The deprecated checkpoint argument is accepted for existing callers but
+    does not establish or restrict the historical recording association.
+    """
     try:
-        evidence, when = _evidence(archive,checkpoint,call_id,checkpoint_state=_checkpoint_state)
+        evidence, when = _evidence(archive,call_id)
     except (OSError,ValueError,KeyError,TypeError,AttributeError,EOFError,RecursionError,OverflowError):
         return "skipped_archive_unproven"
     with store._lock:
@@ -214,7 +246,7 @@ def project_imported_archive(store, *, archive, checkpoint, call_id, apply=False
             # The file-side proof was obtained before taking the writer fence.
             # Revalidate inside our own transaction before committing the event;
             # a competing archive replacement must not mint an association.
-            current, current_when = _evidence(archive,checkpoint,call_id)
+            current, current_when = _evidence(archive,call_id)
             if (current != evidence or current_when != when or not inserted
                     or _plan(db,evidence,when)[0] != "already_projected"):
                 raise ValueError("archive history readback failed")
@@ -236,7 +268,7 @@ def verified_history_binding(conversation, message, *, user_id, store, root):
         return False
     try:
         binding = _json(store._connection.execute("SELECT value FROM settings WHERE key=?",(PREFIX+call_id,)).fetchone()[0])
-        if (binding.get("schema") != "matrix-imported-recording-v1"
+        if (binding.get("schema") not in ("matrix-imported-recording-v1","matrix-archived-recording-v2")
                 or binding.get("user_id") != user_id or binding.get("call_id") != call_id
                 or binding.get("account_ref") != conversation.get("account_ref")
                 or binding.get("peer_ref") != conversation.get("peer_id")
@@ -254,7 +286,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database",type=Path,required=True)
     parser.add_argument("--archive",type=Path,required=True)
-    parser.add_argument("--checkpoint",type=Path,required=True)
+    parser.add_argument("--checkpoint",type=Path,help="deprecated compatibility option; archive proof is independent of import history")
     parser.add_argument("--call-id",action="append",required=True)
     parser.add_argument("--apply",action="store_true",help="write only the explicitly listed verified events; default is read-only evidence review")
     args=parser.parse_args()
@@ -265,16 +297,15 @@ def main():
     try:
         if any(str(uuid.UUID(call_id)) != call_id for call_id in args.call_id):
             raise ValueError("noncanonical UUID")
-        checkpoint_state = _json(_read(args.checkpoint, MAX_CHECKPOINT_BYTES))
     except (OSError,ValueError,TypeError,RecursionError):
-        parser.error("exact call UUIDs and existing readable import checkpoint required")
+        parser.error("exact call UUIDs required")
     if args.apply:
         from .store import SQLiteUserIOStore
         store=SQLiteUserIOStore(args.database)
         try:
             for call_id in args.call_id:
                 print(json.dumps({"call_id":call_id,"status":project_imported_archive(store,archive=args.archive,
-                    checkpoint=args.checkpoint,call_id=call_id,apply=True,_checkpoint_state=checkpoint_state)}))
+                    call_id=call_id,apply=True)}))
         finally:
             store.close()
     else:
@@ -283,13 +314,17 @@ def main():
         with sqlite3.connect(args.database.resolve().as_uri()+"?mode=ro",uri=True) as db:
             db.row_factory=sqlite3.Row
             for call_id in args.call_id:
+                evidence = None
                 try:
-                    evidence,when=_evidence(args.archive,args.checkpoint,call_id,checkpoint_state=checkpoint_state)
+                    evidence,when=_evidence(args.archive,call_id)
                     status=_plan(db,evidence,when)[0]
                     if status=="ready": status="ready_for_apply_policy_check"
                 except (OSError,ValueError,TypeError,KeyError,AttributeError,sqlite3.Error,EOFError,RecursionError,OverflowError):
                     status="skipped_archive_unproven"
-                print(json.dumps({"call_id":call_id,"status":status}))
+                result={"call_id":call_id,"status":status}
+                if status=="ready_for_apply_policy_check" and evidence is not None:
+                    result["fingerprint"]=evidence["fingerprint"]
+                print(json.dumps(result))
 
 
 if __name__=="__main__":
