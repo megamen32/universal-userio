@@ -270,3 +270,33 @@ def test_conversation_search_keeps_old_typo_contact_and_offset_results(tmp_path)
     )
     assert [row["id"] for row in last_page] == [shared]
     store.close()
+
+
+def test_full_exact_page_skips_fuzzy_candidate_query(tmp_path, monkeypatch):
+    from universal_userio import search
+
+    store = SQLiteUserIOStore(tmp_path / "skip-fuzzy.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    for index in range(3):
+        service.receive(
+            InboxMessage(
+                "sms",
+                f"exact-{index}",
+                f"peer-{index}",
+                "exact searchable text",
+                float(index + 1),
+            ),
+            route_id="sms",
+        )
+    fuzzy_queries = []
+    original_rows_until = search._rows_until
+
+    def record_rows(deadline, db, sql, values):
+        if "ORDER BY rank" in sql:
+            fuzzy_queries.append(sql)
+        return original_rows_until(deadline, db, sql, values)
+
+    monkeypatch.setattr(search, "_rows_until", record_rows)
+    assert len(search_conversations(store, "exact", limit=1)) == 1
+    assert not fuzzy_queries
+    store.close()
