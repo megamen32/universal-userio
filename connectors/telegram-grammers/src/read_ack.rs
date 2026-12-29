@@ -192,10 +192,10 @@ mod tests{
         let db=Connection::open(&path).unwrap();
         db.execute_batch("CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT);
             CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,can_reply INTEGER,enabled INTEGER);
-            CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT,direction TEXT);
+            CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT,direction TEXT,provider_reply_to TEXT,provider_thread_id TEXT);
             INSERT INTO conversations VALUES('u','room','telegram:123','telegram','12');
             INSERT INTO provider_accounts VALUES('u','telegram:123','telegram',1,0,1);
-            INSERT INTO messages VALUES('u','room','telegram','telegram:123|12:77',NULL,'incoming');").unwrap();
+            INSERT INTO messages VALUES('u','room','telegram','telegram:123|12:77',NULL,'incoming',NULL,NULL);").unwrap();
         let config=Config{user:"u".into(),account:"telegram:123".into(),db:path.to_string_lossy().into_owned(),token_file:String::new()};
         let target=json!({"conversation_id":"room","peer_ref":"12","message_id":"telegram:123|12:77","max_id":77});
         assert!(Intent::load(&config,&target).is_ok());

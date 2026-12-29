@@ -719,11 +719,11 @@ mod claim_tests {
         let db=rusqlite::Connection::open(&path).unwrap();
         db.execute_batch("CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT);
             CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,can_reply INTEGER,enabled INTEGER);
-            CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT,provider_thread_id TEXT);
+            CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT,provider_thread_id TEXT,provider_reply_to TEXT);
             CREATE TABLE messenger_actions(user_id TEXT,id TEXT,request_id TEXT,envelope TEXT,status TEXT);
             INSERT INTO conversations VALUES('u','room','telegram:123','telegram','12');
             INSERT INTO provider_accounts VALUES('u','telegram:123','telegram',1,1,1);
-            INSERT INTO messages VALUES('u','room','telegram','telegram:123|12:77',NULL,'70');").unwrap();
+            INSERT INTO messages VALUES('u','room','telegram','telegram:123|12:77',NULL,'70',NULL);").unwrap();
         let config=Config {user:"u".into(),account:"telegram:123".into(),db:path.to_string_lossy().into_owned(),token_file:String::new()};
         let journal=dir.path().join("reaction-claims.sqlite");
         let make=|id:&str,status:&str|{
