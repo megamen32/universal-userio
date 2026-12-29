@@ -2,7 +2,6 @@
 import hashlib
 import json
 from datetime import datetime
-import wave
 
 import pytest
 
@@ -19,29 +18,40 @@ START = "2026-10-14T00:00:00+00:00"
 FINISH = "2026-10-14T00:00:01+00:00"
 
 
-@pytest.fixture
-def scenario(tmp_path):
-    source = tmp_path/"source"; folder = source/CALL; folder.mkdir(parents=True)
-    manifest = {"schemaVersion":1,"callId":CALL,"direction":"incoming","complete":True,
-                "state":"complete","recordingFailure":None,"sampleRate":8000,
-                "startedAt":START,"finishedAt":FINISH,
-                "peerFields":{"accountRef":ACCOUNT,"peerRef":ROOM}}
+@pytest.fixture(params=["imported","preimport"])
+def scenario(tmp_path,request):
+    from unittest.mock import patch
+    from universal_userio.voice import agentcall_recording
+    source = tmp_path/"source"; source.mkdir(mode=0o700)
+    folder = source/CALL
+    class FixtureDatetime:
+        values = iter((datetime.fromisoformat(START),datetime.fromisoformat(FINISH)))
+        @classmethod
+        def now(cls, _tz):
+            return next(cls.values)
+    clock = [0.0]
+    with patch.object(agentcall_recording,"datetime",FixtureDatetime):
+        writer=agentcall_recording.CallRecorder(CALL,"incoming",{"accountRef":ACCOUNT,"peerRef":ROOM},source,clock=lambda:clock[0])
+        writer.incoming(b"\x01\x00"*80)
+        writer.outgoing(b"\x02\x00"*80)
+        clock[0]=1.0
+        manifest=writer.finish()
+    assert json.loads(manifest.read_text())["recordingFailure"] == ""
     for filename, value in [
-        ("manifest.json",manifest),
         ("transcript.json",{"callId":CALL,"tracks":{"caller":{"segments":[{"text":"fixture"}]},"assistant":{"segments":[]}}}),
         ("transcription-job.json",{"callId":CALL,"status":"COMPLETE"})]:
         (folder/filename).write_text(json.dumps(value))
     for filename in ("transcript.txt","timeline.md"):
         (folder/filename).write_text("synthetic fixture only")
-    for track in ("caller","assistant"):
-        with wave.open(str(folder/(track+".wav")),"wb") as audio:
-            audio.setparams((1,2,8000,0,"NONE","not compressed"))
-            audio.writeframes(b"\x01\x00"*80)
     class Publisher:
         def publish(self, *_): raise AssertionError("historical Matrix never uses phone publisher")
     archive=tmp_path/"archive"; checkpoint=tmp_path/"checkpoint.json"
-    importer=ArchiveIngress(LocalArchives(source),Publisher(),archive=archive,state=checkpoint,min_free_bytes=0)
-    assert importer.sync_once()==1
+    if request.param == "imported":
+        importer=ArchiveIngress(LocalArchives(source),Publisher(),archive=archive,state=checkpoint,min_free_bytes=0)
+        assert importer.sync_once()==1
+    else:
+        source.rename(archive)
+        assert not checkpoint.exists()
     store=SQLiteUserIOStore(tmp_path/"fixture.sqlite")
     store.register_account(account_id=ACCOUNT,provider="matrix",display_name="Synthetic",
                            can_read=True,can_reply=False,credential_ref="synthetic:matrix")
@@ -67,6 +77,14 @@ def rows(store):
         "WHERE m.sender=?",(CALL,))]
 
 
+def test_preimport_archive_without_checkpoint_projects(scenario):
+    store,archive,checkpoint,_=scenario
+    checkpoint.unlink(missing_ok=True)
+    assert project(scenario,apply=False)=="ready" and rows(store)==[]
+    assert project(scenario)=="projected" and len(rows(store))==1
+    assert project(scenario)=="already_projected"
+
+
 def test_completed_imported_native_recording_project_once_and_readback(scenario,monkeypatch):
     from universal_userio import call_audio
     store,archive,checkpoint,conv=scenario
@@ -87,18 +105,19 @@ def test_completed_imported_native_recording_project_once_and_readback(scenario,
     claim=json.loads(store._connection.execute("SELECT value FROM settings WHERE key=?",("matrix_archive_history_v1:"+CALL,)).fetchone()[0])
     assert claim["started_at"]==START and claim["finished_at"]==FINISH
     assert claim["manifest_sha256"]==hashlib.sha256((archive/CALL/"manifest.json").read_bytes()).hexdigest()
+    from universal_userio.agentcall_archive_ingress import FILES
+    assert claim["file_sha256"]=={name:hashlib.sha256((archive/CALL/name).read_bytes()).hexdigest() for name in FILES}
 
 
-@pytest.mark.parametrize("bad",["manifest_changed","checkpoint_missing_digest","other_direction","foreign_room","ambiguous_owner","no_room","disabled"])
+@pytest.mark.parametrize("bad",["manifest_changed","recording_failure","other_direction","foreign_room","ambiguous_owner","no_room","disabled"])
 def test_unproven_archive_never_projects(scenario,bad):
     store,archive,checkpoint,conv=scenario
     manifest_path=archive/CALL/"manifest.json"
     manifest=json.loads(manifest_path.read_text())
-    state=json.loads(checkpoint.read_text())
     if bad=="manifest_changed":
         manifest["startedAt"]="2026-10-15T00:00:00+00:00"
-    elif bad=="checkpoint_missing_digest":
-        state["calls"][CALL].pop("source_signature")
+    elif bad=="recording_failure":
+        manifest["recordingFailure"]="capture_failed"
     elif bad=="other_direction":
         manifest["direction"]="outgoing"
     elif bad=="foreign_room":
@@ -110,15 +129,8 @@ def test_unproven_archive_never_projects(scenario,bad):
         with store._connection: store._connection.execute("DELETE FROM conversations WHERE id=?",(conv,))
     else:
         with store._connection: store._connection.execute("UPDATE provider_accounts SET enabled=0 WHERE id=?",(ACCOUNT,))
-    if bad in {"manifest_changed","other_direction","foreign_room"}:
-        original=json.loads(manifest_path.read_text())
+    if bad in {"manifest_changed","recording_failure","other_direction","foreign_room"}:
         manifest_path.write_text(json.dumps(manifest))
-        if bad!="manifest_changed":
-            raw=manifest_path.read_bytes()
-            entry=state["calls"][CALL]
-            entry["source_signature"][1]=hashlib.sha256(raw).hexdigest()
-            entry["bytes"]+=len(raw)-len(json.dumps(original).encode())
-    checkpoint.write_text(json.dumps(state))
     assert project(scenario).startswith("skipped")
     assert rows(store)==[]
 
@@ -179,23 +191,53 @@ def test_cli_dry_run_readonly_then_explicit_apply(scenario):
     import subprocess,sys
     store,archive,checkpoint,_=scenario
     cmd=[sys.executable,"-m","universal_userio.matrix_archive_history","--database",store._path,
-         "--archive",str(archive),"--checkpoint",str(checkpoint),"--call-id",CALL]
+         "--archive",str(archive),"--call-id",CALL]
     dry=subprocess.check_output(cmd,text=True)
     assert json.loads(dry)["status"]=="ready_for_apply_policy_check" and rows(store)==[]
+    assert len(json.loads(dry)["fingerprint"])==64
     result=subprocess.check_output(cmd+["--apply"],text=True)
     assert json.loads(result)["status"]=="projected" and len(rows(store))==1
     assert json.loads(subprocess.check_output(cmd+["--apply"],text=True))["status"]=="already_projected"
 
 
-def test_archive_change_during_writer_fence_rolls_back_message_and_binding(scenario,monkeypatch):
+@pytest.mark.parametrize("changed",["manifest.json","caller.wav","transcript.json"])
+def test_archive_change_during_writer_fence_rolls_back_message_and_binding(scenario,monkeypatch,changed):
     store,archive,_,_=scenario
     original=store.ingest
     def change_after_insert(*args,**kw):
         result=original(*args,**kw)
-        path=archive/CALL/"manifest.json"
-        path.write_bytes(path.read_bytes()+b"\n")
+        path=archive/CALL/changed
+        raw=path.read_bytes()
+        if changed.endswith(".wav"):
+            path.write_bytes(raw[:44]+bytes([raw[44]^1])+raw[45:])
+        else:
+            path.write_bytes(raw+b"\n")
         return result
     monkeypatch.setattr(store,"ingest",change_after_insert)
     assert project(scenario)=="skipped_projection_failed"
     assert rows(store)==[]
     assert not store._connection.execute("SELECT 1 FROM settings WHERE key=?",("matrix_archive_history_v1:"+CALL,)).fetchone()
+
+def test_old_checkpoint_without_signature_and_legacy_receipt_remain_compatible(scenario):
+    store,archive,checkpoint,conv=scenario
+    checkpoint.write_text("{}")
+    assert project(scenario)=="projected"
+    key="matrix_archive_history_v1:"+CALL
+    claim=json.loads(store._connection.execute("SELECT value FROM settings WHERE key=?",(key,)).fetchone()[0])
+    claim.pop("file_sha256")
+    claim.update(schema="matrix-imported-recording-v1",fingerprint="a"*64)
+    with store._connection:
+        store._connection.execute("UPDATE settings SET value=? WHERE key=?",(json.dumps(claim,sort_keys=True,separators=(",",":")),key))
+    assert project(scenario)=="already_projected"
+    message={**rows(store)[0],"source":ACCOUNT,"conversation_id":conv}
+    conversation={"id":conv,"source":ACCOUNT,"account_ref":ACCOUNT,"peer_id":ROOM}
+    assert recording(conversation,message,root=archive,user_id=store.default_user_id,store=store)
+
+
+def test_legacy_null_recording_failure_remains_supported(scenario):
+    store,archive,_,_=scenario
+    path=archive/CALL/"manifest.json"
+    manifest=json.loads(path.read_text())
+    manifest["recordingFailure"]=None
+    path.write_text(json.dumps(manifest))
+    assert project(scenario)=="projected" and len(rows(store))==1
