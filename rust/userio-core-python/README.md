@@ -1,4 +1,4 @@
-# Optional private Python ABI3 binding (source candidate)
+# Private Python ABI3 binding
 
 The extension exports just `_userio_core.evaluate(bytes) -> bytes`.
 It forwards the same versioned command DTO to `userio_core::command::execute_pure`.
@@ -11,13 +11,14 @@ Python `ConnectorRegistry.read/history` call sites are migrated in this phase.
 The production registry created by `connector_bindings.configure` via
 `ConnectorRegistry.from_environment` selects once:
 
-* absent or `USERIO_CORE_READ_VALIDATION=python`: unchanged Python validators;
-  extension not imported, ordinary source installation still supported.
-* `USERIO_CORE_READ_VALIDATION=rust`: requires a callable compiled module at
+* absent or `USERIO_CORE_READ_VALIDATION=rust`: requires a callable compiled module at
   registry construction; absent/broken import refuses startup. Native rejection,
   malformed or uncorrelated response, serialization error, or binder exception
   becomes the existing `ConnectorError('unknown')` without retry/fallback.
   The original authorized connector response is returned unchanged on success.
+* `USERIO_CORE_READ_VALIDATION=python`: explicit, temporary rollback to the
+  unchanged Python reference; the extension is not imported. Source-only test
+  runs select this mode explicitly until the reference is retired.
 * other values: configuration error, not fallback.
 
 Authorization, capability selection, correlation of provider responses,
@@ -64,8 +65,10 @@ The final image build and candidate preflight import the installed extension
 and verify positive/negative read-contract cases, and the candidate records
 the actual artifact SHA256 for same-image recovery.
 
-This packaging patch is source-only until the existing hosted extension
-parity gate and target backend image build succeed. Replacing an image is
-separate from enabling Rust; the default remains Python. Do not set
-`USERIO_CORE_READ_VALIDATION=rust` before the actual packaged binding passes
-its gate and rollback is available. There is no default runtime activation.
+This cutover is source-only until the existing hosted extension parity gate
+and target backend image build succeed. The new image selects Rust by default;
+an explicit `USERIO_CORE_READ_VALIDATION=python` is the temporary rollback
+during acceptance. Do not deploy the new default until the actual packaged
+binding passes its gate and rollback is available. There is no per-call fallback.
+After accepted live operation, remove the Python reference and mode switch in a
+separate change.

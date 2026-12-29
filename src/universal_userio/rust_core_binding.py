@@ -9,7 +9,7 @@ import uuid
 
 def configured_read_evaluator():
     """Select once from trusted runtime configuration; never attempt fallback."""
-    mode = os.environ.get("USERIO_CORE_READ_VALIDATION", "python")
+    mode = os.environ.get("USERIO_CORE_READ_VALIDATION", "rust")
     if mode == "python":
         return None
     if mode != "rust":
