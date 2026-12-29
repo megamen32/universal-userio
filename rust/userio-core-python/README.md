@@ -38,17 +38,17 @@ Its SHA256 is b35260b003ab4c85bb77aefaefe26ea103e04fb2a5ec2dfa61dc61a7d1eb4d14.
 The registry entries all have checksums. The extension's dependency graph
 resolves proc-macro2 and syn differently from the already compiled standalone
 core lock, so the real extension build and parity remain mandatory.
-No package installer or runtime image changed.
+No package installer or running image was changed by that metadata-only pass.
 
 The existing public-build tests job now includes the gate: verify the resolved dependency Rust-version floor
 against the existing Rust 1.95.0 CI toolchain and Python 3.10+ ABI.
 Use the existing hosted build job with the committed lock:
 ```sh
-cargo +1.95.0 build --locked --manifest-path rust/userio-core-python/Cargo.toml
+PYO3_BUILD_EXTENSION_MODULE=1 cargo +1.95.0 build --locked --manifest-path rust/userio-core-python/Cargo.toml
 # Linux test-only path, not wheel distribution:
 tmp="$(mktemp -d)"
 cp rust/userio-core-python/target/debug/lib_userio_core.so "$tmp/_userio_core.abi3.so"
-PYTHONPATH="$tmp:src" USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py
+PYTHONPATH="$tmp:src" USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py tests/test_rust_core_message_cutover.py
 rm -rf "$tmp"
 ```
 The backend image packaging uses the existing Rust 1.95 trixie build stage,
