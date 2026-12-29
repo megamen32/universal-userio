@@ -17,7 +17,10 @@ def check():
         raise RuntimeError("native package check requires python -I and the default mode")
 
     import _userio_core
-    from universal_userio.rust_core_binding import configured_read_evaluator, evaluate_result
+    from universal_userio.connector_contract import ConnectorError, ConnectorRegistry
+    from universal_userio.rust_core_binding import (
+        configured_read_evaluator, evaluate_result, evaluate_batch, native_batch_evaluator_for,
+    )
 
     artifact = Path(_userio_core.__file__).resolve(strict=True)
     platlib = Path(sysconfig.get_path("platlib")).resolve(strict=True)
@@ -42,7 +45,35 @@ def check():
         if (type(answer) is not dict or set(answer) != {"valid"}
                 or answer["valid"] is not valid):
             raise RuntimeError("installed native core disagrees with synthetic contract")
+    companion = native_batch_evaluator_for(evaluate)
+    if companion is None or companion is not _userio_core.evaluate_batch:
+        raise RuntimeError("installed native object companion unavailable")
+    answers = evaluate_batch(companion, [
+        ("read.validate_one", {"target": {"chat_id": "fixture"}, "result": {"chat": {}}}),
+        ("read.validate_one", {"target": {"chat_id": "fixture"}, "result": {"message": {}}}),
+    ])
+    if (len(answers) != 2 or any(type(answer) is not dict or set(answer) != {"valid"}
+                                for answer in answers)
+            or answers[0]["valid"] is not True or answers[1]["valid"] is not False):
+        raise RuntimeError("installed native object batch disagrees with synthetic contract")
+
+    # The registry delegates only a pure contact projection here: an empty
+    # connector registry, no account, provider, database or external access.
+    registry = ConnectorRegistry({}, read_evaluator=evaluate)
+    account, username = "telegram:123", "fixture"
+    result = {"peer_id": "456", "username": username, "name": "  Synthetic  "}
+    expected = {"valid": True, "peer_id": "456", "username": username, "display_name": "Synthetic"}
+    if registry.project_telegram_contact(account, username, result) != expected:
+        raise RuntimeError("installed default native contact projection disagrees with contract")
+    try:
+        registry.project_telegram_contact(account, username, {**result, "peer_id": "0"})
+    except ConnectorError as error:
+        if str(error) != "unknown":
+            raise RuntimeError("installed default contact refusal disagrees with contract") from None
+    else:
+        raise RuntimeError("installed default contact accepted invalid synthetic identity")
     return {"package": distribution.metadata["Name"], "mode": "rust",
+            "object_contact_verified": True,
             "installed_native_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
 
 

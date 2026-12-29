@@ -69,9 +69,20 @@ def native_batch_evaluator_for(evaluate):
                            and getattr(evaluate, "__module__", None) == "_userio_core")
         if module is not None and getattr(module, "evaluate", None) is evaluate:
             companion = getattr(module, "evaluate_batch", None)
+            if isinstance(evaluate, BuiltinFunctionType):
+                # PyO3 registers these as C functions bound to the exact
+                # imported module (wrap_pyfunction!(..., module)).
+                if (not native_callable or getattr(module, "__name__", None) != "_userio_core"
+                        or evaluate.__self__ is not module or evaluate.__name__ != "evaluate"
+                        or not isinstance(companion, BuiltinFunctionType)
+                        or companion.__self__ is not module
+                        or companion.__module__ != "_userio_core"
+                        or companion.__name__ != "evaluate_batch"):
+                    raise CoreBindingError()
+                return companion
             if callable(companion):
                 return companion
-            if native_callable or isinstance(module, ModuleType):
+            if isinstance(module, ModuleType):
                 raise CoreBindingError()
         elif native_callable:
             # The extension callable must remain correlated to its module,

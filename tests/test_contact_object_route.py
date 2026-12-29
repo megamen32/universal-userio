@@ -107,3 +107,39 @@ def test_injected_evaluator_is_not_replaced_by_another_modules_batch(monkeypatch
     registry = ConnectorRegistry({}, read_evaluator=injected)
     assert registry.project_telegram_contact(ACCOUNT, USERNAME, RESULT) == PROJECTION
     assert len(seen) == 1
+
+
+
+@pytest.mark.parametrize("damage", ["python", "foreign", "wrong_name", "wrong_module"])
+def test_genuine_selected_builtin_refuses_wrong_companion_identity(monkeypatch, damage):
+    # Model the built-in metadata checked by the facade. The installed wheel
+    # gate separately proves the actual PyO3 module/function identity.
+    from universal_userio import rust_core_binding as binding
+
+    invoked = []
+    module = ModuleType("_userio_core")
+
+    class FixtureBuiltin:
+        def __init__(self, owner, name, module_name="_userio_core"):
+            self.__self__ = owner
+            self.__name__ = name
+            self.__module__ = module_name
+
+        def __call__(self, requests):
+            invoked.append(requests)
+            raise AssertionError("unverified function must not be called")
+
+    monkeypatch.setattr(binding, "BuiltinFunctionType", FixtureBuiltin)
+    module.evaluate = FixtureBuiltin(module, "evaluate")
+    if damage == "python":
+        module.evaluate_batch = lambda requests: invoked.append(requests)
+    elif damage == "foreign":
+        module.evaluate_batch = FixtureBuiltin(ModuleType("_userio_core"), "evaluate_batch")
+    elif damage == "wrong_name":
+        module.evaluate_batch = FixtureBuiltin(module, "evaluate")
+    else:
+        module.evaluate_batch = FixtureBuiltin(module, "evaluate_batch", "different")
+    registry = selected_registry(monkeypatch, module)
+    with pytest.raises(ConnectorError, match="^unknown$"):
+        registry.project_telegram_contact(ACCOUNT, USERNAME, RESULT)
+    assert invoked == []
