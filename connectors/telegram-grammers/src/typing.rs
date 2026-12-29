@@ -196,7 +196,7 @@ mod tests {
     #[tokio::test]
     async fn megagroup_topic_typing_and_broadcast_refusal_match_node_reference(){
         let peer=PeerId::channel(51).unwrap().bot_api_dialog_id().unwrap().to_string();
-        let intent=Intent{reference:ScopedMessage{conversation_id:"room".into(),peer_id:peer,message_id:"fixture".into()},
+        let intent=Intent{reference:ScopedMessage{conversation_id:"room".into(),peer_id:peer,message_id:"fixture".into(),provider_reply_to:None,provider_thread_id:None},
             account:"telegram:123".into(),active:true,thread:Some(70)};
         let group=ChannelFixture{calls:AtomicUsize::new(0),broadcast:false};
         let result=intent.execute(&group,&group_scope()).await.unwrap();

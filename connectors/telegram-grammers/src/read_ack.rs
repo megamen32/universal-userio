@@ -173,7 +173,7 @@ mod tests{
             let peer=(if channel {PeerId::channel(51)}else{PeerId::user(12)}).unwrap()
                 .bot_api_dialog_id().unwrap().to_string();
             let intent=Intent{reference:ScopedMessage{conversation_id:"room".into(),peer_id:peer.clone(),
-                message_id:"fixture".into()},account:"telegram:123".into(),maximum:77};
+                message_id:"fixture".into(),provider_reply_to:None,provider_thread_id:None},account:"telegram:123".into(),maximum:77};
             let invoker=NativeFixture{calls:AtomicUsize::new(0),channel,wrong_peer:false};
             let receipt=intent.execute(&invoker,&scope).await.unwrap();
             assert_eq!(receipt["peer_ref"],peer);
