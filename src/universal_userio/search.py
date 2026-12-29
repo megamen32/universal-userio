@@ -35,8 +35,56 @@ def _execute_schema(db: Any, script: str) -> None:
             statement = ""
 
 
+# All durable schema objects installed by this initialization. The FTS shadow
+# tables are SQLite-owned, not independently created by the application.
+# If a migration adds another object, add it to this guard as well.
+_SEARCH_INIT_OBJECTS = frozenset(
+    {("table", name) for name in (
+        "search_profiles", "search_index_state", "search_documents", "search_fts",
+        "attachment_search_text", "attachment_search_revision", "attachment_search_fts",
+    )}
+    | {("index", name) for name in ("search_documents_chat", "search_documents_contact")}
+    | {("trigger", f"search_{family}_{event}")
+       for family in ("doc", "chat", "contact_names", "search_profiles", "message")
+       for event in ("insert", "update", "delete")}
+    | {("trigger", f"attachment_text_{action}") for action in (
+        "insert", "delete", "replace", "remove", "change", "message_delete", "message_update",
+    )}
+    | {("trigger", f"attachment_revision_{table}_{event}")
+       for table in ("messages", "message_attachments")
+       for event in ("insert", "update", "delete")}
+)
+
+
+def _search_schema_ready(db: sqlite3.Connection) -> bool:
+    names = sorted(name for _, name in _SEARCH_INIT_OBJECTS)
+    objects = {(row[0], row[1]) for row in db.execute(
+        "SELECT type,name FROM sqlite_master WHERE name IN (" + ",".join("?" for _ in names) + ")", names
+    )}
+    if not _SEARCH_INIT_OBJECTS.issubset(objects):
+        return False
+    marker = db.execute(
+        "SELECT value FROM search_index_state WHERE key='text_backfill_complete'"
+    ).fetchone()
+    return marker is not None and type(marker[0]) is str and marker[0] in {"0", "1"}
+
+
 def initialize_search(store: Any) -> None:
     db = store._connection
+    db.create_function('userio_search_text', 1, normalize, deterministic=True)
+    # Inspect one coherent read snapshot. A fully installed schema and its
+    # persisted backfill marker need no startup writer. Existing caller
+    # transactions stay owned by their caller.
+    if db.in_transaction:
+        ready = _search_schema_ready(db)
+    else:
+        db.execute("BEGIN")
+        try:
+            ready = _search_schema_ready(db)
+        finally:
+            db.rollback()
+    if ready:
+        return
     # Reserve the writer before taking a WAL snapshot, avoiding a failed read-to-write upgrade.
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
@@ -86,7 +134,6 @@ def initialize_search(store: Any) -> None:
 
 def _initialize_search(store: Any) -> None:
     db = store._connection
-    db.create_function('userio_search_text', 1, normalize, deterministic=True)
     db.execute('''CREATE TABLE IF NOT EXISTS search_profiles (
         user_id TEXT NOT NULL,conversation_id TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',
         first_name TEXT NOT NULL DEFAULT '',last_name TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',

@@ -23,6 +23,9 @@ single-provider and multi-provider configurations; no per-provider MCP
 implementation, duplicated delivery journal or provider-name branch is
 permitted in the gateway. Keep the currently published UserIO HTTP/MCP
 schema stable until versioned replacement parity has been demonstrated.
+A first standalone implementation (stdio MCP, discovery, reads, text send with
+`reconcile` readback) is [rust/userio-mcp-facade](../rust/userio-mcp-facade/README.md);
+it is not deployed.
 
 ## Discovery
 

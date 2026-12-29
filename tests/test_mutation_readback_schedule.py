@@ -1,5 +1,8 @@
 """Mutation schedule storage/lease edges; no provider calls."""
 import threading
+from contextlib import contextmanager
+
+import pytest
 
 from universal_userio.mutation_readback_schedule import claim_due
 from universal_userio.messenger import Messenger
@@ -29,12 +32,12 @@ def test_empty_initialized_poll_has_no_schema_ddl_or_write_transaction(tmp_path)
         store.close()
 
 
-def seed_pending(store, action='one'):
-    user=store.owner().user_id
+def seed_pending(store, action='one', *, user=None, created_at=1):
+    user=store.owner().user_id if user is None else user
     with store._connection:
         store._connection.execute(
             "INSERT INTO messenger_actions(user_id,id,request_id,envelope,hash,status,created_at) "
-            "VALUES (?,?,?,?,?,'sending',?)",(user,action,action,'{}','hash',1))
+            "VALUES (?,?,?,?,?,'sending',?)",(user,action,action,'{}','hash',created_at))
         store._connection.execute(
             "INSERT INTO messenger_mutation_readback(user_id,action_id,state) VALUES (?,?,'pending')",
             (user,action))
@@ -106,3 +109,90 @@ def test_old_journal_schema_is_migrated_once_without_losing_pending_row(tmp_path
             (user,)).fetchone()[0]=='pending'
     finally:
         reopened.close()
+
+@pytest.mark.parametrize("change", ["readback", "status", "lease", "due", "none"])
+def test_exact_candidate_revalidated_without_claiming_another_snapshot_row(tmp_path, monkeypatch, change):
+    store = initialize_store(tmp_path/"race.sqlite")
+    user = seed_pending(store, "one")
+    seed_pending(store, "two")
+    original = store._read_connection
+    changed = False
+
+    @contextmanager
+    def race_after_read():
+        nonlocal changed
+        with original() as reader:
+            yield reader
+        if changed:
+            return
+        changed = True
+        with store._connection:
+            if change == "readback":
+                store._connection.execute(
+                    "UPDATE messenger_mutation_readback SET state='resolved' WHERE user_id=? AND action_id='one'", (user,))
+            elif change == "status":
+                store._connection.execute(
+                    "UPDATE messenger_actions SET status='sent' WHERE user_id=? AND id='one'", (user,))
+            elif change == "lease":
+                store._connection.execute(
+                    "INSERT INTO messenger_mutation_readback_schedule(user_id,action_id,lease_owner,lease_until) "
+                    "VALUES (?,'one','other',1100)", (user,))
+            elif change == "due":
+                store._connection.execute(
+                    "INSERT INTO messenger_mutation_readback_schedule(user_id,action_id,next_at) VALUES (?,'one',1100)",
+                    (user,))
+
+    statements = []
+    store._connection.set_trace_callback(statements.append)
+    monkeypatch.setattr(store, "_read_connection", race_after_read)
+    try:
+        claimed = claim_due(store, "worker", 1000)
+        assert changed, "candidate discovery did not use the independent reader"
+        # The writer must not repeat the cold sorted candidate scan. It may
+        # re-read the exact candidate and acquire only the still-valid lease.
+        assert not any("ORDER BY coalesce(s.next_at,0),a.created_at" in sql for sql in statements), statements
+        if change == "none":
+            assert claimed is not None and claimed["action_id"] == "one"
+        else:
+            assert claimed is None
+            assert not store._connection.execute(
+                "SELECT 1 FROM messenger_mutation_readback_schedule WHERE user_id=? "
+                "AND lease_owner='worker'", (user,)).fetchone()
+        # A newly eligible row is considered in the following snapshot, never
+        # substituted for the candidate observed under a now-stale snapshot.
+        assert claim_due(store, "worker", 1000)["action_id"] == "two"
+    finally:
+        store._connection.set_trace_callback(None)
+        store.close()
+
+def test_same_action_identifier_in_another_user_is_not_a_stale_claim_substitute(tmp_path, monkeypatch):
+    store = initialize_store(tmp_path/"tenant-race.sqlite")
+    user = seed_pending(store, "same")
+    other = store.register_user("fixture-other", "fixture-password").user_id
+    seed_pending(store, "same", user=other, created_at=2)
+    original = store._read_connection
+    changed = False
+
+    @contextmanager
+    def race_after_read():
+        nonlocal changed
+        with original() as reader:
+            yield reader
+        if not changed:
+            changed = True
+            with store._connection:
+                store._connection.execute(
+                    "UPDATE messenger_mutation_readback SET state='resolved' "
+                    "WHERE user_id=? AND action_id='same'", (user,))
+
+    monkeypatch.setattr(store, "_read_connection", race_after_read)
+    try:
+        assert claim_due(store, "worker", 1000) is None
+        assert store._connection.execute(
+            "SELECT count(*) FROM messenger_mutation_readback_schedule").fetchone()[0] == 0
+        assert claim_due(store, "worker", 1000) == {"user_id":other,"action_id":"same"}
+        assert [tuple(row) for row in store._connection.execute(
+            "SELECT user_id,action_id,lease_owner FROM messenger_mutation_readback_schedule")] == [
+                (other,"same","worker")]
+    finally:
+        store.close()
