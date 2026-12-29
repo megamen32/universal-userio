@@ -839,6 +839,10 @@ class SQLiteUserIOStore:
                 credential_ref TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(user_id,id)
             );
+            CREATE TABLE IF NOT EXISTS legacy_default_account_enrollments (
+                user_id TEXT NOT NULL,provider TEXT NOT NULL CHECK(provider IN ('sms','chatgpt')),
+                PRIMARY KEY(user_id,provider)
+            );
             CREATE TABLE IF NOT EXISTS channel_routes (
                 user_id TEXT NOT NULL,source TEXT NOT NULL,route_id TEXT NOT NULL,
                 PRIMARY KEY(user_id,source,route_id)
@@ -1957,6 +1961,40 @@ class SQLiteUserIOStore:
             )
         self._account_changed(self._user(user_id), account_id)
 
+    def enroll_legacy_default_account(
+        self, *, provider: str, display_name: str, credential_ref: str,
+        user_id: str | None = None,
+    ) -> bool:
+        """Consider an automatic built-in account once, not after explicit removal.
+
+        Claim the per-user/provider marker before checking for existing accounts,
+        in the same write transaction as a possible insert. An existing row
+        (including disabled, ambiguous, or colliding IDs) is never replaced.
+        Historical removals before this marker existed cannot be inferred.
+        """
+        if provider not in {'sms', 'chatgpt'} or not credential_ref.strip():
+            raise ValueError('unsupported legacy default account')
+        uid = self._user(user_id)
+        with self._lock, self._connection:
+            considered = self._connection.execute(
+                """INSERT OR IGNORE INTO legacy_default_account_enrollments(user_id,provider)
+                SELECT ?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?)""",
+                (uid, provider, uid),
+            ).rowcount == 1
+            if not considered:
+                return False
+            enrolled = self._connection.execute(
+                """INSERT INTO provider_accounts
+                (user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled)
+                SELECT ?,?,?,?,1,1,?,1
+                WHERE NOT EXISTS(SELECT 1 FROM provider_accounts
+                                 WHERE user_id=? AND (provider=? OR id=?))""",
+                (uid, provider, provider, display_name, credential_ref, uid, provider, provider),
+            ).rowcount == 1
+        if enrolled:
+            self._account_changed(uid, provider)
+        return enrolled
+
     def add_account_listener(self, listener) -> None:
         """Call listener(user_id, account_id) after each enrollment or removal.
 
@@ -2026,13 +2064,22 @@ class SQLiteUserIOStore:
         return str(row[0]) if row is not None else ''
 
     def delete_account(self, account_id: str, *, user_id: str | None = None) -> bool:
+        uid = self._user(user_id)
         with self._lock, self._connection:
+            # Explicit removal of a legacy provider is durable even if its
+            # configured default has not yet been considered at startup.
+            self._connection.execute(
+                """INSERT OR IGNORE INTO legacy_default_account_enrollments(user_id,provider)
+                SELECT user_id,provider FROM provider_accounts
+                WHERE user_id=? AND id=? AND provider IN ('sms','chatgpt')""",
+                (uid, account_id),
+            )
             deleted = self._connection.execute(
                 "DELETE FROM provider_accounts WHERE user_id=? AND id=?",
-                (self._user(user_id), account_id),
+                (uid, account_id),
             ).rowcount == 1
         if deleted:
-            self._account_changed(self._user(user_id), account_id)
+            self._account_changed(uid, account_id)
         return deleted
 
     def set_rule(

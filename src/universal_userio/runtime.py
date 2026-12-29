@@ -199,26 +199,18 @@ def enroll_configured_legacy_accounts(
     """Enroll only the unambiguous built-in accounts before conversation binding."""
     if sms_gateway is not None:
         user_id = environment.get("USERIO_SMS_USER_ID", store.default_user_id).strip()
-        sms_accounts = [a for a in store.accounts(user_id=user_id) if a["provider"] == "sms"]
-        if not sms_accounts:
-            store.register_account(
-                account_id="sms", provider="sms", display_name="SMS · устройство по умолчанию",
-                can_read=True, can_reply=True, credential_ref="sms-native:default",
-                user_id=user_id,
-            )
+        store.enroll_legacy_default_account(
+            provider="sms", display_name="SMS · устройство по умолчанию",
+            credential_ref="sms-native:default", user_id=user_id,
+        )
 
     session_file = environment.get("USERIO_CHATGPT_SESSION_FILE", "").strip()
     if session_file:
         user_id = environment.get("USERIO_CHATGPT_USER_ID", store.default_user_id).strip()
-        chatgpt_accounts = [
-            a for a in store.accounts(user_id=user_id) if a["provider"] == "chatgpt"
-        ]
-        if not chatgpt_accounts:
-            store.register_account(
-                account_id="chatgpt", provider="chatgpt", display_name="ChatGPT · сессия по умолчанию",
-                can_read=True, can_reply=True, credential_ref="chatgpt-session:" + session_file,
-                user_id=user_id,
-            )
+        store.enroll_legacy_default_account(
+            provider="chatgpt", display_name="ChatGPT · сессия по умолчанию",
+            credential_ref="chatgpt-session:" + session_file, user_id=user_id,
+        )
 
 
 def telegram_outbox_from_env(environment: Mapping[str, str], *, store=None):
