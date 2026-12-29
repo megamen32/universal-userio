@@ -362,7 +362,7 @@ def transcriptions():
     scan_at = 0
     while not stopping:
         scan_at = process_transcription_round(time.monotonic(), scan_at)
-        time.sleep(max(0, scan_at - time.monotonic()))
+        time.sleep(1)
     return 0
 
 
