@@ -114,6 +114,78 @@ mod tests{
         assert_eq!(result,Err("unavailable"));
         assert!(!called.get());
     }
+    // Actual pinned native RPC byte fixtures, separate from the pure
+    // monotonic reducer above. No provider/client is started.
+    use grammers_tl_types::{Deserializable,Serializable,RemoteCall};
+    use std::sync::atomic::{AtomicUsize,Ordering};
+    fn native_scope(channel:bool)->Scope {
+        if channel {Scope {account_ref:"telegram:123".into(),
+            peer:e::Peer::Channel(t::PeerChannel{channel_id:51}),
+            input_peer:e::InputPeer::Channel(t::InputPeerChannel{channel_id:51,access_hash:42})}}
+        else {Scope {account_ref:"telegram:123".into(),peer:e::Peer::User(t::PeerUser{user_id:12}),
+            input_peer:e::InputPeer::User(t::InputPeerUser{user_id:12,access_hash:42})}}
+    }
+    fn dialog(peer:&e::Peer,watermark:i32)->e::Dialog {
+        let mut bytes=Vec::new();
+        0xfc89f7f3u32.serialize(&mut bytes);0i32.serialize(&mut bytes);
+        peer.serialize(&mut bytes);
+        for v in [100,watermark,0,0,0,0,0] {v.serialize(&mut bytes)}
+        0x99622c0cu32.serialize(&mut bytes);0i32.serialize(&mut bytes);
+        e::Dialog::from_bytes(&bytes).unwrap()
+    }
+    fn peer_dialogs(peer:&e::Peer,watermark:i32)->Vec<u8>{
+        e::messages::PeerDialogs::Dialogs(t::messages::PeerDialogs {
+            dialogs:vec![dialog(peer,watermark)],messages:vec![],chats:vec![],users:vec![],
+            state:e::updates::State::State(t::updates::State{pts:1,qts:2,date:3,seq:4,unread_count:0})
+        }).to_bytes()
+    }
+    struct NativeFixture {calls:AtomicUsize,channel:bool,wrong_peer:bool}
+    impl Invoker for NativeFixture{
+        async fn invoke<R:RemoteCall+Sync>(&self,req:&R)->std::result::Result<R::Return,grammers_mtsender::InvocationError>{
+            let scope=native_scope(self.channel);
+            let step=self.calls.fetch_add(1,Ordering::SeqCst);
+            let bytes=if step==1 {
+                assert!(!self.wrong_peer);
+                if self.channel {
+                    assert_eq!(req.to_bytes(),f::channels::ReadHistory {channel:e::InputChannel::Channel(
+                        t::InputChannel{channel_id:51,access_hash:42}),max_id:77}.to_bytes());
+                    true.to_bytes()
+                } else {
+                    assert_eq!(req.to_bytes(),f::messages::ReadHistory{peer:scope.input_peer,max_id:77}.to_bytes());
+                    let mut affected=Vec::new();
+                    0x84d19185u32.serialize(&mut affected);1i32.serialize(&mut affected);1i32.serialize(&mut affected);
+                    affected
+                }
+            } else {
+                assert!(step==0 || step==2);
+                assert_eq!(req.to_bytes(),f::messages::GetPeerDialogs {peers:vec![e::InputDialogPeer::Peer(
+                    t::InputDialogPeer{peer:scope.input_peer})]}.to_bytes());
+                let peer=if self.wrong_peer {e::Peer::User(t::PeerUser{user_id:999})}else{scope.peer};
+                peer_dialogs(&peer,if step==0{10}else{77})
+            };
+            Ok(R::Return::from_bytes(&bytes).unwrap())
+        }
+    }
+    #[tokio::test]
+    async fn native_direct_and_channel_watermark_match_exact_wire(){
+        for channel in [false,true] {
+            let scope=native_scope(channel);
+            let peer=(if channel {PeerId::channel(51)}else{PeerId::user(12)}).unwrap()
+                .bot_api_dialog_id().unwrap().to_string();
+            let intent=Intent{reference:ScopedMessage{conversation_id:"room".into(),peer_id:peer.clone(),
+                message_id:"fixture".into()},account:"telegram:123".into(),maximum:77};
+            let invoker=NativeFixture{calls:AtomicUsize::new(0),channel,wrong_peer:false};
+            let receipt=intent.execute(&invoker,&scope).await.unwrap();
+            assert_eq!(receipt["peer_ref"],peer);
+            assert_eq!(receipt["read_inbox_max_id"],77);
+            assert_eq!(receipt["provider_read_acknowledged"],true);
+            assert_eq!(invoker.calls.load(Ordering::SeqCst),3);
+            let other=NativeFixture{calls:AtomicUsize::new(0),channel,wrong_peer:true};
+            assert_eq!(intent.execute(&other,&scope).await,Err("unavailable"));
+            assert_eq!(other.calls.load(Ordering::SeqCst),1);
+        }
+    }
+
     #[test]
     fn exact_stored_cursor_without_reply_grant(){
         let root=tempfile::tempdir().unwrap();let path=root.path().join("db.sqlite");

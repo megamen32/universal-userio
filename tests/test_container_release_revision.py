@@ -825,3 +825,27 @@ def test_provider_watchdog_source_hash_is_revision_bound(monkeypatch):
     assert watchdog in release.backend_recovery_hash_paths("watchdog-pin", {})
     assert watchdog not in release.backend_recovery_hash_paths("old-pin", {})
     assert {history, contact} <= set(release.backend_recovery_hash_paths("old-pin", {}))
+
+
+def test_native_typing_and_read_ack_hashes_are_revision_bound(monkeypatch):
+    release = _load_release_module()
+    typing = "connectors/telegram-grammers/src/typing.rs"
+    read_ack = "connectors/telegram-grammers/src/read_ack.rs"
+    existing = ["connectors/telegram-grammers/src/history_page.rs",
+                "connectors/telegram-grammers/src/contact_resolve.rs",
+                "connectors/telegram-grammers/src/watchdog.rs"]
+    assert {typing, read_ack} <= set(release.BACKEND_SOURCE_HASH_PATHS)
+    assert release.backend_source_target(typing) == "/opt/userio-telegram-grammers/src/typing.rs"
+    assert release.backend_source_target(read_ack) == "/opt/userio-telegram-grammers/src/read_ack.rs"
+
+    def ls_tree(args):
+        assert "ls-tree" in args
+        seen = existing + ([typing] if "typing-pin" in args or "read-pin" in args else [])
+        return "\n".join(seen + ([read_ack] if "read-pin" in args else []))
+
+    monkeypatch.setattr(release, "output", ls_tree)
+    assert {typing, read_ack} <= set(release.backend_recovery_hash_paths("read-pin", {}))
+    earlier = release.backend_recovery_hash_paths("typing-pin", {})
+    assert typing in earlier and read_ack not in earlier
+    old = release.backend_recovery_hash_paths("old-pin", {})
+    assert not {typing, read_ack}.intersection(old)

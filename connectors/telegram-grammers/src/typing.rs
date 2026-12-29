@@ -167,6 +167,45 @@ mod tests {
             assert_eq!(failed.calls.load(Ordering::SeqCst),1);
         }
     }
+    fn group_scope()->Scope{
+        Scope {account_ref:"telegram:123".into(),peer:e::Peer::Channel(t::PeerChannel{channel_id:51}),
+            input_peer:e::InputPeer::Channel(t::InputPeerChannel{channel_id:51,access_hash:44})}
+    }
+    struct ChannelFixture {calls:AtomicUsize,broadcast:bool}
+    impl Invoker for ChannelFixture {
+        async fn invoke<R:RemoteCall+Sync>(&self,request:&R)->std::result::Result<R::Return,grammers_mtsender::InvocationError>{
+            let step=self.calls.fetch_add(1,Ordering::SeqCst);
+            let response=if step==0 {
+                assert_eq!(request.to_bytes(),f::channels::GetChannels {id:vec![e::InputChannel::Channel(
+                    t::InputChannel{channel_id:51,access_hash:44})]}.to_bytes());
+                let mut bytes=Vec::new();
+                0xd49f34c6u32.serialize(&mut bytes);
+                let flags:i32=if self.broadcast{1<<5}else{1<<8};
+                flags.serialize(&mut bytes);0i32.serialize(&mut bytes);51i64.serialize(&mut bytes);
+                "fixture".to_string().serialize(&mut bytes);0x37c1011cu32.serialize(&mut bytes);0i32.serialize(&mut bytes);
+                e::messages::Chats::Chats(t::messages::Chats{chats:vec![e::Chat::from_bytes(&bytes).unwrap()]}).to_bytes()
+            } else {
+                assert_eq!(step,1);assert!(!self.broadcast);
+                assert_eq!(request.to_bytes(),f::messages::SetTyping{peer:group_scope().input_peer,
+                    top_msg_id:Some(70),action:e::SendMessageAction::SendMessageTypingAction}.to_bytes());
+                true.to_bytes()
+            };
+            Ok(R::Return::from_bytes(&response).unwrap())
+        }
+    }
+    #[tokio::test]
+    async fn megagroup_topic_typing_and_broadcast_refusal_match_node_reference(){
+        let peer=PeerId::channel(51).unwrap().bot_api_dialog_id().unwrap().to_string();
+        let intent=Intent{reference:ScopedMessage{conversation_id:"room".into(),peer_id:peer,message_id:"fixture".into()},
+            account:"telegram:123".into(),active:true,thread:Some(70)};
+        let group=ChannelFixture{calls:AtomicUsize::new(0),broadcast:false};
+        let result=intent.execute(&group,&group_scope()).await.unwrap();
+        assert_eq!(result["receipt"]["thread_id"],"70");
+        assert_eq!(group.calls.load(Ordering::SeqCst),2);
+        let broadcast=ChannelFixture{calls:AtomicUsize::new(0),broadcast:true};
+        assert_eq!(intent.execute(&broadcast,&group_scope()).await,Err("forbidden"));
+        assert_eq!(broadcast.calls.load(Ordering::SeqCst),1);
+    }
     #[test]
     fn exact_thread_scope_before_effect(){
         let (_root,c,db)=fixture("70");

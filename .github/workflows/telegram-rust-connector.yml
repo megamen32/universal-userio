@@ -6,12 +6,28 @@ on:
       - '.github/workflows/telegram-rust-connector.yml'
       - 'scripts/container_release.py'
       - 'tests/test_container_release_revision.py'
+      - 'tests/test_registered_telegram_*.py'
+      - 'tests/test_telegram_legacy_source_retirement.py'
+      - 'tests/test_telegram_rust_package.py'
+      - 'deploy/userio-telegram-ingress.service'
+      - 'deploy/telegram-qr-connector/server.mjs'
+      - 'deploy/telegram-qr-connector/typing-route.test.mjs'
+      - 'deploy/telegram-qr-connector/read-receipt*.mjs'
+      - 'deploy/telegram-qr-connector/contact-resolve*.mjs'
   pull_request:
     paths:
       - 'connectors/telegram-grammers/**'
       - '.github/workflows/telegram-rust-connector.yml'
       - 'scripts/container_release.py'
       - 'tests/test_container_release_revision.py'
+      - 'tests/test_registered_telegram_*.py'
+      - 'tests/test_telegram_legacy_source_retirement.py'
+      - 'tests/test_telegram_rust_package.py'
+      - 'deploy/userio-telegram-ingress.service'
+      - 'deploy/telegram-qr-connector/server.mjs'
+      - 'deploy/telegram-qr-connector/typing-route.test.mjs'
+      - 'deploy/telegram-qr-connector/read-receipt*.mjs'
+      - 'deploy/telegram-qr-connector/contact-resolve*.mjs'
 permissions:
   contents: read
 jobs:
@@ -27,6 +43,16 @@ jobs:
         run: python -m pip install '.[max]' pytest
       - name: Verify release-bound source hashes
         run: python -m pytest -q tests/test_container_release_revision.py
+      - name: Verify registered Telegram migration and retired installer fixtures
+        run: |
+          python -m pytest -q tests/test_registered_telegram_typing.py tests/test_registered_telegram_contact_history.py tests/test_registered_telegram_read_ack.py tests/test_telegram_legacy_source_retirement.py tests/test_telegram_rust_package.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify unchanged legacy route reference fixtures
+        run: |
+          node --test deploy/telegram-qr-connector/typing-route.test.mjs deploy/telegram-qr-connector/read-receipt.test.mjs
+          node --test --test-name-pattern='username' deploy/telegram-qr-connector/contact-resolve.test.mjs
       - name: Use current Rust stable
         run: |
           rustup update stable
