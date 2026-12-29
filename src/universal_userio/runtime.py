@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
+import threading
 import time
 from collections.abc import Callable, Mapping
 from http.server import ThreadingHTTPServer
@@ -35,6 +37,68 @@ _UNVERIFIED_IDENTITY = MappingProxyType(
         "verified": False,
     }
 )
+
+
+class DatabaseWarmup:
+    """Read the SQLite database and WAL without taking the store lock."""
+
+    def __init__(self, path: str | Path, *, logger=None, record: Callable[[int], None] | None = None) -> None:
+        self._path = Path(path)
+        self._logger = logger or logging.getLogger(__name__)
+        self._record = record
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run,
+            name="userio-database-warmup",
+            daemon=True,
+        )
+
+    def start(self) -> "DatabaseWarmup":
+        self._thread.start()
+        return self
+
+    def join(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2)
+
+    def _run(self) -> None:
+        started = time.monotonic()
+        total = 0
+        for path in (self._path, Path(str(self._path) + "-wal")):
+            if self._stop.is_set():
+                break
+            try:
+                with path.open("rb") as stream:
+                    while not self._stop.is_set():
+                        chunk = stream.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+            except OSError as exc:
+                self._logger.warning("userio database warmup skipped %s: %s", path, exc)
+        elapsed = time.monotonic() - started
+        self._logger.info(
+            "userio database warmup complete: bytes=%d seconds=%.3f",
+            total,
+            elapsed,
+        )
+        if self._record is not None:
+            self._record(total)
+
+
+def start_database_warmup(
+    path: str | Path,
+    *,
+    logger=None,
+    record: Callable[[int], None] | None = None,
+) -> DatabaseWarmup:
+    return DatabaseWarmup(path, logger=logger, record=record).start()
 
 
 # REMOVE_AFTER 2027-02-14: retire this Python retention timer once the Rust supervisor
@@ -261,6 +325,7 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
 
 def main() -> None:
     environment = os.environ
+    database_warmup = start_database_warmup(_required(environment, "USERIO_DB_PATH"))
     service = build_service(environment)
     token = _required(environment, "USERIO_API_TOKEN")
     runtime_identity = load_runtime_identity(
@@ -329,6 +394,7 @@ def main() -> None:
     try:
         server.serve_forever()
     finally:
+        database_warmup.close()
         webhook_delivery.close()
         telegram_delivery_reconciliation.close()
         connected_poller.stop.set()

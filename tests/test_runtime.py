@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from universal_userio.runtime import SummaryCacheMaintenance, build_service, load_runtime_identity
+from universal_userio.runtime import (
+    SummaryCacheMaintenance, build_service, load_runtime_identity, start_database_warmup,
+)
 
 
 def test_http_server_queues_connection_bursts() -> None:
@@ -219,3 +224,73 @@ def test_runtime_configures_owner_draft_telegram_notifier(tmp_path) -> None:
     assert service.draft_notifier is not None
     assert service.draft_notifier.__class__.__name__ == "TelegramDraftApprovalNotifier"
     assert service.draft_notification_delay_seconds == 7.0
+
+
+def test_database_warmup_starts_without_blocking_and_reads_database_and_wal(tmp_path, caplog):
+    database = tmp_path / "userio.sqlite3"
+    wal = tmp_path / "userio.sqlite3-wal"
+    database.write_bytes(b"db" * 1024 * 1024)
+    wal.write_bytes(b"wal" * 1024 * 1024)
+    records = []
+    logger = logging.getLogger("test.database_warmup")
+    logger.setLevel(logging.INFO)
+
+    with caplog.at_level(logging.INFO):
+        started = time.monotonic()
+        warmup = start_database_warmup(database, logger=logger, record=records.append)
+        elapsed = time.monotonic() - started
+    try:
+        warmup.join(timeout=2)
+    finally:
+        warmup.close()
+
+    assert elapsed < 0.1
+    assert not warmup.is_alive()
+    assert records == [(len(database.read_bytes()) + len(wal.read_bytes()))]
+    assert "userio database warmup complete" in caplog.text
+
+
+def test_database_warmup_missing_file_does_not_fail_start(tmp_path, caplog):
+    records = []
+    logger = logging.getLogger("test.database_warmup_missing")
+    logger.setLevel(logging.INFO)
+    with caplog.at_level(logging.INFO):
+        warmup = start_database_warmup(tmp_path / "missing.sqlite3", logger=logger, record=records.append)
+    try:
+        warmup.join(timeout=2)
+    finally:
+        warmup.close()
+
+    assert not warmup.is_alive()
+    assert records == [0]
+    assert "userio database warmup skipped" in caplog.text
+    assert "userio database warmup complete" in caplog.text
+
+
+def test_main_starts_database_warmup_before_serving(tmp_path, monkeypatch):
+    import universal_userio.runtime as runtime
+
+    database = tmp_path / "userio.sqlite3"
+    database.write_bytes(b"database")
+    read_complete = threading.Event()
+
+    original_start = runtime.start_database_warmup
+
+    def start_warmup(path):
+        return original_start(path, record=lambda _bytes: read_complete.set())
+
+    class WarmupMarker(RuntimeError):
+        pass
+
+    def fake_build_service(environment):
+        assert environment["USERIO_DB_PATH"] == str(database)
+        assert read_complete.wait(timeout=2), "main opened the service before database warmup"
+        raise WarmupMarker
+
+    monkeypatch.setattr(runtime, "start_database_warmup", start_warmup)
+    monkeypatch.setattr(runtime, "build_service", fake_build_service)
+    monkeypatch.setenv("USERIO_DB_PATH", str(database))
+    monkeypatch.setenv("USERIO_API_TOKEN", "test-token")
+
+    with pytest.raises(WarmupMarker):
+        runtime.main()
