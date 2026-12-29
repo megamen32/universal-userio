@@ -5,7 +5,9 @@ pub mod command;
 pub mod read_contract;
 
 mod context_budget;
+mod draft_formatting;
 mod delivery_command;
+mod delivery_presentation;
 pub mod delivery_state;
 pub mod peer_identity;
 mod search_distance;
