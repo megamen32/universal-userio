@@ -26,6 +26,7 @@ mod media;
 mod notices;
 mod page;
 mod profile;
+mod showcase;
 
 struct App {
     client: Client,
@@ -59,6 +60,16 @@ fn supports(g: &V, capability: &str, method: &str) -> bool {
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item == name))
         })
+}
+
+const SHORT: usize = 40;
+
+/// How many tenths of a second to wait for an operation of the host.
+fn patience(method: &str) -> usize {
+    match method {
+        "send_file" | "stories.sendStory" | "account.saveMusic" => 650,
+        _ => SHORT,
+    }
 }
 
 fn id(v: &V) -> Result<i64> {
@@ -153,18 +164,14 @@ impl App {
         Ok(raw.get("operation").cloned().unwrap_or(raw))
     }
 
-    /// `writes`: the operation puts a message into a chat.
-    fn settle(&self, op: V, writes: bool) -> Result<V> {
-        self.settle_within(op, writes, 40)
-    }
-
-    /// The same for an operation that takes longer, as an upload does. Ten looks a second.
-    fn settle_within(&self, mut op: V, writes: bool, looks: u32) -> Result<V> {
-        for _ in 0..looks {
+    fn settle(&self, mut op: V, method: &str) -> Result<V> {
+        for _ in 0..patience(method) {
             match op["state"].as_str() {
                 Some("succeeded") if !op["result"].is_null() => return Ok(op["result"].take()),
                 Some("queued" | "running" | "succeeded") => (),
                 _ => {
+                    let writes =
+                        matches!(method, "send_message" | "send_file" | "forward_messages");
                     self.notice(&op, writes);
                     bail!("unconfirmed")
                 }
@@ -178,25 +185,22 @@ impl App {
     }
 
     fn submit(&self, method: &str, args: V, key: Option<&str>) -> Result<V> {
-        let writes = matches!(method, "send_message" | "send_file" | "forward_messages");
-        // The host gives an operation 60 seconds at most; only a file needs them.
-        let looks = if method == "send_file" { 650 } else { 40 };
         self.cloud(|g, handle| {
             ensure!(supports(g, "rpc", method));
             let mut body = json!({"account_handle":handle,"grant_epoch":g["grant_epoch"],
                 "method":method,"arguments":args});
+            if patience(method) != SHORT {
+                body["timeout_seconds"] = json!(60);
+            }
             if let Some(k) = key {
                 body["operation_key"] = json!(k);
-            }
-            if method == "send_file" {
-                body["timeout_seconds"] = json!(60);
             }
             Ok(self
                 .client
                 .post(format!("{}/operations", self.host))
                 .json(&body))
         })
-        .and_then(|op| self.settle_within(op, writes, looks))
+        .and_then(|op| self.settle(op, method))
     }
 
     fn send(
@@ -219,7 +223,7 @@ impl App {
             .optional()?;
         let result = match existing {
             Some(Some(mid)) => return Ok(mid),
-            Some(None) => self.settle(self.lookup(key)?, true)?,
+            Some(None) => self.settle(self.lookup(key)?, "send_message")?,
             None => {
                 *uncertain = false;
                 let file = with_media.then(|| media::file(input)).transpose()?;
@@ -250,7 +254,7 @@ impl App {
                 )?;
                 *uncertain = true;
                 self.submit(method, args, Some(key))
-                    .or_else(|_| self.settle(self.lookup(key)?, true))?
+                    .or_else(|_| self.settle(self.lookup(key)?, "send_message"))?
             }
         };
         let mid = id(&result["id"])?;

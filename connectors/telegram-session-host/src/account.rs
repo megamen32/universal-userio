@@ -28,6 +28,12 @@ pub(super) fn capabilities(g: &V) -> Vec<&'static str> {
         if writes.into_iter().all(rpc) {
             caps.push("set_profile");
         }
+        if showcase::READS.into_iter().all(rpc) {
+            caps.push("own_showcase");
+            if showcase::WRITES.into_iter().all(rpc) {
+                caps.push("set_showcase");
+            }
+        }
     }
     if rpc("search_chats") {
         caps.push("search_groups");
@@ -97,7 +103,9 @@ impl App {
         let mut caps = capabilities(g);
         if self.linked {
             let resolves = caps.contains(&"contact.resolve");
-            caps.retain(|c| *c != "set_profile" && (*c != "first_contact" || resolves));
+            caps.retain(|c| {
+                !["set_profile", "set_showcase"].contains(c) && (*c != "first_contact" || resolves)
+            });
         }
         caps
     }
@@ -185,7 +193,7 @@ impl App {
                     Some(_) => key.to_owned(),
                     None => mutation("send_message", key),
                 };
-                let m = self.settle(self.lookup(&sent)?, true)?;
+                let m = self.settle(self.lookup(&sent)?, "send_message")?;
                 ensure!(m["peer_id"].as_i64() == Some(p.parse()?));
                 let n = id(&m["id"])?;
                 db.execute(
@@ -242,10 +250,7 @@ impl App {
                 params![self.account, k, &digest[..]],
                 |_| Ok(()),
             )?;
-            return self.settle(
-                self.lookup(&k)?,
-                method == "forward_messages" || method == "send_message",
-            );
+            return self.settle(self.lookup(&k)?, method);
         }
         let args = args().inspect_err(|_| {
             // Nothing was submitted: the same key may try again.
@@ -254,6 +259,8 @@ impl App {
                 params![self.account, k],
             );
         })?;
+        // A file may take a minute to reach Telegram; the feed and the messages do not wait for it.
+        let _held = (patience(method) == SHORT).then_some(db);
         self.submit(method, args, Some(&k))
     }
     pub(super) fn account_op(&self, op: &str, x: &V) -> Result<V> {
@@ -275,6 +282,12 @@ impl App {
         };
         if op == "own_profile" {
             return Ok(json!({"profile":self.own_profile()?}));
+        }
+        if op == "own_showcase" {
+            return Ok(json!({"showcase":self.own_showcase()?}));
+        }
+        if op == "set_showcase" {
+            return self.set_showcase(x, key()?);
         }
         if op == "set_profile" {
             return self.set_profile(x, key()?);

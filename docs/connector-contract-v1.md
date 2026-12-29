@@ -123,6 +123,15 @@ them before the first provider call and answers the profile read back plus the
 never adds a photo to the profile twice. Advertise both or, for a read-only account, only
 `own_profile`.
 
+`own_showcase` (read, no peer) answers `{"showcase":{"birthday","stories","music"}}`: `birthday` is
+`{"day","month","year"}` or null, a story has `story_ref`, `date`, `expires`, `kept` and `caption`, a
+track has `music_ref`, `title`, `performer` and `seconds`. `set_showcase` (write) takes `request_id`
+and exactly one of `birthday`, `story` (`data_base64`, `sha256`, `mime_type`, `caption`, `keep`),
+`music` (`data_base64`, `sha256`, `mime_type`, `title`, `performer`, `seconds`), `remove_birthday`,
+`remove_story_ref` and `remove_music_ref`. It answers the `ref` of what was added and the showcase
+read back; `showcase` is null when the change is made but could not be read. A repeated `request_id`
+never publishes twice. An account link never offers `set_showcase`.
+
 ### Restrictions of an account
 
 `account_events` may carry `restrictions` beside `events`: the newest 20 refusals
