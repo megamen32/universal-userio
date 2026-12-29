@@ -505,6 +505,27 @@ MESSENGER_SPECS = (
                         'items':{'type':'string','pattern':r'^[A-Za-z0-9_-]{1,160}$'}}},['title']),
                 'request_id':{'type':'string','minLength':16,'maxLength':128}},
                ['account_ref','operation','payload','request_id'])),
+    ToolSpec('userio.messenger.forum_topics.list',
+        'List the topics of one existing Telegram forum supergroup. Read-only, no read acknowledgement. '
+        'Pages hold at most 100 topics: pass next_offset back as offset until it is null; a short page is not the end. '
+        'can_create_topic says whether the account may create topics there.',
+        schema({'account_ref':{'type':'string','pattern':r'^telegram:[1-9][0-9]*$'},
+                'conversation_id':{'type':'string','minLength':1},
+                'limit':{'type':'integer','minimum':1,'maximum':100},
+                'offset':schema({key:{'type':'integer','minimum':0,'maximum':2147483647}
+                                 for key in ('offset_date','offset_id','offset_topic')})},
+               ['account_ref','conversation_id'])),
+    ToolSpec('userio.messenger.forum_topics.create',
+        'Create one topic with this exact title in an existing Telegram forum supergroup. The account must be the '
+        'creator or an admin with the manage topics right, and the credential needs Telegram admin permission; '
+        'otherwise the call is refused with a reason and nothing changes. Title: at most 128 UTF-8 bytes. '
+        'Returns the topic_id/thread_id verified by reading the topic back. Keep request_id: on status unknown '
+        'repeat the same call, never a new request_id. Editing, closing, deleting and pinning topics are not offered.',
+        schema({'account_ref':{'type':'string','pattern':r'^telegram:[1-9][0-9]*$'},
+                'conversation_id':{'type':'string','minLength':1},
+                'title':{'type':'string','minLength':1,'maxLength':128},
+                'request_id':{'type':'string','minLength':16,'maxLength':128,'pattern':r'^[a-zA-Z0-9:_-]+$'}},
+               ['account_ref','conversation_id','title','request_id'])),
     ToolSpec('userio.messenger.telegram_admin.create',
         'Create a Telegram group or private broadcast channel immediately in one call, without approval. '
         'Use a stable telegram:<TelegramUserID> account_ref. Keep request_id for idempotency: '
@@ -702,6 +723,8 @@ TOOL_CAPABILITIES = {
     'userio.messenger.safe_action': 'send',
     'userio.messenger.propose': 'send',
     'userio.messenger.dion_admin.propose': 'send',
+    'userio.messenger.forum_topics.list': 'read',
+    'userio.messenger.forum_topics.create': 'send',
     'userio.messenger.telegram_admin.create': 'send',
     'userio.messenger.telegram_admin.propose': 'send',
     'userio.messenger.approve': 'send',

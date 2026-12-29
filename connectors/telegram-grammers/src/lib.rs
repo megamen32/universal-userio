@@ -25,6 +25,8 @@ pub mod history_page;
 mod contact_resolve;
 
 mod group_create;
+mod forum_topics;
+mod forum_http;
 
 mod typing;
 

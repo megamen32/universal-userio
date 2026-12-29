@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 
-READ_TOOLS = {'account_read', 'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events'}
+READ_TOOLS = {'account_read', 'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events', 'forum_topics.list'}
 
 
 def validate_grants(store, user_id, grants):
@@ -159,7 +159,7 @@ def enforce(store, principal, name, args):
             raise PermissionError('account_scope_required_for_identity_history')
         return
     dion_admin = op == 'dion_admin.propose'
-    admin = op in {'telegram_admin.create', 'telegram_admin.propose'}
+    admin = op in {'telegram_admin.create', 'telegram_admin.propose', 'forum_topics.create'}
     admin_operation = args.get('operation', '') if admin else ''
     if op in {'get','approve'}:
         with store._lock:

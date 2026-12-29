@@ -89,6 +89,7 @@ jobs:
           python tests/provider_failure_lifetime_http.py
           python tests/contact_resolve_mcp.py
           python tests/group_create_mcp.py
+          python tests/forum_topics_mcp.py
           python tests/poll_public_mcp.py
           python tests/combined_download.py
 
