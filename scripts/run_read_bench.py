@@ -142,8 +142,9 @@ def base_arguments(store, old_chat, new_chat):
             "scope": "conversation", "match_type": "exact", "offset": 0,
         },
         "userio.channels.search": {
-            "query": "common", "scope": "conversation",
-            "match_type": "exact", "limit": 100, "offset": 1000,
+            "query": "common", "scope": "message", "mode": "text",
+            "conversation_ids": [new_chat], "match_type": "exact",
+            "limit": 100, "offset": 20000,
         },
         "userio.channels.read": {
             "channel": "telegram", "chat_id": telegram_chat_id, "history_limit": 100,
@@ -230,7 +231,10 @@ def main():
     old_chat = str(old_row[0]) if old_row else ""
     new_chat = str(new_row[0]) if new_row else ""
     arguments = base_arguments(service._store, old_chat, new_chat)
-    specs = sorted(s.name for s in TOOL_SPECS if s.name in PROVEN_READ_TOOLS)
+    # accounts.add is annotated read-only because it only returns a login URL,
+    # but it is not a store read and must not enter this benchmark.
+    specs = sorted(s.name for s in TOOL_SPECS
+                   if s.name in PROVEN_READ_TOOLS and s.name != "userio.accounts.add")
     results = []
     for name in specs:
         runs = []

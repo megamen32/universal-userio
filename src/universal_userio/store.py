@@ -312,6 +312,15 @@ class SQLiteUserIOStore:
                 "CREATE INDEX IF NOT EXISTS messages_unread_conversation_idx "
                 "ON messages(user_id,conversation_id,deleted_at,seen_at)"
             )
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS messages_conversation_deleted_idx "
+                "ON messages(user_id,conversation_id,deleted_at,received_at DESC)"
+            )
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS messages_text_coverage_idx "
+                "ON messages(user_id) WHERE deleted_at IS NULL "
+                "AND length(trim(coalesce(body,''))) > 0"
+            )
             self._connection.execute("""CREATE TABLE IF NOT EXISTS telegram_read_state (
                 user_id TEXT NOT NULL, account_ref TEXT NOT NULL, peer_id TEXT NOT NULL,
                 inbox_max INTEGER NOT NULL DEFAULT 0, outbox_max INTEGER NOT NULL DEFAULT 0,
@@ -6628,9 +6637,9 @@ class SQLiteUserIOStore:
             rows = self._connection.execute(
                 f"""
                 SELECT c.id,c.source,c.sender,c.identity_id,c.updated_at,c.account_ref,c.peer_id,
-                       (SELECT body FROM messages WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
+                        (SELECT body FROM messages INDEXED BY messages_conversation_deleted_idx WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
                         ORDER BY received_at DESC,rowid DESC LIMIT 1) AS preview,
-                       (SELECT received_at FROM messages WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
+                        (SELECT received_at FROM messages INDEXED BY messages_conversation_deleted_idx WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
                         ORDER BY received_at DESC,rowid DESC LIMIT 1) AS last_at,
                        COALESCE(
                         CASE WHEN c.source='telegram' THEN trs.unread_count END,
@@ -6657,14 +6666,18 @@ class SQLiteUserIOStore:
                            NULLIF(trim(COALESCE(sp.first_name,'')||' '||COALESCE(sp.last_name,'')),''),
                            NULLIF('@'||sp.username,'@'), NULLIF(sp.phone,''),
                            NULLIF(c.sender,'')) END AS display_name,
-                       (SELECT MAX(m.received_at) FROM messages m
-                        WHERE m.user_id=c.user_id AND m.source=c.source) AS account_last_at
-                FROM conversations c LEFT JOIN telegram_read_state trs
+                        account_fresh.last_at AS account_last_at
+                 FROM conversations c LEFT JOIN telegram_read_state trs
                   ON trs.user_id=c.user_id AND trs.account_ref=c.account_ref
                   AND trs.peer_id=c.peer_id AND c.source='telegram'
                 LEFT JOIN search_profiles sp ON sp.user_id=c.user_id AND sp.conversation_id=c.id
-                LEFT JOIN provider_accounts linked ON linked.user_id=c.user_id
-                  AND linked.provider='telegram' AND linked.id='telegram:'||c.peer_id
+                 LEFT JOIN provider_accounts linked ON linked.user_id=c.user_id
+                   AND linked.provider='telegram' AND linked.id='telegram:'||c.peer_id
+                 LEFT JOIN (
+                   SELECT user_id,source,MAX(received_at) AS last_at
+                   FROM messages GROUP BY user_id,source
+                 ) account_fresh ON account_fresh.user_id=c.user_id
+                   AND account_fresh.source=c.source
                 WHERE c.user_id=? {source_sql}
                   AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)
                 ORDER BY last_at DESC, c.updated_at DESC LIMIT ?
