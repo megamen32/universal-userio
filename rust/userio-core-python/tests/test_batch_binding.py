@@ -147,3 +147,31 @@ def test_contact_object_path_preserves_graph_cycles_and_key_hooks():
     row = {NonPlainKey(key): value for key, value in row.items()}
     with pytest.raises(ValueError, match="^invalid_core_request$"):
         _userio_core.evaluate_batch([row])
+
+@pytest.mark.parametrize("account_fields", [
+    {}, {"account_ref": "telegram:fixture", "account_id": "telegram:fixture"},
+    {"account_ref": "telegram:fixture", "account_id": "other"},
+    {"account_ref": None, "account_id": "telegram:fixture"},
+    {"account_id": 123},
+])
+def test_direct_contact_exact_wire_parity_for_reordered_fields(account_fields):
+    result = {"peer_id": "123", "username": "fixture",
+              "name": "  Фикстура😀  ", **account_fields,
+              "incidental": {"ignored": [True, None, 42]}}
+    for ordered in (result, dict(reversed(list(result.items())))):
+        row = contact_request(ordered)
+        typed_equal(_userio_core.evaluate_contact(
+            row["request_id"], row["input"]["account_ref"],
+            row["input"]["requested_username"], ordered), wire(row))
+        typed_equal(_userio_core.evaluate_batch([row])[0], wire(row))
+
+
+def test_direct_contact_never_skips_late_invalid_incidental_graph():
+    # The identity is already invalid; graph validation must still refuse the
+    # whole object, including malformed metadata encountered after domain fields.
+    result = {"peer_id": "0", "username": "fixture",
+              "account_ref": "other", "incidental": {"bad": object()}}
+    row = contact_request(result)
+    with pytest.raises(ValueError, match="^invalid_core_request$"):
+        _userio_core.evaluate_contact(row["request_id"], row["input"]["account_ref"],
+                                      row["input"]["requested_username"], result)

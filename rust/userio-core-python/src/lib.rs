@@ -232,8 +232,14 @@ fn contact_response<'py>(
     // Common exact strings are validated without allocating a serde value;
     // all other values use the existing recursive validator/converter at
     // their original envelope depth. No unsupported graph is silently dropped.
+    // Collect only the five domain fields while validating the complete graph.
+    // Avoid a second traversal through Python's hash lookup API. Exact keys
+    // are compared as validated Rust strings, never through Python key hooks.
+    let (mut peer, mut username, mut name, mut account_ref, mut account_id) =
+        (None, None, None, None, None);
     for (key, value) in result.iter() {
-        key.cast_exact::<PyString>()
+        let key = key
+            .cast_exact::<PyString>()
             .map_err(|_| invalid_request())?
             .to_str()
             .map_err(|_| invalid_request())?;
@@ -242,12 +248,15 @@ fn contact_response<'py>(
         } else if !value.is_none() && value.cast_exact::<PyBool>().is_err() {
             from_python(&value, 3)?;
         }
+        match key {
+            "peer_id" => peer = Some(value),
+            "username" => username = Some(value),
+            "name" => name = Some(value),
+            "account_ref" => account_ref = Some(value),
+            "account_id" => account_id = Some(value),
+            _ => {}
+        }
     }
-    let peer = result.get_item("peer_id")?;
-    let username = result.get_item("username")?;
-    let name = result.get_item("name")?;
-    let account_ref = result.get_item("account_ref")?;
-    let account_id = result.get_item("account_id")?;
     let name = match name.as_ref() {
         None => Some(None),
         Some(value) if value.is_none() => Some(None),
