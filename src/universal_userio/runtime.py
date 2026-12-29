@@ -350,6 +350,9 @@ def main() -> None:
         interval_seconds=float(environment.get("USERIO_TELEGRAM_DELIVERY_RECONCILE_POLL_SECONDS", "5") or "5"),
     )
     telegram_delivery_reconciliation.start()
+    # Owner question calls: off unless enabled; drains waiting attempts once.
+    from .question_phone_gateway import install as install_question_phone
+    install_question_phone(service, environment)
     from .webhooks import WebhookDeliveryWorker
     webhook_delivery = WebhookDeliveryWorker(service._store)
     webhook_delivery.start()
