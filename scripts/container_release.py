@@ -78,7 +78,7 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'src/universal_userio/rust_core_binding.py',
     'rust/userio-core/Cargo.toml', 'rust/userio-core/Cargo.lock',
     'rust/userio-core/src/bin/userio-core.rs', 'rust/userio-core/src/command.rs',
-    'rust/userio-core/src/context_budget.rs',
+    'rust/userio-core/src/context_budget.rs', 'rust/userio-core/src/draft_formatting.rs',
     'rust/userio-core/src/delivery_command.rs', 'rust/userio-core/src/delivery_state.rs',
     'rust/userio-core/src/lib.rs', 'rust/userio-core/src/peer_identity.rs',
     'rust/userio-core/src/read_contract.rs', 'rust/userio-core/src/search_distance.rs',
@@ -91,7 +91,7 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
 
 BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'messenger.py', 'mcp_catalog.py', 'mcp_surface.py', 'service.py', 'http_api.py', 'agent_channel.py',
-    'account_onboarding.py', 'mcp_annotations.py',
+    'account_onboarding.py', 'account_operations.py', 'draft_formatting.py', 'mcp_annotations.py',
     'messenger_max.py', 'messenger_vk.py', 'scoped_permissions.py',
     'dion_auth.py', 'dion_chat.py', 'dion_calls.py', 'messenger_dion.py', 'source_projection.py',
     'delivery_reconciliation.py', 'provider_readback.py', 'gmail_sent_reconciliation.py', 'channels/max_client.py', 'channels/whatsapp.py', 'channels/sms_gateway.py', 'store.py', 'adapters.py', 'inbound_connector.py', 'runtime.py',

@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .contact_keys import mail_address
+from .rust_core_binding import store_read_evaluator
 
 _MAIL_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _PHONE = re.compile(r"[0-9]{7,15}")
@@ -367,7 +368,8 @@ class ContactStarter:
         # Optional styles over the exact body; broken ones are dropped, never refused.
         if entities and not media:
             draft_formatting.save(self._store, draft.id,
-                                  draft_formatting.for_body(text, draft.body, entities), user_id=user_id)
+                                  draft_formatting.for_body(text, draft.body, entities, evaluator=store_read_evaluator(self._store)),
+                                  user_id=user_id)
         return {'ok':True, 'conversation_id':str(conversation['id']),
             'channel':str(conversation.get('source') or ''), 'peer':peer,
             'draft_id':draft.id, 'body':draft.body, 'status':draft.status,
