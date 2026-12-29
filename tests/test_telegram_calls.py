@@ -206,7 +206,9 @@ def test_secretary_scoped_tool_cannot_start_read_or_stop_another_account(monkeyp
         for operation,args in (('start',{'account_ref':'telegram:100003'}),
                                ('get',{'call_id':'foreign'}),('stop',{'call_id':'foreign'})):
             result=api.dispatch('userio.calls.telegram.'+operation,args,principal=principal)
-            assert result=={'ok':False,'error':'account_scope_denied'}
+            # The refusal tells the agent what to do next and is never retryable.
+            assert result=={'ok':False,'error':'account_scope_denied','retry_allowed':False,
+                            'next_step':'Use an account or token with the required permission.'}
         manager.start.assert_not_called(); manager.stop.assert_not_called()
         assert api.dispatch('userio.calls.telegram.start',{'account_ref':'telegram:100001'},
                             principal=replace(principal,read_only=True))['error']=='read_only_token'
