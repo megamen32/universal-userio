@@ -2,7 +2,7 @@ name: Relay history binding offline
 on:
   push:
     branches: [main]
-    tags: ['**']
+    tags: ['**', '!archive/**']
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_messenger_relay.py'

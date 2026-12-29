@@ -1,11 +1,11 @@
 """MCP binding for account-wide v1 connector capabilities."""
 import hashlib
 
-from . import stored_account
+from . import connector_source, stored_account
 from .rust_core_binding import store_read_evaluator
 
-READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation')
-WRITE = ('delete_own', 'join_group', 'forward')
+READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation', 'own_profile')
+WRITE = ('delete_own', 'join_group', 'forward', 'set_profile')
 FLAGS = (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts', 'formatting')
 
 
@@ -41,7 +41,7 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
         if 'peer_ref' in data and data['peer_ref'] != str(chat['peer_id']):
             raise ValueError('chat_mismatch')
         data['peer_ref'] = str(chat['peer_id'])
-    if operation not in ('account_events', 'search_groups') and not data.get('peer_ref'):
+    if operation not in ('account_events', 'search_groups', 'own_profile', 'set_profile') and not data.get('peer_ref'):
         raise ValueError('peer_required')
     if operation in WRITE or operation == 'reconcile':
         key = data.get('request_id')
@@ -62,5 +62,10 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
             stored_account.remember(api, account_ref, data['peer_ref'], identifier)
         result = registry.execute(api.user, account_ref, operation, data)
     else:
-        result = stored_account.execute(api, account_ref, operation, data)
+        try:
+            result = stored_account.execute(api, account_ref, operation, data)
+        except KeyError:
+            if not registered or operation != 'conversation' or not any('profile' in caps for _, caps in routes):
+                raise
+            result = connector_source.open_person(api, registry, account_ref, data['peer_ref'])
     return {'ok': True, 'result': result}

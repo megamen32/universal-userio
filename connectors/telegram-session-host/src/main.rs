@@ -17,6 +17,7 @@ mod account;
 mod events;
 mod format;
 mod notices;
+mod profile;
 
 struct App {
     client: Client,

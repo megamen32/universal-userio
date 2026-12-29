@@ -29,6 +29,101 @@ Proposed lifecycle requirements for the core contract owner:
 - One active authorized call/voice transport in the existing gateway; shared finite resource lease and account/key fence across native/Python compatibility adapters. No dual writer, no speculative second session, no broad ACL or live load increase. The native recorder owns its exact call path; one owner per archive/publication claim and one transcription job identity.
 - Preserve atomic archived-file install, complete manifest + COMPLETE transcription marker, two equal/s16 mono tracks at the asserted rate, UUID/account/peer and actual content hashes, old receipt/claim compatibility, no collision overwrite and no deleted-message resurrection. Stable inbox publication remains core-owned; disk reserve, max bytes, scan limits and strict path/mount checks must not regress.
 
+## Phone-call acceptance cases for the Rust owner
+
+Derived from the synthetic tests of retired draft PRs #72 and #74 (their Python
+code is not merged). These cases are acceptance criteria for the durable phone
+call owner, not a live-provider test plan: synthetic only, no real call, no
+credentials, no user data.
+
+### Admission and identity (PR #72 `test_phone_admission.py`)
+
+Sources: A1 `test_rejected_intent_leaves_no_admission`; A2
+`test_durable_request_identity_no_replay_after_restart`; A3
+`test_multiple_ledger_instances_admit_at_most_once`; A4
+`test_owned_get_and_stop_fail_closed_when_provider_lacks_contract`; A5
+`test_corrupt_or_unprivate_receipt_is_not_overwritten`; A6
+`test_ledger_never_follows_directory_or_receipt_symlinks`; A7
+`test_typed_provider_result_cannot_cross_owner_scope_or_invent_completion`; A8
+`test_typed_provider_receipt_is_redacted_and_reconciles_same_call`; A9
+`test_ambiguous_directory_fsync_failure_never_creates_second_reservation`.
+
+| ID | Start state | Event | Expected result | Forbidden result |
+|---|---|---|---|---|
+| A1 | Protected owner/account/target binding; empty private ledger | Start with invalid consent (false or non-boolean), foreign owner/account/target, non-canonical target, malformed or short request ID, blank purpose, or out-of-range/non-integer duration | Refuse before any admission artifact or provider contact | Creating a reservation or file, normalizing/falling back to another owner/target, contacting the provider |
+| A2 | Durable reservation exists; receipt is owner-private and holds only hashed intent, no target/text | Process restart, then repeat same intent; separately reuse request ID with changed purpose or foreign owner | Same intent returns the same call/admission identity, creates no second reservation and never dispatches; changed intent conflicts before any effect; receipt stays private and redacted | New call ID or reservation, provider dispatch, overwriting the receipt, target/text/secret in receipt |
+| A3 | Empty private ledger | 12 concurrent starts from 6 separate ledger instances with same binding and intent | Exactly one reservation and one call/admission ID; one ledger record; all callers see the same identity | More than one reservation or ID, lost update, partial/corrupt record |
+| A4 | Reservation exists; no verified owned provider stop contract | Foreign owner reads/stops; owner stops | Foreign requests look not found/refused; owner stop is refused as transport unavailable/unsupported; stored receipt unchanged; no effect | Revealing the receipt to a foreign owner, global or unrelated hangup, starting a call, mutating the receipt |
+| A5 | Existing reservation record | Record is corrupted or its permissions are broader than owner-private | Fail closed on reserve/get; corrupt bytes stay untouched | Repairing/overwriting the record, returning success, dispatching a call |
+| A6 | Ledger directory or receipt path replaced by symlink to an external directory/file | Open ledger, reserve, read | Refuse the symlink; never follow it or read/write the target | Following the link, reading external content, writing outside the ledger, dispatching a call |
+| A7 | Original reservation and intent | Provider evidence has wrong admission ID, foreign owner/account/target, invalid provider UUID, active/ringing state with no contact or invented end, terminal state not ended, or unknown/not_admitted state with invented end/contact | Reject as invalid/refused; project no receipt and advance no state | Accepting another owner/scope, treating unknown/not_admitted as terminal or contacted, treating active as ended |
+| A8 | Reservation exists; provider evidence matches admission, owner, account, target and provider UUID | Validate active; validate stopped with same UUID; change UUID; validate unknown without contact; validate not_admitted without UUID/contact | Matching active is accepted non-ended; matching stopped is accepted ended; changed UUID conflicts; unknown is non-terminal; not_admitted proves no contact and no UUID; returned receipt omits the target | Accepting changed UUID, exposing the recipient target, marking unknown ended, accepting not_admitted as contacted |
+| A9 | Empty ledger | First reserve fails on directory fsync after record publication; restart and replay same intent | First attempt errors; replay finds the existing same call identity, creates no second reservation, reports unknown/uncontacted and never dispatches | Second reservation or new call ID, automatic redial, overwrite |
+
+### Typed provider boundary (PR #72 `test_phone_voice_contract.py`)
+
+Sources: B1 `test_typed_start_get_stop_over_unix_stream_no_redial`; B2
+`test_ambiguous_start_and_stop_reconcile_without_replaying`; B3
+`test_changed_provider_id_never_authorizes_stop`; B4
+`test_concurrent_duplicate_starts_and_stops_are_one_effect_each`; B5
+`test_wrong_scope_unknown_transport_and_nonexistent_get_never_dispatch`; B6
+`test_provider_already_owns_admission_even_if_local_ledger_empty`; B7
+`test_unknown_provider_preflight_does_not_dispatch`.
+
+| ID | Start state | Event | Expected result | Forbidden result |
+|---|---|---|---|---|
+| B1 | Valid binding and intent; private ledger; owned synthetic provider on a private bounded Unix stream/socketpair | Start; reopen process; repeat start; get; stop; repeat stop | One start effect returns active; reopened repeat start returns identical receipt with no second start; get matches; one stop effect returns stopped/ended; repeat stop returns same terminal receipt with no second stop; no target on the wire | Redial or second stop, new identity, target leak, another call |
+| B2 | Provider start and stop may dispatch then raise timeout/unknown | Start times out; restart and repeat start; stop times out; repeat stop after exact terminal read | First start returns unknown with no automatic retry; repeat start reconciles the exact original provider receipt as active without second start; ambiguous stop returns unknown; after exact stopped evidence repeat stop reconciles stopped without second stop | Re-dispatch on unknown, invent active/stopped without exact provider evidence, second start or stop effect |
+| B3 | Active call with a known provider UUID | Provider returns same admission with a different provider UUID; get, then stop | Both report unknown/mismatch; no stop and no start effect | Stopping the changed UUID, starting a replacement, inventing terminal state |
+| B4 | Shared private ledger and one provider | 10 concurrent starts of same intent, then 10 concurrent stops of same call | Exactly one start and one stop effect; same identity in all answers | More than one start or stop, dual call/lease, lost reservation |
+| B5 | Valid binding; empty ledger or unsupported/absent provider; wrong-account intent; unknown action | Start with foreign account; get/stop before reservation; unsupported legacy action; start with no owned provider | Foreign scope refused; absent get/stop not found; unsupported action rejected; missing provider refused as unavailable; no ledger artifact; zero provider effects | Provisioning a binding, falling back to another account/provider or legacy prepare, creating a call |
+| B6 | Local admission ledger empty; provider of record has a valid active receipt for the exact original admission/owner/account/target and provider UUID | Start same intent | Reconcile the exact provider receipt as active and persist its binding; no originate effect | Redialing because local ledger is empty, discarding exact evidence, reporting not_admitted |
+| B7 | Admission exists; provider preflight/read raises connection error or returns no authoritative read | Start twice | Both return unknown; no originate effect; reservation stays protected | Dispatching on unavailable preflight, creating a second reservation, reporting active or not_admitted |
+
+### Voice-side owned provider lifecycle (PR #74 `test_owned_asterisk_phone.py`)
+
+Sources: C1 `test_persisted_stable_id_before_originate_and_cli_success_not_completion`;
+C2 `test_uncertain_originate_and_wrong_id_never_replay`; C3
+`test_lifecycle_requires_exact_id_and_terminal_persists`; C4
+`test_stop_failure_no_match_and_timeout_are_uncertain_and_not_replayed`; C5
+`test_owner_gate_and_foreign_binding_fail_closed`; C6
+`test_concurrent_reservation_single_originate_and_stop`; C7
+`test_orphaned_terminal_marker_never_proves_not_admitted_or_replays`; C8
+`test_full_private_facade_through_synthetic_process_and_socketpair`; C9
+`test_missing_voice_ledger_but_provider_has_lifecycle_cannot_redial`; C10
+`test_unavailable_lifecycle_preflight_cannot_originate`.
+
+B6 and C9 are different layers: B6 adopts a validated typed provider receipt
+for the exact original admission, while C9 refuses to redial when the owned
+voice ledger is missing even though the provider reports same-ID lifecycle;
+neither may create a duplicate call.
+
+| ID | Start state | Event | Expected result | Forbidden result |
+|---|---|---|---|---|
+| C1 | Valid binding/intent; exclusive owner lease held; fresh voice-side private ledger; effect CLI returns success but no lifecycle event yet | Get before start; start observes persisted identity during originate; restart and repeat start | Before start is not_admitted; stable admission/provider ID is durably written before originate; CLI exit code is not lifecycle evidence so result is unknown/not ended; repeat start returns same receipt with one originate | Originating before durable record, treating exit 0 as answered/completed, second originate after restart |
+| C2 | Fresh voice ledger; lease held; originate raises timeout after possible dispatch | Start; restart and repeat start; start with unrelated random admission ID | Unknown/not ended; repeat returns same unknown with one originate; mismatched ID refused before effect | Replaying on timeout, originating under wrong ID, accepting a different identity |
+| C3 | Call admitted and originated | Observe terminal for wrong UUID; then exact UUID ringing, active, completed, then late active after restart; stop completed call | Wrong UUID is ignored/unknown; exact ringing then active; completed is terminal/ended and stays frozen across restart; stop of terminal returns completed with no hangup | Adopting another call's evidence, regressing terminal to active, hanging up again, inventing end without exact event |
+| C4 | Active admitted call; hangup returns false/no-match or raises timeout while provider lifecycle stays active; later exact stopped event | Stop; restart and repeat stop; later get | Failed/ambiguous local hangup yields unknown not ended; repeat stop does not reissue hangup and stays unknown; exact stopped event makes get report stopped/ended | Treating failed CLI/no-match/timeout/success as terminal, second hangup, starting another call |
+| C5 | Voice ledger and provider effects; owner lease absent then present; foreign binding target and wrong provider UUID requests | Get/start while lease absent; get after lease present; get with foreign binding; stop with wrong UUID | Lease-absent start is an explicit pre-effect refusal; no originate or stop without lease; empty ledger get is not_admitted once lease held; foreign binding/UUID refused | Dispatching without exclusive owner, accepting foreign scope/UUID, mutating state, global hangup |
+| C6 | Fresh voice ledger; lease held; active call | 12 concurrent starts of same ID; then 12 concurrent stops of same ID/UUID | Exactly one originate and one hangup; consistent identity and state | More than one originate or stop, lost reservation race |
+| C7 | Originated call; exact completed observed and terminal marker saved; then reservation file lost while terminal marker remains | Reopen; get; start same intent | Without the reservation, orphaned terminal marker yields unknown (not not_admitted, not terminal, not active); no originate | Treating marker as absent call, redialing, claiming terminal completion from orphan marker |
+| C8 | Full typed facade and provider adapter over private socketpair, child process stand-in for originate/hangup | Start; repeat start; get active; stop twice with failed/ambiguous hangup; get after exact stopped event | Start persists ID before child, returns unknown/not ended with provider ID despite exit 0; repeat start identical with one originate; exact event yields active; stop unknown/not ended with one hangup; exact stopped event yields stopped | Redial or second hangup, trusting child exit code, target leak, continuing after unknown |
+| C9 | Voice ledger missing/empty; provider reports exact same-ID active lifecycle | Get; start | Both report unknown because local ownership/claim continuity is unproved; no originate | Treating missing ledger as not_admitted/absent, redialing, claiming active without owned ledger |
+| C10 | Fresh voice ledger; lifecycle observation raises connection error/unavailable | Get; start; repeat start | Unknown; no originate; no blind retry | Dispatch when observation is unavailable, report not_admitted, invent terminal state |
+
+### Dropped assertions contradicted by this contract
+
+- PR #72 `test_durable_request_identity_no_replay_after_restart`: the exact
+  `status="reserved"` answer and the later flip to `status="unknown"` for the
+  same intent are dropped. This contract gives pre-effect refusal, accepted
+  provider receipt or unknown outcomes and requires repeated same intent to
+  return the same receipt. The stable identity, no-second-reservation and
+  mismatch-conflict parts remain as case A2.
+- PR #74 `test_owner_gate_and_foreign_binding_fail_closed`: the assertion that
+  `start` answers `unknown` when the exclusive owner lease is absent is
+  dropped. This contract requires an explicit pre-effect refusal. The
+  no-originate/no-stop and foreign-scope refusals remain as case C5.
+
 ## Ordered retirement milestones
 
 Dates are the hard source retirement deadlines, all in 2027, after the core common-routing gate on January 24. Implement and integrate earlier; the scanner blocks overdue code, not a command to delete it without working replacement. Keep public behavior and wire/receipt readers backwards compatible.
