@@ -362,7 +362,8 @@ def _message_scope(store: Any, *, user_id: str, source: str | None, account_ref:
 
 
 def _exact_message_rows(store: Any, where: list[str], args: list[object],
-                         tokens: Sequence[str], *, offset: int, limit: int, include_attachments: bool = False) -> list[Any]:
+                         tokens: Sequence[str], *, offset: int, limit: int, db: Any,
+                         include_attachments: bool = False) -> list[Any]:
     """Trigram-indexed exact pass. Paged in SQL, so no hit is silently dropped."""
     quoted = lambda token: '"' + token.replace('"', '""') + '"'
     indexed = [token for token in tokens if len(token) >= 3]
@@ -380,15 +381,14 @@ def _exact_message_rows(store: Any, where: list[str], args: list[object],
         clause = '(' + clause + ''' OR EXISTS (SELECT 1 FROM attachment_search_text a
           WHERE a.user_id=m.user_id AND a.source=m.source AND a.message_id=m.message_id AND ''' + attach_clause + '))'
         text_args += attach_args
-    with store._lock:
-        return store._connection.execute(
-            MESSAGE_SELECT + ' WHERE ' + ' AND '.join(where) + ' AND ' + clause
-            + ' ORDER BY m.received_at DESC,d.id DESC LIMIT ? OFFSET ?',
-            [*args, *text_args, limit, offset]).fetchall()
+    return db.execute(
+        MESSAGE_SELECT + ' WHERE ' + ' AND '.join(where) + ' AND ' + clause
+        + ' ORDER BY m.received_at DESC,d.id DESC LIMIT ? OFFSET ?',
+        [*args, *text_args, limit, offset]).fetchall()
 
 
 def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens: Sequence[str],
-                        *, offset: int, limit: int, seen: set[int]) -> list[tuple[dict[str, Any], float]]:
+                        *, offset: int, limit: int, seen: set[int], db: Any) -> list[tuple[dict[str, Any], float]]:
     """Typo-tolerant pass over the same rows, ranked and paged.
 
     Candidates stream from the trigram index in document order, so a long
@@ -409,9 +409,8 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
         clause = ' AND '.join(where) + ' AND d.id>?' + (
             ' AND d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)' if trigrams else '')
         page_args = [*args, cursor, *([' OR '.join(map(quoted, sorted(trigrams)))] if trigrams else [])]
-        with store._lock:
-            rows = store._connection.execute(
-                MESSAGE_SELECT + ' WHERE ' + clause + ' ORDER BY d.id LIMIT 2000', page_args).fetchall()
+        rows = db.execute(
+            MESSAGE_SELECT + ' WHERE ' + clause + ' ORDER BY d.id LIMIT 2000', page_args).fetchall()
         if not rows:
             break
         cursor = max(int(row['document_id']) for row in rows)
@@ -447,13 +446,11 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
 
 
 def text_coverage(store: Any, *, user_id: str) -> dict[str, Any]:
-    # All use of the shared connection must follow the same lock order as
-    # ingress; SQLite callbacks can otherwise deadlock against a writer.
-    with store._lock:
-        messages = store._connection.execute(
+    with store._read_connection() as db:
+        messages = db.execute(
             "SELECT COUNT(*) FROM messages WHERE user_id=? AND deleted_at IS NULL"
             " AND length(trim(coalesce(body,'')))>0", (user_id,)).fetchone()[0]
-        conversations = store._connection.execute(
+        conversations = db.execute(
             "SELECT COUNT(*) FROM conversations WHERE user_id=?", (user_id,)).fetchone()[0]
     return {"messages": int(messages), "conversations": int(conversations), "exact": True}
 
@@ -490,14 +487,14 @@ def search_messages(store: Any, query: str, *, source: str | None = None, accoun
     selected: list[tuple[dict[str, Any], str, float]] = []
     seen: set[int] = set()
     if mode in {'text', 'hybrid'}:
-        with store._lock:
-            rows = _exact_message_rows(store, where, args, tokens, offset=offset, limit=limit,
+        with store._read_connection() as db:
+            rows = _exact_message_rows(store, where, args, tokens, offset=offset, limit=limit, db=db,
                                        include_attachments=store.capability_enabled('download', user_id=uid))
             selected += [(dict(row), 'exact', 1.0) for row in rows]
             seen |= {int(row['message_rowid']) for row in rows}
             if match_type != 'exact':
                 for row, score in _fuzzy_message_rows(store, where, args, tokens, offset=offset,
-                                                      limit=limit, seen=seen):
+                                                      limit=limit, seen=seen, db=db):
                     selected.append((row, 'fuzzy', score))
 
     semantic = {'available': False, 'reason': 'not_requested'}
@@ -768,16 +765,17 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
             fuzzy=[(r,'fuzzy') for _,r in sorted(found.values(),key=lambda x:x[0])]
             selected+=fuzzy[offset:offset+limit] if match_type=='fuzzy' else fuzzy[:max(0,limit-len(selected))]
         results=[]
-        for r,kind in selected:
-            cid=r['conversation_id']
-            latest=store._connection.execute('''SELECT message_id,body,received_at FROM messages WHERE user_id=? AND conversation_id=? AND deleted_at IS NULL ORDER BY received_at DESC,rowid DESC LIMIT 1''',(uid,cid)).fetchone()
-            message=r if r['kind']=='message' else (dict(latest) if latest else {})
-            unread=store._connection.execute('''SELECT COUNT(*) FROM messages WHERE user_id=? AND conversation_id=? AND seen_at IS NULL AND deleted_at IS NULL''',(uid,cid)).fetchone()[0]
-            results.append({'id':cid,'source':r['source'],'sender':r['sender'],'identity_id':r['identity_id'],
-              'display_name':r['display_name'],'account_ref':r['account_ref'],'preview':str(message.get('body') or '')[:300],
-              'unread_count':unread,'last_at':message.get('received_at') or r['updated_at'],
-              'match_message_id':message.get('message_id') or '', 'match_body':str(message.get('body') or '')[:500],
-              'match_type':kind,'match_field':'contact' if r['kind']=='contact' else 'message'})
+        with store._read_connection() as db:
+            for r,kind in selected:
+                cid=r['conversation_id']
+                latest=db.execute('''SELECT message_id,body,received_at FROM messages WHERE user_id=? AND conversation_id=? AND deleted_at IS NULL ORDER BY received_at DESC,rowid DESC LIMIT 1''',(uid,cid)).fetchone()
+                unread=db.execute('''SELECT COUNT(*) FROM messages WHERE user_id=? AND conversation_id=? AND seen_at IS NULL AND deleted_at IS NULL''',(uid,cid)).fetchone()[0]
+                message=r if r['kind']=='message' else (dict(latest) if latest else {})
+                results.append({'id':cid,'source':r['source'],'sender':r['sender'],'identity_id':r['identity_id'],
+                  'display_name':r['display_name'],'account_ref':r['account_ref'],'preview':str(message.get('body') or '')[:300],
+                  'unread_count':unread,'last_at':message.get('received_at') or r['updated_at'],
+                  'match_message_id':message.get('message_id') or '', 'match_body':str(message.get('body') or '')[:500],
+                  'match_type':kind,'match_field':'contact' if r['kind']=='contact' else 'message'})
         return results
 
 
@@ -832,12 +830,12 @@ def lookup_conversation(store: Any, conversation_id: str, *, user_id: str | None
     if account_ref:
         clause += ' AND c.account_ref=?'
         args.append(account_ref)
-    with store._lock:
-        row = store._connection.execute(
+    with store._read_connection() as db:
+        row = db.execute(
             CONVERSATION_LOOKUP_SELECT + clause, args).fetchone()
         if row is None:
             return None
-        unread = store._connection.execute(
+        unread = db.execute(
             'SELECT COUNT(*) FROM messages WHERE user_id=? AND conversation_id=?'
             ' AND seen_at IS NULL AND deleted_at IS NULL', (uid, conversation_id)).fetchone()[0]
     r = dict(row)

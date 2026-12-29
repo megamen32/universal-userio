@@ -12,10 +12,10 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .contact_keys import peer_conversation_id, peer_conversation_key
 from .limits import decode_saved_limits
@@ -164,6 +164,7 @@ def _cache_channel(source: object) -> str:
 
 class SQLiteUserIOStore:
     def __init__(self, path: str | Path) -> None:
+        self._in_memory = str(path) == ":memory:"
         self._path = str(Path(path).expanduser().resolve())
         # REMOVE_AFTER 2027-03-21: retire the legacy embedded Python connection/schema owner;
         # use the single Rust-owned repository/migration boundary with identical data and auth contracts.
@@ -237,6 +238,7 @@ class SQLiteUserIOStore:
             columns = {r["name"] for r in self._connection.execute("PRAGMA table_info(workspace_events)")}
             if "queued_at" not in columns:
                 self._connection.execute("ALTER TABLE workspace_events ADD COLUMN queued_at REAL NOT NULL DEFAULT 0")
+
                 self._connection.execute("UPDATE workspace_events SET queued_at=?", (time.time(),))
             self._connection.execute("""CREATE TABLE IF NOT EXISTS workspace_batches (
                 user_id TEXT NOT NULL,leader_seq INTEGER NOT NULL,event_seq INTEGER NOT NULL,
@@ -251,6 +253,23 @@ class SQLiteUserIOStore:
             from .semantic_index import attach_triggers, initialize as initialize_semantic_index
             initialize_semantic_index(self)
             attach_triggers(self)
+
+    @contextmanager
+    def _read_connection(self):
+        """Open an independent WAL reader for potentially long, read-only scans."""
+        if self._in_memory:
+            with self._lock:
+                yield self._connection
+            return
+        connection = sqlite3.connect(
+            f"file:{quote(self._path, safe='/')}?mode=ro", uri=True,
+            check_same_thread=False, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000,
+        )
+        connection.row_factory = sqlite3.Row
+        try:
+            yield connection
+        finally:
+            connection.close()
 
     @property
     def default_user_id(self) -> str:
@@ -3855,10 +3874,10 @@ class SQLiteUserIOStore:
                                                      lease_seconds: float = 120.0) -> list[dict[str, object]]:
         """Claim due in-flight Telegram attempts; expired leases recover after a crash."""
         instant = time.time() if now is None else float(now)
-        with self._lock, self._connection:
-            self._connection.execute("BEGIN IMMEDIATE")
-            rows = self._connection.execute(
-                """SELECT d.user_id,d.id,d.conversation_id,d.delivery_attempt_generation,d.delivery_attempts,
+        # Finding due rows can scan all drafts on a cold database. Do it on
+        # a separate read connection, then revalidate each exact candidate
+        # under the existing write transaction before acquiring a lease.
+        candidate_sql = """SELECT d.user_id,d.id,d.conversation_id,d.delivery_attempt_generation,d.delivery_attempts,
                           d.delivery_state,d.delivery_next_check_at,c.account_ref,c.peer_id
                    FROM drafts d JOIN conversations c
                      ON c.user_id=d.user_id AND c.id=d.conversation_id
@@ -3867,11 +3886,28 @@ class SQLiteUserIOStore:
                    WHERE d.status IN ('sending','delivery_unknown') AND (c.source IN ('telegram','vk','yandex','matrix','gmail','max','whatsapp','sms','chatgpt') OR c.source LIKE 'matrix:%' OR c.source LIKE 'gmail:%')
                      AND d.schedule_date IS NULL AND (d.delivery_next_check_at IS NULL OR d.delivery_next_check_at<=?)
                      AND (l.lease_until IS NULL OR l.lease_until<=?)
-                   ORDER BY COALESCE(d.delivery_next_check_at,0),d.sending_at LIMIT ?""",
+                   """
+        with self._read_connection() as connection:
+            candidates = connection.execute(
+                candidate_sql + " ORDER BY COALESCE(d.delivery_next_check_at,0),d.sending_at LIMIT ?",
                 (instant, instant, max(1, min(int(limit), 50))),
             ).fetchall()
-            claimed = [dict(row) for row in rows]
-            for row in claimed:
+        if not candidates:
+            return []
+        claimed = []
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            for candidate in candidates:
+                row = self._connection.execute(
+                    candidate_sql + """
+                     AND d.user_id=? AND d.id=? AND d.delivery_attempt_generation=?
+                    """,
+                    (instant, instant, candidate["user_id"], candidate["id"],
+                     candidate["delivery_attempt_generation"]),
+                ).fetchone()
+                if row is None:
+                    continue
+                claimed.append(dict(row))
                 self._connection.execute(
                     """INSERT INTO draft_delivery_reconciliation_leases
                        (user_id,draft_id,worker_id,lease_until) VALUES (?,?,?,?)
@@ -5312,12 +5348,14 @@ class SQLiteUserIOStore:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("workspace limit must be between 1 and 100")
         scoped_user = self._user(user_id)
-        with self._lock:
-            head = self._connection.execute(
+        with self._read_connection() as connection:
+            if not self._in_memory:
+                connection.execute("BEGIN")
+            head = connection.execute(
                 "SELECT COALESCE(MAX(seq),0) FROM workspace_events WHERE user_id=?",
                 (scoped_user,),
             ).fetchone()[0]
-            rows = self._connection.execute(
+            rows = connection.execute(
                 """
                 SELECT e.seq,e.source,e.message_id,e.conversation_id,
                        m.sender,m.body,m.received_at,m.direction,m.sender_is_bot,
