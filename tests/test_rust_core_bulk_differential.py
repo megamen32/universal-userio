@@ -4,9 +4,9 @@ These are synthetic legacy-shaped rows, not provider history or an end-to-end
 voice/delivery test. Both reference and compiled native evaluations use the
 same wrappers and inputs. Batch timings use their actual captured pure calls,
 not a hand-built approximation. Report real prepared-consumer helpers and ABI
-timings separately. Message projection batches 1000 prepared pairs, contact
-projection performs 1000 independent one-operation calls, and current search
-scoring has no optimized consumer path (its pure ABI timing is diagnostic).
+timings separately. The unselected message helper batches 1000 prepared pairs,
+the selected contact consumer performs 1000 independent object calls, and
+current search scoring has no optimized consumer path (diagnostic timing).
 """
 from collections import defaultdict
 import json
@@ -204,23 +204,30 @@ def test_bulk_reference_corpus_validity():
 
 @pytest.mark.skipif(os.environ.get("USERIO_TEST_NATIVE_CORE") != "1",
                     reason="compiled extension gate not requested")
-def test_bulk_native_reference_parity_and_timings(capsys):
+def test_bulk_native_reference_parity_and_timings(monkeypatch, capsys):
     import _userio_core
-    from universal_userio.rust_core_binding import evaluate_batch, evaluate_result
+    from universal_userio.rust_core_binding import (
+        configured_read_evaluator, evaluate_batch, evaluate_result, native_batch_evaluator_for,
+    )
     from universal_userio.source_projection import canonical_message_batch
-    from universal_userio.contact_projection import project_registered_telegram_contact_object
+
+    monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "rust")
+    selected = configured_read_evaluator()
+    assert selected is _userio_core.evaluate
+    assert native_batch_evaluator_for(selected) is _userio_core.evaluate_batch
+
+    def old_byte_binding(raw):
+        # Deliberately injected callable: the selected contact path now uses
+        # its native module companion; this preserves the old bytes diagnostic.
+        return _userio_core.evaluate(raw)
 
     def message_consumer(rows):
         return [("ok", pair) for pair in canonical_message_batch(_userio_core.evaluate_batch, rows)]
 
     def contact_consumer(rows):
-        def contact_object(row, evaluator):
-            account, username, result, _valid = row
-            return project_registered_telegram_contact_object(evaluator, account, username, result)
-
-        # Real contact projection has one independent operation per request,
-        # not a synthetic batch of unrelated user contacts.
-        return projection_outcomes(contact_object, rows, _userio_core.evaluate_batch)
+        # Real selected contact projection: actual release module and normal
+        # consumer dispatch, one operation per independent contact.
+        return projection_outcomes(contact_projection, rows, selected)
 
     groups = (("message", list(message_rows()), message_projection, 2),
               ("contact", list(contact_rows()), contact_projection, 1),
@@ -267,7 +274,7 @@ def test_bulk_native_reference_parity_and_timings(capsys):
 
         cases = (
             ("PythonConsumer", lambda: projection_outcomes(project, rows, None)),
-            ("RustRowConsumer", lambda: projection_outcomes(project, rows, _userio_core.evaluate)),
+            ("RustOldByteConsumer", lambda: projection_outcomes(project, rows, old_byte_binding)),
             ("RustRowWrapper", lambda: [evaluate_result(_userio_core.evaluate, op, payload)
                                         for op, payload in calls]),
             ("RustBatchWrapper", lambda: evaluate_batch(_userio_core.evaluate_batch, calls)),
@@ -293,17 +300,19 @@ def test_bulk_native_reference_parity_and_timings(capsys):
     with capsys.disabled():
         for family, (call_count, values) in timing.items():
             python_ms = values["PythonConsumer"][0]
-            rust_ms = values["RustRowConsumer"][0]
+            rust_ms = values["RustOldByteConsumer"][0]
             print(f"bulk parity timing {family} {N} rows: "
-                  f"Python={python_ms:.3f}ms Rust={rust_ms:.3f}ms "
+                  f"Python={python_ms:.3f}ms RustOldByte={rust_ms:.3f}ms "
                   f"(median of {TIMING_REPEATS} warmed runs)")
             print(f"bulk native batch timing {family} {N} rows, {call_count} calls: "
                   + " ".join(f"{name}={mid:.3f}ms[{low:.3f},{high:.3f}]"
                              for name, (mid, low, high) in values.items()))
             if "RustOptimizedConsumer" in values:
                 candidate = values["RustOptimizedConsumer"][0]
+                route = ("selected_contact" if family == "contact"
+                         else "unselected_message_helper")
                 print(f"bulk prepared-consumer comparison {family} {N} rows: "
-                      f"Python={python_ms:.3f}ms RustOptimized={candidate:.3f}ms "
+                      f"route={route} Python={python_ms:.3f}ms RustOptimized={candidate:.3f}ms "
                       f"ratio={candidate / python_ms:.3f} "
                       f"median_not_slower={candidate <= python_ms}")
             else:
