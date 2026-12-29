@@ -76,6 +76,9 @@ def canonical_author(*, channel: str, account_ref: str, conversation_kind: str, 
                 or result["role"] not in {"owner","interlocutor"}):
             raise CoreBindingError()
         return result
+    # REMOVE_AFTER 2027-03-31: retire only the duplicate Python author transformation;
+    # after compiled message.project_author + authorized consumers and approval/source-hash
+    # and media-coordinate parity, remove legacy branch, not routing lexemes or auth.
     outgoing = direction == "outgoing"
     if channel == "gmail":
         default_id = gmail_sender_id if outgoing else sender
@@ -126,6 +129,9 @@ def canonical_source(*, account_ref: str, conversation_id: str, peer_id: str,
                 or not all(type(item) is bool for item in invocation.values())):
             raise CoreBindingError()
         return result
+    # REMOVE_AFTER 2027-03-31: retire only the duplicate Python source-coordinate transformation;
+    # message.project_source must prove exact source identity, reply/topic, invocation,
+    # approval digest and provider media-coordinate parity before removing this branch.
     parent = reply_to or routing.get('reply_to_message_id') or routing.get('reply_to_msg_id') or ''
     topic = thread_id or routing.get('reply_to_top_id') or routing.get('thread_id')
     if not topic and channel == 'telegram' and routing.get('forum_topic') is True:

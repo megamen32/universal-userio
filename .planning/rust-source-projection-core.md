@@ -74,3 +74,47 @@ PYTHONPATH="$native_dir:src" USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests
 This verifies all projections plus actual entry-point imports; it is not
 claimed until the built artifact runs. Do not separately start a full CI
 run for this isolated follow-up.
+
+
+## Exact retirement markers and release dependency order
+
+The duplicate Python read validators in `ConnectorRegistry.read/history`
+now have a 2027-02-21 deadline, aligned with the existing first repository
+read-projection milestone in [core roadmap](rust-migration-core.md).
+The two canonical author/source transformation branches have a 2027-03-31
+deadline, using the existing final provider media/query boundary milestone
+in [messenger roadmap](rust-migration-messenger.md) and the existing search
+query retirement date. The later date is necessary because projection is
+also used to authorize source-bound approvals and provider media coordinates.
+Their earlier transaction/source parity milestones are prerequisites, not
+authorization to retire a working authority path.
+
+1. Complete the existing locked public hosted gate: the shared 145-case
+   fixture set, native binding read and projection consumer tests, and source
+   scope/negative cases in the same full CI. Build and verify the backend
+   image-private ABI3 artifact, installed hash/provenance and rollback image.
+2. Stage the explicit native read mode with the existing account configuration;
+   verify an authorized source read and stored history, no provider read ACK,
+   exact cursor/errors, then an author/source search/history read. Observe the
+   actual running installed revision. Failing native mode never recomputes
+   through the old path. A rollback is a deliberate release rollback, not a
+   second validator after an uncertain operation.
+3. By the read milestone, retire the two duplicate validators only. Preserve
+   transport, capability selection, unavailable/no-history handling, principal
+   and scope validation, and response correlation. Keep the pure fixture and
+   compiled/import verification.
+4. Before source/author branch removal, prove the exact existing approval
+   source digest and stale-source refusal, provider-facing media identity and
+   registered download/metadata parity in synthetic cases, then authorized
+   running-version acceptance. Until that is proven, retain those existing
+   authority consumers and do not route writes through unverified projection.
+5. By the final boundary milestone, all actual consumers call the same
+   canonical Rust projection; remove duplicate transformation branches and
+   the temporary Python migration selection when no remaining caller needs
+   it. Keep Python lexical preparation/attachment parsing, account auth,
+   provider effects, current schema and audited receipt/rollback semantics.
+
+No date has been extended and no active write, DB connection, auth,
+scope or provider protocol implementation is newly marked here. An overdue
+scanner failure requires completing the replacement, not simply deleting an
+old branch or widening permissions.

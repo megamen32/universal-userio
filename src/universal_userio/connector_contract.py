@@ -242,6 +242,9 @@ class ConnectorRegistry:
             if not valid_read(self._read_evaluator, 'read.validate_one', {'target':target,'result':result}):
                 raise ConnectorError('unknown')
             return result
+        # REMOVE_AFTER 2027-02-21: retire only the duplicate Python read-result shape validator;
+        # use installed, compiled read.validate_one via the one core binding after exact fixture,
+        # authorized consumer, malformed/error and rollback parity. Keep selection/execute/auth.
         key = 'chat' if 'chat_id' in target else 'message'
         if set(result) != {key} or not isinstance(result[key], dict):
             raise ConnectorError('unknown')
@@ -261,6 +264,9 @@ class ConnectorRegistry:
                               {'account_ref':account_ref,'target':target,'result':result}):
                 raise ConnectorError('unknown')
             return result
+        # REMOVE_AFTER 2027-02-21: retire only the duplicate Python stored-history result validator;
+        # history.validate_stored must preserve exact account/conversation, cursor, bounds,
+        # fresh/partial/read-ACK distinctions and errors after packaged cutover. Keep select/None policy.
         if (result.get('schema') != 'userio.messenger.v1' or result.get('account_ref') != account_ref
                 or result.get('conversation_id') != target['conversation_id']
                 or not isinstance(result.get('messages'), list) or len(result['messages']) > target['limit']
