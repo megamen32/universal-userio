@@ -75,7 +75,7 @@ loses neither a link nor a person in the middle of a login. One who signs in aft
 was cancelled or expired is logged out, and an unconfirmed logout is repeated until Telegram
 confirms it. The QR text and the password pass through memory only.
 
-`set_profile` is never offered for a linked account. `first_contact` needs both sending and
+`set_profile` and `set_showcase` are never offered for a linked account. `first_contact` needs both sending and
 `get_entity`: a stranger is resolved by username, or was seen in a group, before the first message.
 
 `deploy/links.yaml` runs it next to the session host. Run one such process. Offline CI: build with `cargo build`, then run `cargo test`,
@@ -90,3 +90,5 @@ confirms it. The QR text and the password pass through memory only.
 Хост не умеет атомарно переслать оригинал с дополнительным текстом. Ссылка `original` состоит из `peer_ref` и `message_ref`; сначала идёт пересылка с автором, затем текст ответом на неё. При ошибке вторая часть может отсутствовать. Не повторяйте неопределённую операцию. Хост не гарантирует приём заявки в закрытую группу и не возвращает список удалённых сообщений: коннектор проверяет отсутствие сообщения отдельно.
 
 `own_profile` возвращает имя, описание, юзернейм, последнее фото аккаунта и пределы длины. `set_profile` меняет имя, описание и фото или убирает фото по `photo_ref`. Имя передаётся целиком в `display_name`. У каждой части свой ключ: повтор с тем же `request_id` доделывает недостающее и не загружает фото второй раз. Прежние фото остаются в профиле, поэтому удаление нового возвращает прежнее.
+
+`own_showcase` возвращает дату рождения, сториз и музыку профиля. `set_showcase` делает ровно одно изменение за запрос: `birthday`, `story`, `music` или снимает их через `remove_birthday`, `remove_story_ref`, `remove_music_ref`. Сториз видят все 24 часа, с `keep` она остаётся в профиле. Файл до 10 МиБ. Повтор с тем же `request_id` не публикует второй раз. Пока файл уходит в Telegram, лента и сообщения аккаунта не ждут.

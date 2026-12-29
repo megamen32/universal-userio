@@ -25,6 +25,7 @@ mod login;
 mod notices;
 mod page;
 mod profile;
+mod showcase;
 
 struct App {
     client: Client,
@@ -58,6 +59,18 @@ fn supports(g: &V, capability: &str, method: &str) -> bool {
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item == name))
         })
+}
+
+/// A file of the profile travels inside a request, in base64.
+const MAX_BODY: usize = 16 * 1024 * 1024;
+const SHORT: usize = 40;
+
+/// How many tenths of a second to wait for an operation of the host.
+fn patience(method: &str) -> usize {
+    match method {
+        "stories.sendStory" | "account.saveMusic" => 620,
+        _ => SHORT,
+    }
 }
 
 fn id(v: &V) -> Result<i64> {
@@ -152,13 +165,13 @@ impl App {
         Ok(raw.get("operation").cloned().unwrap_or(raw))
     }
 
-    /// `writes`: the operation puts a message into a chat.
-    fn settle(&self, mut op: V, writes: bool) -> Result<V> {
-        for _ in 0..40 {
+    fn settle(&self, mut op: V, method: &str) -> Result<V> {
+        for _ in 0..patience(method) {
             match op["state"].as_str() {
                 Some("succeeded") if !op["result"].is_null() => return Ok(op["result"].take()),
                 Some("queued" | "running" | "succeeded") => (),
                 _ => {
+                    let writes = matches!(method, "send_message" | "forward_messages");
                     self.notice(&op, writes);
                     bail!("unconfirmed")
                 }
@@ -172,11 +185,13 @@ impl App {
     }
 
     fn submit(&self, method: &str, args: V, key: Option<&str>) -> Result<V> {
-        let writes = matches!(method, "send_message" | "forward_messages");
         self.cloud(|g, handle| {
             ensure!(supports(g, "rpc", method));
             let mut body = json!({"account_handle":handle,"grant_epoch":g["grant_epoch"],
                 "method":method,"arguments":args});
+            if patience(method) != SHORT {
+                body["timeout_seconds"] = json!(60);
+            }
             if let Some(k) = key {
                 body["operation_key"] = json!(k);
             }
@@ -185,7 +200,7 @@ impl App {
                 .post(format!("{}/operations", self.host))
                 .json(&body))
         })
-        .and_then(|op| self.settle(op, writes))
+        .and_then(|op| self.settle(op, method))
     }
 
     fn send(&self, key: &str, peer: &str, input: &V, uncertain: &mut bool) -> Result<i64> {
@@ -201,7 +216,7 @@ impl App {
             .optional()?;
         let result = match existing {
             Some(Some(mid)) => return Ok(mid),
-            Some(None) => self.settle(self.lookup(key)?, true)?,
+            Some(None) => self.settle(self.lookup(key)?, "send_message")?,
             None => {
                 *uncertain = false;
                 let plain = json!({"entity":peer,"message":input["text"],"parse_mode":null});
@@ -225,7 +240,7 @@ impl App {
                 )?;
                 *uncertain = true;
                 self.submit("send_message", args, Some(key))
-                    .or_else(|_| self.settle(self.lookup(key)?, true))?
+                    .or_else(|_| self.settle(self.lookup(key)?, "send_message"))?
             }
         };
         let mid = id(&result["id"])?;
@@ -298,7 +313,7 @@ impl App {
             }
         } else if req.method() == &Method::Post
             && path == "/v1/execute"
-            && req.body_length().is_some_and(|n| n <= 1048576)
+            && req.body_length().is_some_and(|n| n <= MAX_BODY)
         {
             (
                 200,
