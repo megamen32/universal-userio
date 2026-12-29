@@ -131,6 +131,7 @@ class Links:
     def _readback(self,rid,person):
         with self.store._lock, self.db:
             row = self._row(rid)
+        confirmed = False
         if row['reason']=='logout_pending':
             try:
                 confirmed = self.connector('logout',rid)=='revoked'
@@ -139,11 +140,20 @@ class Links:
             if confirmed:
                 with self.store._lock, self.db:
                     self._end(rid,'disconnected','revoked')
-        elif row['state']=='connected' and self.connector('probe',rid)=='ended':
-            with self.store._lock, self.db:
-                self._transition(rid,'ended')
+        elif row['state']=='connected':
+            try:
+                status = self.connector('probe', rid)
+            except (OSError, ValueError, KeyError, TypeError):
+                status = None
+            confirmed = status == 'active'
+            if status == 'ended':
+                with self.store._lock, self.db:
+                    self._transition(rid,'ended')
         with self.store._lock, self.db:
-            return self._view(rid,person)
+            view = self._view(rid, person)
+            if view['state'] == 'connected':
+                view['confirmed'] = confirmed
+            return view
 
     def browser(self,op,data):
         if op in {'restore','session-ended'}:

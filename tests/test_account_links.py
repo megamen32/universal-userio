@@ -102,3 +102,31 @@ def test_messenger_reply_is_bound_to_grant(setup):
     assert len(outbox.calls)==1
     links.product(one,'revoke',{'request_id':first['request_id']})
     assert not call(one,'history',account_ref=ref,conversation_id=chat)['ok']
+
+
+def test_offline_probe_preserves_grant_until_definite_end(setup):
+    links, one, _, start, _ = setup
+    first = links.product(one, 'start', start)
+    rid = dict(request_id=first['request_id'])
+    browser = dict(**rid, browser='a'*64)
+    links.browser('claim', dict(ticket=first['link'].split('#')[1], browser=browser['browser']))
+    links.browser('consent', browser)
+    links.browser('finish', dict(**browser, account_ref='telegram:2', display_name='Fixture', slot='account-2'))
+    def offline(*args):
+        raise OSError('private diagnostic')
+    links.connector = offline
+    view = links.product(one, 'read', rid)
+    assert view['state'] == 'connected' and view['confirmed'] is False
+    assert 'private' not in str(view)
+    links.connector = lambda *_: 'active'
+    assert links.product(one, 'read', rid)['confirmed'] is True
+    links.connector = lambda *_: 'ended'
+    assert links.product(one, 'read', rid)['reason'] == 'session_ended'
+
+
+def test_consent_names_product_ai_and_first_contacts():
+    from pathlib import Path
+    page = Path('deploy/telegram-qr-connector/account-link.html').read_text()
+    for term in ('v.name', 'искусственный интеллект', 'любые чаты', 'от вашего имени',
+                 'незнакомым людям', 'лимитов', 'профили', 'группы', 'Отозвать доступ', 'завершить сеанс'):
+        assert term in page

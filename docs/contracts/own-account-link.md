@@ -35,3 +35,9 @@ attempt and consent. Errors: 400 invalid arguments or return URL, 403 key
 not enabled, 404 unknown or foreign request, 409 invalid transition, 503
 temporarily unavailable (read before acting). Use existing messenger operations
 with the same key and the returned account_ref. No purchase or charge.
+
+A connected read includes `confirmed`: true only for an active probe. On an
+outage HTTP 200 returns the last connected state and account with `confirmed:
+false`. Keep the binding; this is neither a fresh verification nor a loss.
+The next read probes again. A definitive end returns `disconnected` with
+`session_ended` and removes access.
