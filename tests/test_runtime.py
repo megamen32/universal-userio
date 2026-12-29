@@ -226,3 +226,30 @@ def test_main_starts_database_warmup_before_serving(tmp_path, monkeypatch):
 
     with pytest.raises(WarmupMarker):
         runtime.main()
+
+
+
+def test_main_closes_database_warmup_when_service_construction_fails(monkeypatch):
+    import universal_userio.runtime as runtime
+
+    class Warmup:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    warmup = Warmup()
+
+    monkeypatch.setattr(runtime, "start_database_warmup", lambda _path: warmup)
+    monkeypatch.setenv("USERIO_DB_PATH", "/tmp/userio.sqlite3")
+
+    def fail_build(_environment):
+        raise RuntimeError("service construction failed")
+
+    monkeypatch.setattr(runtime, "build_service", fail_build)
+
+    with pytest.raises(RuntimeError, match="service construction failed"):
+        runtime.main()
+
+    assert warmup.closed
