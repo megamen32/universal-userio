@@ -76,6 +76,8 @@ def write_missing_release(target, root, revision):
 
 
 def build_context(root, revision, archive, destination):
+    from runtime_release import native_core_source
+
     # A worktree has no independent copy of the external project.
     foreign = Path('/home/roomhacker/agents-projects/exmanager')
     payload = subprocess.check_output(['git', '-C', str(foreign), 'show', ADAPTER_REVISION+':'+ADAPTER_PATH])
@@ -85,11 +87,15 @@ def build_context(root, revision, archive, destination):
     dependency_inputs = {}
     with tarfile.open(fileobj=io.BytesIO(archive)) as source, tarfile.open(destination, 'w') as target:
         for member in source:
-            if member.name.startswith(('src/', 'scripts/', 'deploy/containers/')) or member.name in ('Dockerfile', 'pyproject.toml'):
+            native_input = native_core_source(member.name)
+            package_input = member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in')
+            if (member.name.startswith(('src/', 'scripts/', 'deploy/containers/'))
+                    or member.name in ('Dockerfile', '.dockerignore') or package_input or native_input):
                 data = source.extractfile(member).read() if member.isfile() else None
                 target.addfile(member, io.BytesIO(data) if data is not None else None)
-                if member.isfile() and member.name in ('deploy/containers/requirements.txt','deploy/containers/requirements-portable-voice.txt'):
-                    dependency_inputs[member.name]=hashlib.sha256(data).hexdigest()
+                if member.isfile() and (package_input or native_input or member.name in (
+                        'deploy/containers/requirements.txt', 'deploy/containers/requirements-portable-voice.txt')):
+                    dependency_inputs[member.name] = hashlib.sha256(data).hexdigest()
                 if member.isfile() and member.name.startswith('src/universal_userio/voice/') and member.name.endswith('.py'):
                     modules[member.name] = hashlib.sha256(data).hexdigest()
         release = {'revision':revision, 'adapter_revision':ADAPTER_REVISION, 'adapter_sha256':ADAPTER_SHA,

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=68", "setuptools-rust==1.12.0", "wheel==0.45.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -37,3 +37,13 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# Mandatory platform extension for every source installation. The existing
+# pinned Cargo lock and ABI3-py310 feature are the single native package source.
+[[tool.setuptools-rust.ext-modules]]
+target = "_userio_core"
+path = "rust/userio-core-python/Cargo.toml"
+binding = "PyO3"
+cargo-manifest-args = ["--locked"]
+rust-version = ">=1.95"
+optional = false

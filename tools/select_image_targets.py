@@ -14,7 +14,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "dc4f81929f5d409b114dece44b0c24b9578b8f9bc344c8d19fb94534b898426e",
+    "Dockerfile": "97f1f7e11c33d7c13d3b810e85d6c6754656ec15bd944bf65198fb632a362507",
     ".dockerignore": "3ae629a5e9d0e6d9a496964d84d65033fd5aca7daecb9958dbf003db7be09b51",
 }
 
@@ -30,7 +30,7 @@ def affected(path: str) -> tuple[str, ...]:
     if path.startswith("src/universal_userio/static/"):
         # Static is contained in all three Python images too (COPY src).
         return ALL
-    if path.startswith("src/") or path == "pyproject.toml":
+    if path.startswith("src/") or path in {"pyproject.toml", "setup.cfg", "MANIFEST.in"}:
         return BACKEND + PORTABLE
     if path.startswith("web/") or path == "deploy/containers/frontend.conf":
         return FRONTEND
@@ -52,10 +52,12 @@ def affected(path: str) -> tuple[str, ...]:
         if path.startswith(crate):
             relative = path[len(crate):]
             if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
-                return BACKEND
+                return BACKEND + PORTABLE
             if relative.startswith("tests/") or relative == "README.md":
                 return ()  # not copied by the Dockerfile
             return ALL
+    if path == "scripts/check_installed_native_core.py":
+        return BACKEND + PORTABLE
     if path.startswith("scripts/"):
         return PORTABLE  # portable image copies all scripts
     if path.startswith(("tests/", "docs/", ".planning/")):

@@ -17,6 +17,7 @@ from scripts import container_release, runtime_release
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 MARKER = 'deploy/containers/check_userio_core.py'
+PACKAGE_PATHS = ('setup.cfg', 'MANIFEST.in')
 CRATE_PATHS = ('rust/userio-core/Cargo.toml', 'rust/userio-core/Cargo.lock',
                'rust/userio-core/src/lib.rs',
                'rust/userio-core-python/Cargo.toml', 'rust/userio-core-python/Cargo.lock',
@@ -35,7 +36,7 @@ class CoreContainerPackaging(unittest.TestCase):
             git(root, 'init', '-q', '-b', 'main')
             git(root, 'config', 'user.email', 'fixture@example.invalid')
             git(root, 'config', 'user.name', 'Fixture')
-            paths = [*runtime_release._REQUIRED_PATHS, *CRATE_PATHS, MARKER,
+            paths = [*runtime_release._REQUIRED_PATHS, *CRATE_PATHS, *PACKAGE_PATHS, MARKER,
                      'src/universal_userio/service.py', 'rust/userio-core/target/cache',
                      'rust/userio-core/tests/fixture.txt', 'rust/unrelated/Cargo.toml']
             for name in paths:
@@ -55,7 +56,7 @@ class CoreContainerPackaging(unittest.TestCase):
             with tarfile.open(dest) as archive:
                 names = archive.getnames()
                 identity = json.load(archive.extractfile('deploy/containers/release.json'))
-                for name in (*CRATE_PATHS, MARKER):
+                for name in (*CRATE_PATHS, *PACKAGE_PATHS, MARKER):
                     self.assertIn(name, names)
                     self.assertEqual(archive.extractfile(name).read(), ('committed ' + name).encode())
                 for name in paths[-3:]:
@@ -66,13 +67,65 @@ class CoreContainerPackaging(unittest.TestCase):
             self.assertNotIn(CRATE_PATHS[1], {e['path'] for e in host['entries']})
             self.assertEqual(identity['manifest_sha256'], new['manifest_sha256'])
 
-    def test_one_release_artifact_is_installed_and_smoked_in_backend(self):
+    def test_one_release_wheel_is_installed_and_smoked_in_both_image_layouts(self):
         docker = (ROOT / 'Dockerfile').read_text()
-        self.assertEqual(docker.count('cargo build --release --locked --manifest-path /build/rust/userio-core-python/Cargo.toml'), 1)
-        self.assertEqual(docker.count('/usr/local/lib/python3.12/site-packages/_userio_core.abi3.so'), 1)
-        self.assertIn('RUN python -I /opt/universal-userio/native-core-source/check_userio_core.py', docker)
-        self.assertNotIn('USERIO_CORE_READ_VALIDATION=rust', docker)
-        self.assertIn('PYO3_NO_PYTHON=1 PYO3_BUILD_EXTENSION_MODULE=1', docker)
+        self.assertEqual(docker.count('AS native-core-wheel'), 1)
+        self.assertEqual(docker.count('pip wheel --no-deps --wheel-dir /out/userio-wheel .'), 1)
+        self.assertEqual(docker.count('COPY --from=native-core-wheel /out/userio-wheel/'), 2)
+        self.assertEqual(docker.count('pip install --no-deps --no-cache-dir /tmp/userio-wheel/*.whl'), 2)
+        self.assertEqual(docker.count('python -I /opt/universal-userio/native-core-source/check_userio_core.py'), 1)
+        self.assertEqual(docker.count('python -I /opt/universal-userio/native-core-source/check_installed_native_core.py'), 1)
+        self.assertEqual(docker.count('python -I /opt/universal-userio/scripts/check_installed_native_core.py'), 1)
+        self.assertIn('FROM python:3.12-slim-trixie AS backend', docker)
+        self.assertIn('FROM python:3.12-slim-trixie AS portable-voice', docker)
+        self.assertNotIn('lib_userio_core.so /usr/local/lib/', docker)
+        self.assertNotIn('USERIO_CORE_READ_VALIDATION=', docker)
+
+    def test_source_package_has_mandatory_locked_abi3_extension(self):
+        package = (ROOT / 'pyproject.toml').read_text()
+        self.assertIn('"setuptools-rust==1.12.0"', package)
+        self.assertIn('[[tool.setuptools-rust.ext-modules]]', package)
+        self.assertIn('target = "_userio_core"', package)
+        self.assertIn('path = "rust/userio-core-python/Cargo.toml"', package)
+        self.assertIn('cargo-manifest-args = ["--locked"]', package)
+        self.assertIn('optional = false', package)
+        self.assertIn('py_limited_api = cp310', (ROOT / 'setup.cfg').read_text())
+        manifest = (ROOT / 'MANIFEST.in').read_text()
+        for crate in ('rust/userio-core', 'rust/userio-core-python'):
+            self.assertIn(f'include {crate}/Cargo.toml {crate}/Cargo.lock', manifest)
+            self.assertIn(f'recursive-include {crate}/src *.rs', manifest)
+        self.assertNotIn('target/', manifest)
+
+    def test_portable_context_contains_native_inputs_but_not_build_outputs(self):
+        import io
+        import voice_container
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = io.BytesIO()
+            files = {'pyproject.toml', *PACKAGE_PATHS, *CRATE_PATHS,
+                     'scripts/check_installed_native_core.py', 'rust/userio-core/target/cache',
+                     'rust/userio-core/tests/generated.txt', 'rust/unrelated/Cargo.toml'}
+            with tarfile.open(fileobj=archive, mode='w') as source:
+                for name in sorted(files):
+                    data = ('fixture ' + name).encode()
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    source.addfile(info, io.BytesIO(data))
+            adapter = b'synthetic adapter'
+            dest = Path(tmp) / 'context.tar'
+            with patch.object(voice_container.subprocess, 'check_output', return_value=adapter), patch.object(
+                    voice_container, 'ADAPTER_SHA', hashlib.sha256(adapter).hexdigest()):
+                voice_container.build_context(Path(tmp), 'a' * 40, archive.getvalue(), dest)
+            with tarfile.open(dest) as context:
+                names = set(context.getnames())
+                release = json.load(context.extractfile('deploy/containers/portable-release.json'))
+                for name in ('pyproject.toml', *PACKAGE_PATHS, *CRATE_PATHS):
+                    self.assertIn(name, names)
+                    self.assertEqual(release['dependency_inputs'][name],
+                                     hashlib.sha256(('fixture ' + name).encode()).hexdigest())
+                self.assertIn('scripts/check_installed_native_core.py', names)
+                self.assertNotIn('rust/userio-core/target/cache', names)
+                self.assertNotIn('rust/userio-core/tests/generated.txt', names)
+                self.assertNotIn('rust/unrelated/Cargo.toml', names)
 
     def test_smoke_checks_installed_module_and_both_reference_outcomes(self):
         checker = runpy.run_path(str(ROOT / MARKER))['check']
@@ -102,8 +155,8 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertIn("python3 -m tools.select_image_targets", workflow)
         self.assertIn("fromJSON(needs.changes.outputs.targets)", workflow)
         for relative, expected in (
-                ("rust/userio-core/src/command.rs", ("backend", "voice")),
-                ("rust/userio-core-python/Cargo.lock", ("backend", "voice")),
+                ("rust/userio-core/src/command.rs", ("backend", "voice", "portable-voice")),
+                ("rust/userio-core-python/Cargo.lock", ("backend", "voice", "portable-voice")),
                 ("rust/userio-core/tests/fixtures/read_contract_v1.json", ()),
                 ("rust/userio-core-python/README.md", ())):
             with self.subTest(path=relative):

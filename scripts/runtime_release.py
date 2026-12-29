@@ -87,7 +87,7 @@ def native_core_source(path: str) -> bool:
 
 def _is_managed_source(path: str, *, container_native: bool = False) -> bool:
     return (
-        path == "pyproject.toml"
+        path in {"pyproject.toml", "setup.cfg", "MANIFEST.in"}
         or path in _SERVICE_PATHS
         or path.startswith("src/universal_userio/")
         or (container_native and native_core_source(path))
@@ -188,7 +188,7 @@ def build_manifest(source: str | Path, remote_ref: str = "origin/main",
         "--full-tree",
         commit,
         "--",
-        "pyproject.toml",
+        "pyproject.toml", "setup.cfg", "MANIFEST.in",
         "src/universal_userio",
         *_SERVICE_PATHS,
         *(("rust/userio-core/Cargo.toml", "rust/userio-core/Cargo.lock", "rust/userio-core/src",

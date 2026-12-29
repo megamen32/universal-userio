@@ -1,0 +1,4 @@
+include rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock
+recursive-include rust/userio-core/src *.rs
+include rust/userio-core-python/Cargo.toml rust/userio-core-python/Cargo.lock
+recursive-include rust/userio-core-python/src *.rs

@@ -22,7 +22,11 @@ class ImageTargetSelector(unittest.TestCase):
 
     def test_proven_paths(self):
         for path, expected in [
-            ("rust/userio-core/src/lib.rs", ("backend", "voice")),
+            ("rust/userio-core/src/lib.rs", ("backend", "voice", "portable-voice")),
+            ("rust/userio-core-python/Cargo.lock", ("backend", "voice", "portable-voice")),
+            ("setup.cfg", ("backend", "voice", "portable-voice")),
+            ("MANIFEST.in", ("backend", "voice", "portable-voice")),
+            ("scripts/check_installed_native_core.py", ("backend", "voice", "portable-voice")),
             ("src/universal_userio/store.py", ("backend", "voice", "portable-voice")),
             ("src/universal_userio/static/index.html", ALL),
             ("deploy/containers/frontend.conf", ("frontend",)),
@@ -60,7 +64,7 @@ class ImageTargetSelector(unittest.TestCase):
             write("rust/userio-core/src/lib.rs", b"new")
             head = commit()
             env = {"BASE": base, "GITHUB_SHA": head, "GITHUB_EVENT_NAME": "pull_request"}
-            self.assertEqual(choose(repo, env), (("backend", "voice"), "reviewed_pr_inputs"))
+            self.assertEqual(choose(repo, env), (("backend", "voice", "portable-voice"), "reviewed_pr_inputs"))
             self.assertEqual(choose(repo, dict(env, GITHUB_EVENT_NAME="push"))[0], ALL)
             self.assertEqual(choose(repo, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))[0], ALL)
             self.assertEqual(choose(repo, dict(env, BASE="missing"))[0], ALL)
