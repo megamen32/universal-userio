@@ -109,6 +109,24 @@ before acknowledging the upstream cursor. Replays are expected.
 For approved drafts `request_id` is `<draft id>:<generation>`. The session-host
 connector uses the draft id as operation key across generations.
 
+### Restrictions of an account
+
+`account_events` may carry `restrictions` beside `events`: the newest 20 refusals
+that concern the whole account, oldest first. They are repeated on every read and
+do not move the cursor; a connector that cannot tell omits the field.
+
+```json
+{"at":1798500000,"reason":"wait","wait_seconds":86400,"code":"FLOOD_WAIT"}
+```
+
+* `first_contact_blocked`: the provider refuses messages to strangers;
+* `wait`: a sent message was refused for `wait_seconds`; waits of reads are left out;
+* `session_ended`, `session_conflict`: the login no longer works;
+* `account_banned`: the provider closed the account.
+
+`at` is in Unix seconds, `code` is the provider's own name, for diagnostics only.
+The same reason within an hour is one restriction. Ignore reasons you do not know.
+
 ### Accounts without a connector
 
 `userio.messenger.account_read` answers `flags`, `account_events`, `history_page`,

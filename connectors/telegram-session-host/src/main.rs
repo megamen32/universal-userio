@@ -16,6 +16,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 mod account;
 mod events;
 mod format;
+mod notices;
 
 struct App {
     client: Client,
@@ -28,6 +29,7 @@ struct App {
     auth: String,
     grant: Mutex<V>,
     claims: Mutex<Connection>,
+    notices: Mutex<Connection>,
 }
 
 fn secret(name: &str) -> Result<String> {
@@ -137,12 +139,16 @@ impl App {
         Ok(raw.get("operation").cloned().unwrap_or(raw))
     }
 
-    fn settle(&self, mut op: V) -> Result<V> {
+    /// `writes`: the operation puts a message into a chat.
+    fn settle(&self, mut op: V, writes: bool) -> Result<V> {
         for _ in 0..40 {
             match op["state"].as_str() {
                 Some("succeeded") if !op["result"].is_null() => return Ok(op["result"].take()),
                 Some("queued" | "running" | "succeeded") => (),
-                _ => bail!("unconfirmed"),
+                _ => {
+                    self.notice(&op, writes);
+                    bail!("unconfirmed")
+                }
             }
             let oid = op["operation_id"].as_str().context("operation")?;
             thread::sleep(Duration::from_millis(100));
@@ -153,6 +159,7 @@ impl App {
     }
 
     fn submit(&self, method: &str, args: V, key: Option<&str>) -> Result<V> {
+        let writes = matches!(method, "send_message" | "forward_messages");
         self.cloud(|g, handle| {
             ensure!(supports(g, "rpc", method));
             let mut body = json!({"account_handle":handle,"grant_epoch":g["grant_epoch"],
@@ -165,7 +172,7 @@ impl App {
                 .post(format!("{}/operations", self.host))
                 .json(&body))
         })
-        .and_then(|op| self.settle(op))
+        .and_then(|op| self.settle(op, writes))
     }
 
     fn send(&self, key: &str, peer: &str, input: &V, uncertain: &mut bool) -> Result<i64> {
@@ -181,7 +188,7 @@ impl App {
             .optional()?;
         let result = match existing {
             Some(Some(mid)) => return Ok(mid),
-            Some(None) => self.settle(self.lookup(key)?)?,
+            Some(None) => self.settle(self.lookup(key)?, true)?,
             None => {
                 *uncertain = false;
                 let plain = json!({"entity":peer,"message":input["text"],"parse_mode":null});
@@ -205,7 +212,7 @@ impl App {
                 )?;
                 *uncertain = true;
                 self.submit("send_message", args, Some(key))
-                    .or_else(|_| self.settle(self.lookup(key)?))?
+                    .or_else(|_| self.settle(self.lookup(key)?, true))?
             }
         };
         let mid = id(&result["id"])?;
@@ -305,6 +312,8 @@ fn main() -> Result<()> {
     db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims(account TEXT,draft TEXT,peer TEXT,intent BLOB,mid INTEGER,PRIMARY KEY(account,draft));")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS feed(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,key TEXT,body TEXT,UNIQUE(account,key));
         CREATE TABLE IF NOT EXISTS mutations(account TEXT,key TEXT,intent BLOB,PRIMARY KEY(account,key));")?;
+    let notices = Connection::open(var("CLAIMS")?)?;
+    notices.execute_batch(notices::SCHEMA)?;
     let app = Arc::new(App {
         client: Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -319,6 +328,7 @@ fn main() -> Result<()> {
         auth: format!("Bearer {}", secret("CONNECTOR_TOKEN_FILE")?),
         grant: Mutex::new(V::Null),
         claims: Mutex::new(db),
+        notices: Mutex::new(notices),
     });
     app.refresh(None)?;
     let renewal = app.clone();
