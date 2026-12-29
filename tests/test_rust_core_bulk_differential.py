@@ -3,8 +3,10 @@
 These are synthetic legacy-shaped rows, not provider history or an end-to-end
 voice/delivery test. Both reference and compiled native evaluations use the
 same wrappers and inputs. Batch timings use their actual captured pure calls,
-not a hand-built approximation. Report consumer and ABI timings separately:
-the batch wrapper consumes prepared calls, not the full Python consumer path.
+not a hand-built approximation. Report real prepared-consumer helpers and ABI
+timings separately. Message projection batches 1000 prepared pairs, contact
+projection performs 1000 independent one-operation calls, and current search
+scoring has no optimized consumer path (its pure ABI timing is diagnostic).
 """
 from collections import defaultdict
 import json
@@ -205,10 +207,25 @@ def test_bulk_reference_corpus_validity():
 def test_bulk_native_reference_parity_and_timings(capsys):
     import _userio_core
     from universal_userio.rust_core_binding import evaluate_batch, evaluate_result
+    from universal_userio.source_projection import canonical_message_batch
+    from universal_userio.contact_projection import project_registered_telegram_contact_object
+
+    def message_consumer(rows):
+        return [("ok", pair) for pair in canonical_message_batch(_userio_core.evaluate_batch, rows)]
+
+    def contact_consumer(rows):
+        def contact_object(row, evaluator):
+            account, username, result, _valid = row
+            return project_registered_telegram_contact_object(evaluator, account, username, result)
+
+        # Real contact projection has one independent operation per request,
+        # not a synthetic batch of unrelated user contacts.
+        return projection_outcomes(contact_object, rows, _userio_core.evaluate_batch)
 
     groups = (("message", list(message_rows()), message_projection, 2),
               ("contact", list(contact_rows()), contact_projection, 1),
               ("search", list(search_rows()), search_projection, 2))
+    optimized_consumers = {"message": message_consumer, "contact": contact_consumer}
     differences = defaultdict(list)
     timing = {}
     for family, rows, project, calls_per_row in groups:
@@ -259,6 +276,14 @@ def test_bulk_native_reference_parity_and_timings(capsys):
             ("RustRowABI", lambda: [_userio_core.evaluate(raw) for raw in wire_requests]),
             ("RustBatchABI", lambda: _userio_core.evaluate_batch(requests)),
         )
+        optimized_consumer = optimized_consumers.get(family)
+        if optimized_consumer is not None:
+            optimized = optimized_consumer(rows)
+            assert len(optimized) == len(reference) == N, family
+            for index, (left, right) in enumerate(zip(reference, optimized)):
+                for field in changed_fields(left, right):
+                    differences[(family + ".optimized", field)].append(index)
+            cases += (("RustOptimizedConsumer", lambda: optimized_consumer(rows)),)
         timing[family] = (len(calls), repeated_medians(cases))
 
     # RustRowABI includes native parsing/calculation/encoding; RustBatchABI
@@ -275,9 +300,19 @@ def test_bulk_native_reference_parity_and_timings(capsys):
             print(f"bulk native batch timing {family} {N} rows, {call_count} calls: "
                   + " ".join(f"{name}={mid:.3f}ms[{low:.3f},{high:.3f}]"
                              for name, (mid, low, high) in values.items()))
-    # Require exact parity, not a fragile elapsed-time condition before hosted
-    # release-wheel evidence. For cutover, first establish a repeatable median
-    # batch-wrapper improvement and separately measure the real consumer path.
+            if "RustOptimizedConsumer" in values:
+                candidate = values["RustOptimizedConsumer"][0]
+                print(f"bulk prepared-consumer comparison {family} {N} rows: "
+                      f"Python={python_ms:.3f}ms RustOptimized={candidate:.3f}ms "
+                      f"ratio={candidate / python_ms:.3f} "
+                      f"median_not_slower={candidate <= python_ms}")
+            else:
+                print(f"bulk prepared-consumer comparison {family}: "
+                      "diagnostic only; no optimized consumer measured")
+    # Require exact parity. The coordinator's acceptance target compares the
+    # real optimized consumer median against Python in EACH family, not the
+    # prepared ABI timings above. First collect hosted release-wheel evidence;
+    # then adopt the performance gate only for measured optimized consumers.
     assert not differences, "\n".join(
         f"{family} {field}: row indices {indices}"
         for (family, field), indices in sorted(differences.items())
