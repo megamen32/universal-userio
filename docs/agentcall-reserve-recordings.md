@@ -47,38 +47,37 @@ Focused integration — реальные completed44 архивы, обе дор
 The old archive importer copied independently-owned native recordings without
 creating a local Matrix history message. Do not republish them through the
 phone ingress token. After the reviewed code is installed, the operator may
-repair an explicitly chosen list of **already imported** incoming Matrix call
-UUIDs from the existing checkpoint. No archive discovery or startup backfill
-is added; this command never imports a file, contacts Matrix, or answers a call.
+repair an explicitly chosen list of completed incoming Matrix call UUIDs from
+the canonical archive, including recordings older than the import checkpoint.
+No archive discovery or startup backfill is added; this command never imports a file, contacts Matrix, or answers a call.
 
-Use the exact existing UserIO SQLite database, archive directory and reserve
-import checkpoint paths for the deployment. Run the read-only check first:
+Use the exact existing UserIO SQLite database and archive directory. Run the
+read-only check first:
 
 ```sh
 python -m universal_userio.matrix_archive_history \
   --database "$USERIO_DATABASE_PATH" \
   --archive "$USERIO_ARCHIVE_ROOT" \
-  --checkpoint "$USERIO_ARCHIVE_IMPORT_CHECKPOINT" \
   --call-id "$REVIEWED_CALL_UUID"
 ```
 
 Repeat `--call-id` for up to 100 distinct explicitly selected UUIDs. Dry-run
-opens SQLite in read-only mode, verifies archive/checkpoint and existing
-account/room association, and reports `ready_for_apply_policy_check` where
-the writer's authorization check remains. It does not change the checkpoint
+opens SQLite in read-only mode, verifies the closed archive and existing
+account/room association, and reports the content fingerprint and
+`ready_for_apply_policy_check` where the writer's authorization check remains. It does not change the checkpoint
 or any archive. With the ordinary operator's authorization for this exact
-selection, add `--apply` to perform a bounded repair. The writer revalidates the
-evidence within its own SQLite transaction, checks the existing route
+selection, add `--apply` to perform a bounded repair. The writer captures
+every archive member hash and revalidates the same evidence within its own SQLite transaction, checks the existing route
 permission, and writes a neutral **Запись входящего звонка Matrix** event and
 exact account/room/user/archive binding together. It retains both original
 recording timestamps in the receipt and places the event at the source start
 time. Existing chat participant and ordering are not replaced by repair time.
 
 A previous existing event (including tombstones), ambiguous tenant, missing
-canonical room, changed file, incomplete archive or old checkpoint lacking the
-exact manifest/transcript digests is deliberately skipped. Do not fabricate
+canonical room, changed file, or incomplete archive is deliberately skipped.
+The checkpoint is not required (the old flag remains accepted). Do not fabricate
 the missing association. Playback for a new archive event requires the
-durable binding and matching archive hashes; no answer or call-ended message
+durable binding and matching manifest/transcript hashes; no answer or call-ended message
 is inferred from a completed recording. Retry is idempotent. Select older
 call receipts only: modern receipt projection already writes its own true
 answer event on verified admission.
