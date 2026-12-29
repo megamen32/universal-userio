@@ -458,19 +458,16 @@ def set_meta(store: Any, name: str, value: str) -> None:
 def status(store: Any, *, user_id: str | None = None,
            conversation_ids: Sequence[str] = (), settings: SemanticSettings | None = None) -> dict[str, Any]:
     """Index readiness. With conversation_ids the numbers describe that scope."""
-    # The connection is shared with ingress, which invokes Python SQLite
-    # callbacks under this RLock. Serialize coverage reads in the same order
-    # instead of contending on SQLite's internal mutex outside the store lock.
-    with store._lock:
-        return _status_locked(store, user_id=user_id, conversation_ids=conversation_ids, settings=settings)
-
-
-def _status_locked(store: Any, *, user_id: str | None,
-                   conversation_ids: Sequence[str], settings: SemanticSettings | None = None) -> dict[str, Any]:
     uid = store._user(user_id)
-    db = store._connection
-    fingerprint = config_fingerprint(settings or resolve_settings(store, user_id=uid))
+    with store._lock:
+        fingerprint = config_fingerprint(settings or resolve_settings(store, user_id=uid))
     scope = [str(value).strip() for value in conversation_ids if str(value).strip()][:100]
+    with store._read_connection() as db:
+        return _status_from_db(store, db, uid, fingerprint, scope)
+
+
+def _status_from_db(store: Any, db: Any, uid: str, fingerprint: str,
+                    scope: Sequence[str]) -> dict[str, Any]:
     clause = " AND conversation_id IN (%s)" % ",".join("?" * len(scope)) if scope else ""
     scope_args: list[Any] = [*scope]
     live = db.execute(
@@ -685,8 +682,8 @@ def backfill_step(store: Any, settings: SemanticSettings, *, user_id: str | None
     result = {"indexed": 0, "chunks": 0, "failed": 0, "partial": 0, "stopped": 0}
     if priority:
         placeholders = ",".join("?" * len(priority))
-        with store._lock:
-            rows = store._connection.execute(
+        with store._read_connection() as db:
+            rows = db.execute(
                 f"SELECT rowid,conversation_id,message_id,body FROM messages"
                 f" WHERE user_id=? AND deleted_at IS NULL AND length(trim(coalesce(body,'')))>0"
                 f" AND conversation_id IN ({placeholders})"
@@ -698,8 +695,8 @@ def backfill_step(store: Any, settings: SemanticSettings, *, user_id: str | None
             done += result["indexed"]
     remaining = max(0, limit - done)
     if remaining:
-        with store._lock:
-            rows = store._connection.execute(
+        with store._read_connection() as db:
+            rows = db.execute(
                 "SELECT rowid,conversation_id,message_id,body FROM messages"
                 " WHERE rowid>? AND user_id=? AND deleted_at IS NULL"
                 " AND length(trim(coalesce(body,'')))>0 ORDER BY rowid LIMIT ?",

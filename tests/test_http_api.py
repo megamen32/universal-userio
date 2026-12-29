@@ -97,6 +97,61 @@ def test_context_preferences_http_are_authenticated_and_user_scoped(tmp_path) ->
         server.server_close()
 
 
+def test_authenticated_accounts_request_does_not_wait_for_semantic_backfill_read(tmp_path, monkeypatch) -> None:
+    """A cold-history scan must not pin the shared request connection/lock."""
+    import sqlite3
+    from universal_userio.semantic_index import SemanticSettings, backfill_step, initialize
+
+    store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    uid = store.owner().user_id
+    initialize(store)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler(service, token="owner-token"))
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    read_entered, release_read = threading.Event(), threading.Event()
+    real_connect = sqlite3.connect
+
+    class BlockingConnection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, sql, *args):
+            if "FROM messages" in sql and "ORDER BY rowid LIMIT" in sql:
+                read_entered.set()
+                assert release_read.wait(5), "test did not release semantic read"
+            return self.connection.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+    def connect(*args, **kwargs):
+        connection = real_connect(*args, **kwargs)
+        return BlockingConnection(connection) if kwargs.get("uri") else connection
+
+    monkeypatch.setattr("universal_userio.store.sqlite3.connect", connect)
+    worker = threading.Thread(
+        target=backfill_step, args=(store, SemanticSettings()),
+        kwargs={"user_id": uid, "limit": 1}, daemon=True,
+    )
+    worker.start()
+    try:
+        assert read_entered.wait(5), "semantic history query did not start on a read-only connection"
+        request = Request(
+            f"http://127.0.0.1:{server.server_port}/v1/accounts",
+            headers={"Authorization": "Bearer owner-token"},
+        )
+        with urlopen(request, timeout=1) as response:
+            assert response.status == 200
+            assert json.loads(response.read())["accounts"] == []
+    finally:
+        release_read.set()
+        worker.join(5)
+        server.shutdown()
+        server.server_close()
+    assert not worker.is_alive()
+
+
 def test_v1_runtime_identity_is_bearer_protected_and_allowlisted(tmp_path) -> None:
     service = UserIOService(SQLiteUserIOStore(tmp_path / "userio.sqlite3"), Generator(), Outbox())
     _, user_token = service._store.create_user("runtime-reader", "correct horse battery staple")

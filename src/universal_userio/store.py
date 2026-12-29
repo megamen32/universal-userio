@@ -12,10 +12,10 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .contact_keys import peer_conversation_id, peer_conversation_key
 from .limits import decode_saved_limits
@@ -164,6 +164,7 @@ def _cache_channel(source: object) -> str:
 
 class SQLiteUserIOStore:
     def __init__(self, path: str | Path) -> None:
+        self._in_memory = str(path) == ":memory:"
         self._path = str(Path(path).expanduser().resolve())
         # REMOVE_AFTER 2027-03-21: retire the legacy embedded Python connection/schema owner;
         # use the single Rust-owned repository/migration boundary with identical data and auth contracts.
@@ -237,6 +238,7 @@ class SQLiteUserIOStore:
             columns = {r["name"] for r in self._connection.execute("PRAGMA table_info(workspace_events)")}
             if "queued_at" not in columns:
                 self._connection.execute("ALTER TABLE workspace_events ADD COLUMN queued_at REAL NOT NULL DEFAULT 0")
+
                 self._connection.execute("UPDATE workspace_events SET queued_at=?", (time.time(),))
             self._connection.execute("""CREATE TABLE IF NOT EXISTS workspace_batches (
                 user_id TEXT NOT NULL,leader_seq INTEGER NOT NULL,event_seq INTEGER NOT NULL,
@@ -251,6 +253,23 @@ class SQLiteUserIOStore:
             from .semantic_index import attach_triggers, initialize as initialize_semantic_index
             initialize_semantic_index(self)
             attach_triggers(self)
+
+    @contextmanager
+    def _read_connection(self):
+        """Open an independent WAL reader for potentially long, read-only scans."""
+        if self._in_memory:
+            with self._lock:
+                yield self._connection
+            return
+        connection = sqlite3.connect(
+            f"file:{quote(self._path, safe='/')}?mode=ro", uri=True,
+            check_same_thread=False, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000,
+        )
+        connection.row_factory = sqlite3.Row
+        try:
+            yield connection
+        finally:
+            connection.close()
 
     @property
     def default_user_id(self) -> str:
