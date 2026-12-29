@@ -410,9 +410,10 @@ class UserIOMcpSurface:
                 message["task_reply_association"] = association
 
     def _include_read_media(
-        self, result: dict[str, Any], *, arguments: dict[str, Any], user_id: str,
+        self, result: dict[str, Any], *, arguments: dict[str, Any], principal: UserPrincipal,
     ) -> dict[str, Any]:
-        """Attach bounded MCP image blocks and make transcript delivery explicit."""
+        """Attach bounded MCP image blocks under the exact read principal."""
+        user_id = principal.user_id
         include_images = arguments.get("include_images", True)
         if type(include_images) is not bool:
             raise ValueError("include_images must be a boolean")
@@ -474,27 +475,39 @@ class UserIOMcpSurface:
                     else:
                         image_attempts += 1
                         try:
-                            adapter = channels.adapter(adapter_name)
-                            bounded_download = getattr(adapter, "download_for_ai", None)
-                            if callable(bounded_download):
-                                kwargs: dict[str, Any] = {
-                                    "file_ref": message_id,
-                                    "max_bytes": min(_MCP_IMAGE_MAX_BYTES,
-                                                      _MCP_IMAGE_MAX_TOTAL_BYTES - total_bytes),
-                                }
-                                if adapter_name == "max":
-                                    kwargs["attachment_idx"] = item["attachment_idx"]
-                                file = bounded_download(**kwargs)
-                            else:
-                                declared_size = attachment.get("size")
-                                if type(declared_size) is not int or not 0 < declared_size <= _MCP_IMAGE_MAX_BYTES:
-                                    item["reason"] = "bounded_download_unavailable"
-                                    media_delivery.append(item)
-                                    continue
-                                file_ref = str(attachment.get("attachment_id") or message_id)
-                                if adapter_name == "vk" and not attachment.get("attachment_id"):
-                                    file_ref = f"{message_id}:{item['attachment_idx']}"
-                                file = adapter.download(file_ref=file_ref)
+                            file = None
+                            if adapter_name == "telegram":
+                                from .connector_download import configured_download
+                                file = configured_download(
+                                    self._store, self._service, principal, "telegram:" + message_id,
+                                    item["attachment_idx"], min(_MCP_IMAGE_MAX_BYTES,
+                                        _MCP_IMAGE_MAX_TOTAL_BYTES - total_bytes),
+                                )
+                            # None means no registered connector for this
+                            # owned item. A registered failure raises instead
+                            # of opening the old QR owner.
+                            if file is None:
+                                adapter = channels.adapter(adapter_name)
+                                bounded_download = getattr(adapter, "download_for_ai", None)
+                                if callable(bounded_download):
+                                    kwargs: dict[str, Any] = {
+                                        "file_ref": message_id,
+                                        "max_bytes": min(_MCP_IMAGE_MAX_BYTES,
+                                                          _MCP_IMAGE_MAX_TOTAL_BYTES - total_bytes),
+                                    }
+                                    if adapter_name == "max":
+                                        kwargs["attachment_idx"] = item["attachment_idx"]
+                                    file = bounded_download(**kwargs)
+                                else:
+                                    declared_size = attachment.get("size")
+                                    if type(declared_size) is not int or not 0 < declared_size <= _MCP_IMAGE_MAX_BYTES:
+                                        item["reason"] = "bounded_download_unavailable"
+                                        media_delivery.append(item)
+                                        continue
+                                    file_ref = str(attachment.get("attachment_id") or message_id)
+                                    if adapter_name == "vk" and not attachment.get("attachment_id"):
+                                        file_ref = f"{message_id}:{item['attachment_idx']}"
+                                    file = adapter.download(file_ref=file_ref)
                             data = getattr(file, "data", None)
                             mime = str(getattr(file, "content_type", "") or "").split(";", 1)[0].lower()
                             if not isinstance(data, bytes) or not data or len(data) > _MCP_IMAGE_MAX_BYTES:
@@ -650,7 +663,7 @@ class UserIOMcpSurface:
             try:
                 result = configured_read(self._store, self._service, principal, arguments)
                 if result is not None:
-                    return self._include_read_media({'ok': True, **result}, arguments=arguments, user_id=principal.user_id)
+                    return self._include_read_media({'ok': True, **result}, arguments=arguments, principal=principal)
             except (PermissionError, ValueError, KeyError) as error:
                 return {'ok': False, 'error': str(error).strip("'")}
         if name == 'userio.channels.download' and not principal.meeting_recorder and (principal.messenger_accounts is None or principal.messenger_grants is not None):
@@ -701,7 +714,7 @@ class UserIOMcpSurface:
                 name, arguments, principal=principal,
             )
             if name == "userio.channels.read" and result.get("ok"):
-                result = self._include_read_media(result, arguments=arguments, user_id=user_id)
+                result = self._include_read_media(result, arguments=arguments, principal=principal)
             return result
         channels = UnifiedChannels(self._store, self._service, user_id)
         try:
@@ -816,50 +829,8 @@ class UserIOMcpSurface:
                 if conversation_id in ignored_chats:
                     raise KeyError("chat not found")
                 return self._include_read_media(
-                    {"ok": True, **result}, arguments=arguments, user_id=user_id,
+                    {"ok": True, **result}, arguments=arguments, principal=principal,
                 )
-            if name == "userio.channels.download":
-                file_ref=self._required(arguments,"file_ref")
-                attachment_index=arguments.get('attachment_index',0)
-                if type(attachment_index) is not int or not 0<=attachment_index<8:
-                    raise ValueError('invalid_attachment_index')
-                mode=arguments.get('mode','base64')
-                if mode=='mcp_resource':
-                    include_images=arguments.get('include_images',True)
-                    if type(include_images) is not bool: raise ValueError('include_images_must_be_boolean')
-                    channel,separator,provider_ref=file_ref.partition(':')
-                    if not separator or channel not in {'telegram','max','dion'}:
-                        raise ValueError('mcp_resource_mode_requires_supported_channel')
-                    from .mcp_files import indexed_download
-                    from .limits import limits_from_sources
-                    max_file_bytes = limits_from_sources(os.environ).mcp_file_bytes
-                    if channel=='telegram':
-                        download_args={'file_ref':provider_ref,'max_bytes':max_file_bytes}
-                        if attachment_index:
-                            download_args['attachment_index']=attachment_index
-                        download=lambda: channels.adapter('telegram').download_for_ai(**download_args)
-                    else:
-                        download=lambda: channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                                          max_bytes=max_file_bytes)
-                    metadata,blocks=indexed_download(self._store,principal,channel,provider_ref,attachment_index,download,include_images)
-                    return {'ok':True,'file':metadata,'_mcp_content_blocks':blocks}
-                if mode!='base64': raise ValueError('invalid_download_mode')
-                from .limits import limits_from_sources
-                max_file_bytes = limits_from_sources(os.environ).mcp_file_bytes
-                channel,_,provider_ref=file_ref.partition(':')
-                if channel=='telegram':
-                    download_args={'file_ref':provider_ref,'max_bytes':max_file_bytes}
-                    if attachment_index:
-                        download_args['attachment_index']=attachment_index
-                    file=channels.adapter('telegram').download_for_ai(**download_args)
-                else:
-                    file = channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                             max_bytes=max_file_bytes)
-                return {"ok": True, "file": {
-                    "filename": file.filename, "content_type": file.content_type,
-                    "size": len(file.data), "sha256": hashlib.sha256(file.data).hexdigest(),
-                    "encoding": "base64", "data": base64.b64encode(file.data).decode(),
-                }}
             if name == "userio.users.create":
                 if principal.role != "owner":
                     return {"ok": False, "error": "owner_required"}

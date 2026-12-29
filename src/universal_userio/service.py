@@ -166,6 +166,18 @@ class UserIOService:
             return None
         file_ref = message_id
         try:
+            if key == "telegram":
+                # Registered account media must stay on its existing owner.
+                # The internal AI loader uses the exact owning user, never a
+                # global principal or a provider-specific transport fallback.
+                from .connector_download import configured_download
+                principal = self._store.user(user_id)
+                if principal is None or principal.user_id != user_id:
+                    return None
+                file = configured_download(self._store, self, principal,
+                    "telegram:" + message_id, int(attachment.get("idx") or 0), _AI_IMAGE_MAX_BYTES)
+                if file is not None:
+                    return file
             adapter = adapter_type(self._store, self, user_id)
             bounded = getattr(adapter, "download_for_ai", None)
             if not callable(bounded):
