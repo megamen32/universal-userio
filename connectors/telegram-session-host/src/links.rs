@@ -176,10 +176,11 @@ impl Links {
             self.drop_link(link);
         }
         for (link, row) in &connected {
+            // Taken before `left` is read: a logout marks the link first, then waits here to drop it.
+            let mut running = self.running.lock().unwrap();
             if !is_id(link) || self.left.lock().unwrap().contains(link) {
                 continue;
             }
-            let mut running = self.running.lock().unwrap();
             if running.get(link).is_some_and(|r| !r.reader.is_finished()) {
                 continue;
             }
