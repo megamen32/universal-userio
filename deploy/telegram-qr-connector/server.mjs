@@ -55,6 +55,7 @@ import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
 import { scopedReactionTarget, resolveReactionPeer, readOwnReaction, setOwnReaction } from './message-reaction.mjs';
 import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
 import { acquireSessionLock } from "./session-lock.mjs";
+import { withTimeout } from "./sync-timeout.mjs";
 import { acquireUnknownAdmission, acquireAccountLock } from "./ownership-lock.mjs";
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
@@ -94,6 +95,7 @@ const syncDialogs = Number(process.env.TG_SYNC_DIALOGS || 20);
 const syncPerDialog = Number(process.env.TG_SYNC_PER_DIALOG || 5);
 const unreadDialogLimit = Math.min(200, Math.max(20, Number(process.env.TG_UNREAD_DIALOGS || 100)));
 const syncRetrySeconds = Number(process.env.TG_SYNC_RETRY_SECONDS || 30);
+const syncOperationTimeoutMs = Math.max(10_000, Number(process.env.USERIO_TELEGRAM_SYNC_TIMEOUT_SECONDS || 45) * 1000);
 const slots = new Map();
 const syncs = new Map();
 const syncControls = new Map();
@@ -1467,11 +1469,11 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
       if (control.stopped) break;
       resolveReady(true);
       setSync(slot, { status: "connecting" });
-      await client.connect();
+      await withTimeout(() => client.connect(), `${slot}:connect`, syncOperationTimeoutMs, () => client.disconnect());
       // A revoked auth key and a slow network both make the GramJS boolean
       // false. Classify the real provider answer so the owner gets a relogin
       // instruction instead of an endless "not connected" retry loop.
-      const auth = await probeAuthorization(client, Api);
+      const auth = await withTimeout(() => probeAuthorization(client, Api), `${slot}:authorization`, syncOperationTimeoutMs, () => client.disconnect());
       if (!auth.authorized) {
         setSync(slot, { status: auth.terminal ? "relogin-required" : "connecting",
           lastError: `auth ${auth.code}`, authCode: auth.code });
@@ -1481,7 +1483,7 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
         authTerminal = auth.terminal;
         throw failure;
       }
-      const me = await client.getMe();
+      const me = await withTimeout(() => client.getMe(), `${slot}:identity`, syncOperationTimeoutMs, () => client.disconnect());
       if (control.stopped || disconnectedSlots.has(slot)) break;
       const accountId = `telegram:${me.id}`;
       if(linkedSlot(slot)&&accountId!==slotProfiles[slot]) throw Error('identity mismatch');
@@ -1511,9 +1513,9 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
       let chats = 0;
       // Bots receive push updates but cannot enumerate user dialogs/contacts.
       if (!me.bot) {
-        await syncContactProfiles(client, accountId, postUserIO).catch(error => console.error("contact index failed"));
-        chats = await backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me);
-        await refreshUnreadSnapshot(client, accountId).catch(error => console.error("unread snapshot failed"));
+        await withTimeout(() => syncContactProfiles(client, accountId, postUserIO), `${slot}:contacts`, syncOperationTimeoutMs, () => client.disconnect()).catch(error => console.error("contact index failed"));
+        chats = await withTimeout(() => backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me), `${slot}:dialogs`, syncOperationTimeoutMs, () => client.disconnect());
+        await withTimeout(() => refreshUnreadSnapshot(client, accountId), `${slot}:unread`, syncOperationTimeoutMs, () => client.disconnect()).catch(error => console.error("unread snapshot failed"));
       }
       if (control.stopped || disconnectedSlots.has(slot)) break;
       setSync(slot, { status: "live", chats, lastError: "", lastSyncAt: Date.now() });

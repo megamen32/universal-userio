@@ -15,6 +15,17 @@ pub(super) fn capabilities(g: &V) -> Vec<&'static str> {
     if rpc("get_entity") {
         caps.extend(["profile", "contact.resolve"]);
     }
+    if rpc("get_full_user") && rpc("get_profile_photos") {
+        caps.push("own_profile");
+        let writes = [
+            "update_profile",
+            "photos.uploadProfilePhoto",
+            "photos.deletePhotos",
+        ];
+        if writes.into_iter().all(rpc) {
+            caps.push("set_profile");
+        }
+    }
     if rpc("search_chats") {
         caps.push("search_groups");
         if rpc("join_channel") {
@@ -126,7 +137,10 @@ impl App {
             event["cursor"] = json!(next);
             events.push(event);
         }
-        Ok(json!({"head":head,"next_cursor":next,"events":events,"gap":after>head}))
+        Ok(
+            json!({"head":head,"next_cursor":next,"events":events,"gap":after>head,
+            "restrictions":self.restrictions()?}),
+        )
     }
     /// An exact username of a person. Groups and channels are not contacts.
     fn resolve(&self, x: &V) -> Result<V> {
@@ -158,7 +172,7 @@ impl App {
                     Some(_) => key.to_owned(),
                     None => mutation("send_message", key),
                 };
-                let m = self.settle(self.lookup(&sent)?)?;
+                let m = self.settle(self.lookup(&sent)?, true)?;
                 ensure!(m["peer_id"].as_i64() == Some(p.parse()?));
                 let n = id(&m["id"])?;
                 db.execute(
@@ -190,10 +204,21 @@ impl App {
             })
             .collect()
     }
-    fn mutate(&self, method: &str, args: V, key: &str) -> Result<V> {
+    pub(super) fn mutate(&self, method: &str, args: V, key: &str) -> Result<V> {
+        let intent = args.clone();
+        self.mutate_with(method, &intent, key, || Ok(args))
+    }
+    /// `args` runs only for the first request with this key and changes nothing by itself.
+    pub(super) fn mutate_with(
+        &self,
+        method: &str,
+        intent: &V,
+        key: &str,
+        args: impl FnOnce() -> Result<V>,
+    ) -> Result<V> {
         let k = mutation(method, key);
         let db = self.claims.lock().unwrap();
-        let digest = Sha256::digest(args.to_string());
+        let digest = Sha256::digest(intent.to_string());
         let inserted = db.execute(
             "INSERT OR IGNORE INTO mutations(account,key,intent) VALUES(?,?,?)",
             params![self.account, k, &digest[..]],
@@ -204,8 +229,18 @@ impl App {
                 params![self.account, k, &digest[..]],
                 |_| Ok(()),
             )?;
-            return self.settle(self.lookup(&k)?);
+            return self.settle(
+                self.lookup(&k)?,
+                method == "forward_messages" || method == "send_message",
+            );
         }
+        let args = args().inspect_err(|_| {
+            // Nothing was submitted: the same key may try again.
+            let _ = db.execute(
+                "DELETE FROM mutations WHERE account=? AND key=?",
+                params![self.account, k],
+            );
+        })?;
         self.submit(method, args, Some(&k))
     }
     pub(super) fn account_op(&self, op: &str, x: &V) -> Result<V> {
@@ -219,13 +254,19 @@ impl App {
         if op == "contact.resolve" {
             return self.resolve(x);
         }
-        let p = peer(&x["peer_ref"])?;
         let key = || {
             x["request_id"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .context("request")
         };
+        if op == "own_profile" {
+            return Ok(json!({"profile":self.own_profile()?}));
+        }
+        if op == "set_profile" {
+            return self.set_profile(x, key()?);
+        }
+        let p = peer(&x["peer_ref"])?;
         match op {
             "reconcile" => self.reconcile(&p, key()?),
             "profile" => Ok(json!({"profile":self.submit("get_entity",json!({"entity":p}),None)?})),
