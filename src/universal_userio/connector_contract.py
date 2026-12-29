@@ -247,7 +247,11 @@ class ConnectorRegistry:
             raise ConnectorError('unavailable') from None
 
     def select(self, user_id, account_ref, operation):
-        eligible = [connector for connector, capabilities in self.advertised(user_id, account_ref) if operation in capabilities]
+        return self.select_with_capabilities(user_id, account_ref, operation)[0]
+
+    def select_with_capabilities(self, user_id, account_ref, operation):
+        """One discovery for both: a linked account gets a new connector object on every lookup."""
+        eligible = [found for found in self.advertised(user_id, account_ref) if operation in found[1]]
         if not eligible:
             raise ConnectorError('unsupported_operation')
         if len(eligible) != 1:

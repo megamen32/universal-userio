@@ -90,7 +90,7 @@ def test_a_product_writes_first_to_a_stranger_from_the_linked_account(world):
     manifest = {tool['name'] for tool in surface.tool_manifest(principal=principal)['tools']}
     assert {'userio.messages.prepare', 'userio.messages.send', 'userio.messenger.account_write'} <= manifest
     flags = world.until(lambda: world.read(link, 'flags').get('flags'))
-    assert flags == dict.fromkeys(flags, True) | dict(set_profile=False, formatting=False)
+    assert flags == dict.fromkeys(flags, True) | dict(set_profile=False, formatting=False, media_send=False)
     contact = dict(account_ref=link.ref, identifier='stranger')
     prepare = dict(contact, text='Hello', request_id=KEY)
     assert not world.call('contacts.resolve', world.other, **contact)['ok']
