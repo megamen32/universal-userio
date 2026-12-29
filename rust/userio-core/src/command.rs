@@ -83,6 +83,25 @@ pub fn execute_pure(request: &Value) -> Value {
             let maximum = usize::try_from(maximum).unwrap_or(usize::MAX);
             json!({"distance":search_distance::distance(a, b, maximum)})
         }
+        Some("context.allocate_tokens") => {
+            if !keys(input, &["needs", "available"]) {
+                return error(id, "invalid_request");
+            }
+            let (Some(needs), Some(available)) =
+                (input["needs"].as_array(), input["available"].as_u64())
+            else {
+                return error(id, "invalid_request");
+            };
+            let Some(needs): Option<Vec<usize>> = needs.iter()
+                .map(|value| usize::try_from(value.as_u64()?).ok()).collect()
+            else {
+                return error(id, "invalid_request");
+            };
+            let Ok(available) = usize::try_from(available) else {
+                return error(id, "invalid_request");
+            };
+            json!({"allocations":context_budget::allocate_tokens(&needs, available)})
+        }
         Some("context.estimate_tokens") => {
             if !keys(input, &["text"]) {
                 return error(id, "invalid_request");

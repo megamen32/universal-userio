@@ -32,3 +32,33 @@ pub fn prefix_for_tokens(text: &str, limit: usize) -> &str {
     }
     &text[..end]
 }
+
+/// Ordered equal-share allocation used by bounded_conversation_context.
+///
+/// Keep the legacy remainder behavior: if a round satisfies no need and
+/// the remaining budget cannot fund another full round, leave it unspent.
+pub fn allocate_tokens(needs: &[usize], mut available: usize) -> Vec<usize> {
+    let mut allocations = vec![0; needs.len()];
+    let mut pending: Vec<usize> = (0..needs.len()).collect();
+    while !pending.is_empty() && available > 0 {
+        let share = (available / pending.len()).max(1);
+        let mut satisfied = Vec::new();
+        for &index in &pending {
+            let grant = share.min(needs[index] - allocations[index]).min(available);
+            allocations[index] += grant;
+            available -= grant;
+            if allocations[index] >= needs[index] {
+                satisfied.push(index);
+            }
+            if available == 0 {
+                break;
+            }
+        }
+        // Both lists are ascending; remove exactly the satisfied members.
+        pending.retain(|index| satisfied.binary_search(index).is_err());
+        if satisfied.is_empty() && available < pending.len() {
+            break;
+        }
+    }
+    allocations
+}

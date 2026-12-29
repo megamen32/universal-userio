@@ -172,6 +172,45 @@ def _prefix_for_tokens(value: object, token_limit: int, *, evaluator=None) -> st
     return text[:low]
 
 
+def _allocate_context_tokens(needs: list[int], available: int, *, evaluator=None) -> list[int]:
+    """Preserve the existing ordered equal-share allocation and remainder rule."""
+    if evaluator is not None and available > 0 and needs:
+        result = evaluate_result(evaluator, "context.allocate_tokens", {
+            "needs": needs, "available": available,
+        })
+        if type(result) is not dict or set(result) != {"allocations"}:
+            raise CoreBindingError()
+        allocations = result["allocations"]
+        if (type(allocations) is not list or len(allocations) != len(needs)
+                or any(type(grant) is not int or not 0 <= grant <= need
+                       for grant, need in zip(allocations, needs))
+                or sum(allocations) > available):
+            raise CoreBindingError()
+        return allocations
+    if available <= 0 or not needs:
+        return [0] * len(needs)
+    # REMOVE_AFTER 2027-03-31: retire duplicate allocation loop only after
+    # compiled bounded-context parity and the existing native core cutover.
+    allocations = [0] * len(needs)
+    pending = set(range(len(needs)))
+    while pending and available > 0:
+        share = max(1, available // len(pending))
+        satisfied: list[int] = []
+        for index in sorted(pending):
+            grant = min(share, needs[index] - allocations[index], available)
+            allocations[index] += grant
+            available -= grant
+            if allocations[index] >= needs[index]:
+                satisfied.append(index)
+            if available <= 0:
+                break
+        for index in satisfied:
+            pending.discard(index)
+        if not satisfied and available < len(pending):
+            break
+    return allocations
+
+
 def _cache_channel(source: object) -> str:
     value = str(source or "").strip().lower()
     if value in {"mail", "email", "gmail"} or value.startswith(("gmail:", "email:")):
@@ -5092,23 +5131,7 @@ class SQLiteUserIOStore:
             return []
         available = token_limit - sum(metadata_tokens) - list_tokens()
         needs = [_estimated_tokens(str(item["body"]), evaluator=evaluator) for item in candidates]
-        allocations = [0] * len(candidates)
-        pending = set(range(len(candidates)))
-        while pending and available > 0:
-            share = max(1, available // len(pending))
-            satisfied: list[int] = []
-            for index in sorted(pending):
-                grant = min(share, needs[index] - allocations[index], available)
-                allocations[index] += grant
-                available -= grant
-                if allocations[index] >= needs[index]:
-                    satisfied.append(index)
-                if available <= 0:
-                    break
-            for index in satisfied:
-                pending.discard(index)
-            if not satisfied and available < len(pending):
-                break
+        allocations = _allocate_context_tokens(needs, available, evaluator=evaluator)
         return [
             item | {
                 "body": _prefix_for_tokens(item["body"], allocation, evaluator=evaluator),

@@ -29,3 +29,17 @@ fn context_commands_reject_invalid_wire_values() {
             "error":{"code":"invalid_request"}}));
     }
 }
+
+#[test]
+fn context_allocation_matches_frozen_python_planner() {
+    let rows: Value =
+        serde_json::from_str(include_str!("fixtures/context_allocation_v1.json")).unwrap();
+    for row in rows.as_array().unwrap() {
+        let id = format!("allocate-{}", row["id"]);
+        let available = row["available"].as_i64().unwrap().max(0);
+        let request = json!({"version":1,"request_id":id,"operation":"context.allocate_tokens",
+            "input":{"needs":row["needs"],"available":available}});
+        assert_eq!(execute_pure(&request),json!({"version":1,"request_id":id,"ok":true,
+            "result":{"allocations":row["allocations"]}}));
+    }
+}
