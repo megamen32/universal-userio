@@ -269,10 +269,10 @@ pub fn reconcile_record(
             .as_ref()
             .map_or(resolution.as_str(), |_| "stale_check_ignored")
             .to_owned(),
-        reason: stale
-            .as_ref()
-            .map_or(reason, StaleReason::as_str)
-            .to_owned(),
+        reason: match stale.as_ref() {
+            Some(stale_reason) => stale_reason.as_str().to_owned(),
+            None => reason.to_owned(),
+        },
         evidence_json: check.evidence_json.to_owned(),
     };
 
