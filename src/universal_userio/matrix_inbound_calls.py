@@ -552,46 +552,53 @@ class MatrixInboundCallWorker:
             # the SQLite writer fence BEFORE checking its primary key. The
             # same connection's native receive/ingest uses this transaction;
             # its inner connection context commits only after the insert.
-            with store._lock, store._connection:
+            with store._lock:
                 connection = store._connection
-                connection.execute("BEGIN IMMEDIATE")
-                owned = connection.execute("""
-                    SELECT 1 FROM provider_accounts
-                    WHERE user_id=? AND id=? AND provider='matrix' AND enabled=1
-                      AND can_read=1 AND credential_ref=?
-                    """,(user_id,account_ref,account["credential_ref"])).fetchone()
-                policy = store.policy_for(message, fallback_route_id="matrix-read-only", user_id=user_id)
-                if owned is None or not store.route_allowed(
-                        user_id=user_id, source=account_ref, route_id=policy.route_id):
+                # Never borrow or roll back an unrelated open transaction
+                # (e.g. the index batch has written state but not committed).
+                # Enter the rollback/commit context only after our own BEGIN
+                # succeeded, so a failed BEGIN does not own another transaction.
+                if connection.in_transaction:
                     return
-                row = existing(connection)
-                if row is not None:
-                    # An exact already-inserted event needs no ingest at all.
-                    # A collision is not a request to edit any existing row.
-                    if not matches(row):
+                connection.execute("BEGIN IMMEDIATE")
+                with connection:
+                    owned = connection.execute("""
+                        SELECT 1 FROM provider_accounts
+                        WHERE user_id=? AND id=? AND provider='matrix' AND enabled=1
+                          AND can_read=1 AND credential_ref=?
+                        """,(user_id,account_ref,account["credential_ref"])).fetchone()
+                    policy = store.policy_for(message, fallback_route_id="matrix-read-only", user_id=user_id)
+                    if owned is None or not store.route_allowed(
+                            user_id=user_id, source=account_ref, route_id=policy.route_id):
                         return
-                else:
-                    # Protect the existing conversation identity too; route
-                    # resolution must never attach this event to a foreign chat.
-                    from .contact_keys import peer_conversation_key
-                    conversation_key = peer_conversation_key(
-                        account_ref, account_ref, call.room_id, engine_id)
-                    conversation_id = store.conversation_id_for_key(conversation_key, user_id=user_id)
-                    conversation_id = conversation_id or "conv_" + hashlib.sha256(
-                        user_id.encode()+bytes([0])+conversation_key.encode()).hexdigest()[:24]
-                    conversation = connection.execute("""
-                        SELECT source,account_ref,peer_id FROM conversations
-                        WHERE user_id=? AND id=?
-                        """,(user_id,conversation_id)).fetchone()
-                    if conversation is not None and (
-                            conversation["source"] != account_ref
-                            or conversation["account_ref"] != account_ref
-                            or conversation["peer_id"] != call.room_id):
-                        return
-                    self.service.receive(message, route_id="matrix-read-only",
-                                         user_id=user_id, account_ref=account_ref)
-                    if not matches(existing(connection)):
-                        return
+                    row = existing(connection)
+                    if row is not None:
+                        # An exact already-inserted event needs no ingest at all.
+                        # A collision is not a request to edit any existing row.
+                        if not matches(row):
+                            return
+                    else:
+                        # Protect the existing conversation identity too; route
+                        # resolution must never attach this event to a foreign chat.
+                        from .contact_keys import peer_conversation_key
+                        conversation_key = peer_conversation_key(
+                            account_ref, account_ref, call.room_id, engine_id)
+                        conversation_id = store.conversation_id_for_key(conversation_key, user_id=user_id)
+                        conversation_id = conversation_id or "conv_" + hashlib.sha256(
+                            user_id.encode()+bytes([0])+conversation_key.encode()).hexdigest()[:24]
+                        conversation = connection.execute("""
+                            SELECT source,account_ref,peer_id FROM conversations
+                            WHERE user_id=? AND id=?
+                            """,(user_id,conversation_id)).fetchone()
+                        if conversation is not None and (
+                                conversation["source"] != account_ref
+                                or conversation["account_ref"] != account_ref
+                                or conversation["peer_id"] != call.room_id):
+                            return
+                        self.service.receive(message, route_id="matrix-read-only",
+                                             user_id=user_id, account_ref=account_ref)
+                        if not matches(existing(connection)):
+                            return
             write_receipt(self.call_root, receipt_id, dict(record, history_event_written=True))
         except Exception as error:
             # Keep the durable verified receipt pending. The same receipt can

@@ -218,3 +218,30 @@ def test_competing_projection_workers_share_one_atomic_insert(scenario,monkeypat
     finally:
         second_store._connection.set_trace_callback(None)
         second_store.close()
+
+
+def test_pending_projection_does_not_rollback_another_store_transaction(scenario,monkeypatch):
+    from universal_userio import semantic_index
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw): raise RuntimeError('synthetic pre-insert failure')
+    monkeypatch.setattr(service,'receive',fail)
+    assert worker().poll_once()==1 and rows()==[]
+    record=mod.load_receipt(root,call_.receipt_id(account))
+    monkeypatch.setattr(service,'receive',original)
+    semantic_index.initialize(store)
+    # This is the real helper used by index_rows, whose caller commits later.
+    semantic_index._write_state(store,store.default_user_id,'synthetic-index',
+        {'rowid':42,'conversation_id':'synthetic','message_id':'synthetic'},
+        1,'synthetic-digest','indexed')
+    db=store._connection
+    assert db.in_transaction
+    assert db.execute('SELECT count(*) FROM search_vector_state_v2').fetchone()[0]==1
+    assert worker().poll_once()==0 and len(calls)==1 and rows()==[]
+    assert db.in_transaction
+    assert db.execute('SELECT count(*) FROM search_vector_state_v2').fetchone()[0]==1
+    assert mod.load_receipt(root,record['call_id']).get('history_event_written') is not True
+    db.commit()
+    assert worker().poll_once()==0 and len(calls)==1 and len(rows())==1
+    assert db.execute('SELECT count(*) FROM search_vector_state_v2').fetchone()[0]==1
+    assert mod.load_receipt(root,record['call_id'])['history_event_written'] is True
