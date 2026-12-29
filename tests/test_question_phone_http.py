@@ -29,7 +29,8 @@ class Outbox:
 def server(tmp_path, monkeypatch):
     for key, value in {'ENABLED': '1', 'ACCOUNT': CONFIG.account_ref, 'TARGET_REF': CONFIG.target_ref,
                        'ACTOR': CONFIG.actor, 'STORE_GENERATION': CONFIG.store_generation,
-                       'TOKEN': 'fixture-machine-token', 'DB': str(tmp_path / 'q.sqlite')}.items():
+                       'TOKEN': 'fixture-machine-token', 'ALLOWED_HOURS': '00:00-24:00',
+                       'DB': str(tmp_path / 'q.sqlite')}.items():
         monkeypatch.setenv('USERIO_QUESTION_PHONE_' + key, value)
     service = UserIOService(SQLiteUserIOStore(tmp_path / 'userio.sqlite3'), Generator(), Outbox())
     phone = FakeAsterisk(time.time, [{'kind': 'input', 'method': 'dtmf', 'value': '2'}, YES])

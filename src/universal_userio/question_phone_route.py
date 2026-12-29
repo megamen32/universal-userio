@@ -24,7 +24,7 @@ import uuid
 
 from .question_call_core import (NOT_READY, PROTOCOL, Config, Conflict, Intent, Refused, TERMINAL, Talk,
                                  call_id_for, config_from_env, config_ready, digest, never_admitted, opening,
-                                 parse_intent, readback_view, receipt_for, step)
+                                 parse_intent, readback_view, receipt_for, step, within_allowed_hours)
 
 MAX_EVENTS = 24
 _SCHEMA = f"""
@@ -140,6 +140,8 @@ class QuestionCallRoute:
         """Store one attempt or return the same one; never dials."""
         if self.adapter is None:
             raise Refused('question_phone_disabled')
+        if not within_allowed_hours(self.config, self.clock()):
+            raise Refused('outside_allowed_hours')
         intent = parse_intent(payload, self.config)
         return {'ok': True, **self._view(self.store.admit(intent, self.clock()))}
 
@@ -163,7 +165,7 @@ class QuestionCallRoute:
         if row['status'] != 'admitted':
             return self._view(row)
         intent, now = _intent(row), self.clock()
-        if self.store.claim(attempt_id, self.owner, now, self.config.store_generation):
+        if within_allowed_hours(self.config, now) and self.store.claim(attempt_id, self.owner, now, self.config.store_generation):
             self._call(intent, row['call_id'])
         else:
             reason = ('store_generation_changed' if row['store_generation'] != self.config.store_generation

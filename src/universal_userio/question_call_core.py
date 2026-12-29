@@ -7,12 +7,14 @@ store and the Asterisk adapter live in question_phone_route.py.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 import hashlib
 import json
 import math
 import re
 import unicodedata
 import uuid
+from zoneinfo import ZoneInfo
 
 from .noticeplace_calls import _require_expected_binding, _text
 
@@ -42,6 +44,8 @@ class Config:
     target_ref: str
     actor: str
     store_generation: str
+    allowed_hours: tuple = (0, 1440)
+    timezone: str = 'UTC'
 
 
 @dataclass(frozen=True)
@@ -60,11 +64,35 @@ class Intent:
 def config_from_env(env) -> Config:
     get = lambda key: str(env.get('USERIO_QUESTION_PHONE_' + key, '')).strip()
     return Config(enabled=get('ENABLED') == '1', account_ref=get('ACCOUNT'), target_ref=get('TARGET_REF'),
-                  actor=get('ACTOR'), store_generation=get('STORE_GENERATION'))
+                  actor=get('ACTOR'), store_generation=get('STORE_GENERATION'),
+                  allowed_hours=_parse_hours(get('ALLOWED_HOURS')), timezone=get('TIMEZONE') or 'UTC')
+
+
+def _parse_hours(value):
+    match = re.fullmatch(r'(\d{2}):(\d{2})-(\d{2}):(\d{2})', value)
+    if not match:
+        return ()
+    start_hour, start_minute, end_hour, end_minute = (int(part) for part in match.groups())
+    if start_hour > 23 or end_hour > 24 or start_minute > 59 or end_minute > 59 or end_hour == 24 and end_minute:
+        return ()
+    return start_hour * 60 + start_minute, end_hour * 60 + end_minute
 
 
 def config_ready(config: Config) -> bool:
-    return config.enabled and all((config.account_ref, config.target_ref, config.actor, config.store_generation))
+    try:
+        ZoneInfo(config.timezone)
+    except (KeyError, TypeError):
+        return False
+    return (config.enabled and all((config.account_ref, config.target_ref, config.actor, config.store_generation))
+            and isinstance(config.allowed_hours, tuple) and len(config.allowed_hours) == 2)
+
+
+def within_allowed_hours(config: Config, now: float) -> bool:
+    """Apply Notice Place's pinned contact window before any dial effect."""
+    local = datetime.fromtimestamp(now, ZoneInfo(config.timezone))
+    minute = local.hour * 60 + local.minute
+    start, end = config.allowed_hours
+    return start <= minute < end if start < end else minute >= start or minute < end
 
 
 def _identifier(value, name):
