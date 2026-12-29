@@ -78,7 +78,7 @@ confirms it. The QR text and the password pass through memory only.
 `set_profile` is never offered for a linked account. `first_contact` needs both sending and
 `get_entity`: a stranger is resolved by username, or was seen in a group, before the first message.
 
-Run one such process. Offline CI: build with `cargo build`, then run `cargo test`,
+`deploy/links.yaml` runs it next to the session host. Run one such process. Offline CI: build with `cargo build`, then run `cargo test`,
 `node --test page.test.mjs` and `python -m pytest -q .` with UserIO installed. Only synthetic loopback servers and temporary stores are used.
 
 ### Операции аккаунта
