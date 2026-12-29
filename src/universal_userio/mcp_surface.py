@@ -1044,7 +1044,8 @@ class UserIOMcpSurface:
         except RuntimeError as error:
             return {"ok": False, "error": str(error)}
         except (KeyError, TypeError, ValueError) as error:
-            payload = {"ok": False, "error": str(error).strip("'") or "invalid_arguments"}
+            from .error_formatting import format_tool_error
+            payload = {"ok": False, "error": format_tool_error(error, arguments)}
             code = getattr(error, "code", "")
             if code:
                 # A stable machine-readable reason. A consumer must branch on
