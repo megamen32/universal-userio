@@ -2,7 +2,7 @@ name: Mirror history binding offline
 on:
   push:
     branches: [main]
-    tags: ['**']
+    tags: ['**', '!archive/**']
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_telegram_mirror_legacy_projection.py'

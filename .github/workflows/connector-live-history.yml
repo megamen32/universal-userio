@@ -2,7 +2,7 @@ name: Connector live history offline
 on:
   push:
     branches: [main]
-    tags: ['**']
+    tags: ['**', '!archive/**']
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_connector_live_history_external.py'

@@ -14,6 +14,8 @@ import pytest
 
 ROOT=Path(__file__).resolve().parents[1]
 FIXTURE=json.loads((ROOT/'tests/fixtures/ci_offline_event_dedup.json').read_text())
+# A tag push ignores path filters, so an archive tag would start every workflow that takes tags.
+TAGS="    tags: ['**', '!archive/**']"
 
 
 def read_event_blocks(text):
@@ -50,7 +52,7 @@ def expected_event_matches(blocks,event,*,branch=None,tag=None,changed=()):
         return True
     if event=='push':
         if tag is not None:
-            return "    tags: ['**']" in blocks[event]
+            return TAGS in blocks[event] and not fnmatch.fnmatchcase(tag,'archive/*')
         if branch!='main':
             return False
     return any(fnmatch.fnmatchcase(path,pattern)
@@ -63,7 +65,7 @@ def test_event_only_dedup_keeps_exact_offline_jobs_permissions_and_paths(filenam
     name,blocks,body=read_event_blocks((ROOT/'.github/workflows'/filename).read_text())
     assert name==before['workflow_name']
     assert set(blocks)=={'push','pull_request','workflow_dispatch'}
-    assert blocks['push'][:3]==['    branches: [main]',"    tags: ['**']", '    paths:']
+    assert blocks['push'][:3]==['    branches: [main]',TAGS, '    paths:']
     assert blocks['pull_request'][0]=='    paths:'
     assert not blocks['workflow_dispatch']
     assert paths(blocks['push'])==paths(blocks['pull_request'])==before['paths']
@@ -80,6 +82,24 @@ def test_pr_main_tag_and_manual_retained_feature_push_not_duplicated(filename):
     assert expected_event_matches(blocks,'pull_request',branch='feature/qa',changed=changed)
     assert expected_event_matches(blocks,'pull_request',branch='release/qa',changed=changed)
     assert expected_event_matches(blocks,'push',tag='v1.0.0',changed=[])
+    assert not expected_event_matches(blocks,'push',tag='archive/dot/old-work',changed=changed)
     assert expected_event_matches(blocks,'workflow_dispatch',branch='feature/no-pr')
     assert not expected_event_matches(blocks,'pull_request',changed=['README.md'])
     assert not expected_event_matches(blocks,'push',branch='main',changed=['README.md'])
+
+
+def push_starts_on_archive_tag(text):
+    """Pure: a push block without a filter for refs, or with tags that take archive/**."""
+    push=re.search(r'^  push:\n((?:    .*\n|\n)*)',text,re.M)
+    if not push:
+        return False
+    tags=re.search(r'^    tags: (.+)$',push[1],re.M)
+    return "'!archive/**'" not in tags[1] if tags else '    branches:' not in push[1]
+
+
+def test_no_workflow_starts_on_an_archive_tag():
+    assert push_starts_on_archive_tag("on:\n  push:\n    paths:\n      - 'a'\n")
+    assert not push_starts_on_archive_tag("on:\n  push:\n    branches: [main]\n")
+    found=[p.name for p in sorted((ROOT/'.github/workflows').glob('*.yml'))
+           if push_starts_on_archive_tag(p.read_text())]
+    assert found==[]

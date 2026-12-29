@@ -1,6 +1,8 @@
 name: Telegram Rust stored-read connector
 on:
   push:
+    branches: ['**']
+    tags: ['**', '!archive/**']
     paths:
       - 'connectors/telegram-grammers/**'
       - '.github/workflows/telegram-rust-connector.yml'
