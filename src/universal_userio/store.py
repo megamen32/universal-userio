@@ -484,6 +484,24 @@ class SQLiteUserIOStore:
         )
 
     def _bootstrap_owner(self) -> None:
+        # The existing bootstrap would only INSERT OR IGNORE this setting.
+        # A matching durable owner and setting are a read-only success, even
+        # while another process owns the WAL writer. Do not reinterpret a
+        # missing, malformed or mismatched owner setting.
+        configured = self._connection.execute(
+            """SELECT 1 FROM settings s JOIN users u ON u.id=s.value
+               WHERE s.key='service_owner_user_id'
+                 AND typeof(s.value)='text' AND typeof(u.id)='text'
+                 AND length(u.id)>0 AND u.role='owner'
+                 AND u.id=(SELECT id FROM users WHERE role='owner'
+                           ORDER BY created_at LIMIT 1)"""
+        ).fetchone()
+        if configured is not None:
+            return
+        # Bootstrap/repair still owns the writer and re-reads the actual
+        # owner, so competing first openers cannot both create one.
+        if not self._connection.in_transaction:
+            self._connection.execute("BEGIN IMMEDIATE")
         row = self._connection.execute(
             "SELECT id FROM users WHERE role='owner' ORDER BY created_at LIMIT 1"
         ).fetchone()
