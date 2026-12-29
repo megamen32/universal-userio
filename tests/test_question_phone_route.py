@@ -355,6 +355,7 @@ def test_route_for_resumes_admitted_rows_after_restart(tmp_path, monkeypatch):
 
     class Service:
         _manual_send_lock = threading.Lock()
+        _question_phone_adapter = phone
 
     resumed = route_for(Service(), {key: value for key, value in
                                     ((f'USERIO_QUESTION_PHONE_{k}', v) for k, v in {
