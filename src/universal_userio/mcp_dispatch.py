@@ -7,7 +7,7 @@ import hashlib
 from typing import Any
 
 from .adapters import AdapterNotSupported, UnifiedChannels
-from .contracts import InboxMessage, UserPrincipal
+from .contracts import DeliveryNotSubmittedError, InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
 from .rust_core_binding import store_read_evaluator
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
@@ -538,6 +538,9 @@ class UserIOToolDispatcher:
         except AdapterNotSupported as error:
             return self._failure(str(error), retry_allowed=False,
                                  next_step="Choose an account that supports this channel or operation.")
+        except DeliveryNotSubmittedError as error:
+            return self._failure(str(error), retry_allowed=True,
+                                 next_step="Fix the reported pre-submission condition, then call again.")
         except RuntimeError as error:
             return self._failure(str(error), retry_allowed=False,
                                  next_step="Read the error, fix the reported condition, then call again.")
