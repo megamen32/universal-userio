@@ -219,7 +219,7 @@ class Links:
                     else: self._finish(rid,data)
             else:
                 self._transition(rid,op)
-            if op!='revoke' and not (op=='status' and r['state']=='connected'):
+            if op!='revoke' and not (op=='status' and (r['state']=='connected' or r['reason']=='logout_pending')):
                 return self._view(rid,True)
         return self._readback(rid,True)
 

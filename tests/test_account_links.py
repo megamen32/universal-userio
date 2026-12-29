@@ -104,6 +104,27 @@ def test_messenger_reply_is_bound_to_grant(setup):
     assert not call(one,'history',account_ref=ref,conversation_id=chat)['ok']
 
 
+def test_browser_status_retries_pending_logout_until_revoked(setup):
+    links, one, _, start, _ = setup
+    first = links.product(one, 'start', start)
+    browser = dict(request_id=first['request_id'], browser='a'*64)
+    links.browser('claim', dict(ticket=first['link'].split('#')[1], browser=browser['browser']))
+    links.browser('consent', browser)
+    links.browser('finish', dict(**browser, account_ref='telegram:2', display_name='Fixture', slot='account-2'))
+    outcomes = iter(['pending', 'revoked'])
+
+    def logout(op, rid):
+        assert op == 'logout' and rid == first['request_id']
+        return next(outcomes)
+
+    links.connector = logout
+    assert links.browser('revoke', browser)['reason'] == 'logout_pending'
+    result = links.browser('status', browser)
+    assert result['reason'] == 'revoked'
+    assert result['state'] == 'disconnected'
+    assert links.browser('status', browser) == result
+
+
 def test_offline_probe_preserves_grant_until_definite_end(setup):
     links, one, _, start, _ = setup
     first = links.product(one, 'start', start)
