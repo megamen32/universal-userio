@@ -194,23 +194,27 @@ def test_existing_public_gate_runs_locked_shared_core_and_one_wire_fixture():
     assert step.count('cargo +1.95.0 build --locked --manifest-path rust/userio-core/Cargo.toml --bin userio-core')==1
     assert step.count('PYTHONPATH=src python tests/test_rust_delivery_state_reference.py --binary rust/userio-core/target/debug/userio-core')==1
     assert 'test_rust_core_read_contract_reference.py --binary' not in step
-    assert step.count('cargo +1.95.0 build --release --locked --manifest-path rust/userio-core-python/Cargo.toml')==1
-    assert 'lib_userio_core.so "$native_dir/_userio_core.abi3.so"' in step
+    assert test_job.count('python -m pip wheel --no-deps') == 1
+    assert 'RUSTUP_TOOLCHAIN=1.95.0 python -m pip wheel --no-deps' in before
+    assert 'python -m venv "$RUNNER_TEMP/userio-test-venv"' in before
+    assert 'python -m pip install "${wheels[0]}[test,fast-agent,telegram,max,chatgpt,matrix-calls,telemost]" pytest-xdist' in before
+    assert 'working-directory: ${{ runner.temp }}' in before
+    assert 'env -u USERIO_CORE_READ_VALIDATION -u PYTHONPATH python -I "$GITHUB_WORKSPACE/scripts/check_installed_native_core.py"' in before
+    assert 'sha256sum "$native_path" > "$RUNNER_TEMP/userio-native-tested.sha256"' in before
     assert 'USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py' in step
     assert 'tests/test_rust_core_read_binding.py tests/test_rust_core_message_cutover.py' in step
-    assert 'PYO3_BUILD_EXTENSION_MODULE=1 cargo +1.95.0 build --release --locked --manifest-path rust/userio-core-python/Cargo.toml' in step
-    assert 'PYTHONPATH="$native_dir:src"' in step
-    assert 'trap' in step and 'mktemp -d' in step
-    assert (root/'rust/userio-core-python/Cargo.lock').is_file()
-    assert 'target/release/lib_userio_core.so' in step
-    assert test_job.count('--manifest-path rust/userio-core-python/Cargo.toml') == 1
+    assert 'tests/test_rust_core_bulk_differential.py' in step
+    assert test_job.count('--manifest-path rust/userio-core-python/Cargo.toml') == 0
+    assert 'PYTHONPATH="$native_dir:src"' not in test_job
+    assert 'lib_userio_core.so' not in test_job
     assert test_job.count('actions/upload-artifact@') == 1
-    assert step.index('USERIO_TEST_NATIVE_CORE=1 python -m pytest') < step.index('cp "$native_dir/_userio_core.abi3.so"')
-    assert 'cp "$native_dir/_userio_core.abi3.so" "$native_artifact_dir/_userio_core.abi3.so"' in step
+    assert (root/'rust/userio-core-python/Cargo.lock').is_file()
     record, upload = full_gate.split('      - name: Upload exact tested native extension\n', 1)
     main_only = "if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
     assert main_only in record and main_only in upload
     assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in record
+    assert 'sha256sum -c "$RUNNER_TEMP/userio-native-tested.sha256"' in record
+    assert 'cp "$native_path" "$native_artifact_dir/_userio_core.abi3.so"' in record
     assert 'sha256sum _userio_core.abi3.so | tee SHA256SUMS' in record
     assert '> SOURCE_SHA' in record
     assert 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' in upload
