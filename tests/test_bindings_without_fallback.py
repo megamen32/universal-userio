@@ -84,7 +84,7 @@ def test_old_shape_store_keeps_user_accounts_across_http_reply_boundary(tmp_path
     origin = tmp_path / 'origin'
     origin.mkdir()
     archive = subprocess.run(
-        ['git', 'archive', 'origin/main', 'src/universal_userio', 'src/userio_adapter_sdk'],
+        ['git', 'archive', 'd82945fd6aaa33622f0ea0e189ce49a1bb3b60ac', 'src/universal_userio', 'src/userio_adapter_sdk'],
         cwd=root, check=True, stdout=subprocess.PIPE,
     ).stdout
     subprocess.run(['tar', '-x', '-C', str(origin)], input=archive, check=True)
