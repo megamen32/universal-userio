@@ -60,12 +60,12 @@ mod incoming_handoff_tests {
         session.cache_peer(PeerInfo::User {id:42,auth:Some(PeerAuth::from_hash(123)),bot:Some(false),is_self:Some(false)}).await.unwrap();
         session.cache_peer(PeerInfo::Chat {id:7}).await.unwrap();
         for peer in ["42", "-7"] {
-            let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into()};
+            let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into(),provider_reply_to:None,provider_thread_id:None};
             assert_eq!(message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
             assert_eq!(read_message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
         }
         // Reaction admission remains cache-only; Never would panic on any network.
-        let missing=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
+        let missing=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into(),provider_reply_to:None,provider_thread_id:None};
         assert!(message_peer(None,&Never,&session,&missing).await.is_err());
     }
 
@@ -89,7 +89,7 @@ mod incoming_handoff_tests {
     async fn send_finds_a_first_writer_once_and_reports_a_stranger_as_not_submitted() {
         use grammers_session::storages::MemorySession;
         let (session,dialogs)=(MemorySession::default(),Dialogs(Default::default()));
-        let reference=|peer:&str| crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into()};
+        let reference=|peer:&str| crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into(),provider_reply_to:None,provider_thread_id:None};
         for _ in 0..2 {
             let peer=send_peer(None,&dialogs,&session,&reference("99")).await.unwrap();
             assert_eq!(peer.auth.hash(),456);
@@ -114,7 +114,7 @@ mod incoming_handoff_tests {
         }
         let session=MemorySession::default();
         let slow=Slow {started:AtomicBool::new(false),finished:AtomicBool::new(false)};
-        let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
+        let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into(),provider_reply_to:None,provider_thread_id:None};
         let start=tokio::time::Instant::now();
         assert!(read_message_peer(None,&slow,&session,&reference).await.is_err());
         assert!(slow.started.load(Ordering::SeqCst));
@@ -343,7 +343,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "scope unavailable")?.ok_or("scope forbidden")?;
-                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id); let legacy=format!("{}:",reference.peer_id);
                     let raw=id.strip_prefix(&prefix).or_else(||id.strip_prefix(&legacy)).ok_or("scope forbidden")?;
                     let message_id=raw.parse::<i32>().ok().filter(|v| *v>0).ok_or("scope forbidden")?;
@@ -376,6 +376,9 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                 let result=async {
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden") }
                     let config=crate::store::Config {user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new()};
+                    let conn=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_|"scope unavailable")?;
+                    let writable:bool=conn.query_row("SELECT enabled=1 AND can_reply=1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram'",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false);
+                    if !writable { return Err("forbidden") }
                     let reference=config.scoped_message(&id).map_err(|_|"scope unavailable")?.ok_or("scope forbidden")?;
                     let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let message_id=stored_message_id(&reference.message_id,&account,&reference.peer_id).ok_or("scope forbidden")?;
@@ -452,7 +455,8 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     let reply_to=if anchor.is_null() {None} else {
                         let message_ref=anchor["message_ref"].as_str().ok_or("not_submitted")?;
                         let expected=anchor["expected_text"].as_str().ok_or("not_submitted")?;
-                        let quoted=config.scoped_message(message_ref).map_err(|_|"not_submitted")?.ok_or("not_submitted")?;
+                        let scoped_message=format!("{}|{}:{}",account,reference.peer_id,message_ref);
+                        let quoted=config.scoped_message(&scoped_message).map_err(|_|"not_submitted")?.ok_or("not_submitted")?;
                         if quoted.conversation_id!=chat || quoted.peer_id!=reference.peer_id { return Err("not_submitted") }
                         let quoted_peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&quoted).await?;
                         let quoted_id=stored_message_id(&quoted.message_id,&account,&quoted.peer_id).ok_or("not_submitted")?;
@@ -461,9 +465,8 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                         if !matches!(quoted_message,grammers_tl_types::enums::Message::Message(ref item) if item.message==expected) { return Err("reply_anchor_mismatch") }
                         let top_id=if anchor["thread_ref"].is_null() {None} else {
                             let thread_ref=anchor["thread_ref"].as_str().ok_or("not_submitted")?;
-                            let thread=config.scoped_message(thread_ref).map_err(|_|"not_submitted")?.ok_or("not_submitted")?;
-                            if thread.conversation_id!=chat || thread.peer_id!=reference.peer_id { return Err("not_submitted") }
-                            Some(stored_message_id(&thread.message_id,&account,&thread.peer_id).filter(|id|*id>0).ok_or("not_submitted")?)
+                            if quoted.provider_thread_id.as_deref()!=Some(thread_ref) { return Err("not_submitted") }
+                            Some(thread_ref.parse::<i32>().ok().filter(|id|*id>0).ok_or("not_submitted")?)
                         };
                         Some(reply_to_message(quoted_id,top_id))
                     };

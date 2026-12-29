@@ -257,6 +257,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         if matches!(owner,VerifiedOwner::Synthetic(_)) && std::env::var("USERIO_TEST_DRAFT").ok().as_deref()!=Some("1") { return error("unsupported_operation") }
         if matches!(owner,VerifiedOwner::Client(_)) && !reply_ready(config) { return error("forbidden") }
         let input=&request["input"];
+        if op!="reply" && !input["reply_to"].is_null() { return json!({"version":1,"request_id":id,"ok":false,"error":{"code":"invalid_request","effect":"none","message":"reply anchors are supported only for reply"}}) }
         let Some((draft,generation))=id.rsplit_once(':') else { return error("invalid_request") };
         let Some(chat)=input["conversation_id"].as_str() else { return error("invalid_request") };
         let Some(files)=input["attachments"].as_array() else {return error("invalid_request")};
@@ -285,7 +286,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         if let Ok(m)=std::fs::symlink_metadata(&path) { if !m.file_type().is_file() || m.nlink()!=1 || m.permissions().mode()&0o077!=0 { return error("unavailable") } }
         let Ok(mut db)=rusqlite::Connection::open(&path) else { return error("unavailable") };
         if std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).is_err() || db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims (user TEXT NOT NULL, account TEXT NOT NULL, request TEXT NOT NULL, intent TEXT NOT NULL, receipt TEXT, PRIMARY KEY(user,account,request));").is_err() { return error("unavailable") }
-        let intent=if op=="reply" {json!(["draft",config.user,config.account,chat,reference.peer_id,text,anchor])} else {json!([op,config.user,config.account,input])};
+        let intent=if op=="reply" && !anchor.is_null() {json!(["draft",config.user,config.account,chat,reference.peer_id,text,anchor])} else if op=="reply" {json!(["draft",config.user,config.account,chat,reference.peer_id,text])} else {json!([op,config.user,config.account,input])};
         let digest=crate::native::hash(&serde_json::to_vec(&intent).unwrap());
         let success=|receipt:String|json!({"version":1,"request_id":id,"ok":true,"result":{"status":if op=="schedule"{"scheduled"}else{"sent"},"peer_ref":reference.peer_id,"message_ref":receipt}});
         let key=format!("draft:{id}");
@@ -359,6 +360,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
     if request["operation"]=="button_click" {
         let Some((owner,runtime))=owner else {return error("unsupported_operation")};
         if !matches!(owner,VerifiedOwner::Client(_)) && std::env::var("USERIO_TEST_DRAFT").ok().as_deref()!=Some("1") {return error("unsupported_operation")}
+        if matches!(owner,VerifiedOwner::Client(_)) && !reply_ready(config) { return error("forbidden") }
         let input=&request["input"];
         let Some(mid)=input["source_message_id"].as_str() else {return error("invalid_request")};
         let Some(row)=input["payload"]["row"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v<=99) else {return error("invalid_request")};
@@ -394,7 +396,14 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
             Ok(Some(_))=>return error("unknown"), Ok(None)=>(), Err(_)=>return error("unavailable"),
         }
         if tx.execute("INSERT INTO claims(user,account,request,intent) VALUES(?1,?2,?3,?4)",rusqlite::params![config.user,config.account,id,digest]).is_err()||tx.commit().is_err(){return error("unavailable")}
-        let receipt=match runtime.block_on(owner.button_click(config,mid,row,column,text,data)) {Ok(receipt)=>receipt,Err(_)=>return error("unknown")};
+         let receipt=match runtime.block_on(owner.button_click(config,mid,row,column,text,data)) {
+             Ok(receipt)=>receipt,
+             Err("scope forbidden")|Err("forbidden") => {
+                 if release(&db,&config.user,&config.account,&id,&digest).is_ok() { return json!({"version":1,"request_id":id,"ok":false,"error":{"code":"forbidden","effect":"none"}}); }
+                 return error("unknown")
+             },
+             Err(_)=>return error("unknown")
+         };
         if db.execute("UPDATE claims SET receipt=?1 WHERE user=?2 AND account=?3 AND request=?4 AND intent=?5",rusqlite::params![receipt,config.user,config.account,id,digest]).ok()!=Some(1){return error("unknown")}
         return json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":{"account_ref":config.account,"peer_id":reference.peer_id,"receipt":receipt}});
     }
