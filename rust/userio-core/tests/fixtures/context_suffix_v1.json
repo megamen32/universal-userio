@@ -1,0 +1,23 @@
+[
+  {"id": "empty", "metadata": [], "token_limit": 100, "start": 0, "available": 0},
+  {"id": "zero", "metadata": ["abc"], "token_limit": 0, "start": 1, "available": 0},
+  {"id": "one-exact-cost", "metadata": ["abc"], "token_limit": 2, "start": 1, "available": 0},
+  {"id": "one-positive-body", "metadata": ["abc"], "token_limit": 3, "start": 0, "available": 1},
+  {"id": "one-unicode-exact", "metadata": ["я界"], "token_limit": 3, "start": 1, "available": 0},
+  {"id": "one-unicode-positive", "metadata": ["я界"], "token_limit": 4, "start": 0, "available": 1},
+  {"id": "empty-metadata-record", "metadata": [""], "token_limit": 2, "start": 0, "available": 1},
+  {"id": "two-empty-metadata-records", "metadata": ["", ""], "token_limit": 2, "start": 0, "available": 1},
+  {"id": "three-framing-boundary", "metadata": ["", "", ""], "token_limit": 2, "start": 1, "available": 1},
+  {"id": "three-framing-positive", "metadata": ["", "", ""], "token_limit": 3, "start": 0, "available": 1},
+  {"id": "four-framing-positive", "metadata": ["", "", "", ""], "token_limit": 3, "start": 0, "available": 1},
+  {"id": "five-framing-positive", "metadata": ["", "", "", "", ""], "token_limit": 3, "start": 0, "available": 1},
+  {"id": "six-framing-boundary", "metadata": ["", "", "", "", "", ""], "token_limit": 3, "start": 1, "available": 1},
+  {"id": "prefix-expensive-suffix-cheap", "metadata": ["яяяяяяяяяяяяяяяяяяяя", "abc", "def"], "token_limit": 4, "start": 1, "available": 1},
+  {"id": "newest-expensive-no-earlier", "metadata": ["abc", "def", "яяяяяяяяяяяяяяяяяяяя"], "token_limit": 5, "start": 3, "available": 0},
+  {"id": "all-fit", "metadata": ["{}", "[]", "{\"x\":\"файл\"}"], "token_limit": 20, "start": 0, "available": 9},
+  {"id": "suffix-one", "metadata": ["abcdef", "abc", "abc"], "token_limit": 3, "start": 2, "available": 1},
+  {"id": "suffix-two", "metadata": ["abcdef", "abc", "abc"], "token_limit": 4, "start": 1, "available": 1},
+  {"id": "same-ascii-length-different-cost", "metadata": ["ascii", "абвгд", "界😀"], "token_limit": 8, "start": 2, "available": 5},
+  {"id": "json-attachments", "metadata": ["{\"body\":\"\",\"attachments\":[{\"filename\":\"файл.pdf\"}]}", "{\"body\":\"\",\"attachment_id\":\"fixture\"}"], "token_limit": 30, "start": 1, "available": 16},
+  {"id": "newline-escaped", "metadata": ["{\"sender\":\"a\\nв\"}", "{\"sender\":\"😀\"}"], "token_limit": 13, "start": 1, "available": 6}
+]

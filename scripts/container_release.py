@@ -76,14 +76,22 @@ NATIVE_CORE_PACKAGING_MARKER = 'deploy/containers/check_userio_core.py'
 BACKEND_NATIVE_CORE_HASH_PATHS = (
     NATIVE_CORE_PACKAGING_MARKER,
     'src/universal_userio/rust_core_binding.py',
+    'src/universal_userio/connector_capabilities.py',
+    'src/universal_userio/group_create_receipt.py', 'src/universal_userio/telegram_member_readback.py',
     'rust/userio-core/Cargo.toml', 'rust/userio-core/Cargo.lock',
+    'rust/userio-core/src/archive_timeline.rs', 'rust/userio-core/src/archive_wav.rs',
     'rust/userio-core/src/bin/userio-core.rs', 'rust/userio-core/src/command.rs',
-    'rust/userio-core/src/context_budget.rs', 'rust/userio-core/src/draft_formatting.rs',
-    'rust/userio-core/src/delivery_command.rs', 'rust/userio-core/src/delivery_presentation.rs', 'rust/userio-core/src/delivery_state.rs',
-    'rust/userio-core/src/lib.rs', 'rust/userio-core/src/peer_identity.rs',
-    'rust/userio-core/src/read_contract.rs', 'rust/userio-core/src/search_distance.rs',
+    'rust/userio-core/src/attachment_presentation.rs',
+    'rust/userio-core/src/connector_capabilities.rs',
+    'rust/userio-core/src/contact_projection.rs', 'rust/userio-core/src/context_budget.rs',
+    'rust/userio-core/src/draft_formatting.rs', 'rust/userio-core/src/delivery_command.rs',
+    'rust/userio-core/src/delivery_presentation.rs', 'rust/userio-core/src/delivery_state.rs',
+    'rust/userio-core/src/group_create_receipt.rs',
+    'rust/userio-core/src/lib.rs', 'rust/userio-core/src/limits.rs', 'rust/userio-core/src/mail_display.rs', 'rust/userio-core/src/peer_identity.rs',
+    'rust/userio-core/src/question_acquire.rs',
+    'rust/userio-core/src/read_contract.rs', 'rust/userio-core/src/scheduling.rs', 'rust/userio-core/src/search_distance.rs', 'rust/userio-core/src/semantic_chunk.rs',
     'rust/userio-core/src/source_projection.rs',
-    'rust/userio-core/src/source_projection_command.rs',
+    'rust/userio-core/src/source_projection_command.rs', 'rust/userio-core/src/telegram_member_readback.rs',
     'rust/userio-core-python/Cargo.toml', 'rust/userio-core-python/Cargo.lock',
     'rust/userio-core-python/src/lib.rs',
 )
@@ -91,13 +99,13 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
 
 BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'messenger.py', 'mcp_catalog.py', 'mcp_surface.py', 'service.py', 'http_api.py', 'agent_channel.py',
-    'account_onboarding.py', 'account_operations.py', 'draft_formatting.py', 'mcp_annotations.py',
+    'account_onboarding.py', 'account_operations.py', 'draft_formatting.py', 'mcp_annotations.py', 'question_coordination.py', 'question_runtime.py',
     'messenger_max.py', 'messenger_vk.py', 'scoped_permissions.py',
     'dion_auth.py', 'dion_chat.py', 'dion_calls.py', 'messenger_dion.py', 'source_projection.py',
-    'delivery_receipt.py', 'delivery_reconciliation.py', 'provider_readback.py', 'gmail_sent_reconciliation.py', 'channels/max_client.py', 'channels/whatsapp.py', 'channels/sms_gateway.py', 'store.py', 'adapters.py', 'inbound_connector.py', 'runtime.py',
+    'delivery_receipt.py', 'delivery_reconciliation.py', 'provider_readback.py', 'gmail_ingress.py', 'channels/gmail.py', 'gmail_sent_reconciliation.py', 'channels/max_client.py', 'channels/whatsapp.py', 'channels/sms_gateway.py', 'store.py', 'adapters.py', 'inbound_connector.py', 'runtime.py',
     'voice/agentcall_phone_tts.py', 'messenger_telegram_mirror.py',
     'relay_account_bridge.py', 'contact_start.py', 'connector_contract.py', 'connector_live_history.py', 'mcp_dispatch.py',
-    'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html')) + tuple(
+    'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html', 'search.py', 'semantic_index.py')) + tuple(
     'connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'Cargo.lock',
         'src/account_page.rs', 'src/candidate.rs', 'src/contact_resolve.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
         'src/history_page.rs', 'src/incoming.rs', 'src/key_session.rs', 'src/lib.rs', 'src/lifecycle.rs',
@@ -118,13 +126,39 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'connectors/telegram-grammers/src/watchdog.rs',
     'connectors/telegram-grammers/src/typing.rs',
     'connectors/telegram-grammers/src/read_ack.rs',
+    'rust/userio-core/src/attachment_presentation.rs',
     NATIVE_CORE_PACKAGING_MARKER,
+    'rust/userio-core/src/archive_wav.rs',
+    'rust/userio-core/src/archive_timeline.rs',
+    'rust/userio-core/src/connector_capabilities.rs',
+    'rust/userio-core/src/contact_projection.rs',
+    'rust/userio-core/src/delivery_presentation.rs',
+    'rust/userio-core/src/draft_formatting.rs',
+    'rust/userio-core/src/limits.rs',
+    'rust/userio-core/src/mail_display.rs',
+    'rust/userio-core/src/scheduling.rs',
+    'rust/userio-core/src/semantic_chunk.rs',
+    'src/universal_userio/connector_capabilities.py',
+    'rust/userio-core/src/question_acquire.rs',
+    'src/universal_userio/group_create_receipt.py',
+    'rust/userio-core/src/group_create_receipt.rs',
+    'src/universal_userio/telegram_member_readback.py',
+    'rust/userio-core/src/telegram_member_readback.rs',
 )
 # These existing sources become mandatory provenance checks only in the
 # immutable revisions that introduce their corresponding native capabilities.
 BACKEND_EXISTING_HASH_GATES = {
     'src/universal_userio/connector_contract.py': 'connectors/telegram-grammers/src/contact_resolve.rs',
     'src/universal_userio/connector_live_history.py': 'connectors/telegram-grammers/src/history_page.rs',
+    'src/universal_userio/account_operations.py': 'rust/userio-core/src/draft_formatting.rs',
+    'src/universal_userio/draft_formatting.py': 'rust/userio-core/src/draft_formatting.rs',
+    'src/universal_userio/delivery_receipt.py': 'rust/userio-core/src/delivery_presentation.rs',
+    'src/universal_userio/question_coordination.py': 'rust/userio-core/src/question_acquire.rs',
+    'src/universal_userio/question_runtime.py': 'rust/userio-core/src/question_acquire.rs',
+    'src/universal_userio/channels/gmail.py': 'rust/userio-core/src/mail_display.rs',
+    'src/universal_userio/gmail_ingress.py': 'rust/userio-core/src/mail_display.rs',
+    'src/universal_userio/search.py': 'rust/userio-core/tests/fixtures/search_fts_terms_v1.json',
+    'src/universal_userio/semantic_index.py': 'rust/userio-core/src/semantic_chunk.rs',
     **{p: NATIVE_CORE_PACKAGING_MARKER for p in BACKEND_NATIVE_CORE_HASH_PATHS if p != NATIVE_CORE_PACKAGING_MARKER},
 }
 
@@ -136,9 +170,12 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
                      and p not in BACKEND_EXISTING_HASH_GATES and p != NATIVE_CORE_PACKAGING_MARKER) + tuple(
             'deploy/telegram-qr-connector/' + f for f in ('server.mjs', 'account-card.mjs', 'session-lock.mjs'))
     additions = set(BACKEND_REVISION_ADDED_SOURCES)
+    # A pre-existing runtime source may be gated by a new versioned fixture;
+    # markers select a revision but are not added to the deployed hash list.
+    markers = tuple(dict.fromkeys((*BACKEND_REVISION_ADDED_SOURCES, *BACKEND_EXISTING_HASH_GATES.values())))
     present = set(output(repo_git_argv(ROOT, 'ls-tree', '-r', '--name-only', revision, '--',
-                                      *BACKEND_REVISION_ADDED_SOURCES)).splitlines())
-    if not present <= additions:
+                                      *markers)).splitlines())
+    if not present <= set(markers):
         raise RuntimeError('invalid revision source-tree selection')
     return tuple(path for path in sources
                  if (path not in additions or path in present)

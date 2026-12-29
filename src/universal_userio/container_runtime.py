@@ -92,24 +92,33 @@ class Supervisor:
     def stop(self, *_args) -> None:
         self.stopping = True
 
-    def close(self) -> None:
+    def close(self) -> bool:
+        """Stop every worker; True when each one ended by itself with code 0."""
         # Ingress/dispatchers stop first; the core writer remains until last.
         children = list(self.children.items())
-        groups = ([p for n, p in children if n != self.primary], [p for n, p in children if n == self.primary])
+        groups = ([(n, p) for n, p in children if n != self.primary],
+                  [(n, p) for n, p in children if n == self.primary])
+        clean = True
         for group, grace in zip(groups, (25, 5)):
-            for child in group:
+            for _name, child in group:
                 if child.poll() is None:
                     os.killpg(child.pid, signal.SIGTERM)
             deadline = time.monotonic() + grace
-            for child in group:
+            for name, child in group:
+                killed = False
                 try:
                     child.wait(timeout=max(.1, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired:
+                    killed = True
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait(timeout=3)
+                clean = clean and not killed and child.returncode == 0
+                print(json.dumps({'process': name, 'state': 'stopped', 'returncode': child.returncode,
+                                  'killed': killed}), flush=True)
         self.save()
+        return clean
 
-    def run(self) -> None:
+    def run(self) -> bool:
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
         core = next(p for p in self.config['processes'] if p['name'] == self.primary)
@@ -135,7 +144,8 @@ class Supervisor:
                 time.sleep(1)
         finally:
             self.stopping = True
-            self.close()
+            clean = self.close()
+        return clean
 
 
 def health(config: dict | None = None) -> int:
@@ -160,12 +170,12 @@ def health(config: dict | None = None) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', type=Path, default=Path('/etc/userio-containers/processes.json'))
+    parser.add_argument('--status', type=Path, default=STATUS)
     parser.add_argument('--health', action='store_true')
     args = parser.parse_args()
     if args.health:
         return health(load_config(args.config))
-    Supervisor(load_config(args.config)).run()
-    return 0
+    return 0 if Supervisor(load_config(args.config), status=args.status).run() else 1
 
 
 if __name__ == '__main__':

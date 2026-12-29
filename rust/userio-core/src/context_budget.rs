@@ -62,3 +62,30 @@ pub fn allocate_tokens(needs: &[usize], mut available: usize) -> Vec<usize> {
     }
     allocations
 }
+
+/// Select the maximal newest suffix for which serialized metadata and list
+/// framing leave a positive body-token budget. Candidate order is durable
+/// caller order; bodies, authority and attachment reads remain outside.
+pub fn select_suffix(metadata: &[&str], token_limit: usize) -> (usize, usize) {
+    let mut start = metadata.len();
+    let mut metadata_tokens = 0usize;
+    let mut available = 0usize;
+    for (index, item) in metadata.iter().enumerate().rev() {
+        let Some(total) = metadata_tokens.checked_add(estimated_tokens(item)) else {
+            break;
+        };
+        // Non-empty JSON array contains two brackets and count-1 commas.
+        // Every framing character is ASCII, so its estimate is ceil((count+1)/3).
+        let framing = (metadata.len() - index + 1).div_ceil(3);
+        let Some(cost) = total.checked_add(framing) else {
+            break;
+        };
+        if cost >= token_limit {
+            break;
+        }
+        start = index;
+        metadata_tokens = total;
+        available = token_limit - cost;
+    }
+    (start, available)
+}

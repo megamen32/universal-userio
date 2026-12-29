@@ -13,6 +13,7 @@ import re
 import stat
 
 from .question_coordination import Actor, Binding, QuestionCoordination, AccessDenied, Busy, Rejected
+from .rust_core_binding import store_read_evaluator
 
 DOT_BINDING = Path("/var/lib/universal-userio/telegram-qr/dot-binding.json")
 
@@ -55,6 +56,7 @@ class QuestionRuntime:
             journal_read=self._read_original_action,
             result_exists=self._result_exists,
             delivery_authorized=self._delivery_allowed,
+            core_evaluator=store_read_evaluator(store),
         )
         # Constructed at backend startup, never lazily by a request carrying
         # user-supplied source text.

@@ -288,7 +288,7 @@ class UserIOToolDispatcher:
                 mode=arguments.get('mode','base64')
                 from .mcp_files import max_mcp_file_bytes
                 from .connector_download import configured_download
-                max_bytes = max_mcp_file_bytes()
+                max_bytes = max_mcp_file_bytes(store=self._store)
                 def fetch():
                     file = configured_download(self._store, self._service, principal, file_ref, attachment_index, max_bytes)
                     if file is not None:

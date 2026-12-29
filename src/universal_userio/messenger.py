@@ -1000,11 +1000,11 @@ class Messenger:
         if (result.get('ok') is not True or result.get('account_id') != account
                 or result.get('operation') != 'group_create' or result.get('receipt') != f'telegram-admin:{action_id}'):
             return self.get(action_id)
-        complete = (result.get('status') in {'complete', 'partial'}
-                    and re.fullmatch(r'-[1-9][0-9]*', str(result.get('peer_id') or ''))
-                    and result.get('conversation_kind') == 'group' and isinstance(result.get('title'), str)
-                    and bool(result['title'].strip()))
-        receipt = {'account_ref': account, 'operation': 'group_create', 'peer_id': result.get('peer_id', ''),
+        from .group_create_receipt import verified_completion
+        complete = verified_completion(envelope['payload']['title'], envelope['payload'].get('prepared'), result,
+                                       evaluator=store_read_evaluator(self.store))
+        peer = result.get('peer_id')
+        receipt = {'account_ref': account, 'operation': 'group_create', 'peer_id': peer if isinstance(peer, str) else '',
                    'status': result['status'] if complete else 'unknown', 'receipt': result['receipt'],
                    'result': {key: result[key] for key in
                               ('title','conversation_kind','missing_invitees','participant_ids','error') if key in result}}

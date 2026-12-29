@@ -217,3 +217,28 @@ def test_exported_file_is_served_over_authenticated_http(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_mixed_case_stored_voice_kind_preserves_transcript_and_missing_marker(tmp_path):
+    store, service, conversation = fixture(tmp_path)
+    try:
+        store.upsert_attachment(source="telegram", message_id="telegram:1|101:2",
+            attachment={"kind":"VOICE", "filename":"voice.ogg", "content_type":"audio/ogg",
+                        "transcript":"fixture mixed-case transcript", "transcription_status":"completed",
+                        "transcription_model":"whisper"})
+        store.upsert_attachment(source="telegram", message_id="telegram:1|101:3",
+            attachment={"kind":"Audio", "filename":"voice2.ogg", "content_type":"audio/ogg",
+                        "transcription_status":"not_requested"})
+        assert store.attachments_for_message(source="telegram", message_id="telegram:1|101:2")[0]["kind"] == "VOICE"
+        assert store.attachments_for_message(source="telegram", message_id="telegram:1|101:3")[0]["kind"] == "Audio"
+        result = export_conversation(store, conversation, write_file=False)
+        assert result["stats"]["voice_messages"] == 2
+        assert result["stats"]["voice_without_transcript"] == 1
+        assert "[Голосовое сообщение — расшифровка (whisper, completed)]" in result["markdown"]
+        assert "fixture mixed-case transcript" in result["markdown"]
+        assert "[Голосовое сообщение — расшифровки нет]" in result["markdown"]
+        # The defect must not turn visual media into an implicit download.
+        assert "photo.jpg" not in result["markdown"]
+        assert "path" not in result
+    finally:
+        store.close()

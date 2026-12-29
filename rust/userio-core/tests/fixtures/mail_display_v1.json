@@ -1,0 +1,29 @@
+[
+  {
+    "id": "unicode-whitespace",
+    "account": "fixture",
+    "mailbox": "  owner@example.test ",
+    "identity": "owner@example.test",
+    "subject": "  A\u001cB\tC D  ",
+    "body": "\u001ffirst\n  second ",
+    "expected": "Почтовый аккаунт: owner@example.test\nТема: A B C D\n\nfirst\n  second"
+  },
+  {
+    "id": "empty-fallback",
+    "account": " \talias\u001c ",
+    "mailbox": "  ",
+    "identity": "account_ref:alias",
+    "subject": " \u001f",
+    "body": "\t\n\u001c　",
+    "expected": "Почтовый аккаунт: account_ref:alias\nТема: Без темы\n\nПисьмо без текстового содержимого."
+  },
+  {
+    "id": "preserve-nonspace-and-inner-lines",
+    "account": "fixture",
+    "mailbox": "display@example.test",
+    "identity": "display@example.test",
+    "subject": "​Заголовок​",
+    "body": "\nтекст\r\n\r\n  второй​\n",
+    "expected": "Почтовый аккаунт: display@example.test\nТема: ​Заголовок​\n\nтекст\r\n\r\n  второй​"
+  }
+]

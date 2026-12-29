@@ -1,0 +1,20 @@
+[
+  {"id": "empty", "tokens": [], "exact": "", "fuzzy": ""},
+  {"id": "one-two", "tokens": ["a", "ab", "я", "界😀"], "exact": "", "fuzzy": ""},
+  {"id": "three", "tokens": ["abc", "абв"], "exact": "\"abc\" AND \"абв\"", "fuzzy": ""},
+  {"id": "fives", "tokens": ["abcde", "абвгд"], "exact": "\"abcde\" AND \"абвгд\"", "fuzzy": ""},
+  {"id": "six", "tokens": ["abcdef"], "exact": "\"abcdef\"", "fuzzy": "\"abc\" OR \"bcd\" OR \"cde\" OR \"def\""},
+  {"id": "duplicates", "tokens": ["abcdef", "abcdef", "abc"], "exact": "\"abcdef\" AND \"abcdef\" AND \"abc\"", "fuzzy": "\"abc\" OR \"bcd\" OR \"cde\" OR \"def\""},
+  {"id": "case-order", "tokens": ["ZYXabc", "abcXYZ"], "exact": "\"ZYXabc\" AND \"abcXYZ\"", "fuzzy": "\"XYZ\" OR \"Xab\" OR \"YXa\" OR \"ZYX\" OR \"abc\" OR \"bcX\" OR \"cXY\""},
+  {"id": "mixed-length", "tokens": ["a", "ab", "abc", "abcdef", "xyz"], "exact": "\"abc\" AND \"abcdef\" AND \"xyz\"", "fuzzy": "\"abc\" OR \"bcd\" OR \"cde\" OR \"def\""},
+  {"id": "repeated-trigrams", "tokens": ["aaaaaa", "aaaaaaa"], "exact": "\"aaaaaa\" AND \"aaaaaaa\"", "fuzzy": "\"aaa\""},
+  {"id": "overlap", "tokens": ["abcdef", "bcdefg", "abcdef"], "exact": "\"abcdef\" AND \"bcdefg\" AND \"abcdef\"", "fuzzy": "\"abc\" OR \"bcd\" OR \"cde\" OR \"def\" OR \"efg\""},
+  {"id": "cyrillic", "tokens": ["архипелаг", "архипилаг"], "exact": "\"архипелаг\" AND \"архипилаг\"", "fuzzy": "\"арх\" OR \"ела\" OR \"ила\" OR \"ипе\" OR \"ипи\" OR \"лаг\" OR \"пел\" OR \"пил\" OR \"рхи\" OR \"хип\""},
+  {"id": "emoji-scalars", "tokens": ["ab😀c界d", "😀😀😀"], "exact": "\"ab😀c界d\" AND \"😀😀😀\"", "fuzzy": "\"ab😀\" OR \"b😀c\" OR \"c界d\" OR \"😀c界\""},
+  {"id": "combining-scalars", "tokens": ["caféx", "éclair"], "exact": "\"caféx\" AND \"éclair\"", "fuzzy": "\"afe\" OR \"air\" OR \"caf\" OR \"cla\" OR \"éx\" OR \"fé\" OR \"lai\" OR \"écl\""},
+  {"id": "quotes", "tokens": ["a\"b", "ab\"cde"], "exact": "\"a\"\"b\" AND \"ab\"\"cde\"", "fuzzy": "\"\"\"cd\" OR \"ab\"\"\" OR \"b\"\"c\" OR \"cde\""},
+  {"id": "operator-shaped", "tokens": ["OR", "NEAR", "alpha-beta", "abc\" OR \"xyz"], "exact": "\"NEAR\" AND \"alpha-beta\" AND \"abc\"\" OR \"\"xyz\"", "fuzzy": "\" \"\"x\" OR \" OR\" OR \"\"\" O\" OR \"\"\"xy\" OR \"-be\" OR \"OR \" OR \"R \"\"\" OR \"a-b\" OR \"abc\" OR \"alp\" OR \"bc\"\"\" OR \"bet\" OR \"c\"\" \" OR \"eta\" OR \"ha-\" OR \"lph\" OR \"pha\" OR \"xyz\""},
+  {"id": "punctuation", "tokens": ["123456", "_foo_bar"], "exact": "\"123456\" AND \"_foo_bar\"", "fuzzy": "\"123\" OR \"234\" OR \"345\" OR \"456\" OR \"_ba\" OR \"_fo\" OR \"bar\" OR \"foo\" OR \"o_b\" OR \"oo_\""},
+  {"id": "unicode-order", "tokens": ["абвxyz", "😀абвxyz", "ＡＢＣＤＥＦ"], "exact": "\"абвxyz\" AND \"😀абвxyz\" AND \"ＡＢＣＤＥＦ\"", "fuzzy": "\"xyz\" OR \"абв\" OR \"бвx\" OR \"вxy\" OR \"ＡＢＣ\" OR \"ＢＣＤ\" OR \"ＣＤＥ\" OR \"ＤＥＦ\" OR \"😀аб\""},
+  {"id": "empty-token", "tokens": ["", "abc", ""], "exact": "\"abc\"", "fuzzy": ""}
+]
