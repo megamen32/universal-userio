@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Доступ к Telegram · UserIO</title>
+<style nonce="__NONCE__">
+:root{color-scheme:light;--bg:#eef3f8;--paper:#fff;--text:#182538;--muted:#46596e;--line:#d6e0eb;--accent:#075cbb;--error:#b32626}
+@media(prefers-color-scheme:dark){
+  :root{color-scheme:dark;--bg:#101822;--paper:#192534;--text:#f1f6ff;--muted:#c0cfe0;--line:#3c5065;--accent:#91caff;--error:#ffaba4}
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:16px;background:var(--bg);color:var(--text);font:16px/1.48 system-ui,sans-serif}
+main{width:min(100%,560px);min-width:0;padding:clamp(20px,4vw,36px);border:1px solid var(--line);border-radius:22px;background:var(--paper);box-shadow:0 12px 40px #1029400d;overflow-wrap:anywhere}
+header{font-size:15px;font-weight:700;color:var(--accent)}
+h1{font-size:clamp(23px,4vw,28px);line-height:1.2;margin:10px 0 6px}
+p{margin:12px 0;color:var(--muted)}
+#product{margin:0 0 18px;color:var(--text);font-weight:600}
+#terms{font-size:15px}
+#hint{border-top:1px solid var(--line);padding-top:14px;color:var(--text);font-weight:500}
+#notice:empty{display:none}
+#notice.error{color:var(--error);font-weight:600}
+img{display:block;width:min(100%,292px);aspect-ratio:1;margin:18px auto;padding:24px;border-radius:14px;background:white;image-rendering:pixelated}
+input,button,a{display:block;width:100%;padding:12px;margin-top:10px;border-radius:12px;font:inherit}
+input{border:1px solid var(--line);background:var(--bg);color:var(--text)}
+button,a{cursor:pointer;border:0;background:#0963c6;color:white;font-weight:600;text-align:center;text-decoration:none}
+button:hover,a:hover{filter:brightness(1.08)}
+button:disabled{opacity:.6;cursor:wait}
+#cancel,#revoke{background:transparent;color:var(--muted);border:1px solid var(--line)}
+#revoke{color:var(--error)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+[hidden]{display:none}
+</style>
+<main>
+<header>UserIO</header>
+<h1 id="title">Подключение Telegram</h1>
+<p id="product"></p>
+<section id="terms" hidden>
+<p>Это приложение использует искусственный интеллект. Оно получит доступ ко всем чатам этого аккаунта и сможет читать любые чаты, которые ему нужны, смотреть профили и писать от вашего имени, в том числе первым незнакомым людям, в пределах лимитов приложения.</p>
+<p>Если подключение поддерживает эти действия, приложение сможет искать группы, вступать в них, отвечать в группах, пересылать сообщения и удалять ваши сообщения. Менять ваш профиль нельзя.</p>
+<p>Чтобы прекратить доступ, нажмите «Отозвать доступ» на этой странице или завершите сеанс в Telegram → Настройки → Устройства. Можно завершить сеанс в любой момент.</p>
+<p id="hint">Откройте эту страницу на компьютере или другом экране, чтобы отсканировать QR-код телефоном.</p>
+</section>
+<p id="notice" role="status"></p>
+<button id="consent" hidden>Разрешить и показать QR-код</button>
+<p id="instructions" hidden>Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство</p>
+<img id="scan" hidden alt="QR-код для подключения Telegram">
+<form hidden><label>Облачный пароль Telegram <input required type="password" autocomplete="off"></label><button>Войти</button></form>
+<a id="back" hidden>Вернуться в приложение</a>
+<button id="cancel" hidden>Отменить</button><button id="revoke" hidden>Отозвать доступ</button>
+</main>
+<script nonce="__NONCE__">
+const el=id=>document.getElementById(id), form=document.querySelector('form'), password=document.querySelector('input');
+let request_id=new URLSearchParams(location.search).get('request_id');
+let ticket=location.hash.slice(1), timer, seq=0, delay=1000, busy=false, stopped=false;
+function notice(text,error=false){
+  el('notice').textContent=text;
+  el('notice').classList.toggle('error',error);
+}
+function render(v){
+  const waiting=v.state==='awaiting_person';
+  el('product').textContent='Приложение: '+v.name;
+  el('title').textContent=v.password_needed?'Подтвердите вход':v.image?'Сканируйте QR-код':
+    v.state==='connected'?'Telegram подключён':'Подключение Telegram';
+  el('terms').hidden=el('consent').hidden=!waiting||v.consent;
+  el('cancel').hidden=!waiting;
+  el('instructions').hidden=el('scan').hidden=!v.image;
+  if(v.image)el('scan').src=v.image;else el('scan').removeAttribute('src');
+  form.hidden=!v.password_needed;
+  el('revoke').hidden=v.state!=='connected';
+  el('back').hidden=waiting;
+  el('back').href=v.return_url;
+  notice(({connected:'Подключено. Сохраните эту страницу для отзыва доступа.',expired:'Ссылка истекла.',
+    cancelled:'Подключение отменено.',failed:v.reason==='account_in_use'?'Аккаунт уже подключён в UserIO.':'Войти не удалось.',
+    disconnected:v.reason==='logout_pending'?'Доступ закрыт. Проверяем выход.':'Доступ закрыт.'})[v.state]||
+    (v.retry?'Неверный пароль. Повторите ввод.':v.consent&&!v.image&&!v.password_needed?'Ждём подтверждения…':''),
+    v.retry||v.state==='failed'||v.state==='expired');
+  if(waiting||v.reason==='logout_pending')timer=setTimeout(poll,1800);
+}
+function poll(){
+  if(!busy&&!stopped)run(ticket?'claim':'status',ticket?{ticket}:{});
+}
+async function run(op,extra={}){
+  if(busy||stopped)return;
+  const n=++seq;
+  clearTimeout(timer);
+  busy=op!=='status';
+  for(const button of document.querySelectorAll('button'))button.disabled=busy;
+  try {
+    const response=await fetch('./'+op,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({request_id,...extra}),signal:AbortSignal.timeout(20000)});
+    if(n!==seq)return;
+    if((op==='status'||op==='claim')&&[403,404].includes(response.status)){
+      stopped=true;
+      notice(ticket?'Ссылка уже использована или истекла. Начните подключение заново в приложении.':
+        'Ссылка недоступна. Откройте страницу в исходном браузере.',true);
+      for(const id of ['terms','consent','cancel','revoke','scan','instructions'])el(id).hidden=true;
+      form.hidden=true;
+      return;
+    }
+    if(!response.ok)throw Error();
+    const v=await response.json();
+    if(n!==seq)return;
+    if(ticket){
+      request_id=v.request_id;
+      history.replaceState(null,'','?request_id='+encodeURIComponent(request_id));
+      ticket='';
+    }
+    delay=1000;
+    render(v);
+  }catch{
+    if(n!==seq)return;
+    notice('Нет связи, пробуем снова',true);
+    timer=setTimeout(poll,delay);
+    delay=Math.min(10000,delay*2);
+  }finally{
+    if(n===seq){
+      busy=false;
+      for(const button of document.querySelectorAll('button'))button.disabled=false;
+    }
+  }
+}
+for(const op of ['consent','cancel','revoke'])el(op).onclick=()=>run(op);
+form.onsubmit=e=>{e.preventDefault();run('password',{password:password.value});password.value=''};
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')poll()});
+poll();
+</script></html>
