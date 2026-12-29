@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert repeated['ok'] and repeated['result']['message_ref']=='77', repeated
         assert draft_effects.read_text().splitlines()==['effect']
         with sqlite3.connect(db) as conn:
-            for draft_id in ('anchor-draft','anchor-mismatch'):
+            for draft_id in ('anchor-draft','anchor-mismatch','anchor-malformed','anchor-missing'):
                 conn.execute("INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,delivery_state,delivery_attempt_generation) VALUES(?,?,?,?,?,?,?,?)",
                     (owner,draft_id,chat,'synthetic reply','sending',0,'claimed',1))
             # The quoted message lives in topic 1; drafts carry provider ids, as connector_draft.py sends them.
@@ -92,11 +92,21 @@ with tempfile.TemporaryDirectory() as directory:
             'reply_to':{**anchor,'expected_text':''}}}
         malformed_result=connector.execute(malformed)
         assert malformed_result['error']['code']=='invalid_request' and malformed_result['error']['effect']=='none', malformed_result
+        # The anchor exists in the exact enrolled local scope. The synthetic
+        # GetMessages fixture returns its ordinary message instead of this id,
+        # so each request reaches the provider lookup and proves non-submission.
+        missing_id='999999999'
+        missing_chat, accepted=service.receive(
+            InboxMessage('telegram', peer+':'+missing_id, 'Synthetic', 'missing fixture', 5, peer_id=peer),
+            route_id='telegram', account_ref=account)
+        assert accepted and missing_chat==chat
         missing={**anchor_request,'request_id':'anchor-missing:1','input':{**anchor_request['input'],
-            'reply_to':{**anchor,'message_ref':'999999999'}}}
+            'reply_to':{**anchor,'message_ref':missing_id}}}
         for _ in range(2):
+            before=invocations.read_text().splitlines().count('ad8c9a23')  # synthetic GetMessages
             missing_result=connector.execute(missing)
             assert missing_result['error']['code']=='not_found' and missing_result['error']['effect']=='none', missing_result
+            assert invocations.read_text().splitlines().count('ad8c9a23')==before+1
         assert draft_effects.read_text().splitlines()==['effect','effect']
         assert reply_effects.read_text().splitlines()==['1/Some(1)']
         for identity,changed in enumerate(({'text':'altered reply'},{'peer_ref':'-1000000000043'},{'attachments':[{'filename':'x'}]},{'reply_to':{'message_ref':'1'}})):
