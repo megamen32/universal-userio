@@ -308,6 +308,10 @@ class SQLiteUserIOStore:
             for name, definition in (("provider_read", "INTEGER"), ("deleted_at", "REAL"), ("outbox_receipt", "TEXT NOT NULL DEFAULT ''")):
                 if name not in message_columns:
                     self._connection.execute(f"ALTER TABLE messages ADD COLUMN {name} {definition}")
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS messages_unread_conversation_idx "
+                "ON messages(user_id,conversation_id,deleted_at,seen_at)"
+            )
             self._connection.execute("""CREATE TABLE IF NOT EXISTS telegram_read_state (
                 user_id TEXT NOT NULL, account_ref TEXT NOT NULL, peer_id TEXT NOT NULL,
                 inbox_max INTEGER NOT NULL DEFAULT 0, outbox_max INTEGER NOT NULL DEFAULT 0,
