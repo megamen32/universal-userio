@@ -299,16 +299,23 @@ def main() -> None:
     except BaseException:
         database_warmup.close()
         raise
-    token = _required(environment, "USERIO_API_TOKEN")
-    runtime_identity = load_runtime_identity(
-        environment.get("USERIO_RELEASE_FILE", "/opt/universal-userio/.userio-release.json")
-    )
-    maintenance = SummaryCacheMaintenance(
-        service._store.maintain_conversation_summaries,
-        interval_seconds=float(
-            environment.get("USERIO_SUMMARY_MAINTENANCE_SECONDS", "3600") or "3600"
-        ),
-    )
+    try:
+        token = _required(environment, "USERIO_API_TOKEN")
+        runtime_identity = load_runtime_identity(
+            environment.get("USERIO_RELEASE_FILE", "/opt/universal-userio/.userio-release.json")
+        )
+        maintenance = SummaryCacheMaintenance(
+            service._store.maintain_conversation_summaries,
+            interval_seconds=float(
+                environment.get("USERIO_SUMMARY_MAINTENANCE_SECONDS", "3600") or "3600"
+            ),
+        )
+    except ValueError as exc:
+        database_warmup.close()
+        raise RuntimeError(str(exc)) from exc
+    except BaseException:
+        database_warmup.close()
+        raise
 
     class UserIOHTTPServer(ThreadingHTTPServer):
         # The socketserver default listen backlog is 5. Under a burst of
