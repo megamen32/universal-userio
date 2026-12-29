@@ -430,10 +430,19 @@ mod tests {
             m.date = 1700000000 + id;
             e::Message::Message(m)
         };
+        let e::MessageMedia::Poll(mut known) = history_test_fixtures::acceptance_poll(false)
+        else { unreachable!() };
+        let e::PollResults::Results(ref mut results) = known.results;
+        let voter = e::Peer::User(t::PeerUser { user_id: 987654321 });
+        results.recent_voters = Some(vec![voter.clone()]);
+        let e::PollAnswerVoters::Voters(ref mut row) = results.results.as_mut().unwrap()[0];
+        // TL shares flag 2 between voters and recent_voters; keep both present.
+        assert_eq!(row.voters, Some(4));
+        row.recent_voters = Some(vec![voter]);
         let result = page(&request, &scope, vec![
             message(12, None),
             message(11, Some(history_test_fixtures::acceptance_poll(true))),
-            message(10, Some(history_test_fixtures::acceptance_poll(false))),
+            message(10, Some(e::MessageMedia::Poll(known))),
         ]).unwrap();
         let items = result["messages"].as_array().unwrap();
         assert_eq!(items.len(), 3);
@@ -453,7 +462,9 @@ mod tests {
         assert_eq!(items[0]["media"][0]["kind"], "telegram_media");
         assert_eq!(items[1]["media"][0]["kind"], "telegram_media");
         assert!(items[2].get("poll").is_none());
-        assert!(!result.to_string().contains("recent_voters"));
+        let serialized = result.to_string();
+        assert!(!serialized.contains("recent_voters"));
+        assert!(!serialized.contains("987654321"));
     }
 
 }
