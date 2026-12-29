@@ -3874,10 +3874,10 @@ class SQLiteUserIOStore:
                                                      lease_seconds: float = 120.0) -> list[dict[str, object]]:
         """Claim due in-flight Telegram attempts; expired leases recover after a crash."""
         instant = time.time() if now is None else float(now)
-        with self._lock, self._connection:
-            self._connection.execute("BEGIN IMMEDIATE")
-            rows = self._connection.execute(
-                """SELECT d.user_id,d.id,d.conversation_id,d.delivery_attempt_generation,d.delivery_attempts,
+        # Finding due rows can scan all drafts on a cold database. Do it on
+        # a separate read connection, then revalidate each exact candidate
+        # under the existing write transaction before acquiring a lease.
+        candidate_sql = """SELECT d.user_id,d.id,d.conversation_id,d.delivery_attempt_generation,d.delivery_attempts,
                           d.delivery_state,d.delivery_next_check_at,c.account_ref,c.peer_id
                    FROM drafts d JOIN conversations c
                      ON c.user_id=d.user_id AND c.id=d.conversation_id
@@ -3886,11 +3886,28 @@ class SQLiteUserIOStore:
                    WHERE d.status IN ('sending','delivery_unknown') AND (c.source IN ('telegram','vk','yandex','matrix','gmail','max','whatsapp','sms','chatgpt') OR c.source LIKE 'matrix:%' OR c.source LIKE 'gmail:%')
                      AND d.schedule_date IS NULL AND (d.delivery_next_check_at IS NULL OR d.delivery_next_check_at<=?)
                      AND (l.lease_until IS NULL OR l.lease_until<=?)
-                   ORDER BY COALESCE(d.delivery_next_check_at,0),d.sending_at LIMIT ?""",
+                   """
+        with self._read_connection() as connection:
+            candidates = connection.execute(
+                candidate_sql + " ORDER BY COALESCE(d.delivery_next_check_at,0),d.sending_at LIMIT ?",
                 (instant, instant, max(1, min(int(limit), 50))),
             ).fetchall()
-            claimed = [dict(row) for row in rows]
-            for row in claimed:
+        if not candidates:
+            return []
+        claimed = []
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            for candidate in candidates:
+                row = self._connection.execute(
+                    candidate_sql + """
+                     AND d.user_id=? AND d.id=? AND d.delivery_attempt_generation=?
+                    """,
+                    (instant, instant, candidate["user_id"], candidate["id"],
+                     candidate["delivery_attempt_generation"]),
+                ).fetchone()
+                if row is None:
+                    continue
+                claimed.append(dict(row))
                 self._connection.execute(
                     """INSERT INTO draft_delivery_reconciliation_leases
                        (user_id,draft_id,worker_id,lease_until) VALUES (?,?,?,?)
@@ -5331,12 +5348,14 @@ class SQLiteUserIOStore:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("workspace limit must be between 1 and 100")
         scoped_user = self._user(user_id)
-        with self._lock:
-            head = self._connection.execute(
+        with self._read_connection() as connection:
+            if not self._in_memory:
+                connection.execute("BEGIN")
+            head = connection.execute(
                 "SELECT COALESCE(MAX(seq),0) FROM workspace_events WHERE user_id=?",
                 (scoped_user,),
             ).fetchone()[0]
-            rows = self._connection.execute(
+            rows = connection.execute(
                 """
                 SELECT e.seq,e.source,e.message_id,e.conversation_id,
                        m.sender,m.body,m.received_at,m.direction,m.sender_is_bot,
