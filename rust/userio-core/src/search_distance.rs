@@ -7,29 +7,34 @@ pub fn distance(a: &str, b: &str, maximum: usize) -> usize {
     if a.len().abs_diff(b.len()) > maximum {
         return cutoff;
     }
+    if a.is_empty() || b.is_empty() {
+        return a.len().max(b.len());
+    }
     let mut previous: Vec<usize> = (0..=b.len()).collect();
-    let mut before: Option<Vec<usize>> = None;
+    let mut before = vec![0; b.len() + 1];
+    let mut row = vec![0; b.len() + 1];
     for (offset, x) in a.iter().enumerate() {
         let i = offset + 1;
-        let mut row = Vec::with_capacity(b.len() + 1);
-        row.push(i);
+        row[0] = i;
+        let mut row_min = i;
         for (offset, y) in b.iter().enumerate() {
             let j = offset + 1;
             let mut value = (row[j - 1] + 1)
                 .min(previous[j] + 1)
                 .min(previous[j - 1] + if x == y { 0 } else { 1 });
-            if let Some(ref earlier) = before {
-                if i > 1 && j > 1 && *x == b[j - 2] && a[i - 2] == *y {
-                    value = value.min(earlier[j - 2] + 1);
-                }
+            if i > 1 && j > 1 && *x == b[j - 2] && a[i - 2] == *y {
+                value = value.min(before[j - 2] + 1);
             }
-            row.push(value);
+            row[j] = value;
+            row_min = row_min.min(value);
         }
-        if row.iter().copied().min().unwrap_or(0) > maximum {
+        if row_min > maximum {
             return cutoff;
         }
-        before = Some(previous);
-        previous = row;
+        // Rotate the rows without reallocating; before is the row two steps
+        // earlier when the next iteration evaluates an adjacent transposition.
+        std::mem::swap(&mut before, &mut previous);
+        std::mem::swap(&mut previous, &mut row);
     }
     previous[b.len()]
 }
@@ -97,4 +102,27 @@ pub fn fts_terms(tokens: &[&str]) -> (String, String) {
     }
     let fuzzy = trigrams.iter().map(|term| quoted(term)).collect::<Vec<_>>();
     (exact.join(" AND "), fuzzy.join(" OR "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::distance;
+
+    #[test]
+    fn reused_rows_preserve_unicode_transpositions_and_cutoffs() {
+        for (a, b, maximum, expected) in [
+            ("", "", 0, 0),
+            ("", "ёж", 2, 2),
+            ("ёж", "", 1, 2),
+            ("☃a", "a☃", 1, 1),
+            ("abcde", "badce", 2, 2),
+            ("abcde", "badce", 1, 2),
+            ("ca", "abc", 3, 3),
+            ("aaaa", "bbbb", 1, 2),
+            ("é", "e\u{301}", 2, 2),
+            ("abc", "abc", 0, 0),
+        ] {
+            assert_eq!(distance(a, b, maximum), expected, "{a:?} {b:?} {maximum}");
+        }
+    }
 }
