@@ -5,7 +5,8 @@ Order of effects for one attempt: admit (insert, no dial) -> claim
 clock checked against the exclusive ``not_after``) -> originate -> dialogue
 -> one terminal write. A found ``dialling``/``in_call`` that this process does
 not own reads as unknown and is never dialled again. Terminal rows are
-frozen by a trigger. Off by default; there is no production adapter here.
+frozen by a trigger. Off by default; the production adapter is
+question_phone_gateway.GatewayAdapter (the one AgentCall phone gateway).
 
 Adapter port (fake in tests): ``originate(spec)`` returns
 ``{'outcome': 'answered', 'handle': h}``, ``{'outcome': 'no_answer'}`` or
@@ -125,6 +126,17 @@ class QuestionCallStore:
                                attempt_id, *frm, *((owner,) if owner else ()))).rowcount == 1
 
 
+def _adapter_ready(adapter) -> bool:
+    """An adapter with ``ready()`` must prove it can place and hold the call now."""
+    check = getattr(adapter, 'ready', None)
+    if check is None:
+        return True
+    try:
+        return check() is True
+    except Exception:
+        return False
+
+
 class QuestionCallRoute:
     def __init__(self, database, adapter, config: Config, *, clock=time.time):
         self.store, self.adapter, self.config, self.clock = QuestionCallStore(database), adapter, config, clock
@@ -132,7 +144,7 @@ class QuestionCallRoute:
         self._drain = threading.Lock()
 
     def readiness(self) -> dict:
-        if not config_ready(self.config) or self.adapter is None:
+        if not config_ready(self.config) or self.adapter is None or not _adapter_ready(self.adapter):
             return {'ready': False, 'dial_deadline': False, 'confirmed_answer': False, 'reason': NOT_READY}
         return {'ready': True, 'dial_deadline': True, 'confirmed_answer': True, 'protocol': PROTOCOL}
 

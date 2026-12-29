@@ -2448,6 +2448,11 @@ class CallController:
             if kind != UUID_KIND or len(payload) != 16:
                 raise ValueError('AudioSocket did not send a UUID first')
             call_id = str(uuid.UUID(bytes=payload))
+            questions = getattr(self, '_question_calls_instance', None)
+            if questions is not None and questions.expects(call_id):
+                handed_off = True
+                await questions.attach(call_id, reader, writer)
+                return
             if self.draining and call_id not in self.prepared_calls:
                 return
             handed_off = True
@@ -2458,6 +2463,16 @@ class CallController:
             if not handed_off:
                 writer.close()
                 await writer.wait_closed()
+
+    def _question_calls(self):
+        """Owner question calls share this gateway's Asterisk line and AudioSocket."""
+        if getattr(self, '_question_calls_instance', None) is None:
+            try:
+                from universal_userio.voice.agentcall_question_call import gateway_question_calls
+            except ModuleNotFoundError:
+                from agentcall_question_call import gateway_question_calls
+            self._question_calls_instance = gateway_question_calls(self, resample_pcm16, os.environ)
+        return self._question_calls_instance
 
     def _prune(self) -> None:
         # 2026-09-27: 300s -- a prepared entry must survive the 120s S21
@@ -2931,6 +2946,9 @@ class CallController:
             request = json.loads((await reader.readline()).decode())
             if incoming_only and request.get('action') != 'prepare_incoming':
                 raise ValueError('The incoming socket only prepares incoming calls')
+            if request.get('action') in {'question_call', 'question_call_probe'}:
+                await self._question_calls().serve(request, reader, writer)
+                return
             if request.get('action') == 'matrix_transport':
                 await self.stream_matrix_transport(request, reader, writer)
                 return
