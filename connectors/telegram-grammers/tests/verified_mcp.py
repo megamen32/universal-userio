@@ -87,7 +87,16 @@ with tempfile.TemporaryDirectory() as directory:
         mismatch={**anchor_request,'request_id':'anchor-mismatch:1','input':{**anchor_request['input'],
             'reply_to':{**anchor,'expected_text':'stale quote'}}}
         mismatch_result=connector.execute(mismatch)
-        assert mismatch_result['error']['code']=='reply_anchor_mismatch' and mismatch_result['error']['effect']=='none', mismatch_result
+        assert mismatch_result['error']['code']=='invalid_request' and mismatch_result['error']['effect']=='none', mismatch_result
+        malformed={**anchor_request,'request_id':'anchor-malformed:1','input':{**anchor_request['input'],
+            'reply_to':{**anchor,'expected_text':''}}}
+        malformed_result=connector.execute(malformed)
+        assert malformed_result['error']['code']=='invalid_request' and malformed_result['error']['effect']=='none', malformed_result
+        missing={**anchor_request,'request_id':'anchor-missing:1','input':{**anchor_request['input'],
+            'reply_to':{**anchor,'message_ref':'999999999'}}}
+        for _ in range(2):
+            missing_result=connector.execute(missing)
+            assert missing_result['error']['code']=='not_found' and missing_result['error']['effect']=='none', missing_result
         assert draft_effects.read_text().splitlines()==['effect','effect']
         assert reply_effects.read_text().splitlines()==['1/Some(1)']
         for identity,changed in enumerate(({'text':'altered reply'},{'peer_ref':'-1000000000043'},{'attachments':[{'filename':'x'}]},{'reply_to':{'message_ref':'1'}})):

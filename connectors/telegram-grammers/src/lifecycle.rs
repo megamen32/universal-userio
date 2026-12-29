@@ -458,11 +458,11 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                         let scoped_message=format!("{}|{}:{}",account,reference.peer_id,message_ref);
                         let quoted=config.scoped_message(&scoped_message).map_err(|_|"not_submitted")?.ok_or("not_submitted")?;
                         if quoted.conversation_id!=chat || quoted.peer_id!=reference.peer_id { return Err("not_submitted") }
-                        let quoted_peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&quoted).await?;
+                        let quoted_peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&quoted).await.map_err(|_|"not_submitted")?;
                         let quoted_id=stored_message_id(&quoted.message_id,&account,&quoted.peer_id).ok_or("not_submitted")?;
                         let quoted_scope=Scope {account_ref:account.clone(),peer:quoted_peer.id.into(),input_peer:quoted_peer.into()};
                         let quoted_message=provider::fetch(&invoker,&quoted_scope,&quoted_scope.account_ref,quoted_id).await.map_err(|_|"not_submitted")?;
-                        if !matches!(quoted_message,grammers_tl_types::enums::Message::Message(ref item) if item.message==expected) { return Err("reply_anchor_mismatch") }
+                        if !quoted_message_matches(&quoted_message,expected) { return Err("reply_anchor_mismatch") }
                         let top_id=if anchor["thread_ref"].is_null() {None} else {
                             let thread_ref=anchor["thread_ref"].as_str().ok_or("not_submitted")?;
                             if quoted.provider_thread_id.as_deref()!=Some(thread_ref) { return Err("not_submitted") }
@@ -558,9 +558,35 @@ fn callback_button_data(message:&grammers_tl_types::enums::Message,row:u32,colum
 fn callback_answer_request(peer:grammers_tl_types::enums::InputPeer,msg_id:i32,data:Vec<u8>)->grammers_tl_types::functions::messages::GetBotCallbackAnswer {
     grammers_tl_types::functions::messages::GetBotCallbackAnswer {game:false,peer,msg_id,data:Some(data),password:None}
 }
+// Compare exactly the text already projected by the history/provider boundary.
+fn quoted_message_matches(message: &grammers_tl_types::enums::Message, expected: &str) -> bool {
+    use grammers_tl_types::enums::Message;
+    match message {
+        Message::Message(item) => item.message == expected,
+        Message::Service(item) => crate::incoming::service_body(&item.action) == expected,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod action_request_tests {
     use super::*;
+
+    #[test]
+    fn service_quote_uses_the_same_exact_projected_body_as_history() {
+        use grammers_tl_types::{enums as e, types as t};
+        let service = e::Message::Service(t::MessageService {
+            out:false, mentioned:false, media_unread:false, reactions_are_possible:false,
+            silent:false, post:false, legacy:false, id:79, from_id:None,
+            peer_id:e::Peer::User(t::PeerUser {user_id:1}), saved_peer_id:None,
+            reply_to:None, date:100,
+            action:e::MessageAction::ChatEditTitle(t::MessageActionChatEditTitle {title:"Fixture title".into()}),
+            reactions:None, ttl_period:None,
+        });
+        assert!(quoted_message_matches(&service, "Название чата изменено: Fixture title"));
+        assert!(!quoted_message_matches(&service, "Название чата изменено: Other title"));
+    }
+
     #[test]
     fn reply_request_keeps_topic_anchor_and_callback_request_uses_exact_data() {
         use grammers_tl_types::enums as e;

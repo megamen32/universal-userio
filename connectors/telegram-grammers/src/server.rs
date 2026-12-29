@@ -268,7 +268,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
             if anchor["message_ref"].as_str().is_none_or(str::is_empty)
                 || anchor["expected_text"].as_str().is_none_or(str::is_empty)
                 || !(anchor["thread_ref"].is_null() || anchor["thread_ref"].as_str().is_some_and(|s|!s.is_empty())) {
-                return json!({"version":1,"request_id":id,"ok":false,"error":{"code":"invalid_reply_anchor","effect":"none","message":"reply refused: anchor must identify a message, expected text, and optional thread"}});
+                return json!({"version":1,"request_id":id,"ok":false,"error":{"code":"invalid_request","effect":"none","message":"reply refused: anchor must identify a message, expected text, and optional thread"}});
             }
             anchor.clone()
         };
@@ -312,7 +312,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         }};
         if receipt==Err("reply_anchor_mismatch") {
             return if release(&db,&config.user,&config.account,&key,&digest).is_ok() {
-                json!({"version":1,"request_id":id,"ok":false,"error":{"code":"reply_anchor_mismatch","effect":"none","message":"reply refused: quoted message text changed before delivery"}})
+                json!({"version":1,"request_id":id,"ok":false,"error":{"code":"invalid_request","effect":"none","message":"reply refused: quoted message text changed before delivery"}})
             } else { error("unknown") };
         }
         if receipt==Err("not_submitted") {
