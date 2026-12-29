@@ -4,7 +4,7 @@ These are synthetic legacy-shaped rows, not provider history or an end-to-end
 voice/delivery test. Both reference and compiled native evaluations use the
 same wrappers and inputs. Batch timings use their actual captured pure calls,
 not a hand-built approximation. Report real prepared-consumer helpers and ABI
-timings separately. The unselected message helper batches 1000 prepared pairs,
+timings separately. The unselected message helpers batch 1000 prepared pairs,
 the selected contact consumer performs 1000 independent object calls, and
 current search scoring has no optimized consumer path (diagnostic timing).
 """
@@ -209,7 +209,9 @@ def test_bulk_native_reference_parity_and_timings(monkeypatch, capsys):
     from universal_userio.rust_core_binding import (
         configured_read_evaluator, evaluate_batch, evaluate_result, native_batch_evaluator_for,
     )
-    from universal_userio.source_projection import canonical_message_batch
+    from universal_userio.source_projection import (
+        canonical_message_batch, canonical_message_direct_batch,
+    )
 
     monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "rust")
     selected = configured_read_evaluator()
@@ -223,6 +225,10 @@ def test_bulk_native_reference_parity_and_timings(monkeypatch, capsys):
 
     def message_consumer(rows):
         return [("ok", pair) for pair in canonical_message_batch(_userio_core.evaluate_batch, rows)]
+
+    def direct_message_consumer(rows):
+        # New typed companion is diagnostic only: no production selection.
+        return [("ok", pair) for pair in canonical_message_direct_batch(selected, rows)]
 
     def contact_consumer(rows):
         # Real selected contact projection: actual release module and normal
@@ -291,6 +297,14 @@ def test_bulk_native_reference_parity_and_timings(monkeypatch, capsys):
                 for field in changed_fields(left, right):
                     differences[(family + ".optimized", field)].append(index)
             cases += (("RustOptimizedConsumer", lambda: optimized_consumer(rows)),)
+        if family == "message":
+            direct = direct_message_consumer(rows)
+            assert len(direct) == len(reference) == N, family
+            for index, (left, right) in enumerate(zip(reference, direct)):
+                for field in changed_fields(left, right):
+                    differences[(family + ".direct_diagnostic", field)].append(index)
+            cases += (("RustUnselectedDirectMessageConsumer",
+                       lambda: direct_message_consumer(rows)),)
         timing[family] = (len(calls), repeated_medians(cases))
 
     # RustRowABI includes native parsing/calculation/encoding; RustBatchABI
@@ -318,6 +332,13 @@ def test_bulk_native_reference_parity_and_timings(monkeypatch, capsys):
             else:
                 print(f"bulk prepared-consumer comparison {family}: "
                       "diagnostic only; no optimized consumer measured")
+            if "RustUnselectedDirectMessageConsumer" in values:
+                candidate = values["RustUnselectedDirectMessageConsumer"][0]
+                print(f"bulk prepared-consumer comparison {family} {N} rows: "
+                      f"route=unselected_message_direct_batch Python={python_ms:.3f}ms "
+                      f"RustDirectDiagnostic={candidate:.3f}ms "
+                      f"ratio={candidate / python_ms:.3f} "
+                      f"median_not_slower={candidate <= python_ms}")
     # Require exact parity. The coordinator's acceptance target compares the
     # real optimized consumer median against Python in EACH family, not the
     # prepared ABI timings above. First collect hosted release-wheel evidence;

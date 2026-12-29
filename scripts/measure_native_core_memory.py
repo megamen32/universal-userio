@@ -28,6 +28,7 @@ ROUTES = {
     "message_python": ("message", "python"),
     "message_selected_rows": ("message", "rust"),
     "message_unselected_batch": ("message", "rust"),
+    "message_unselected_direct_batch": ("message", "rust"),
     "contact_python": ("contact", "python"),
     "contact_selected_direct": ("contact", "rust"),
     "search_python_cached_rows": ("search", "python"),
@@ -121,6 +122,10 @@ def child(route):
                 raise AssertionError("unselected message batch companion unavailable")
             def workload():
                 return [("ok", pair) for pair in canonical_message_batch(companion, rows)]
+        elif route == "message_unselected_direct_batch":
+            from universal_userio.source_projection import canonical_message_direct_batch
+            def workload():
+                return [("ok", pair) for pair in canonical_message_direct_batch(selected, rows)]
         else:
             def workload():
                 return bulk["projection_outcomes"](bulk["message_projection"], rows, selected)
@@ -276,7 +281,7 @@ def self_test():
         "mixed reset availability; individual phase records only",
         "reset=True phase_peak_rss=130 phase_peak_extra_rss=30",
         "reset=False historical_hwm=180 additional_historical_hwm_lower_bound=5"]
-    assert len(ROUTES) == 8 and all(
+    assert len(ROUTES) == 9 and all(
         {mode for f, mode in ROUTES.values() if f == family} == {"python", "rust"}
         for family in ("message", "contact", "search"))
     print("memory benchmark helper self-test passed")
