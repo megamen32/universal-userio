@@ -1,0 +1,30 @@
+[
+{"id":0,"value":"","limit":0,"estimate_text":"","prefix_text":"","estimated":0,"prefix":""},
+{"id":1,"value":"","limit":10,"estimate_text":"","prefix_text":"","estimated":0,"prefix":""},
+{"id":2,"value":" ","limit":2,"estimate_text":" ","prefix_text":"","estimated":1,"prefix":""},
+{"id":3,"value":"abc","limit":1,"estimate_text":"abc","prefix_text":"abc","estimated":1,"prefix":"abc"},
+{"id":4,"value":"abcd","limit":1,"estimate_text":"abcd","prefix_text":"abcd","estimated":2,"prefix":"abc"},
+{"id":5,"value":"abcdefg","limit":2,"estimate_text":"abcdefg","prefix_text":"abcdefg","estimated":3,"prefix":"abcdef"},
+{"id":6,"value":"абвг","limit":2,"estimate_text":"абвг","prefix_text":"абвг","estimated":4,"prefix":"аб"},
+{"id":7,"value":"аabcбde","limit":3,"estimate_text":"аabcбde","prefix_text":"аabcбde","estimated":4,"prefix":"аabcб"},
+{"id":8,"value":"aжbвc","limit":2,"estimate_text":"aжbвc","prefix_text":"aжbвc","estimated":3,"prefix":"aжb"},
+{"id":9,"value":"áb́","limit":2,"estimate_text":"áb́","prefix_text":"áb́","estimated":3,"prefix":"áb"},
+{"id":10,"value":"👩‍💻x","limit":2,"estimate_text":"👩‍💻x","prefix_text":"👩‍💻x","estimated":4,"prefix":"👩‍"},
+{"id":11,"value":"\u001c\u001d  x \u001f","limit":2,"estimate_text":"\u001c\u001d  x \u001f","prefix_text":"x","estimated":5,"prefix":"x"},
+{"id":12,"value":"​x​","limit":2,"estimate_text":"​x​","prefix_text":"​x​","estimated":3,"prefix":"​x"},
+{"id":13,"value":"\n\tabc \n","limit":1,"estimate_text":"\n\tabc \n","prefix_text":"abc","estimated":3,"prefix":"abc"},
+{"id":14,"value":"ABC\u0000DEF","limit":2,"estimate_text":"ABC\u0000DEF","prefix_text":"ABC\u0000DEF","estimated":3,"prefix":"ABC\u0000DE"},
+{"id":15,"value":"a\r\nb","limit":1,"estimate_text":"a\r\nb","prefix_text":"a\r\nb","estimated":2,"prefix":"a\r\n"},
+{"id":16,"value":"é é","limit":2,"estimate_text":"é é","prefix_text":"é é","estimated":3,"prefix":"é e"},
+{"id":17,"value":"a","limit":-1,"estimate_text":"a","prefix_text":"a","estimated":1,"prefix":""},
+{"id":18,"value":"abc","limit":0,"estimate_text":"abc","prefix_text":"abc","estimated":1,"prefix":""},
+{"id":19,"value":null,"limit":3,"estimate_text":"","prefix_text":"","estimated":0,"prefix":""},
+{"id":20,"value":false,"limit":4,"estimate_text":"","prefix_text":"","estimated":0,"prefix":""},
+{"id":21,"value":true,"limit":2,"estimate_text":"True","prefix_text":"True","estimated":2,"prefix":"True"},
+{"id":22,"value":0,"limit":1,"estimate_text":"","prefix_text":"","estimated":0,"prefix":""},
+{"id":23,"value":42,"limit":1,"estimate_text":"42","prefix_text":"42","estimated":1,"prefix":"42"},
+{"id":24,"value":[1,2],"limit":2,"estimate_text":"[1, 2]","prefix_text":"[1, 2]","estimated":2,"prefix":"[1, 2]"},
+{"id":25,"value":{"foo":"bar"},"limit":3,"estimate_text":"{'foo': 'bar'}","prefix_text":"{'foo': 'bar'}","estimated":5,"prefix":"{'foo': '"},
+{"id":26,"value":"aaaбcccдee","limit":4,"estimate_text":"aaaбcccдee","prefix_text":"aaaбcccдee","estimated":5,"prefix":"aaaбcccд"},
+{"id":27,"value":"nonascii𐍈界","limit":3,"estimate_text":"nonascii𐍈界","prefix_text":"nonascii𐍈界","estimated":5,"prefix":"nonascii"}
+]

@@ -97,32 +97,17 @@ class CoreContainerPackaging(unittest.TestCase):
                     checker()
 
     def test_image_selector_runs_for_native_compile_inputs_not_reference_fixtures(self):
-        workflow = (ROOT / '.github/workflows/public-build.yml').read_text()
-        block = workflow.split('          images=true\n', 1)[1].split('\n  image:', 1)[0].strip('\n')
-        script = 'images=true\n' + '\n'.join(line.removeprefix('          ') for line in block.splitlines())
+        from tools import select_image_targets
+        workflow = (ROOT / ".github/workflows/public-build.yml").read_text()
+        self.assertIn("python3 -m tools.select_image_targets", workflow)
+        self.assertIn("fromJSON(needs.changes.outputs.targets)", workflow)
         for relative, expected in (
-                ('rust/userio-core/src/command.rs', 'true'),
-                ('rust/userio-core-python/Cargo.lock', 'true'),
-                ('rust/userio-core/tests/fixtures/read_contract_v1.json', 'false'),
-                ('rust/userio-core-python/README.md', 'false')):
-            with self.subTest(path=relative), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp) / 'repo'
-                root.mkdir()
-                git(root, 'init', '-q', '-b', 'main')
-                git(root, 'config', 'user.email', 'fixture@example.invalid')
-                git(root, 'config', 'user.name', 'Fixture')
-                file = root / relative
-                file.parent.mkdir(parents=True)
-                file.write_text('before')
-                git(root, 'add', '-A')
-                git(root, 'commit', '-qm', 'base')
-                base = git(root, 'rev-parse', 'HEAD')
-                file.write_text('after')
-                git(root, 'commit', '-qam', 'change')
-                out = Path(tmp) / 'output'
-                subprocess.run(['bash', '-euc', script], cwd=root,
-                               env={**os.environ, 'BASE': base, 'GITHUB_OUTPUT': str(out)}, check=True)
-                self.assertEqual(out.read_text().strip(), 'images=' + expected)
+                ("rust/userio-core/src/command.rs", ("backend", "voice")),
+                ("rust/userio-core-python/Cargo.lock", ("backend", "voice")),
+                ("rust/userio-core/tests/fixtures/read_contract_v1.json", ()),
+                ("rust/userio-core-python/README.md", ())):
+            with self.subTest(path=relative):
+                self.assertEqual(select_image_targets.select([relative]), expected)
 
     def test_static_backend_provenance_list_covers_all_compile_sources(self):
         actual = set(git(ROOT, 'ls-files', 'rust/userio-core', 'rust/userio-core-python').splitlines())

@@ -9,7 +9,8 @@ from typing import Any, Mapping, Sequence
 
 from .semantic_index import body_hash
 from urllib.parse import quote
-from functools import lru_cache
+from functools import lru_cache, partial
+from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 
 SEARCH_BACKFILL_BATCH = 1_000
 
@@ -204,8 +205,22 @@ def save_profile(store: Any, user_id: str, conversation_id: str, profile: dict) 
           (user_id,conversation_id,*fields))
 
 
-def _distance(a: str, b: str, maximum: int) -> int:
+def _distance(a: str, b: str, maximum: int, *, evaluator=None) -> int:
     """Bounded Damerau edit distance: includes adjacent swapped characters."""
+    if evaluator is not None:
+        # Negative legacy bounds return maximum+1 before comparing text.
+        if maximum < 0:
+            return maximum + 1
+        # Any bound above the maximum possible distance is equivalent.
+        bound = min(int(maximum), max(len(a), len(b)))
+        result = evaluate_result(evaluator, "search.edit_distance",
+                                 {"a": a, "b": b, "maximum": bound})
+        if (type(result) is not dict or set(result) != {"distance"}
+                or type(result["distance"]) is not int or result["distance"] < 0):
+            raise CoreBindingError()
+        return result["distance"]
+    # REMOVE_AFTER 2027-03-31: retire duplicate Python edit-distance loop
+    # after compiled search ranking parity and the selected core cutover.
     if abs(len(a)-len(b))>maximum:
         return maximum+1
     previous=list(range(len(b)+1)); before=None
@@ -399,7 +414,7 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
     for token in tokens:
         if len(token) >= 6:
             trigrams.update(token[index:index + 3] for index in range(len(token) - 2))
-    near = lru_cache(maxsize=32768)(_distance)
+    near = lru_cache(maxsize=32768)(partial(_distance, evaluator=store_read_evaluator(store)))
     found: dict[int, tuple[tuple[int, float], dict[str, Any]]] = {}
     cursor = 0
     pages = 0
@@ -746,7 +761,7 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                 fuzzy_clause="("+fuzzy_clause+" OR d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?))"
                 fuzzy_args.append(' OR '.join(map(quoted,sorted(chunks))))
             rows=store._connection.execute(base+' WHERE '+' AND '.join(where)+' AND '+fuzzy_clause+" ORDER BY (d.kind='contact') DESC,m.received_at DESC LIMIT 5000",fuzzy_args).fetchall()
-            near = lru_cache(maxsize=32768)(_distance)
+            near = lru_cache(maxsize=32768)(partial(_distance, evaluator=store_read_evaluator(store)))
             found={}; exact_ids={str(r['conversation_id']) for r in exact}
             for r in rows:
                 cid=str(r['conversation_id'])
