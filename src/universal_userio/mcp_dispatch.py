@@ -532,16 +532,17 @@ class UserIOToolDispatcher:
             if name == "userio.ai.propose":
                 return self._propose(arguments, principal)
         except PermissionError as error:
-            return {"ok": False, "error": str(error)}
+            return self._failure(str(error), retry_allowed=False,
+                                 next_step="Use an account or token with the required permission.")
         except AdapterNotSupported as error:
-            return {"ok": False, "error": str(error)}
+            return self._failure(str(error), retry_allowed=False,
+                                 next_step="Choose an account that supports this channel or operation.")
         except RuntimeError as error:
-            return {"ok": False, "error": str(error)}
+            return self._failure(str(error), retry_allowed=False,
+                                 next_step="Read the error, fix the reported condition, then call again.")
         except (KeyError, TypeError, ValueError) as error:
-            payload = {
-                "ok": False,
-                "error": str(error).strip("'") or "invalid_arguments",
-            }
+            message = str(error).strip("'") or "invalid_arguments"
+            payload = self._failure(message, retry_allowed=True)
             code = getattr(error, "code", "")
             if code:
                 # A stable machine-readable reason. A consumer must branch on
@@ -550,6 +551,27 @@ class UserIOToolDispatcher:
                 payload["retry_allowed"] = False
             return payload
         return {"ok": False, "error": "unknown_tool"}
+
+    @staticmethod
+    def _failure(
+        message: str,
+        *,
+        retry_allowed: bool = True,
+        next_step: str | None = None,
+    ) -> dict[str, Any]:
+        """Return an agent-sized failure with an actionable next step."""
+        clean = message.strip("'") or "unknown_error"
+        if next_step is None:
+            field = clean.removesuffix(" is required")
+            next_step = f"Provide {field} and call the same tool again." if field != clean else (
+                "Fix the reported argument and call the same tool again."
+            )
+        return {
+            "ok": False,
+            "error": clean,
+            "next_step": next_step,
+            "retry_allowed": retry_allowed,
+        }
 
     @staticmethod
     def _snapshot(arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
