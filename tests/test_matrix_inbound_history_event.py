@@ -54,6 +54,7 @@ def test_verified_incoming_receipt_projects_exactly_one_local_event(scenario):
         'sender':receipt['engine_call_id'],'direction':'system',
         'body':'Входящий звонок принят через Matrix','source':account,
         'account_ref':account,'peer_id':call_.room_id}
+    assert mod.load_receipt(root,call_.receipt_id(account))['history_event_written'] is True
 
 
 def test_verified_receipt_recovers_after_history_projection_failure(scenario,monkeypatch):
@@ -78,7 +79,7 @@ def test_unverified_receipt_never_projects_or_reanswers(scenario):
     assert worker().poll_once()==0 and len(calls)==1 and rows()==[]
 
 
-@pytest.mark.parametrize('bad', ['foreign_account','foreign_engine','old_receipt'])
+@pytest.mark.parametrize('bad', ['foreign_account','foreign_engine','foreign_room','foreign_owner','old_receipt'])
 def test_unowned_or_pre_migration_receipt_never_projects(scenario,monkeypatch,bad):
     mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
     real_receive=service.receive
@@ -91,8 +92,29 @@ def test_unowned_or_pre_migration_receipt_never_projects(scenario,monkeypatch,ba
         record['account_ref']='matrix:foreign'
     elif bad=='foreign_engine':
         record['engine_call_id']='11111111-1111-4111-8111-111111111111'
+    elif bad=='foreign_room':
+        record['room_id']='!foreign:fixture.invalid'
+    elif bad=='foreign_owner':
+        record['user_id']='foreign'
     else:
         record.pop('history_event_at',None)
     mod.write_receipt(root,receipt_id,record)
     monkeypatch.setattr(service,'receive',real_receive)
     assert worker().poll_once()==0 and len(calls)==1 and rows()==[]
+
+
+def test_commit_before_projection_marker_is_idempotent(scenario,monkeypatch):
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def commit_then_fail(*a,**kw):
+        original(*a,**kw)
+        raise RuntimeError('synthetic crash after local insert')
+    monkeypatch.setattr(service,'receive',commit_then_fail)
+    assert worker().poll_once()==1 and len(calls)==1 and len(rows())==1
+    old=mod.load_receipt(root,call_.receipt_id(account))
+    assert old.get('history_event_written') is not True
+    monkeypatch.setattr(service,'receive',original)
+    assert worker().poll_once()==0 and len(calls)==1 and len(rows())==1
+    new=mod.load_receipt(root,call_.receipt_id(account))
+    assert new['history_event_written'] is True
+    assert new['history_event_at']==old['history_event_at']

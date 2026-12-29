@@ -17,6 +17,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
+import re
 import os
 import socket
 import threading
@@ -489,6 +491,60 @@ class MatrixInboundCallWorker:
                 log.warning("matrix inbound call poll failed: %s", type(error).__name__)
             self.stop.wait(self.poll_seconds)
 
+    def _project_verified_history(self, record, *, account, own_user_id, call, receipt_id):
+        """Project the exact new receipt locally; never answer again or infer archive completion."""
+        # Older/archive-only records have no frozen projection identity. They
+        # are not a backfill source. Only new admitted, verified receipts are.
+        if not isinstance(record, Mapping) or record.get("history_event_written") is True:
+            return
+        key = record.get("history_event_key")
+        when = record.get("history_event_at")
+        account_ref = account["id"]
+        if (not account_ref.startswith("matrix:")
+                or record.get("status") != "sent" or record.get("answered") is not True
+                or record.get("call_id") != receipt_id
+                or receipt_id != call.receipt_id(account_ref)
+                or record.get("user_id") != account["user_id"]
+                or record.get("account_ref") != account_ref
+                or record.get("matrix_user_id") != own_user_id
+                or record.get("room_id") != call.room_id
+                or record.get("target") != call.caller
+                or record.get("direction") != "incoming"
+                or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)
+                or type(when) not in (float, int) or not math.isfinite(when) or when <= 0):
+            return
+        engine_id = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+        if (record.get("engine_call_id") != engine_id
+                or not verified_answer_receipt(record.get("result"), engine_id)):
+            return
+        # Same local native history entry point as the outgoing Matrix manager.
+        # The receipt proves an answered transport, not completed recording.
+        from .contracts import InboxMessage
+        event_id = "matrixcall-" + receipt_id + "-answered"
+        body = "Входящий звонок принят через Matrix"
+        try:
+            conversation_id, _ = self.service.receive(InboxMessage(
+                account_ref, event_id, engine_id, body, when, peer_id=call.room_id,
+                sender_name="Matrix", conversation_kind="direct",
+                direction="system", reconciliation=True),
+                route_id="matrix-read-only", user_id=account["user_id"], account_ref=account_ref)
+            # A repeated insert can be an already committed event; verify the
+            # exact local identity before marking the receipt projected.
+            message = self.service._store.message(event_id, source=account_ref, user_id=account["user_id"])
+            conversation = self.service._store.conversation_identity(conversation_id, user_id=account["user_id"])
+            if (not message or not conversation
+                    or message.get("conversation_id") != conversation_id
+                    or message.get("sender") != engine_id
+                    or message.get("direction") != "system" or message.get("body") != body
+                    or conversation.get("account_ref") != account_ref
+                    or conversation.get("peer_id") != call.room_id):
+                return
+            write_receipt(self.call_root, receipt_id, dict(record, history_event_written=True))
+        except Exception as error:
+            # Keep the durable verified receipt pending. The same receipt can
+            # be projected on a repeat poll, never retriggering the answer.
+            log.warning("matrix inbound history projection pending: %s", type(error).__name__)
+
     def poll_once(self) -> int:
         vault = self.vault or self._default_vault()
         answered = 0
@@ -506,13 +562,19 @@ class MatrixInboundCallWorker:
                 for call in calls:
                     reason = admit_call(call, own_user_id=own_user_id,
                                        allowed_accounts=self.allowed_accounts)
-                    if reason is not None:
+                    if reason not in (None, "call_expired"):
                         log.info("matrix inbound call refused room=%s reason=%s", call.room_id, reason)
                         continue
                     receipt_id = call.receipt_id(account["id"])
-                    if load_receipt(self.call_root, receipt_id) is not None:
-                        # A keepalive, a repeated sync or a restart must never
-                        # answer the same call a second time.
+                    previous = load_receipt(self.call_root, receipt_id)
+                    if previous is not None:
+                        # An exact new verified receipt may need local projection,
+                        # even after expiry; an existing call is never reanswered.
+                        self._project_verified_history(previous, account=account,
+                            own_user_id=own_user_id, call=call, receipt_id=receipt_id)
+                        continue
+                    if reason is not None:
+                        log.info("matrix inbound call refused room=%s reason=%s", call.room_id, reason)
                         continue
                     request = build_answer_request(
                         call,
@@ -523,6 +585,7 @@ class MatrixInboundCallWorker:
                         "call_id": receipt_id,
                         "user_id": account["user_id"],
                         "account_ref": account["id"],
+                        "matrix_user_id": own_user_id,
                         "room_id": call.room_id,
                         "target": call.caller,
                         "direction": "incoming",
@@ -542,10 +605,15 @@ class MatrixInboundCallWorker:
                                    call.room_id, type(error).__name__)
                         continue
                     verified = verified_answer_receipt(receipt, base["engine_call_id"])
-                    write_receipt(self.call_root, receipt_id, dict(
-                        base, status="sent" if verified else "unknown",
-                        answered=verified, result=receipt))
+                    record = dict(base, status="sent" if verified else "unknown",
+                                  answered=verified, result=receipt)
+                    if verified:
+                        record.update(history_event_key=call.key, history_event_at=time.time())
+                    write_receipt(self.call_root, receipt_id, record)
                     answered += int(verified)
+                    if verified:
+                        self._project_verified_history(record, account=account,
+                            own_user_id=own_user_id, call=call, receipt_id=receipt_id)
                     log.info("matrix inbound call handled room=%s caller=%s verified_transport=%s",
                              call.room_id, call.caller, verified)
             except Exception as error:
