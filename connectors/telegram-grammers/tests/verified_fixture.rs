@@ -145,12 +145,13 @@ impl Invoker for Synthetic {
         } else if id==f::messages::SendMessage::CONSTRUCTOR_ID {
             let request=f::messages::SendMessage::from_bytes(&bytes[4..]).unwrap();
             assert_eq!(request.message,"synthetic reply");
-            if std::env::var_os("USERIO_TEST_REPLY_ANCHOR").is_some() {
-                assert!(request.reply_to.is_some(), "anchored send lost reply_to");
-                let e::InputReplyTo::Message(anchor)=request.reply_to.as_ref().unwrap() else { panic!("message reply expected") };
-                assert_eq!(anchor.reply_to_msg_id,1);
-                assert_eq!(anchor.top_msg_id,Some(1));
-            } else { assert!(request.reply_to.is_none(), "ordinary send unexpectedly has reply_to"); }
+            // Each send records its own anchor, so one process serves ordinary and anchored sends.
+            if let Some(reply_to)=request.reply_to.as_ref() {
+                let e::InputReplyTo::Message(anchor)=reply_to else { panic!("message reply expected") };
+                let path=std::env::var("USERIO_TEST_REPLY_EFFECTS").unwrap_or_else(|_| panic!("unexpected reply_to: {anchor:?}"));
+                use std::io::Write;
+                writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"{}/{:?}",anchor.reply_to_msg_id,anchor.top_msg_id).unwrap();
+            }
             assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 }) | e::InputPeer::User(t::InputPeerUser { user_id:99,access_hash:456 })));
             if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("before") { std::process::exit(73); }
             if let Ok(path)=std::env::var("USERIO_TEST_DRAFT_EFFECTS") { use std::io::Write; writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"effect").unwrap(); }

@@ -35,7 +35,8 @@ with tempfile.TemporaryDirectory() as directory:
     message_id = account + '|' + peer + ':1'
     draft_effects=Path(directory)/'draft-effects'
     button_effects=Path(directory)/'button-effects'
-    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0', USERIO_TEST_INVOCATIONS=str(invocations), USERIO_TEST_EFFECTS=str(effects), USERIO_CONNECTOR_ENABLE_REACT='1', USERIO_CONNECTOR_REACT_JOURNAL_DIR=directory,USERIO_TEST_DRAFT='1',USERIO_TEST_DRAFT_EFFECTS=str(draft_effects),USERIO_TEST_REPLY_ANCHOR='1',USERIO_TEST_BUTTON_EFFECTS=str(button_effects))
+    reply_effects=Path(directory)/'reply-effects'
+    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0', USERIO_TEST_INVOCATIONS=str(invocations), USERIO_TEST_EFFECTS=str(effects), USERIO_CONNECTOR_ENABLE_REACT='1', USERIO_CONNECTOR_REACT_JOURNAL_DIR=directory,USERIO_TEST_DRAFT='1',USERIO_TEST_DRAFT_EFFECTS=str(draft_effects),USERIO_TEST_REPLY_ANCHOR='1',USERIO_TEST_REPLY_EFFECTS=str(reply_effects),USERIO_TEST_BUTTON_EFFECTS=str(button_effects))
     process = subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         address = process.stdout.readline().strip()
@@ -58,6 +59,7 @@ with tempfile.TemporaryDirectory() as directory:
         sent=surface.dispatch('userio.messages.send',{'draft_id':prepared['draft_id'],'confirm':True,'expected_text':'synthetic reply','expected_chat_id':chat,'expected_attachments':[]})
         assert sent.get('sent'), sent
         assert draft_effects.read_text().splitlines()==['effect']
+        assert not reply_effects.exists()
         import sqlite3
         with sqlite3.connect(db) as conn:
             generation=conn.execute('SELECT delivery_attempt_generation FROM drafts WHERE id=?',(prepared['draft_id'],)).fetchone()[0]
@@ -70,12 +72,15 @@ with tempfile.TemporaryDirectory() as directory:
             for draft_id in ('anchor-draft','anchor-mismatch'):
                 conn.execute("INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,delivery_state,delivery_attempt_generation) VALUES(?,?,?,?,?,?,?,?)",
                     (owner,draft_id,chat,'synthetic reply','sending',0,'claimed',1))
-        anchor={'message_ref':message_id,'expected_text':'anchor text','thread_ref':message_id}
+            # The quoted message lives in topic 1; drafts carry provider ids, as connector_draft.py sends them.
+            conn.execute("UPDATE messages SET provider_thread_id='1' WHERE message_id=?",(message_id,))
+        anchor={'message_ref':'1','expected_text':'anchor text','thread_ref':'1'}
         anchor_request={'version':1,'request_id':'anchor-draft:1','account_ref':account,'operation':'reply',
             'input':{**draft_input,'reply_to':anchor}}
         anchored=connector.execute(anchor_request)
         assert anchored.get('ok'), anchored
         assert draft_effects.read_text().splitlines()==['effect','effect']
+        assert reply_effects.read_text().splitlines()==['1/Some(1)']
         changed_anchor={**anchor_request,'request_id':'anchor-draft:1','input':{**anchor_request['input'],
             'reply_to':{**anchor,'expected_text':'changed'}}}
         assert not connector.execute(changed_anchor)['ok']
@@ -84,6 +89,7 @@ with tempfile.TemporaryDirectory() as directory:
         mismatch_result=connector.execute(mismatch)
         assert mismatch_result['error']['code']=='reply_anchor_mismatch' and mismatch_result['error']['effect']=='none', mismatch_result
         assert draft_effects.read_text().splitlines()==['effect','effect']
+        assert reply_effects.read_text().splitlines()==['1/Some(1)']
         for identity,changed in enumerate(({'text':'altered reply'},{'peer_ref':'-1000000000043'},{'attachments':[{'filename':'x'}]},{'reply_to':{'message_ref':'1'}})):
             test={**draft_request,'input':{**draft_input,**changed}}
             if identity: test['request_id']=prepared['draft_id']+':'+str(generation+identity)
