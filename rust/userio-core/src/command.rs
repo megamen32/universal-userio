@@ -2,7 +2,7 @@
 //! No connector calls, listeners, credentials, or write authority.
 use serde_json::{json, Value};
 
-use crate::{context_budget, draft_formatting, delivery_command, peer_identity, read_contract, search_distance, source_projection_command};
+use crate::{context_budget, draft_formatting, delivery_command, delivery_presentation, peer_identity, read_contract, search_distance, source_projection_command};
 
 fn error(id: &Value, code: &str) -> Value {
     json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}})
@@ -71,6 +71,15 @@ pub fn execute_pure(request: &Value) -> Value {
             Some(value) => value,
             None => return error(id, "invalid_request"),
         },
+        Some("delivery.present_receipt") => {
+            if !keys(input, &["receipt"]) {
+                return error(id, "invalid_request");
+            }
+            let Some(receipt) = input["receipt"].as_str() else {
+                return error(id, "invalid_request");
+            };
+            delivery_presentation::fields(receipt)
+        }
         Some("draft.normalize_spans") => {
             if !keys(input, &["text", "entities"]) {
                 return error(id, "invalid_request");

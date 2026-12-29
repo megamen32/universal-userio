@@ -375,4 +375,4 @@ class ContactStarter:
             'draft_id':draft.id, 'body':draft.body, 'status':draft.status,
             'expected_attachments':[item[0] for item in self._store.draft_attachment_snapshot(draft.id, user_id=user_id)],
             'reply_to':anchor, 'entities':draft_formatting.load(self._store, draft.id, user_id=user_id),
-            'approval_required':draft.status=='proposed', **delivery_fields(draft.receipt or '')}
+            'approval_required':draft.status=='proposed', **delivery_fields(draft.receipt or '', evaluator=store_read_evaluator(self._store))}
