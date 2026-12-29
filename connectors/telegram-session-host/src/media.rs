@@ -8,6 +8,11 @@ const LARGEST: usize = 16 * 1024 * 1024;
 /// A request with such a file in base64.
 pub(super) const REQUEST: usize = LARGEST / 3 * 4 + 1024 * 1024;
 
+/// A body above this waits for its turn.
+pub(super) const SMALL: usize = 64 * 1024;
+/// Big bodies are read and served one at a time in the whole process: linked accounts share its memory.
+pub(super) static TURN: Mutex<()> = Mutex::new(());
+
 pub(super) struct File {
     name: String,
     mime: String,

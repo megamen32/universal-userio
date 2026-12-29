@@ -6,6 +6,9 @@ import base64
 from .connector_contract import ConnectorError
 from .contracts import DeliveryNotSubmittedError
 
+# All files of one `media_inline` request together.
+INLINE_BYTES = 16 * 1024 * 1024
+
 
 def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     store = service._store
@@ -89,10 +92,12 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     if operation != 'reply':
         if reply_to or len(draft.body) > (1024 if snapshot else 4096):
             raise ValueError('invalid_post_length_or_reply')
-    connector = registry.select(user_id, account_ref, operation)
+    connector, capabilities = registry.select_with_capabilities(user_id, account_ref, operation)
     # A connector without access to the store of uploads takes the bytes in the request itself.
-    inline = operation == 'reply' or operation == 'media_send' and any(
-        item is connector and 'media_inline' in caps for item, caps in registry.advertised(user_id, account_ref))
+    inline = operation == 'reply' or (operation == 'media_send' and 'media_inline' in capabilities)
+    # Refused here nothing is sent; a request too big for the connector would look like an unknown result.
+    if inline and operation == 'media_send' and sum(metadata['size'] for _, metadata, _ in snapshot) > INLINE_BYTES:
+        raise ValueError('attachments_too_large')
 
     def send():
         current = store.draft_attachment_snapshot(draft.id, user_id=user_id)

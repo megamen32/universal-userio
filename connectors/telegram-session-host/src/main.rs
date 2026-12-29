@@ -325,6 +325,8 @@ impl App {
             && path == "/v1/execute"
             && req.body_length().is_some_and(|n| n <= media::REQUEST)
         {
+            let _turn = (req.body_length() > Some(media::SMALL))
+                .then(|| media::TURN.lock().unwrap_or_else(|e| e.into_inner()));
             (
                 200,
                 self.execute(serde_json::from_reader(req.as_reader()).unwrap_or_default()),

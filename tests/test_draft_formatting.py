@@ -1,4 +1,6 @@
 """Optional formatting of a prepared draft: neutral spans over its exact text."""
+import copy
+
 import pytest
 
 from universal_userio import draft_formatting
@@ -56,13 +58,16 @@ class Connector:
                 'result': result}
 
 
-def world(tmp_path, caps):
+def world(tmp_path, caps, linked=False):
     store = SQLiteUserIOStore(tmp_path / 'state.sqlite3')
     user = store.default_user_id
     store.register_account(account_id=ACCOUNT, provider='telegram', display_name='Telegram', enabled=True,
                            can_read=True, can_reply=True, credential_ref='host', user_id=user)
     service, connector = UserIOService(store, None, None), Connector(caps)
-    service.connector_registry = ConnectorRegistry({(user, ACCOUNT): [connector]})
+    service.connector_registry = ConnectorRegistry({} if linked else {(user, ACCOUNT): [connector]})
+    if linked:
+        # As account_links.link_connector: a new object on every lookup.
+        service.connector_registry.linked = lambda *_: copy.copy(connector)
     surface = UserIOMcpSurface(store, service)
     found = surface.dispatch('userio.messenger.resolve', {
         'account_ref': ACCOUNT, 'peer_id': GROUP, 'provider_message_id': '10320'})
@@ -127,10 +132,10 @@ def test_a_file_goes_inline_only_to_a_connector_that_asks_for_it(tmp_path):
     data = b'GIF89a' + b'synthetic'
     media = [{'filename': 'a.gif', 'mime_type': 'image/gif', 'sha256': hashlib.sha256(data).hexdigest(),
               'data_base64': base64.b64encode(data).decode()}]
-    for name, extra in (('inline', ['media_inline']), ('stored', [])):
+    for name, extra in (('inline', ['media_inline']), ('linked', ['media_inline']), ('stored', [])):
         (tmp_path / name).mkdir()
         surface, connector, chat = world(tmp_path / name, [
-            'history_page', 'reply', 'reconcile', 'formatting', 'media_send', *extra])
+            'history_page', 'reply', 'reconcile', 'formatting', 'media_send', *extra], linked=name == 'linked')
         draft = surface.dispatch('userio.messages.prepare', {
             'conversation_id': chat, 'text': TEXT, 'request_id': 'f' * 32, 'media': media, 'entities': SPANS})
         assert draft['ok'], draft
@@ -144,3 +149,22 @@ def test_a_file_goes_inline_only_to_a_connector_that_asks_for_it(tmp_path):
             assert base64.b64decode(attachment['data_base64']) == data and request['entities'] == SPANS
         else:
             assert isinstance(attachment, str) and 'entities' not in request
+
+
+def test_files_too_big_together_are_refused_and_the_draft_stays_free(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+
+    from universal_userio import connector_draft
+    monkeypatch.setattr(connector_draft, 'INLINE_BYTES', 20)
+    media = [{'filename': 'a.gif', 'mime_type': 'image/gif', 'sha256': hashlib.sha256(data).hexdigest(),
+              'data_base64': base64.b64encode(data).decode()} for data in (b'GIF89a' + b'1' * 9, b'GIF89a' + b'2' * 9)]
+    surface, connector, chat = world(tmp_path, ['history_page', 'reply', 'reconcile', 'media_send', 'media_inline'])
+    draft = surface.dispatch('userio.messages.prepare', {
+        'conversation_id': chat, 'text': TEXT, 'request_id': 'f' * 32, 'media': media})
+    order = {'draft_id': draft['draft_id'], 'confirm': True, 'expected_text': TEXT,
+             'expected_chat_id': chat, 'expected_attachments': draft['expected_attachments']}
+    assert not surface.dispatch('userio.messages.send', order).get('ok')
+    assert connector.sent == []
+    monkeypatch.setattr(connector_draft, 'INLINE_BYTES', 100)
+    assert surface.dispatch('userio.messages.send', order)['delivery_status'] == 'delivered'
