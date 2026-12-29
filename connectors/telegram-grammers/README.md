@@ -212,3 +212,19 @@ its update stream; live activation and update checkpoint/recovery are not wired.
 Only text messages without media are currently projected. Stop is checked
 before reading and before submitting each message; an in-flight request cannot
 be cancelled by that check, and an uncertain HTTP result is not retried.
+
+# Forum topics
+
+`forum_topics.list` and `forum_topics.create` work on one stored supergroup
+conversation of the verified owner. Each call first reads the channel with
+`channels.getChannels`: it must be a joined forum supergroup, and creation
+also needs creator or `manage_topics` admin rights. Refusals return
+`effect: none` with a stable `reason` such as `forum_manage_topics_required`.
+Listing is bounded to 100 topics per page and returns `next_offset` until an
+empty page; a short page is not the end. Creation claims the shared durable
+admin journal before one `messages.createForumTopic` with a request-derived
+`random_id`, and reports `complete` only after `messages.getForumTopicsByID`
+reads the same title back. A lost reply stays `unknown` and is never sent
+again. Editing, closing, deleting and pinning topics are not implemented.
+`tests/forum_topics_mcp.py` drives the public MCP tools against the synthetic
+transport in `tests/forum_topics_transport`; it proves no real Telegram path.

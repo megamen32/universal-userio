@@ -2,7 +2,7 @@
 //! No connector calls, listeners, credentials, or write authority.
 use serde_json::{json, Value};
 
-use crate::{context_budget, draft_formatting, delivery_command, delivery_presentation, peer_identity, read_contract, search_distance, source_projection_command};
+use crate::{archive_wav, attachment_presentation, context_budget, draft_formatting, delivery_command, delivery_presentation, peer_identity, question_acquire, read_contract, search_distance, source_projection_command};
 
 fn error(id: &Value, code: &str) -> Value {
     json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}})
@@ -26,11 +26,45 @@ pub fn execute_pure(request: &Value) -> Value {
     }
     let input = &request["input"];
     let result = match request["operation"].as_str() {
+        Some("connector.normalize_capabilities") => match crate::connector_capabilities::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("contact.telegram_projection") => match crate::contact_projection::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("read.normalize_error") => {
+            if !keys(input, &["code", "effect"]) {
+                return error(id, "invalid_request");
+            }
+            let (code, effect) = read_contract::normalize_read_error(&input["code"], &input["effect"]);
+            json!({"code":code,"effect":effect})
+        }
+        Some("read.project_stored_chat_fields") => match read_contract::project_stored_chat_fields(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("read.project_chat_summary") => {
+            if !keys(input, &["id", "channel", "title", "preview", "unread"]) {
+                return error(id, "invalid_request");
+            }
+            match read_contract::project_chat_summary(input) {
+                Some(summary) => json!({"valid":true,"summary":summary}),
+                None => json!({"valid":false}),
+            }
+        }
         Some("read.validate_one") => {
             if !keys(input, &["target", "result"]) || !input["target"].is_object() {
                 return error(id, "invalid_request");
             }
             json!({"valid":read_contract::read_one(&input["target"], &input["result"])})
+        }
+        Some("history.validate_refresh_identities") => {
+            if !keys(input, &["identities"]) {
+                return error(id, "invalid_request");
+            }
+            json!({"valid":read_contract::unique_live_history_ids(&input["identities"])})
         }
         Some("history.validate_stored") => {
             if !keys(input, &["account_ref", "target", "result"]) || !input["target"].is_object() {
@@ -41,6 +75,10 @@ pub fn execute_pure(request: &Value) -> Value {
             };
             json!({"valid":read_contract::stored_history(account, &input["target"], &input["result"])})
         }
+        Some("collect.select_result_page") => match read_contract::collect_result_page(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
         Some("peer.conversation_key") => {
             if !keys(
                 input,
@@ -101,6 +139,59 @@ pub fn execute_pure(request: &Value) -> Value {
             let maximum = usize::try_from(maximum).unwrap_or(usize::MAX);
             json!({"distance":search_distance::distance(a, b, maximum)})
         }
+        Some("search.fts_terms") => {
+            if !keys(input, &["tokens"]) {
+                return error(id, "invalid_request");
+            }
+            let Some(tokens): Option<Vec<&str>> = input["tokens"].as_array()
+                .and_then(|values| values.iter().map(Value::as_str).collect())
+            else { return error(id, "invalid_request"); };
+            let (exact, fuzzy) = search_distance::fts_terms(&tokens);
+            json!({"exact":exact,"fuzzy":fuzzy})
+        }
+        Some("search.fuzzy_score") => {
+            if !keys(input, &["tokens", "exact", "words"]) {
+                return error(id, "invalid_request");
+            }
+            let Some(tokens): Option<Vec<&str>> = input["tokens"].as_array()
+                .and_then(|values| values.iter().map(Value::as_str).collect())
+            else { return error(id, "invalid_request"); };
+            let Some(exact): Option<Vec<bool>> = input["exact"].as_array()
+                .and_then(|values| values.iter().map(Value::as_bool).collect())
+            else { return error(id, "invalid_request"); };
+            let Some(words): Option<Vec<&str>> = input["words"].as_array()
+                .and_then(|values| values.iter().map(Value::as_str).collect())
+            else { return error(id, "invalid_request"); };
+            if tokens.len() != exact.len() {
+                return error(id, "invalid_request");
+            }
+            json!({"score":search_distance::fuzzy_score(&tokens, &exact, &words)})
+        }
+        Some("semantic.chunk_text") => {
+            if !keys(input, &["text", "size"]) {
+                return error(id, "invalid_request");
+            }
+            let (Some(text), Some(size)) =
+                (input["text"].as_str(), input["size"].as_u64().and_then(|v| usize::try_from(v).ok()))
+            else { return error(id, "invalid_request"); };
+            let Some(chunks) = crate::semantic_chunk::partition(text, size) else {
+                return error(id, "invalid_request");
+            };
+            json!({"chunks":chunks})
+        }
+        Some("context.select_suffix") => {
+            if !keys(input, &["metadata", "token_limit"]) {
+                return error(id, "invalid_request");
+            }
+            let Some(metadata): Option<Vec<&str>> = input["metadata"].as_array()
+                .and_then(|values| values.iter().map(Value::as_str).collect())
+            else { return error(id, "invalid_request"); };
+            let Some(limit) = input["token_limit"].as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+            else { return error(id, "invalid_request"); };
+            let (start, available) = context_budget::select_suffix(&metadata, limit);
+            json!({"start":start,"available":available})
+        }
         Some("context.allocate_tokens") => {
             if !keys(input, &["needs", "available"]) {
                 return error(id, "invalid_request");
@@ -139,6 +230,50 @@ pub fn execute_pure(request: &Value) -> Value {
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
             json!({"prefix":context_budget::prefix_for_tokens(text, limit)})
         }
+        Some("archive.timeline_rows") => match crate::archive_timeline::evaluate(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("archive.wav_track") => match archive_wav::evaluate(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("scheduling.preflight") => match crate::scheduling::evaluate(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("limits.resolve") => match crate::limits::evaluate(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("question.acquire_blocker") => match question_acquire::evaluate(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("question.complete_ready") => match question_acquire::evaluate_completion(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("attachment.project_metadata") => match attachment_presentation::project_metadata(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("mail.present_body") => match crate::mail_display::evaluate(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("attachment.presentation") => match attachment_presentation::evaluate(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("group_create.validate_completion") => match crate::group_create_receipt::evaluate(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("telegram_member.validate_readback") => match crate::telegram_member_readback::evaluate(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
         Some("delivery.record_reconciliation") => match delivery_command::evaluate(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

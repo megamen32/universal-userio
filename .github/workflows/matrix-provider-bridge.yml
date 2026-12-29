@@ -1,7 +1,7 @@
 name: Проверки Matrix-моста MAX и VK
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['**', '!archive/**']
     paths:
       - 'deploy/matrix-provider-bridge/**'

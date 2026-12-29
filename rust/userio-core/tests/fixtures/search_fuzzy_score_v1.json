@@ -1,0 +1,229 @@
+[
+  {
+    "id": "all-exact",
+    "tokens": [
+      "a",
+      "alpha"
+    ],
+    "text": "a alpha",
+    "words": [
+      "a",
+      "alpha"
+    ],
+    "score": null
+  },
+  {
+    "id": "empty",
+    "tokens": [],
+    "text": "anything",
+    "words": [
+      "anything"
+    ],
+    "score": null
+  },
+  {
+    "id": "short-reject",
+    "tokens": [
+      "abc"
+    ],
+    "text": "abd",
+    "words": [
+      "abd"
+    ],
+    "score": null
+  },
+  {
+    "id": "short-exact-plus-typo",
+    "tokens": [
+      "ab",
+      "alpha"
+    ],
+    "text": "ab alpah",
+    "words": [
+      "ab",
+      "alpah"
+    ],
+    "score": 1
+  },
+  {
+    "id": "one-transpose",
+    "tokens": [
+      "alpha"
+    ],
+    "text": "alpah",
+    "words": [
+      "alpah"
+    ],
+    "score": 1
+  },
+  {
+    "id": "long-two-edits",
+    "tokens": [
+      "abcdefghij"
+    ],
+    "text": "abxdeyghij",
+    "words": [
+      "abxdeyghij"
+    ],
+    "score": 2
+  },
+  {
+    "id": "eight-two-edits-reject",
+    "tokens": [
+      "abcdefgh"
+    ],
+    "text": "abxdeygh",
+    "words": [
+      "abxdeygh"
+    ],
+    "score": null
+  },
+  {
+    "id": "nine-two-edits",
+    "tokens": [
+      "abcdefghi"
+    ],
+    "text": "abxdeyghi",
+    "words": [
+      "abxdeyghi"
+    ],
+    "score": 2
+  },
+  {
+    "id": "multi-token",
+    "tokens": [
+      "alpha",
+      "bravo"
+    ],
+    "text": "alpah barvo",
+    "words": [
+      "alpah",
+      "barvo"
+    ],
+    "score": 2
+  },
+  {
+    "id": "one-unmatched-reject",
+    "tokens": [
+      "alpha",
+      "bravo"
+    ],
+    "text": "alpah random",
+    "words": [
+      "alpah",
+      "random"
+    ],
+    "score": null
+  },
+  {
+    "id": "closest-unique",
+    "tokens": [
+      "alpha"
+    ],
+    "text": "alxha alpah alxxa",
+    "words": [
+      "alxha",
+      "alpah",
+      "alxxa",
+      "alpah"
+    ],
+    "score": 1
+  },
+  {
+    "id": "unicode-scalar",
+    "tokens": [
+      "архипелаг"
+    ],
+    "text": "архипеалг",
+    "words": [
+      "архипеалг"
+    ],
+    "score": 1
+  },
+  {
+    "id": "raw-case-not-folded",
+    "tokens": [
+      "alpha"
+    ],
+    "text": "ALPHA",
+    "words": [
+      "ALPHA"
+    ],
+    "score": null
+  },
+  {
+    "id": "raw-case-one-edit",
+    "tokens": [
+      "alpha"
+    ],
+    "text": "Alpha",
+    "words": [
+      "Alpha"
+    ],
+    "score": 1
+  },
+  {
+    "id": "exact-substring",
+    "tokens": [
+      "alpha"
+    ],
+    "text": "superalpha",
+    "words": [
+      "superalpha"
+    ],
+    "score": null
+  },
+  {
+    "id": "not-a-word-match",
+    "tokens": [
+      "hello"
+    ],
+    "text": "irrelevant",
+    "words": [
+      "hello"
+    ],
+    "score": null
+  },
+  {
+    "id": "length-gap",
+    "tokens": [
+      "alpha"
+    ],
+    "text": "al",
+    "words": [
+      "al"
+    ],
+    "score": null
+  },
+  {
+    "id": "empty-words",
+    "tokens": [
+      "alpha"
+    ],
+    "text": "other",
+    "words": [],
+    "score": null
+  },
+  {
+    "id": "emoji-scalar",
+    "tokens": [
+      "ab😀cd"
+    ],
+    "text": "ab😀dc",
+    "words": [
+      "ab😀dc"
+    ],
+    "score": 1
+  },
+  {
+    "id": "combining-scalar",
+    "tokens": [
+      "café"
+    ],
+    "text": "café",
+    "words": [
+      "café"
+    ],
+    "score": null
+  }
+]
