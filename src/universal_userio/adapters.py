@@ -34,6 +34,7 @@ from .channels.core import AdapterNotSupported
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 from .contracts import ChannelFile, ContactResolutionUnavailable, DeliveryNotSubmittedError, InboxMessage, ReplyDraft
 from .telegram_history_refresh import TELEGRAM_HISTORY_REFRESH
+from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 
 if TYPE_CHECKING:
     from .service import UserIOService
@@ -960,6 +961,28 @@ class HimalayaGmailOutbox:
         return f"{_GMAIL_PREFIX}{account}:{draft_id}:{outgoing_id}:{copy_state}"
 
 
+def stored_chat_fields(row, *, evaluator=None):
+    """Presentation only; callers keep the exact owned row and public identity."""
+    title = row["display_name"] or row["identity_id"] or row["sender"]
+    preview = str(row["preview"] or "")
+    unread = int(row["unread_count"])
+    if evaluator is not None:
+        result = evaluate_result(evaluator, "read.project_stored_chat_fields", {
+            "title": title, "preview": preview, "unread": unread,
+        })
+        if (type(result) is not dict or set(result) != {"title", "last_message_snippet", "unread"}
+                or type(result["title"]) is not str or result["title"] != title
+                or type(result["unread"]) is not int or result["unread"] != unread
+                or type(result["last_message_snippet"]) is not str
+                or len(result["last_message_snippet"]) != min(len(preview), 500)
+                or not preview.startswith(result["last_message_snippet"])):
+            raise CoreBindingError()
+        return result
+    # REMOVE_AFTER 2027-03-31: retire Python stored-list display projection
+    # after compiled scoped/unscoped parity and the existing selected cutover.
+    return {"title": title, "last_message_snippet": preview[:500], "unread": unread}
+
+
 class StoredChannelAdapter:
     """User-bound wrapper over UserIO's canonical conversations and draft queue."""
 
@@ -978,13 +1001,12 @@ class StoredChannelAdapter:
         records = self._store.conversations(
             source=self.channel, limit=max(1, min(limit, 100)), user_id=self._user_id
         )
+        evaluator = store_read_evaluator(self._store)
         return [
             {
                 "id": record["id"],
                 "channel": _public_channel(str(record["source"])),
-                "title": record["display_name"] or record["identity_id"] or record["sender"],
-                "last_message_snippet": str(record["preview"] or "")[:500],
-                "unread": int(record["unread_count"]),
+                **stored_chat_fields(record, evaluator=evaluator),
             }
             for record in records
         ]
@@ -1827,6 +1849,37 @@ def _chatgpt_stage_draft(
     return draft
 
 
+def _read_chat_summary(chat_id, channel, title, preview, unread, *, error, evaluator=None):
+    """Typed list identity, preserving each read adapter's lexical defaults."""
+    if evaluator is not None:
+        try:
+            outcome = evaluate_result(evaluator, 'read.project_chat_summary', {
+                'id':chat_id if isinstance(chat_id,str) else None, 'channel':channel,
+                'title':title, 'preview':preview, 'unread':unread})
+            if (type(outcome) is dict and set(outcome) == {'valid','summary'}
+                    and outcome['valid'] is True and type(outcome['summary']) is dict):
+                summary = outcome['summary']
+                if (set(summary) == {'id','channel','title','last_message_snippet','unread'}
+                        and type(summary['id']) is str and summary['id'] and summary['id'] == chat_id
+                        and summary['channel'] == channel and summary['title'] == title
+                        and type(summary['unread']) is type(unread) and summary['unread'] == unread
+                        and type(summary['last_message_snippet']) is str
+                        and len(summary['last_message_snippet']) == min(len(preview), 500)
+                        and preview.startswith(summary['last_message_snippet'])):
+                    return summary
+        except CoreBindingError:
+            pass
+        raise RuntimeError(error)
+    # REMOVE_AFTER 2027-03-31: remove duplicate Python summary reference after
+    # compiled parity on existing read lists; retain adapter account/lookup rules.
+    if (not isinstance(chat_id, str) or not chat_id or type(channel) is not str or not channel
+            or type(title) is not str or type(preview) is not str
+            or not (type(unread) is bool or type(unread) is int and unread == 0)):
+        raise RuntimeError(error)
+    return {'id':chat_id,'channel':channel,'title':title,
+            'last_message_snippet':preview[:500],'unread':unread}
+
+
 class ChatGPTCDPChannelAdapter:
     """Read page-visible ChatGPT chats via one explicitly configured CDP MCP sidecar."""
 
@@ -1844,7 +1897,8 @@ class ChatGPTCDPChannelAdapter:
         chats = result.get("chats")
         if not isinstance(chats, list):
             raise RuntimeError("chatgpt-cdp-mcp returned chats in an invalid format")
-        return [self._chat_summary(chat) for chat in chats if isinstance(chat, Mapping)]
+        return [self._chat_summary(chat, evaluator=store_read_evaluator(self._store))
+                for chat in chats if isinstance(chat, Mapping)]
 
     def read(self, *, chat_id: str | None = None, message_id: str | None = None) -> dict[str, Any]:
         if bool(chat_id) == bool(message_id):
@@ -1873,17 +1927,10 @@ class ChatGPTCDPChannelAdapter:
 
 
     @classmethod
-    def _chat_summary(cls, chat: Mapping[str, Any]) -> dict[str, Any]:
-        chat_ref = chat.get("chatRef")
-        if not isinstance(chat_ref, str) or not chat_ref:
-            raise RuntimeError("chatgpt-cdp-mcp returned a chat without chatRef")
-        return {
-            "id": chat_ref,
-            "channel": cls.channel,
-            "title": str(chat.get("title") or "ChatGPT"),
-            "last_message_snippet": str(chat.get("preview") or "")[:500],
-            "unread": bool(chat.get("unread", False)),
-        }
+    def _chat_summary(cls, chat: Mapping[str, Any], *, evaluator=None) -> dict[str, Any]:
+        return _read_chat_summary(chat.get("chatRef"), cls.channel, str(chat.get("title") or "ChatGPT"),
+            str(chat.get("preview") or ""), bool(chat.get("unread", False)),
+            error="chatgpt-cdp-mcp returned a chat without chatRef", evaluator=evaluator)
 
 
 class ChatGPTWebOutbox:
@@ -2096,7 +2143,7 @@ class ChatGPTWebChannelAdapter:
                 raise RuntimeError("ChatGPT returned conversations in an invalid format")
             for chat in items:
                 if isinstance(chat, Mapping):
-                    summary = self._chat_summary(chat)
+                    summary = self._chat_summary(chat, evaluator=store_read_evaluator(self._store))
                     summary["account"] = slug
                     _chatgpt_chat_accounts[(self._username, summary["id"])] = slug
                     chats.append(summary)
@@ -2125,14 +2172,9 @@ class ChatGPTWebChannelAdapter:
 
 
     @classmethod
-    def _chat_summary(cls, chat: Mapping[str, Any]) -> dict[str, Any]:
-        return {
-            "id": str(chat.get("id") or ""),
-            "channel": cls.channel,
-            "title": str(chat.get("title") or "ChatGPT"),
-            "last_message_snippet": "",
-            "unread": 0,
-        }
+    def _chat_summary(cls, chat: Mapping[str, Any], *, evaluator=None) -> dict[str, Any]:
+        return _read_chat_summary(chat.get("id"), cls.channel, str(chat.get("title") or "ChatGPT"), "", 0,
+            error="ChatGPT returned a chat without valid chat identity", evaluator=evaluator)
 
 
 # --- shared multi-account plumbing (adapter + outbox) ------------------------

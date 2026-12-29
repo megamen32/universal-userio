@@ -129,8 +129,17 @@ def mailbox_identity(message: GmailMessage, account_ref: str) -> str:
     return f"account_ref:{alias}"
 
 
-def readable_message_body(message: GmailMessage, account_ref: str = "") -> str:
+def readable_message_body(message: GmailMessage, account_ref: str = "", *, evaluator=None) -> str:
     identity = mailbox_identity(message, account_ref)
+    if evaluator is not None:
+        from ..rust_core_binding import CoreBindingError, evaluate_result
+        result = evaluate_result(evaluator, "mail.present_body", {
+            "identity":identity, "subject":message.subject, "body":message.body})
+        if type(result) is not dict or set(result) != {"text"} or type(result["text"]) is not str:
+            raise CoreBindingError()
+        return result["text"]
+    # REMOVE_AFTER 2027-03-14: retire duplicate Python mail presentation after
+    # the Rust ingress owns this DTO; mailbox identity and transport stay separate.
     body = message.body.strip()
     subject = " ".join(message.subject.split()) or "Без темы"
     return (

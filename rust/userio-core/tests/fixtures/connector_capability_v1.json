@@ -1,0 +1,137 @@
+{
+  "cases": [
+    {
+      "name": "normal",
+      "input": [
+        "channels.read",
+        "reply"
+      ],
+      "expected": {
+        "valid": true,
+        "capabilities": [
+          "channels.read",
+          "reply"
+        ]
+      }
+    },
+    {
+      "name": "duplicates",
+      "input": [
+        "reply",
+        "channels.read",
+        "reply"
+      ],
+      "expected": {
+        "valid": true,
+        "capabilities": [
+          "channels.read",
+          "reply"
+        ]
+      }
+    },
+    {
+      "name": "empty",
+      "input": [],
+      "expected": {
+        "valid": true,
+        "capabilities": []
+      }
+    },
+    {
+      "name": "exact-case-extension",
+      "input": [
+        "Reply",
+        "reply",
+        "synthetic.other"
+      ],
+      "expected": {
+        "valid": true,
+        "capabilities": [
+          "Reply",
+          "reply",
+          "synthetic.other"
+        ]
+      }
+    },
+    {
+      "name": "strict-strings-no-lexical-changes",
+      "input": [
+        "",
+        " reply ",
+        "пример",
+        "reply"
+      ],
+      "expected": {
+        "valid": true,
+        "capabilities": [
+          "",
+          " reply ",
+          "reply",
+          "пример"
+        ]
+      }
+    },
+    {
+      "name": "mapping-is-not-discovery",
+      "input": {
+        "channels.read": false
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "string-not-collection",
+      "input": "channels.read",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "numeric",
+      "input": 42,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "null",
+      "input": null,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "mixed-number",
+      "input": [
+        "channels.read",
+        1
+      ],
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "mixed-bool",
+      "input": [
+        "channels.read",
+        true
+      ],
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "nested",
+      "input": [
+        "channels.read",
+        [
+          "reply"
+        ]
+      ],
+      "expected": {
+        "valid": false
+      }
+    }
+  ]
+}

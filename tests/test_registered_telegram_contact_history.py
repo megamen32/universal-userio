@@ -1,15 +1,19 @@
 """Existing has_contacted username path using the registered native contract."""
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from universal_userio.connector_contract import ConnectorRegistry
 from universal_userio.contact_check import has_contacted
+from universal_userio.contact_start import ContactStartError
 from universal_userio.messenger import Messenger
 from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
 
 ACCOUNT="telegram:123"
 PEER="456"
+PROJECTION_FIXTURE=json.loads((Path(__file__).resolve().parents[1] / "rust/userio-core/tests/fixtures/contact_projection_v1.json").read_text(encoding="utf-8"))
 
 class FixtureConnector:
     def __init__(self):
@@ -96,6 +100,134 @@ class RegisteredContactHistory(unittest.TestCase):
         self.assertTrue(self.connector.calls)
         self.assertEqual(self.store._connection.execute("SELECT count(*) FROM conversations").fetchone()[0],0)
 
+    def prepare_contact(self, request_id):
+        return self.service.contact_starter.prepare(
+            user_id=self.store.default_user_id, account_ref=ACCOUNT, identifier="@fixture_user",
+            text="synthetic", request_id=request_id)
+
+    def test_registered_first_contact_refuses_invalid_projection_before_materialization(self):
+        for index, case in enumerate(PROJECTION_FIXTURE["cases"]):
+            if case["expected"]["valid"]:
+                continue
+            with self.subTest(case=case["name"]):
+                self.connector.result=case["result"]
+                with self.assertRaises(ContactStartError):
+                    self.prepare_contact(f"contact-fixture-{index:04}")
+                self.assertEqual(self.store._connection.execute("SELECT count(*) FROM conversations").fetchone()[0],0)
+                self.assertEqual(self.store._connection.execute("SELECT count(*) FROM drafts").fetchone()[0],0)
+        self.assertTrue(self.connector.calls)
+        self.assertTrue(all(row["operation"]=="contact.resolve" for row in self.connector.calls))
+
+    def assert_contact_projection_is_shared_by_both_registered_consumers(self):
+        for case in PROJECTION_FIXTURE["cases"]:
+            with self.subTest(case=case["name"]):
+                self.connector.result=case["result"]
+                before=len(self.connector.calls)
+                if case["expected"]["valid"]:
+                    peer=self.service.contact_starter.resolve(
+                        user_id=self.store.default_user_id, account_ref=ACCOUNT, identifier="@fixture_user")
+                    self.assertEqual(peer.peer_id,case["expected"]["peer_id"])
+                    self.assertEqual(peer.display_name,case["expected"]["display_name"])
+                    self.assertEqual(peer.detail,{"username":case["expected"]["username"],"phone":""})
+                else:
+                    with self.assertRaises(ContactStartError):
+                        self.service.contact_starter.resolve(
+                            user_id=self.store.default_user_id, account_ref=ACCOUNT, identifier="@fixture_user")
+                self.assertEqual([r["operation"] for r in self.connector.calls[before:]],["contact.resolve"])
+                # Existing read-history boundary must use the same exact decision.
+                before=len(self.connector.calls)
+                checked=self.check_contact()
+                if case["expected"]["valid"]:
+                    self.assertEqual(checked["scope"]["identity"],"resolved_telegram_username")
+                    self.assertEqual(checked["scope"]["peer_id"],case["expected"]["peer_id"])
+                    self.assertEqual([r["operation"] for r in self.connector.calls[before:]],["contact.resolve","history.refresh"])
+                else:
+                    self.assertEqual(checked["scope"]["identity"],"unresolved_telegram_username")
+                    self.assertEqual([r["operation"] for r in self.connector.calls[before:]],["contact.resolve"])
+
+    def test_reference_contact_projection_is_shared_by_both_registered_consumers(self):
+        self.assert_contact_projection_is_shared_by_both_registered_consumers()
+
+    @unittest.skipUnless(os.environ.get("USERIO_TEST_NATIVE_CORE")=="1", "compiled native gate not requested")
+    def test_compiled_contact_projection_through_both_registered_consumers(self):
+        import _userio_core
+        self.service.connector_registry=ConnectorRegistry(
+            {(self.store.default_user_id,ACCOUNT):[self.connector]},read_evaluator=_userio_core.evaluate)
+        self.assert_contact_projection_is_shared_by_both_registered_consumers()
+
+    def capability_core_response(self, request):
+        self.assertEqual(request["operation"],"connector.normalize_capabilities")
+        capabilities=self.connector.capabilities()
+        self.assertEqual(request["input"],{"capabilities":capabilities})
+        return json.dumps({"version":1,"request_id":request["request_id"],"ok":True,
+            "result":{"valid":True,"capabilities":sorted(set(capabilities))}}).encode()
+
+    def test_selected_core_success_is_used_by_both_registered_consumers(self):
+        seen=[]
+        def evaluate(raw):
+            request=json.loads(raw)
+            if request["operation"]=="connector.normalize_capabilities":
+                return self.capability_core_response(request)
+            self.assertEqual(request["operation"],"contact.telegram_projection")
+            self.assertEqual(request["input"],{"account_ref":ACCOUNT,"requested_username":"fixture_user",
+                "result":self.connector.result})
+            seen.append(request)
+            return json.dumps({"version":1,"request_id":request["request_id"],"ok":True,
+                "result":{"valid":True,"peer_id":PEER,"username":"fixture_user","display_name":"Fixture"}}).encode()
+        self.service.connector_registry=ConnectorRegistry(
+            {(self.store.default_user_id,ACCOUNT):[self.connector]},read_evaluator=evaluate)
+        peer=self.service.contact_starter.resolve(
+            user_id=self.store.default_user_id, account_ref=ACCOUNT, identifier="@fixture_user")
+        self.assertEqual(peer.peer_id,PEER)
+        self.assertEqual(peer.display_name,"Fixture")
+        checked=self.check_contact()
+        self.assertEqual(checked["scope"]["identity"],"resolved_telegram_username")
+        self.assertEqual(checked["scope"]["peer_id"],PEER)
+        self.assertEqual(len(seen),2)
+        self.assertEqual([row["operation"] for row in self.connector.calls],
+                         ["contact.resolve","contact.resolve","history.refresh"])
+
+    def test_selected_core_failure_never_falls_back_at_either_contact_boundary(self):
+        valid={"valid":True,"peer_id":PEER,"username":"fixture_user","display_name":"Fixture"}
+        for mode in ("reject","exception","malformed","wrong_id","foreign_peer","wrong_type","extra"):
+            seen=[]
+            def evaluate(raw):
+                request=json.loads(raw)
+                if request["operation"]=="connector.normalize_capabilities":
+                    return self.capability_core_response(request)
+                seen.append(request)
+                self.assertEqual(request["operation"],"contact.telegram_projection")
+                self.assertEqual(request["input"],{"account_ref":ACCOUNT,"requested_username":"fixture_user",
+                    "result":self.connector.result})
+                if mode=="exception":
+                    raise RuntimeError("fixture-private")
+                if mode=="malformed":
+                    return b"not-json"
+                result=dict(valid)
+                if mode=="reject":
+                    result={"valid":False}
+                if mode=="foreign_peer":
+                    result["peer_id"]="999"
+                if mode=="wrong_type":
+                    result["peer_id"]=456
+                if mode=="extra":
+                    result["account_id"]="telegram:999"
+                envelope={"version":1,"request_id":request["request_id"],"ok":True,"result":result}
+                if mode=="wrong_id":
+                    envelope["request_id"]+="x"
+                return json.dumps(envelope).encode()
+            self.service.connector_registry=ConnectorRegistry(
+                {(self.store.default_user_id,ACCOUNT):[self.connector]},read_evaluator=evaluate)
+            self.connector.calls.clear()
+            with self.subTest(mode=mode):
+                with self.assertRaises(ContactStartError):
+                    self.prepare_contact("contact-reject-0001")
+                self.assertEqual(self.check_contact()["scope"]["identity"],"unresolved_telegram_username")
+                self.assertEqual(len(seen),2)
+                self.assertEqual([r["operation"] for r in self.connector.calls],["contact.resolve","contact.resolve"])
+                self.assertEqual(self.store._connection.execute("SELECT count(*) FROM conversations").fetchone()[0],0)
+                self.assertEqual(self.store._connection.execute("SELECT count(*) FROM drafts").fetchone()[0],0)
+
     def test_generic_not_found_never_becomes_source_unoccupied_or_no_contact(self):
         self.connector.error="not_found"
         result=self.check_contact()
@@ -106,12 +238,17 @@ class RegisteredContactHistory(unittest.TestCase):
     def test_missing_or_ambiguous_capability_never_falls_back_to_qr(self):
         self.connector.capabilities=lambda:["history.refresh"]
         self.assertEqual(self.check_contact()["status"],"UNKNOWN")
+        with self.assertRaises(ContactStartError):
+            self.prepare_contact("contact-no-capability")
         self.assertEqual(self.connector.calls,[])
         self.connector.capabilities=lambda:["contact.resolve","history.refresh"]
         other=FixtureConnector()
         self.service.connector_registry=ConnectorRegistry({(self.store.default_user_id,ACCOUNT):[self.connector,other]})
         self.assertEqual(self.check_contact()["status"],"UNKNOWN")
+        with self.assertRaises(ContactStartError):
+            self.prepare_contact("contact-ambiguous")
         self.assertEqual(self.connector.calls+other.calls,[])
+        self.assertEqual(self.store._connection.execute("SELECT count(*) FROM conversations").fetchone()[0],0)
 
     def test_revoked_account_read_rejects_before_discovery(self):
         self.store._connection.execute("UPDATE provider_accounts SET can_read=0 WHERE id=?",(ACCOUNT,))

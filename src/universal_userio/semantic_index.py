@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Sequence
 from universal_userio.mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_task
 from universal_userio.limits import Limits, decode_saved_limits, limits_from_sources
+from universal_userio.rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 
 CHUNK_CHARS = 1200
 CHUNKS_PER_REQUEST = 8
@@ -136,6 +137,7 @@ def resolve_settings(store: Any, *, user_id: str | None = None,
         limits=limits_from_sources(
             environment,
             decode_saved_limits(saved.get("limits_json")),
+            evaluator=store_read_evaluator(store),
         ),
     )
     return settings if settings.configured() else replace(settings, enabled=False)
@@ -167,11 +169,44 @@ def instruction_query(model: str, query: str) -> str:
     return f"Instruct: {QUERY_INSTRUCTION}\nQuery: {text}"
 
 
-def chunk_text(body: str, size: int = CHUNK_CHARS) -> list[str]:
+def chunk_text(body: str, size: int = CHUNK_CHARS, *, evaluator=None) -> list[str]:
     """Split on whitespace where possible; a long unbroken block is hard-cut."""
+    # Preserve Python's exact whitespace/coercion contract (also used by the
+    # existing body hash). Only normalized text crosses the pure ABI.
     text = " ".join(str(body or "").split())
+    if evaluator is not None:
+        if type(size) is not int or size <= 0:
+            raise CoreBindingError()
+        # A larger size cannot change an already fitting text. Keep the wire
+        # bounded even for callers passing arbitrary-size Python integers.
+        result = evaluate_result(evaluator, "semantic.chunk_text",
+                                 {"text":text,"size":min(size,max(1,len(text)))})
+        if type(result) is not dict or set(result) != {"chunks"} or type(result["chunks"]) is not list:
+            raise CoreBindingError()
+        chunks = result["chunks"]
+        cursor = 0
+        for chunk in chunks:
+            # Stable vector slots require the exact original cut, not just
+            # contiguous text. Check boundaries against the original string
+            # (no repeated suffix copies) before any embedding/upsert effect.
+            end = len(text)
+            if end - cursor > size:
+                end = text.rfind(" ", cursor, cursor + size)
+                if end < cursor + size // 2:
+                    end = cursor + size
+            if (type(chunk) is not str or not chunk or len(chunk) != end - cursor
+                    or not text.startswith(chunk,cursor)):
+                raise CoreBindingError()
+            cursor = end
+            if cursor < len(text) and text[cursor] == " ":
+                cursor += 1
+        if cursor != len(text):
+            raise CoreBindingError()
+        return chunks
     if not text:
         return []
+    # REMOVE_AFTER 2027-04-30: retire the duplicate Python chunk partition
+    # after compiled semantic worker parity, without changing indexed identities.
     chunks: list[str] = []
     while len(text) > size:
         cut = text.rfind(" ", 0, size)
@@ -547,8 +582,9 @@ def index_rows(store: Any, settings: SemanticSettings, rows: Sequence[Any], *, u
     hints: dict[int, int] = {}
     plan: list[tuple[Any, int, str, str, int]] = []
     already_written: dict[int, int] = {}
+    evaluator = store_read_evaluator(store)
     for row in rows:
-        chunks = chunk_text(row["body"])
+        chunks = chunk_text(row["body"], evaluator=evaluator)
         digest = body_hash(row["body"])
         total = len(chunks)
         if not total:

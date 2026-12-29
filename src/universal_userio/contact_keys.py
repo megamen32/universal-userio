@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import hashlib
 
+from .rust_core_binding import CoreBindingError, evaluate_result
+
 EMAIL_SOURCES = frozenset({"mail", "email", "gmail"})
 
 
@@ -28,6 +30,7 @@ def peer_conversation_key(
     sender: str = "",
     *,
     native_sms: bool = False,
+    evaluator=None,
 ) -> str:
     """Return the conversation key the ingress uses for this exact peer.
 
@@ -40,6 +43,20 @@ def peer_conversation_key(
     account_ref = (account_ref or "").strip()
     peer_id = (peer_id or "").strip()
     sender = (sender or "").strip()
+    if evaluator is not None:
+        # The v1 wire contract retains Python's exact Unicode lexemes while
+        # the persisted provider/account branching executes in Rust.
+        result = evaluate_result(evaluator, "peer.conversation_key", {
+            "source":source,"account_ref":account_ref,"peer_id":peer_id,"sender":sender,
+            "sender_folded":sender.casefold(),"telegram_numeric_peer":peer_id.lstrip("-").isdigit(),
+            "native_sms":bool(native_sms),
+        })
+        if (type(result) is not dict or set(result) != {"conversation_key"}
+                or type(result["conversation_key"]) is not str or not result["conversation_key"]):
+            raise CoreBindingError()
+        return result["conversation_key"]
+    # REMOVE_AFTER 2027-03-31: retire the Python reference after installed
+    # callers switch to the validated native peer.conversation_key mode.
     if source == "yandex" and account_ref.startswith("yandex:") and peer_id:
         return f"yandex:{account_ref}:{peer_id}"
     if source == "max" and account_ref and peer_id:
