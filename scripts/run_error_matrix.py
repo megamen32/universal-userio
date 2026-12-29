@@ -56,10 +56,14 @@ def classify(answer: str) -> str:
     lowered = answer.lower()
     if "traceback" in lowered or "internal" in lowered:
         return "unsafe_internal"
+    if '"warnings":' in lowered:
+        return "warning_ignored"
     if '"ok":false' in lowered and ("field " in lowered or "required" in lowered or "allowed:" in lowered):
         return "actionable_validation"
     if "read_only_token" in lowered:
         return "scope_refusal"
+    if '"ok":true' in lowered:
+        return "accepted"
     if "not found" in lowered or '"results":[]' in lowered or '"conversation":null' in lowered:
         return "empty_or_not_found"
     return "opaque_or_provider"

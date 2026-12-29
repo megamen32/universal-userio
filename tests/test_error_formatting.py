@@ -58,7 +58,6 @@ def test_validate_tool_arguments_rejects_missing_wrong_and_unknown_fields():
     for arguments, expected in [
         ({}, "field channel: expected a required string"),
         ({"channel": 42}, "field channel: expected string, got integer"),
-        ({"channel": "Telegram"}, "field channel: expected one of telegram, whatsapp, got Telegram; allowed: telegram, whatsapp"),
         ({"channel": "telegram", "extra": True}, "field extra: expected no additional fields; allowed: channel, limit"),
     ]:
         try:
@@ -82,7 +81,53 @@ def test_json_rpc_validates_tool_schema_before_dispatch(tmp_path):
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "userio.channels.list", "arguments": arguments},
         }, principal=store.owner())
-    assert "field limit: expected integer, got string" in call({"limit": "many"})["result"]["structuredContent"]["error"]
-    assert "field nope: expected no additional fields" in call({"nope": True})["result"]["structuredContent"]["error"]
-    assert "field channel: expected one of" in call({"channel": "Telegram"})["result"]["structuredContent"]["error"]
+    assert "field limit: expected integer, got many" in call({"limit": "many"})["result"]["structuredContent"]["error"]
+    assert call({"nope": True})["result"]["structuredContent"]["warnings"] == [
+        "field nope is unknown and was ignored; known: channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref"
+    ]
+    assert call({"channel": "Telegram"})["result"]["structuredContent"]["ok"] is True
     store.close()
+
+
+def test_argument_validation_coerces_lossless_values_and_channel_aliases():
+    from universal_userio.error_formatting import validate_tool_arguments
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "channel": {"type": "string", "enum": ["telegram", "whatsapp"]},
+            "limit": {"type": "integer"},
+            "enabled": {"type": "boolean"},
+            "conversation_ids": {"type": "array", "items": {"type": "string"}},
+        },
+        "additionalProperties": False,
+    }
+    normalized, unknown = validate_tool_arguments(
+        schema, {"channel": "Telegram", "limit": "5", "enabled": "false", "conversation_ids": "chat-1"}
+    )
+    assert normalized == {"channel": "telegram", "limit": 5, "enabled": False, "conversation_ids": ["chat-1"]}
+    assert unknown == ()
+
+
+def test_read_only_unknown_fields_become_warnings_but_writes_refuse(tmp_path):
+    from universal_userio.mcp_surface import UserIOMcpSurface
+    from universal_userio.mcp_http import McpHttpEndpoint
+    from universal_userio.service import UserIOService
+    from universal_userio.store import SQLiteUserIOStore
+
+    store = SQLiteUserIOStore(tmp_path / "warnings.sqlite3")
+    surface = UserIOMcpSurface(store, UserIOService(store, object(), object()))
+    endpoint = McpHttpEndpoint(surface)
+    read = endpoint.post({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"userio.channels.list","arguments":{"unknown":"x"}}}, principal=store.owner())
+    payload = read["result"]["structuredContent"]
+    assert payload["ok"] is True
+    assert payload["warnings"] == ["field unknown is unknown and was ignored; known: channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref"]
+    write = endpoint.post({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"userio.messages.prepare","arguments":{"text":"hello","request_id":"req-1","unknown":"x"}}}, principal=store.owner())
+    assert "field unknown" in write["result"]["structuredContent"]["error"]
+    store.close()
+
+
+def test_enum_error_keeps_allowed_once_and_truncates_got():
+    from universal_userio.error_formatting import ToolValidationError
+    text = format_tool_error(ToolValidationError("channel", "a known value", "x" * 100, ("telegram", "whatsapp")))
+    assert text == "field channel: expected a known value, got " + ("x" * 37) + "...; allowed: telegram, whatsapp"
