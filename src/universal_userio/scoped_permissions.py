@@ -348,7 +348,7 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
             raise KeyError('chat_not_found')
         from .mcp_surface import UserIOMcpSurface
         return UserIOMcpSurface(store,service,principal)._include_read_media(
-            {'ok':True,**result},arguments=arguments,user_id=principal.user_id)
+            {'ok':True,**result},arguments=arguments,principal=principal)
 
     if name == 'userio.channels.download':
         file_ref = str(arguments['file_ref'])

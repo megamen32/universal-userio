@@ -11,6 +11,8 @@ import urllib.request
 import urllib.parse
 import uuid
 
+from .rust_core_binding import configured_read_evaluator, valid_read
+
 DEFAULT_HTTP_BYTES = 2 * 1024 * 1024
 MAX_HTTP_BYTES = 20 * 1024 * 1024
 
@@ -84,13 +86,18 @@ class HttpConnector:
 
 class ConnectorRegistry:
     """Only application configuration may create registrations, never MCP input."""
-    def __init__(self, registrations):
+    def __init__(self, registrations, *, read_evaluator=None):
+        self._read_evaluator = read_evaluator
         self.registrations = {key: tuple(value) for key, value in registrations.items()}
         self.local_media_factories = {}
         self.local_history_factories = {}
         self.local_messenger_factories = {}
         self.http_file_send_policies = {}
         self.draft_upload_factories = {}
+
+    @property
+    def read_evaluator(self):
+        return self._read_evaluator
 
     def http_file_send_mode(self, user_id, account_ref, conversation):
         if self.has_account(user_id, account_ref):
@@ -151,6 +158,7 @@ class ConnectorRegistry:
 
     @classmethod
     def from_environment(cls, local_factories=None):
+        read_evaluator = configured_read_evaluator()
         entries = json.loads(os.environ.get('USERIO_CONNECTORS_V1', '[]'))
         if not isinstance(entries, list):
             raise ValueError('invalid connector configuration')
@@ -172,7 +180,7 @@ class ConnectorRegistry:
             if policy != (DEFAULT_HTTP_BYTES, 99):
                 connector.http_download_policy = policy
             registrations.setdefault(key, []).append(connector)
-        return cls(registrations)
+        return cls(registrations, read_evaluator=read_evaluator)
 
     def has_account(self, user_id, account_ref):
         return (user_id, account_ref) in self.registrations
@@ -230,6 +238,13 @@ class ConnectorRegistry:
 
     def read(self, user_id, account_ref, target):
         result = self.execute(user_id, account_ref, 'channels.read', target)
+        if self._read_evaluator is not None:
+            if not valid_read(self._read_evaluator, 'read.validate_one', {'target':target,'result':result}):
+                raise ConnectorError('unknown')
+            return result
+        # REMOVE_AFTER 2027-02-21: retire only the duplicate Python read-result shape validator;
+        # use installed, compiled read.validate_one via the one core binding after exact fixture,
+        # authorized consumer, malformed/error and rollback parity. Keep selection/execute/auth.
         key = 'chat' if 'chat_id' in target else 'message'
         if set(result) != {key} or not isinstance(result[key], dict):
             raise ConnectorError('unknown')
@@ -244,6 +259,14 @@ class ConnectorRegistry:
                 return None
             raise
         result = self.execute(user_id, account_ref, 'history', target, connector=connector)
+        if self._read_evaluator is not None:
+            if not valid_read(self._read_evaluator, 'history.validate_stored',
+                              {'account_ref':account_ref,'target':target,'result':result}):
+                raise ConnectorError('unknown')
+            return result
+        # REMOVE_AFTER 2027-02-21: retire only the duplicate Python stored-history result validator;
+        # history.validate_stored must preserve exact account/conversation, cursor, bounds,
+        # fresh/partial/read-ACK distinctions and errors after packaged cutover. Keep select/None policy.
         if (result.get('schema') != 'userio.messenger.v1' or result.get('account_ref') != account_ref
                 or result.get('conversation_id') != target['conversation_id']
                 or not isinstance(result.get('messages'), list) or len(result['messages']) > target['limit']
@@ -281,6 +304,41 @@ class MessengerConnector:
                 from .contracts import DeliveryNotSubmittedError
                 raise DeliveryNotSubmittedError(str(error)) from error
             raise
+
+    def resolve_username(self, username):
+        """Existing username history uses the registered read-only identity RPC.
+
+        The caller applies the existing account-wide identity/history scope.
+        Unlike the legacy mixed /resolve route, this never supports phone input.
+        """
+        from .messenger_telegram_mirror import IdentityReadUnavailable
+        if not isinstance(username, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{4,31}', username):
+            raise ValueError('invalid_telegram_username')
+        account = next((row for row in self.store.accounts(user_id=self.authorized_user)
+                        if row['id'] == self.account_ref), None)
+        if (not account or account['provider'] != 'telegram' or not account['enabled']
+                or 'read' not in account['capabilities']
+                or not self.store.capability_enabled('read', user_id=self.authorized_user)):
+            raise PermissionError('contact_resolution_forbidden')
+        try:
+            result = self.registry.execute(self.authorized_user, self.account_ref,
+                                           'contact.resolve', {'username': username})
+        except ConnectorError as error:
+            if str(error) == 'forbidden':
+                raise PermissionError('contact_resolution_forbidden') from None
+            # V1 generic errors do not prove a particular native RPC code or
+            # retry interval; preserve UNKNOWN instead of inventing absence.
+            raise IdentityReadUnavailable() from None
+        peer = result.get('peer_id')
+        if (not isinstance(peer, str) or not re.fullmatch(r'[1-9][0-9]{0,18}', peer)
+                or not isinstance(result.get('username'), str)
+                or result['username'].casefold() != username.casefold()
+                or any(key in result and result[key] != self.account_ref
+                       for key in ('account_ref', 'account_id'))):
+            raise IdentityReadUnavailable('INVALID_RESPONSE')
+        # The native result need not repeat account_ref: the registry
+        # selects exactly the configured user/account and verifies request id.
+        return {'account_ref': self.account_ref, 'peer_id': peer}
 
     def media(self, projected, *, attachment_index=0):
         connector = self.registry.select(self.authorized_user, self.account_ref, 'download')

@@ -73,11 +73,24 @@ def _safe_relative(value: str) -> PurePosixPath:
     return path
 
 
-def _is_managed_source(path: str) -> bool:
+def native_core_source(path: str) -> bool:
+    """Inputs to the private ABI3 module, never generated artifacts/tests."""
+    if path == "deploy/containers/check_userio_core.py":
+        return True
+    for crate in ("rust/userio-core/", "rust/userio-core-python/"):
+        if path.startswith(crate):
+            relative = path.removeprefix(crate)
+            return relative in ("Cargo.toml", "Cargo.lock") or (
+                relative.startswith("src/") and relative.endswith(".rs"))
+    return False
+
+
+def _is_managed_source(path: str, *, container_native: bool = False) -> bool:
     return (
         path == "pyproject.toml"
         or path in _SERVICE_PATHS
         or path.startswith("src/universal_userio/")
+        or (container_native and native_core_source(path))
     )
 
 
@@ -120,7 +133,7 @@ def _manifest_payload(manifest: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validate_manifest(manifest: Mapping[str, Any]) -> list[dict[str, str]]:
+def _validate_manifest(manifest: Mapping[str, Any], *, container_native: bool = False) -> list[dict[str, str]]:
     if set(manifest) != {"schema_version", "commit", "entries", "manifest_sha256"}:
         raise ReleaseError("manifest has unexpected fields")
     if manifest.get("schema_version") != 1 or isinstance(manifest.get("schema_version"), bool):
@@ -142,7 +155,7 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[dict[str, str]]:
         path = raw.get("path")
         mode = raw.get("mode")
         sha = raw.get("sha256")
-        if not isinstance(path, str) or not _is_managed_source(path):
+        if not isinstance(path, str) or not _is_managed_source(path, container_native=container_native):
             raise ReleaseError("manifest contains an unmanaged path")
         normalized = _safe_relative(path).as_posix()
         if normalized != path or path in seen:
@@ -164,7 +177,7 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[dict[str, str]]:
 
 
 def build_manifest(source: str | Path, remote_ref: str = "origin/main",
-                   revision: str | None = None) -> dict[str, Any]:
+                   revision: str | None = None, *, container_native: bool = False) -> dict[str, Any]:
     source_root = Path(source).resolve(strict=True)
     commit = (_source_identity(source_root, remote_ref) if revision is None
               else _pinned_identity(source_root, remote_ref, revision))
@@ -178,6 +191,9 @@ def build_manifest(source: str | Path, remote_ref: str = "origin/main",
         "pyproject.toml",
         "src/universal_userio",
         *_SERVICE_PATHS,
+        *(("rust/userio-core/Cargo.toml", "rust/userio-core/Cargo.lock", "rust/userio-core/src",
+           "rust/userio-core-python/Cargo.toml", "rust/userio-core-python/Cargo.lock", "rust/userio-core-python/src",
+           "deploy/containers/check_userio_core.py") if container_native else ()),
     )
     entries: list[dict[str, str]] = []
     for record in raw.split(b"\0"):
@@ -193,7 +209,7 @@ def build_manifest(source: str | Path, remote_ref: str = "origin/main",
             raise ReleaseError("git ls-tree returned an invalid record") from error
         if object_type != "blob" or mode == "120000":
             raise ReleaseError(f"manifest refuses symlink or non-blob: {path}")
-        if mode not in {"100644", "100755"} or not _is_managed_source(path):
+        if mode not in {"100644", "100755"} or not _is_managed_source(path, container_native=container_native):
             raise ReleaseError(f"manifest refuses unsupported tracked path: {path}")
         content = _git(source_root, "cat-file", "blob", object_id)
         entries.append(
@@ -210,7 +226,7 @@ def build_manifest(source: str | Path, remote_ref: str = "origin/main",
         "entries": entries,
     }
     payload["manifest_sha256"] = _sha256(_canonical_json(payload))
-    _validate_manifest(payload)
+    _validate_manifest(payload, container_native=container_native)
     return payload
 
 

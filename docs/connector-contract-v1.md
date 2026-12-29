@@ -142,6 +142,32 @@ For a trusted binding needing the existing Dion HTTP media limits, add `"http_do
 
 The `channels.read` wire operation supports one exact target, not cursor pagination. `before_id` on a configured connector is rejected; `history_limit` is applied by the core to the returned messages. Stored Messenger history retains its existing offline pagination semantics.
 
+## Explicit human read acknowledgement
+
+The existing human conversation read action has a distinct native connector
+operation `read.ack`, never an implicit effect of `channels.read` or
+`history.refresh`. Only the authorized human read path (including its
+existing automatic/stealth preference) dispatches this operation. Request
+input is `{"conversation_id":"...","peer_ref":"...","message_id":"...","max_id":77}`
+with the exact locally owned non-outgoing cursor and positive native ID.
+The registered verified owner must have account read permission; send/reply
+permission is not required. No generic public Messenger mutation tool or
+new account grant is created.
+
+On Telegram native owner, the connector uses messages.GetPeerDialogs to
+observe this exact dialog's inbox read watermark and messages.ReadHistory
+(or channels.ReadHistory for channels). It sends at most once per request
+when the observed watermark is below the requested cursor, then reads the
+same watermark again even if the RPC reply is lost. Only a watermark at
+least the requested ID confirms this monotonic effect. An already reached
+watermark requires no new mutation. A missing/mismatched/insufficient
+readback is not success; no blind retry. The accepted v1 result is
+`{"account_ref":"...","peer_ref":"...","max_id":77,"read_inbox_max_id":77,"provider_read_acknowledged":true}`
+with outer `effect:accepted`. Core validates identity and watermark before
+updating local read state. Registered accounts do not fall back to another
+owner; unregistered legacy QR accounts retain their old read receipt path
+until native cutover. Passive reads never call this operation.
+
 ## Stored Messenger history
 
 The canonical Messenger capability `history` is a read-only v1 operation. Its input is `{"conversation_id":"...","limit":50,"cursor":""}`; `limit` is 1–100 and `cursor` is an opaque, account-and-conversation-bound continuation. The successful `result` is the existing `userio.messenger.v1` stored-history response: `schema`, `account_ref`, `conversation_id`, `messages`, `next_cursor`, `partial`, `fresh:false`, `mode:"stored"` and `more_stored`. Messages retain their existing projection and ordering. This operation never acknowledges or marks provider messages as read and does not request a provider refresh. Unregistered accounts, registrations that advertise no history, and a single unreachable registration retain local offline history. Multiple handlers with indeterminate discovery, overlapping handlers, and any denial or failure after history dispatch fail closed without fallback. User, account and room authorization precede discovery. Cursor validity and source account binding are enforced by the selected connector.

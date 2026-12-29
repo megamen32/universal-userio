@@ -25,3 +25,7 @@ pub mod history_page;
 mod contact_resolve;
 
 mod group_create;
+
+mod typing;
+
+mod read_ack;

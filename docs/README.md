@@ -86,6 +86,7 @@
 
 ## Дополнительные справочники
 
-- [Telegram ingress worker (`userio-telegram-ingress.service`)](../deploy/telegram-qr-connector/README.md)
+- [Telegram Rust connector](../connectors/telegram-grammers/README.md)
+- [Historical Node Telegram compatibility reference](../deploy/telegram-qr-connector/README.md)
 
 [Поиск всей истории: текст, смысл и исходные сообщения](history-search.md).

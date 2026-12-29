@@ -21,6 +21,12 @@ FROM rust:1.95-trixie AS archive-intake-build
 WORKDIR /build
 COPY tools/userio-archive-intake /build
 RUN cargo build --release --locked
+# One image-private ABI3 build; no Python or second compiler stage needed.
+COPY rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock /build/rust/userio-core/
+COPY rust/userio-core/src /build/rust/userio-core/src
+COPY rust/userio-core-python/Cargo.toml rust/userio-core-python/Cargo.lock /build/rust/userio-core-python/
+COPY rust/userio-core-python/src /build/rust/userio-core-python/src
+RUN PYO3_NO_PYTHON=1 PYO3_BUILD_EXTENSION_MODULE=1 cargo build --release --locked --manifest-path /build/rust/userio-core-python/Cargo.toml
 
 # Mail client with the exact version and features the running service uses.
 FROM rust:1.95-trixie AS himalaya-build
@@ -66,6 +72,15 @@ RUN cd /opt/userio-whatsapp-qr && npm ci --omit=dev --no-audit --no-fund \
     && mkdir -p /opt/userio-matrix-bridge /run/userio /opt/userio-migration-deps
 COPY --chmod=0644 pyproject.toml /opt/universal-userio/
 COPY --chmod=u=rwX,go=rX src /opt/universal-userio/src
+# Install just the locked release extension in the final interpreter's import
+# path. Retain its exact build inputs for the existing source-hash preflight.
+COPY --from=archive-intake-build --chmod=0644 /build/rust/userio-core-python/target/release/lib_userio_core.so /usr/local/lib/python3.12/site-packages/_userio_core.abi3.so
+COPY --from=archive-intake-build --chmod=0644 /build/rust/userio-core/Cargo.toml /build/rust/userio-core/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core/
+COPY --from=archive-intake-build --chmod=u=rwX,go=rX /build/rust/userio-core/src /opt/universal-userio/native-core-source/rust/userio-core/src
+COPY --from=archive-intake-build --chmod=0644 /build/rust/userio-core-python/Cargo.toml /build/rust/userio-core-python/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core-python/
+COPY --from=archive-intake-build --chmod=u=rwX,go=rX /build/rust/userio-core-python/src /opt/universal-userio/native-core-source/rust/userio-core-python/src
+COPY --chmod=0644 deploy/containers/check_userio_core.py /opt/universal-userio/native-core-source/check_userio_core.py
+RUN python -I /opt/universal-userio/native-core-source/check_userio_core.py
 COPY --chmod=u=rwX,go=rX deploy/whatsapp-qr-connector /opt/userio-whatsapp-qr
 COPY --chmod=0644 deploy/matrix-provider-bridge/bridge.py /opt/userio-matrix-bridge/bridge.py
 COPY --from=himalaya-build /out/bin/himalaya /opt/userio-migration-deps/himalaya

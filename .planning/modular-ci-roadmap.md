@@ -200,3 +200,238 @@ trigger, selected-vs-full shadow report with no unexplained omissions,
 verified exact-head required aggregation/merge/release gates and owner
 approval to change required checks. This document does not claim that CI
 has already been changed, collected, run or sped up.
+
+## Prototype evidence: second explicit mapping pass (shadow only)
+
+The local prototype uses `ci/test-modules.toml` and
+`tools/select_tests.py`; it does not activate any workflow. Its
+`--audit-python` option parses tracked source and test text (not imports or
+test execution) and checks observed static/literal import edges, test-fixture
+importers, unclassified source importers, and relevant unresolved dynamic
+loaders. Recognized shared source importers are explicit boundary stops:
+their direct tests are checked, and a change to the shared source itself
+always requires full. This is only lower-bound evidence, not a complete
+runtime dependency graph. Production activation still needs both base/head
+graphs, per-language/native runner coverage, shadow comparison and exact
+candidate aggregation described above.
+
+Source-level conservative decisions from inspected imports:
+- MAX wire codec is pure; its direct max_client consumer reaches native
+  adapter/account/ingress/runtime, so include the observed MAX fixtures,
+  MAX connector and file/HTTP/common-history boundaries. Changes to the
+  mixed auth/effect max_client module itself still require full.
+- Telegram media descriptor and DION parser have direct synthetic imports;
+  retain native/media/history boundaries. VK credential/native mutation
+  code, DION crypto/auth and Matrix crypto remain full.
+- Voice projection imports into session MCP and dynamic test file loaders;
+  include the observed voice fixture users. Voice recording/transcription,
+  STT provider key/route selection, runtime/bridge and session MCP remain
+  full. Archive ingress and bridge tests include the shared mount/readback
+  and cross-call handover fixture consumers.
+- File staging/readback tests now include direct HTTP/task mandate, OCR,
+  history/search and provider attachment consumers. A changed shared
+  boundary test selects every module naming it; it is not owned exclusively
+  by the test's filename.
+
+Second pass inventory: 326 tracked Python test files (prototype test
+included), 73 explicitly selected vs 24 before, 253 still full; 193
+tracked source Python files, 20 explicitly selected vs 15 before, 173
+full. All tracked paths classified; no missing exact referenced test
+paths. Counts are file assignments, not collected cases or savings.
+The final MAX wire sample passes the Python import audit with 21 selected
+test files and 535 tracked Python texts examined. Telegram pure descriptor
+and secretary projection pass the audit with 7 and 13 selected files
+respectively, while a Gmail sent-reconciliation change (14 in the basic
+manifest) expands to full because the observed reachability crosses
+unmapped/shared runtime sources and missing/dynamic test consumers.
+Shared connector contract remains full. This intentionally rejects a
+seemingly attractive but unproven mail-only shortcut.
+
+Selector synthetic tests include missing fixture-consumer detection,
+relevant dynamic import fallback, shared and renamed/unmapped path cases,
+and one provider/voice boundary selection. No actual product suite,
+workflow, provider effect or release was run by this prototype.
+
+## Hosted-runner setup and duplicate triggers (follow-up, 2026-12-29)
+
+### Evidence before optimization
+
+Read-only GitHub Actions metadata at 2026-12-28 23:35:04 UTC. Public-build
+run 52405862637, tests job 162105519606, exact head
+`e607bfe0d304be198670b0e9ccea691d925e9b95`: job started 23:24:53;
+the combined "Install what the tests take from the system" step started
+23:24:57 and remained in progress after 10m07s. Archive helper, pip and
+pytest had not started. The workflow was created 23:11:07, so roughly
+13m46s also elapsed before this job started (queue/orchestration, not test
+execution). `gh run view --job ... --log` returned "job ... is still in
+progress; logs will be available when it is complete." The combined step
+contains apt update, ffmpeg install and namespace sysctl. The observed delay
+cannot yet be attributed to one command, an apt mirror, locks or the
+runner; no assumption about the cause is justified without the completed log.
+
+Comparable public-build jobs, seconds from recorded step boundaries:
+
+| Run / tests job | apt+sysctl | Rust archive helper | pip | pytest |
+|---|---:|---:|---:|---:|
+| 52401453009 / 162090679140 (green) | 14 | 17 | 42 | 109 |
+| 52401672786 / 162091438137 (test failure) | 13 | 16 | 42 | 119 |
+| 52404637248 / 162101450770 (cancelled) | 20 | 16 | 39 | 92 before cancellation |
+
+These small samples show the >10m setup is anomalous; they do not establish
+typical percentiles, prove a mirror fault, or estimate aggregate savings.
+Reproduce without starting a workflow:
+
+```sh
+gh api repos/megamen32/universal-userio/actions/jobs/162105519606 \
+  -q '{id,run_id,head_sha,status,conclusion,started_at,completed_at,steps}'
+gh api 'repos/megamen32/universal-userio/actions/runs/52401453009/jobs?per_page=100' \
+  -q '.jobs[]|select(.name=="tests")|{id,started_at,completed_at,steps}'
+gh api 'repos/megamen32/universal-userio/actions/runs?head_sha=e607bfe0d304be198670b0e9ccea691d925e9b95&per_page=100' \
+  -q '{total_count,workflows:[.workflow_runs[]|{name,event,status,conclusion,id}]}'
+```
+
+The last query returned 19 runs for that head: one public clone builds PR
+run, two policy PR runs, and eight identical **workflow names running on both
+push and pull_request** (16 runs): connector live history, Dion live
+history, history routing completion, local history bindings, MAX offline
+connector, mirror history binding, relay history binding, VK live history.
+All sixteen were successful by the snapshot. Each uses a broad
+`src/universal_userio/**` trigger. This is proven duplicate scheduling for
+the same commit, although some push/PR checkout trees or required contexts
+can differ and equivalence must be demonstrated before consolidation.
+
+### Small, separately reviewable implementation steps
+
+1. **Split and instrument the existing combined step first.** Pin hosted
+   runner family `ubuntu-24.04` instead of floating `ubuntu-latest` after
+   checking existing fixture compatibility; record actual runner image
+   revision, OS/arch, Python minor and tool versions (runner family is not an
+   immutable image digest). Keep existing action SHA pins. Log start/end and
+   bounded named phases for tool preflight, apt update, install, ffmpeg
+   verification, namespace probe and Rust/pip setup. Print version/package
+   and timings only, never environment variables or credentials.
+2. **Preflight before apt.** Verify installed ffmpeg version and a small
+   deterministic PCM resampling/transcoding smoke using the same required
+   mode as `tests/test_stt_provider_compatibility.py:131`. If the installed
+   executable matches reviewed compatibility/version policy and smoke passes,
+   no apt call is needed. If missing or incompatible, resolve/install a
+   reviewed package version (or distribution-supported version range with
+   recorded exact resolved package) from existing trusted Ubuntu repositories,
+   with bounded acquire retries/timeouts and separate step budgets. Example
+   policy to validate in shadow: apt update budget 120s, install budget
+   180s, two bounded acquire attempts, then fail with exact phase; no
+   unbounded retry or silent test skip. Verify version and smoke again.
+   Do not restore shared dpkg databases, system libraries, or apt lists
+   from an opaque mutable cache. A pinned .deb cache is optional later:
+   key on runner family+arch+reviewed dependency lock/hash, require trusted
+   signed repository metadata and exact package hashes, and install normally
+   into the disposable runner. First measure whether this is worthwhile:
+   normal apt+sysctl was only 13–20s in observed cases.
+3. **Separate namespace/ffmpeg/archive prerequisites by test module.**
+   `tests/test_whatsapp_bind_diagnostics.py:53,119` invokes
+   `unshare -Urn`; probe that exact operation. If already available,
+   skip the redundant sysctl; otherwise apply the existing narrowly scoped
+   override only on the disposable runner for the namespace group and probe
+   again. If unsupported, fail that required test job; never widen security
+   settings, skip the case, or apply it on user servers. The full integrated
+   suite still gets every prerequisite. Archive helper is required by
+   `tests/test_agentcall_archive_push.py:83`; compile the fixture helper
+   only for that dependency group and full suite, using the existing pinned
+   Rust 1.95.0 minimal toolchain, locked Cargo manifest and
+   `fixture-mountinfo` feature. Verify the toolchain before installing.
+   Cache Cargo downloads/registry/git from keyed trusted cache; optionally
+   cache compatible build intermediates by OS/arch/rustc+Cargo.lock+
+   features/target. Build and validate the actual candidate source; never
+   treat a reused binary/old head as current test proof. Keep fixture binary
+   hash in the job receipt.
+4. **Cache dependency downloads, not success.** Use existing pinned
+   setup-python action's pip download-cache support keyed by Python+runner
+   and approved dependency manifests/lock; still install/check each required
+   extras group. Existing pyproject dependency ranges are not an immutable
+   lock; migrate to an audited test dependency lock (including pytest-xdist)
+   in a separate reviewed reproducibility change, not a silent resolver
+   version change. For web, cache npm downloads keyed by lock+Node+runner
+   and still execute `npm ci` and build. For native tools, cache compatible
+   downloads first and key any compiled results by exact source/locked build
+   inputs. Cold/missing/stale cache must fall back to verified setup or fail
+   explicitly. Never require a new self-hosted runner or paid cache/storage
+   product, increase spending limit, or restore secrets from cache.
+5. **Eliminate duplicate workflow triggers only after coverage parity.**
+   Preserve all currently required checks during shadow. Export exact
+   invocation/fixture/environment/artifact manifests for the eight broad
+   offline workflows; reconcile overlaps, then converge on one
+   always-scheduled PR/merge-candidate aggregator and reusable module matrix.
+   Prefer branch push only for protected main/integration and explicit
+   non-PR use where needed; do not trigger duplicate branch-push and PR
+   jobs for the same candidate. A push event can differ from a PR candidate
+   merge tree: only dedupe proven identical exact tested SHA + setup +
+   case/fixture inputs, not job label or source SHA alone. Keep mandatory
+   full shared/auth/storage/schema, exact assembled release and scheduled
+   full gates; current path-filtered proof cannot substitute missing checks.
+   Change branch protection with the existing owner-approved process only
+   after equivalent accepted required contexts exist.
+
+### Benchmark and roll-forward gate
+
+Measure on already scheduled ordinary PR/integration runs first; do not
+create extra expensive full runs solely for benchmarking without approval.
+Export job and step timestamps (GitHub metadata), candidate SHA, selected
+module/group, runner image version, package/dependency lock hashes, cache
+hit/miss, toolchain, exact fixture/collection count, retries, outcome.
+Separate workflow-created-to-job-start queue time from setup and test run
+time. Record cold and warm cache cohorts, successful vs failed/cancelled
+separately; compare median/p95 only with adequate repeated samples.
+For each change compare identical case/fixture scope and exact candidate
+where feasible; report job count, runner minutes and critical-path elapsed
+time, not just one unusually slow step. Re-run mandatory full unchanged
+during selector shadow; compare selected vs full failure/coverage IDs.
+Preflight/setup failure must produce a failed required check with useful
+phase evidence, not false green. If performance improves but fixture coverage
+or reproducibility regresses, revert that small setup change and keep full
+checks. No workflow, budget, runner or deployment change is made by this note.
+
+## Exact Git candidate evidence adapter (shadow-only follow-up)
+
+Run locally with two full immutable commit IDs, not a branch label or a
+caller-provided list of changed paths:
+
+    python -m tools.select_git_tests --repo . --base <40-hex-base> --head <40-hex-tested-candidate> --event pull_request
+
+The adapter executes read-only Git queries, requires the target base to be
+an ancestor of the tested candidate (a divergent raw feature head goes to
+full), parses NUL-separated name-status with both rename/copy paths, and
+reads the manifest and tracked regular Python source/test blobs from both
+exact trees. Its output carries exact base/head, diff/manifest and per-tree
+Python source graph hashes, and both audit results. An unstaged working-tree
+change is not evidence for the selected candidate. Missing refs, malformed
+or non-UTF8 paths, untrusted/nonregular source evidence, timeout, unknown
+manifest paths, changed manifest or missing referenced test files force
+full. Additions/deletions/renames audit the corresponding old/new side
+without inventing missing files. Changed non-Python source without graph
+evidence remains full. The graph is still a lower-bound static Python audit;
+Rust/Cargo/JS and runtime declarations need their own evidence before
+activation.
+
+Protected main push, merge queue, release, scheduled and explicit manual
+runs deliberately demand full without selective gating. Unknown event
+also demands full. This is a source-only adapter: it does not schedule
+CI, run tests, perform a checkout/fetch, approve a merge or interpret
+\`requires_full_suite\` as an actual test pass. Synthetic Git repository
+tests exercise exact snapshots, dirty worktree independence, NUL paths,
+rename/delete, missing base or divergent head, manifest changes, unknown
+importers and protected events. The future required exact-head aggregator
+still needs implementation and approval before wire-up.
+
+### Shadow observation in the existing public-clone test job
+
+The proposed step uses the existing full-depth checkout and standard Python
+before dependency installation. On a PR, the event base and source head
+must be the two exact parents of the checked-out event merge candidate
+(`GITHUB_SHA`), not current branch tips. A direct source checkout, stale
+or shallow history, an unrecognized event, mismatched parents, incomplete
+mapping or a bounded 45-second tool timeout produces an advisory full
+decision. Main and other integrated/protected events report full directly.
+The step only writes JSON to its own job log, never job outputs. It adds no
+checkout/fetch, dependencies, selected test runs or new job and leaves the
+existing unconditional full pytest command and all other checks in place.
+Rollback is removal of that one logging step; selector tests remain offline.

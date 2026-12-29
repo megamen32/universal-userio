@@ -2631,11 +2631,15 @@ def handler(
                 if mode not in {"text", "semantic", "hybrid"}:
                     self._reply(400, {"error": "invalid mode"}); return
                 if scope == "message":
-                    found = search_messages(
-                        service._store, text, source=source, account_ref=account_ref,
-                        limit=min(limit, 200), user_id=user_id, match_type=match_type, offset=offset,
-                        conversation_ids=raw_ids, mode=mode, base_url=PUBLIC_WEB_URL,
-                    )
+                    from .rust_core_binding import CoreBindingError
+                    try:
+                        found = search_messages(
+                            service._store, text, source=source, account_ref=account_ref,
+                            limit=min(limit, 200), user_id=user_id, match_type=match_type, offset=offset,
+                            conversation_ids=raw_ids, mode=mode, base_url=PUBLIC_WEB_URL,
+                        )
+                    except CoreBindingError:
+                        self._reply(502, {"error": "unknown"}); return
                     for entry in found["results"]:
                         entry["analysis_policy"] = service._store.evaluate_workspace_chat(
                             conversation_id=str(entry["conversation_id"]), user_id=user_id,

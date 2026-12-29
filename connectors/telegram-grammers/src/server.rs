@@ -74,12 +74,110 @@ impl VerifiedOwner {
         }
     }
 }
+/// Reuse the connector's durable claim journal for one exact ephemeral
+/// typing action. A later pulse has a new request id; replaying an old
+/// receipt must not refresh or cancel a current typing indicator.
+fn typing_dispatch(
+    config:&Config,id:&str,input:&Value,journal:&std::path::Path,
+    invoke:impl FnOnce()->Result<Value,&'static str>,
+)->Value{
+    use std::os::unix::fs::{MetadataExt,PermissionsExt};
+    let rejected=|code|json!({"version":1,"request_id":id,"ok":false,"error":{"code":code,"effect":"none"}});
+    let unknown=||json!({"version":1,"request_id":id,"ok":false,"error":{"code":"unknown"}});
+    let before=|code|match code {
+        "invalid_request"=>rejected("invalid_request"),
+        "forbidden"=>rejected("forbidden"),
+        _=>not_submitted(id),
+    };
+    if let Err(code)=crate::typing::Intent::load(config,id,input){return before(code)}
+    let active=match crate::typing::core_claim(config,id,input){Ok(active)=>active,Err(code)=>return before(code)};
+    let Some(dir)=journal.parent() else {return not_submitted(id)};
+    let Ok(meta)=std::fs::symlink_metadata(dir) else {return not_submitted(id)};
+    if !meta.file_type().is_dir() || meta.permissions().mode()&0o777!=0o700
+        || meta.uid()!=unsafe {libc_geteuid()} {return not_submitted(id)}
+    if let Ok(meta)=std::fs::symlink_metadata(journal) {
+        if !meta.file_type().is_file() || meta.nlink()!=1 || meta.permissions().mode()&0o777!=0o600
+            || meta.uid()!=unsafe {libc_geteuid()} {return not_submitted(id)}
+    }
+    let Ok(mut db)=rusqlite::Connection::open(journal) else {return not_submitted(id)};
+    if std::fs::set_permissions(journal,std::fs::Permissions::from_mode(0o600)).is_err()
+        || db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims (user TEXT NOT NULL, account TEXT NOT NULL, request TEXT NOT NULL, intent TEXT NOT NULL, receipt TEXT, PRIMARY KEY(user,account,request));").is_err() {
+        return not_submitted(id)
+    }
+    let key=format!("typing:{id}");
+    let digest=crate::native::hash(&serde_json::to_vec(&json!(["typing",config.user,config.account,input])).unwrap());
+    let accepted=|receipt:Value|json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":receipt});
+    let Ok(tx)=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else {return not_submitted(id)};
+    // The core accepted state can only return the previously persisted exact
+    // connector receipt; it cannot create a new native attempt.
+    if !active {
+        use rusqlite::OptionalExtension;
+        let prior:Option<(String,Option<String>)>=tx.query_row(
+            "SELECT intent,receipt FROM claims WHERE user=?1 AND account=?2 AND request=?3",
+            rusqlite::params![config.user,config.account,key],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap_or(None);
+        return match prior {
+            Some((old,Some(receipt))) if old==digest=>serde_json::from_str(&receipt).map(accepted).unwrap_or_else(|_|unknown()),
+            _=>unknown(),
+        };
+    }
+    match claim(tx,&config.user,&config.account,&key,&digest) {
+        Ok(Some(Some(receipt)))=>return serde_json::from_str(&receipt).map(accepted).unwrap_or_else(|_|unknown()),
+        Ok(Some(None))=>return unknown(),
+        Ok(None)=>(),
+        Err(_)=>return unknown(),
+    }
+    let result=match invoke(){
+        Ok(result)=>result,
+        // These are typed pre-SetTyping refusals from the native actor.
+        Err(code @ ("forbidden"|"invalid_request"|"unavailable"))=>{
+            return if release(&db,&config.user,&config.account,&key,&digest).is_ok(){before(code)}else{unknown()};
+        }
+        Err(_)=>return unknown(),
+    };
+    if db.execute("UPDATE claims SET receipt=?1 WHERE user=?2 AND account=?3 AND request=?4 AND intent=?5",
+        rusqlite::params![result.to_string(),config.user,config.account,key,digest]).ok()!=Some(1) {return unknown()}
+    accepted(result)
+}
+
 pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedOwner,&tokio::runtime::Runtime)>) -> Value {
     let id = request.get("request_id").and_then(Value::as_str).unwrap_or("");
     let error = |code| json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}});
     if request.get("version") != Some(&json!(1)) || id.is_empty() { return error("invalid_request"); }
     if request.get("account_ref").and_then(Value::as_str) != Some(&config.account) { return error("forbidden"); }
     let op=request["operation"].as_str().unwrap_or("");
+    if op=="read.ack" {
+        let Some((owner @ VerifiedOwner::Client(_),runtime))=owner else {return error("unsupported_operation")};
+        if !contact_resolution_ready(config) {return error("forbidden")}
+        let scope=Config {db:config.db.clone(),user:config.user.clone(),account:config.account.clone(),token_file:String::new()};
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        if owner.watchdog_requests().try_send(crate::lifecycle::Command::ReadAckStored(scope,request["input"].clone(),tx)).is_err() {
+            return error("unavailable");
+        }
+        return match runtime.block_on(rx).unwrap_or(Err("unknown")) {
+            Ok(result)=>json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":result}),
+            Err(code)=>error(code),
+        };
+    }
+    if op=="typing" {
+        let Some((owner @ VerifiedOwner::Client(_),runtime))=owner else {
+            return json!({"version":1,"request_id":id,"ok":false,"error":{"code":"unsupported_operation","effect":"none"}});
+        };
+        if !typing_ready(config) {
+            return json!({"version":1,"request_id":id,"ok":false,"error":{"code":"unsupported_operation","effect":"none"}});
+        }
+        let Some(dir)=std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR") else {return not_submitted(id)};
+        let journal=std::path::Path::new(&dir).join("reaction-claims.sqlite");
+        return typing_dispatch(config,id,&request["input"],&journal,|| {
+            let scope=Config {db:config.db.clone(),user:config.user.clone(),account:config.account.clone(),token_file:String::new()};
+            let (tx,rx)=tokio::sync::oneshot::channel();
+            owner.watchdog_requests().try_send(crate::lifecycle::Command::TypingStored(scope,id.into(),request["input"].clone(),tx))
+                .map_err(|_|"unavailable")?;
+            // A dropped response after queue admission may already have
+            // invoked SetTyping. Never convert it into pre-submission refusal.
+            runtime.block_on(rx).unwrap_or(Err("unknown"))
+        });
+    }
+
     if op == "group_create" {
         let Some((owner,runtime))=owner.filter(|(owner,_)| group_create_owner(owner)) else {
             return error("unsupported_operation");
@@ -475,6 +573,12 @@ fn reply_ready(config:&Config)->bool {
     let Ok(db)=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
     db.query_row("SELECT EXISTS(SELECT 1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram' AND enabled=1 AND can_reply=1)",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false)
 }
+fn typing_ready(config:&Config)->bool {
+    // Existing semantic operation, default off for the running fleet until
+    // hosted native conformance and operator-controlled account cutover.
+    std::env::var("USERIO_CONNECTOR_ENABLE_TYPING").as_deref()==Ok("1")
+        && reply_ready(config) && contact_resolution_ready(config)
+}
 fn contact_resolution_ready(config:&Config)->bool {
     let Ok(db)=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
     db.query_row("SELECT EXISTS(SELECT 1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram' AND enabled=1 AND can_read=1)",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false)
@@ -501,6 +605,8 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
                 Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_CONNECTOR_ENABLE_REACT").as_deref()==Ok("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some()=>caps.push("react"),
                 _=>()
             }
+            if owner.is_some_and(|(owner,_)| matches!(owner,VerifiedOwner::Client(_))) && contact_resolution_ready(config) {caps.push("read.ack");}
+            if owner.is_some_and(|(owner,_)| matches!(owner,VerifiedOwner::Client(_))) && typing_ready(config) {caps.push("typing");}
             if owner.is_some_and(|(owner,_)| group_create_owner(owner)) && group_create_ready(config) { caps.push("group_create"); }
             (200,json!({"version":1,"capabilities":caps}))
         } else if request.method().as_str() == "POST" && request.url() == "/v1/execute" {
@@ -531,6 +637,55 @@ mod claim_tests {
             std::fs::write(std::env::var("CLAIM_TEST_EFFECT").unwrap(),b"one").unwrap();
             db.execute("UPDATE claims SET receipt='receipt' WHERE request='fresh'",[]).unwrap();
         } else { assert_eq!(result,Some(None)); }
+    }
+    #[test]
+    fn typing_http_exact_claim_and_one_provider_effect() {
+        let dir=tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path=dir.path().join("store.sqlite");
+        let db=rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT);
+            CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,can_reply INTEGER,enabled INTEGER);
+            CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT,provider_thread_id TEXT);
+            CREATE TABLE messenger_actions(user_id TEXT,id TEXT,request_id TEXT,envelope TEXT,status TEXT);
+            INSERT INTO conversations VALUES('u','room','telegram:123','telegram','12');
+            INSERT INTO provider_accounts VALUES('u','telegram:123','telegram',1,1,1);
+            INSERT INTO messages VALUES('u','room','telegram','telegram:123|12:77',NULL,'70');").unwrap();
+        let config=Config {user:"u".into(),account:"telegram:123".into(),db:path.to_string_lossy().into_owned(),token_file:String::new()};
+        let journal=dir.path().join("reaction-claims.sqlite");
+        let make=|id:&str,status:&str|{
+            let action_id=format!("action_{}",crate::native::hash(format!("u\0{id}").as_bytes()));
+            let envelope=json!({"schema":"userio.messenger.v1","action":"typing","channel":"telegram",
+                "user_id":"u","account_ref":"telegram:123","request_id":id,"action_id":action_id,
+                "conversation_id":"room","peer_id":"12","source_message_id":"telegram:123|12:77",
+                "source_provider_message_id":"77","thread_id":"70","payload":{"active":true}});
+            db.execute("INSERT INTO messenger_actions VALUES(?,?,?,?,?)",
+                rusqlite::params!["u",action_id,id,envelope.to_string(),status]).unwrap();
+            envelope
+        };
+        let id="typing-fixture-001";
+        let envelope=make(id,"sending");
+        let proof=json!({"account_ref":"telegram:123","peer_id":"12","receipt":{"ok":true,"account_id":"telegram:123",
+            "peer_id":"12","thread_id":"70","active":true,"provider_read_acknowledged":false}});
+        let first=typing_dispatch(&config,id,&envelope,&journal,||Ok(proof.clone()));
+        assert_eq!(first["effect"],"accepted");
+        assert_eq!(first["result"],proof);
+        assert_eq!(typing_dispatch(&config,id,&envelope,&journal,||panic!("repeat")),first);
+        db.execute("UPDATE messenger_actions SET status='accepted' WHERE request_id=?",[id]).unwrap();
+        assert_eq!(typing_dispatch(&config,id,&envelope,&journal,||panic!("accepted replay")),first);
+        let mut altered=envelope.clone();altered["payload"]["active"]=json!(false);
+        assert_eq!(typing_dispatch(&config,id,&altered,&journal,||panic!("altered intent"))["error"]["effect"],"none");
+        let lost="typing-fixture-lost";
+        let lost_envelope=make(lost,"sending");
+        assert_eq!(typing_dispatch(&config,lost,&lost_envelope,&journal,||Err("unknown"))["error"]["code"],"unknown");
+        assert_eq!(typing_dispatch(&config,lost,&lost_envelope,&journal,||panic!("lost replay"))["error"]["code"],"unknown");
+        let refused="typing-fixture-refused";
+        let refused_envelope=make(refused,"sending");
+        assert_eq!(typing_dispatch(&config,refused,&refused_envelope,&journal,||Err("forbidden"))["error"]["effect"],"none");
+        assert_eq!(typing_dispatch(&config,refused,&refused_envelope,&journal,||Ok(proof))["effect"],"accepted");
+        let unclaimed=make("typing-fixture-proposed","proposed");
+        assert_eq!(typing_dispatch(&config,"typing-fixture-proposed",&unclaimed,&journal,||panic!("unclaimed"))["error"]["effect"],"none");
     }
     #[test]
     fn only_an_unanswered_claim_is_released() {

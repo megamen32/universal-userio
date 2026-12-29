@@ -1,6 +1,8 @@
 name: Relay history binding offline
 on:
   push:
+    branches: [main]
+    tags: ['**']
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_messenger_relay.py'
@@ -14,6 +16,7 @@ on:
       - 'tests/test_telegram_*delivery*.py'
       - 'tests/test_telegram_auto_retry_http.py'
       - '.github/workflows/relay-history-binding.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

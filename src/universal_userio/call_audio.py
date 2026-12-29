@@ -112,8 +112,15 @@ def recording(conversation, message, root=None, *, user_id=None, store=None):
         # Serialize the DB claim check and filesystem validation with archive
         # publication. An unclaimed legacy read cannot cross a new commit.
         with store._lock if store is not None else nullcontext():
+            if folder.is_symlink():
+                return None
             binding = lookup(store, call_id) if store is not None else None
-            if folder.is_symlink() or not _owned_archive_receipt(folder, conversation, message, user_id, call_id, binding):
+            from .matrix_archive_history import EVENT_PREFIX, verified_history_binding
+            if (str(message.get('message_id', '')).startswith(EVENT_PREFIX)
+                    and not verified_history_binding(conversation, message, user_id=user_id,
+                        store=store, root=root or archive_for(conversation))):
+                return None
+            if not _owned_archive_receipt(folder, conversation, message, user_id, call_id, binding):
                 return None
             return _recording(conversation, message, root)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, sqlite3.Error):
@@ -197,7 +204,10 @@ def _recording(conversation, message, root=None):
 def enrich(conversation, *, user_id=None, store=None):
     if conversation and (conversation.get('source') in {'phone','telegram'} or str(conversation.get('source', '')).startswith('matrix:')):
         for message in conversation.get('messages', []):
-            if message.get('direction') == 'system' and message.get('body', '').startswith('Звонок завершён'):
+            from .matrix_archive_history import EVENT_PREFIX, BODY
+            archive_event = (str(message.get('message_id','')).startswith(EVENT_PREFIX)
+                             and message.get('body') == BODY)
+            if message.get('direction') == 'system' and (message.get('body', '').startswith('Звонок завершён') or archive_event):
                 audio = recording(conversation, dict(message, conversation_id=conversation['id']), user_id=user_id, store=store)
                 if audio:
                     message['call_audio'] = audio

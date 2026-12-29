@@ -1,6 +1,14 @@
-# Telegram ingress worker (`userio-telegram-ingress.service`)
+# Historical Node Telegram ingress compatibility reference
 
-This is a long-lived UserIO ingress worker, not a QR-only sidecar. It has two
+**Retired standalone installer:** current container packaging builds the
+[Rust Telegram connector](../../connectors/telegram-grammers/README.md) and
+refuses a Node Telegram process. The historical standalone Node systemd unit
+is no longer distributed. This document records the compatibility server
+source for existing legacy consumers and rollback/reference tests; it is not
+an instruction to launch a second account owner. Current deployment state
+must be checked independently.
+
+The legacy long-lived ingress worker was not a QR-only sidecar. It has two
 surfaces in one process:
 
 1. **Login leg** — QR / phone login pages that mint GramJS sessions into
@@ -22,9 +30,11 @@ GramJS clients. Unset retains the existing SOCKS/MTProxy/direct configuration.
 It changes transport, not saved sessions, API credentials, account selection
 or read receipts.
 
-The systemd unit is `userio-telegram-ingress.service`; the historical
-`userio-telegram-qr.service` name is retained only as an alias. QR/phone login
-at `/telegram-qr/` is the account-enrollment UI inside the ingress worker.
+The deleted standalone unit was named `userio-telegram-ingress.service`,
+with historical alias `userio-telegram-qr.service`. The current container
+installer maps the worker name to the Rust binary; it does not install this
+Node unit. QR/phone login at `/telegram-qr/` was the legacy account-enrollment
+UI inside the ingress worker.
 
 New-message handlers are attached before any historical reconciliation.
 Backfill is deliberately text-only so a stale voice/media download cannot

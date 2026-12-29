@@ -292,6 +292,9 @@ def _hit(store: Any, uid: str, row: Mapping[str, Any], *, kind: str, score: floa
     mouth.
     """
     from .source_projection import canonical_author, canonical_source, routing_for
+    from .rust_core_binding import store_read_evaluator
+
+    evaluator = store_read_evaluator(store)
 
     body = str(row['body'] or '')
     conversation_id = str(row['conversation_id'])
@@ -308,14 +311,14 @@ def _hit(store: Any, uid: str, row: Mapping[str, Any], *, kind: str, score: floa
         channel=channel, account_ref=account_ref,
         conversation_kind=str(row['conversation_kind'] or ''), peer_id=str(row['peer_id'] or ''),
         direction=direction, sender=str(row['sender']),
-        sender_name=str(row['sender_name'] or ''), routing=routing)
+        sender_name=str(row['sender_name'] or ''), routing=routing, evaluator=evaluator)
     coordinates = canonical_source(
         account_ref=account_ref, conversation_id=conversation_id, peer_id=str(row['peer_id'] or ''),
         conversation_kind=str(row['conversation_kind'] or ''), channel=channel,
         message_id=message_id, provider_message_id=_provider_id(account_ref, message_id),
         direction=direction, routing=routing,
         thread_id=str(row['provider_thread_id'] or ''),
-        reply_to=str(row['provider_reply_to'] or ''))
+        reply_to=str(row['provider_reply_to'] or ''), evaluator=evaluator)
     snippet = body
     if channel == 'gmail' and re.search(r'<(?:!doctype|html|head|body|div|p|table|span)(?:\s|>)', body, re.I):
         from .channels.gmail import html_to_accessible_text
