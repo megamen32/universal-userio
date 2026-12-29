@@ -15,6 +15,7 @@ import time
 
 from .messenger import Messenger, digest
 from .question_coordination import AccessDenied, Busy, Rejected
+from .question_runtime import trusted_dot_binding
 
 
 def _digest_text(value: str) -> str:
@@ -215,6 +216,38 @@ class QuestionActionConsent:
                 WHERE user_id=? AND action_id=? AND question_epoch=?
             """, (principal.user_id, action_id, epoch)).fetchone()
         return dict(row) if row else None
+
+    def mirror_answer(self, principal, *, account_ref, peer_id,
+                      source_provider_message_id, message_sha256):
+        actor = self.runtime._actor(principal)
+        binding = trusted_dot_binding(self.runtime.dot_binding_path)
+        mid = source_provider_message_id
+        if (actor.holder != 'dot' or not binding or account_ref != binding['account']
+                or peer_id != binding['owner'] or not isinstance(mid, str)
+                or not mid.isascii() or not mid.isdigit() or mid.startswith('0')):
+            raise AccessDenied('not_bound_dot_owner_question')
+        with self.store._lock:
+            rows = self.store._connection.execute('''
+                SELECT q.question_id,q.event_seq,q.source_revision,q.epoch,q.holder,
+                       c.action_id,c.action_hash,c.body_sha256
+                  FROM question_coordination q LEFT JOIN question_action_consents c
+                    ON c.user_id=q.user_id AND c.question_id=q.question_id
+                   AND c.question_epoch=q.epoch AND c.source_message_id=q.message_id
+                   AND q.result_ref='messenger:' || c.action_id
+                 WHERE q.user_id=? AND q.account_ref=? AND q.source='telegram'
+                   AND q.message_id=? LIMIT 2
+            ''', (actor.user_id, account_ref, f'{account_ref}|{peer_id}:{mid}')).fetchall()
+        if not rows:
+            return {'status': 'ordinary'}
+        row = rows[0]
+        if (len(rows) != 1 or row['holder'] != actor.holder or not row['action_id']
+                or row['body_sha256'] != message_sha256):
+            raise Rejected('mirror_answer_requires_original_approval')
+        # Recover the same claim proof as acquire replay; never renew or claim here.
+        return self.send_approved_original(
+            principal, action_id=row['action_id'], expected_hash=row['action_hash'],
+            event_seq=row['event_seq'], revision=row['source_revision'], epoch=row['epoch'],
+            lease_token=self.runtime.coordinator._token(row['question_id'], row['epoch'], actor.holder))
 
     def send_approved_original(self, principal, *, action_id, expected_hash,
                                event_seq, revision, epoch, lease_token):

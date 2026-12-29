@@ -962,6 +962,16 @@ function getDotRelay(accountId,binding) {
     const relay = new DotRelay({
       statePath: `${stateDir}/dot-relay-${accountId.split(":")[1]}.json`,
       botAccountId:accountId,agentId:"existing-mac-mini-mcp",tabId:binding.pageId,
+      questionApproval:async source=>{
+        boundLive();
+        const response=await fetch(new URL('/v1/questions/mirror-answer',userIoUrl),{
+          method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),
+          headers:{'Content-Type':'application/json',Authorization:`Bearer ${process.env.USERIO_API_TOKEN || ''}`},
+          body:JSON.stringify(source),
+        });
+        if(response.status!==200)throw Error('mirror_question_not_confirmed');
+        return response.json();
+      },
       browserCall:createPrivateDotCaller({binding,legacyCall:dotBrowserCall,loadExtension:()=>{
         const path=stateDir+'/dot-private-agent-token.age',info=lstatSync(path);
         if(!info.isFile()||(info.mode&0o777)!==0o600||info.uid!==process.getuid())throw Error('unsafe_private_agent_credential');

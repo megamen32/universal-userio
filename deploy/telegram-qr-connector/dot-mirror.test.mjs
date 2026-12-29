@@ -7,6 +7,7 @@ function fixture(options={}){
  let rows=[msg('baseline','user','old history')],time=0,sends=[],edits=[],mediaSends=[],reads=0;
  class FakeCustomFile{constructor(name,size,path,buffer){Object.assign(this,{name,size,path,buffer});}}
  const config={
+  questionApproval:options.questionApproval,
   statePath:join(mkdtempSync(join(tmpdir(),'dot-mirror-')),'state.json'),
   botAccountId:'telegram:999999',agentId:'browser',tabId:18,
   browserCall:async(action,args)=>{
@@ -37,6 +38,37 @@ function fixture(options={}){
   advance:()=>{time+=11},sends,mediaSends,edits,reads:()=>reads,
   restart:()=>{relay=new DotRelay(config);mirror=new DotMirror(relay,{now:()=>time,stableMs:10})}};
 }
+test('accepted explicit echo uses original approval once across restart',async()=>{
+ const calls=[];
+ const f=fixture({questionApproval:async source=>{
+  calls.push(source);
+  return {...source,status:'accepted',question_delivery_state:'sent',provider_message_id:'201',
+   source_message_id:`telegram:999999|${OWNER}:77`,action_id:'action_'+'a'.repeat(64),
+   receipt_ref:'messenger:action_'+'a'.repeat(64)};
+ }});
+ await f.mirror.tick();
+ f.relay.state.incoming[`telegram:999999:${OWNER}:77`]={source:'telegram',status:'accepted',echo:'baseline',source_message_ids:['77']};
+ const answer={...msg('reply','user','answer'),reply_to:'baseline'};
+ f.rows([msg('baseline','user','old history'),answer]);
+ await f.mirror.tick();f.advance();await f.mirror.tick();f.restart();await f.mirror.tick();
+ assert.deepEqual(calls,[{account_ref:'telegram:999999',peer_id:OWNER,source_provider_message_id:'77',message_sha256:textHash(mirrorParts(answer)[0])}]);
+ assert.deepEqual(f.sends,[]);
+ assert.deepEqual(f.relay.state.mirror.published.reply.receipts,['201']);
+});
+test('foreign echo stays ordinary; uncertain approval never falls through to direct send',async()=>{
+ let approvals=0;
+ const f=fixture({questionApproval:async()=>{approvals++;throw Error('unknown');}});
+ await f.mirror.tick();
+ const incoming=f.relay.state.incoming;
+ incoming[`telegram:888888:${OWNER}:77`]={source:'telegram',status:'accepted',echo:'foreign',source_message_ids:['77']};
+ incoming[`telegram:999999:${OWNER}:78`]={source:'telegram',status:'accepted',echo:'local',source_message_ids:['78']};
+ f.rows([msg('baseline','user','old history'),{...msg('a','user','first'),reply_to:'foreign'},
+  {...msg('b','user','second'),reply_to:'local'}]);
+ await f.mirror.tick();f.advance();await f.mirror.tick();f.restart();await f.mirror.tick();
+ assert.equal(approvals,1);assert.equal(f.sends.length,1);
+ assert.equal(f.sends[0].replyTo,undefined);assert.match(f.sends[0].text,/first/);
+ assert.equal(f.relay.state.mirror.held.b.reason,'question_requires_review');
+});
 const imageEntry=(index,seed=index)=>{
  const bytes=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(512,seed)]);
  const sha256=createHash('sha256').update(bytes).digest('hex');

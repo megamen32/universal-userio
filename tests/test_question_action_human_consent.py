@@ -255,6 +255,22 @@ def test_interactive_session_csrf_and_dot_route_never_auto_approve(fixture):
         assert json.loads(receipt)["status"] == "approved"
         assert provider.calls == 0  # A human click records consent, not a send.
         dispatch_url = root + "/v1/questions/approved-original-send"
+        def mirror(**changes):
+            data = dict(account_ref=provider.account_ref, peer_id="12345",
+                        source_provider_message_id="77", message_sha256=snap["body_sha256"])
+            return fetch(root + "/v1/questions/mirror-answer", json.dumps(data | changes).encode(), {
+                "Authorization": "Bearer " + FAKE_RUNTIME_KEY, "Content-Type": "application/json"})
+
+        assert mirror(account_ref="telegram:888888")[0] == 409
+        assert mirror(peer_id="456")[0] == 409
+        assert mirror(message_sha256="0" * 64)[0] == 409
+        assert provider.calls == 0
+        assert json.loads(mirror(source_provider_message_id="78")[1])["status"] == "ordinary"
+        for _ in range(2):
+            code, answer = mirror()
+            assert code == 200, answer
+            assert json.loads(answer)["provider_message_id"] == "201"
+        assert provider.calls == 1
         payload = {"action_id": action["id"], "expected_hash": action["hash"],
                    **proof(lease, seq)}
         status, sent = fetch(dispatch_url, json.dumps(payload).encode(), {
@@ -320,6 +336,10 @@ def test_source_edit_after_human_review_blocks_original_send(fixture):
             ("source changed after review", 1700000200.0,
              store.default_user_id, provider.account_ref + "|12345:77"),
         )
+    with pytest.raises(ValueError):
+        consent.mirror_answer(dot, account_ref=provider.account_ref, peer_id="12345",
+                              source_provider_message_id="77",
+                              message_sha256=hashlib.sha256(b"dots:\nExact approved answer").hexdigest())
     with pytest.raises((ValueError, PermissionError, AccessDenied)):
         consent.send_approved_original(
             dot, action_id=action["id"], expected_hash=action["hash"], **proof(lease, seq))
