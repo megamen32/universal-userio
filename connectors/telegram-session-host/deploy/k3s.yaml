@@ -48,7 +48,7 @@ spec:
             - {name: INBOUND_TOKEN_FILE, value: /run/secrets/link/inbound.token}
             - {name: CLAIMS, value: /data/claims.sqlite}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 128Mi}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 256Mi}}
           volumeMounts:
             - {name: data, mountPath: /data}
             - {name: link, mountPath: /run/secrets/link, readOnly: true}

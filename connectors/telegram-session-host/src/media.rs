@@ -38,15 +38,21 @@ pub(super) fn file(input: &V) -> Result<File> {
     })
 }
 
-/// What a draft says, without the bytes: their digest already names them.
+/// What a draft says, without the bytes: their digest already names them. The bytes are never
+/// copied for it, the process has little memory.
 pub(super) fn intent(input: &V) -> String {
-    let mut intent = input.clone();
-    for item in intent["attachments"].as_array_mut().into_iter().flatten() {
-        if let Some(item) = item.as_object_mut() {
-            item.remove("data_base64");
+    fn without_bytes(value: &V, inside: bool) -> V {
+        match value {
+            V::Object(map) => map
+                .iter()
+                .filter(|(key, _)| !inside || *key != "data_base64")
+                .map(|(key, value)| (key.clone(), without_bytes(value, key == "attachments")))
+                .collect(),
+            V::Array(items) => items.iter().map(|v| without_bytes(v, inside)).collect(),
+            other => other.clone(),
         }
     }
-    intent.to_string()
+    without_bytes(input, false).to_string()
 }
 
 impl App {
