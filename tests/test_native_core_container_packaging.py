@@ -128,6 +128,24 @@ class CoreContainerPackaging(unittest.TestCase):
             self.assertFalse(sources & set(container_release.backend_recovery_hash_paths(
                 'legacy', {'/opt/userio-telegram-qr/server.mjs': 'hash'})))
 
+    def test_poll_sources_are_revision_added_provenance(self):
+        contract = 'rust/userio-core/src/poll_contract.rs'
+        mapping = 'connectors/telegram-grammers/src/poll.rs'
+        sources = {contract, mapping}
+        self.assertIn(contract, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertTrue(sources <= set(container_release.BACKEND_SOURCE_HASH_PATHS))
+        self.assertTrue(sources <= set(container_release.BACKEND_REVISION_ADDED_SOURCES))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertFalse(sources & set(container_release.backend_recovery_hash_paths('before-poll', {})))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, contract])):
+            self.assertEqual(sources & set(container_release.backend_recovery_hash_paths('contract-only', {})), {contract})
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, contract, mapping])):
+            self.assertTrue(sources <= set(container_release.backend_recovery_hash_paths('poll-mapping', {})))
+        self.assertEqual(container_release.backend_source_target(contract),
+                         '/opt/universal-userio/native-core-source/' + contract)
+        self.assertEqual(container_release.backend_source_target(mapping),
+                         '/opt/userio-telegram-grammers/src/poll.rs')
+
     def test_attachment_module_recovery_follows_exact_historical_git_tree(self):
         module = 'rust/userio-core/src/attachment_presentation.rs'
         with tempfile.TemporaryDirectory() as tmp:

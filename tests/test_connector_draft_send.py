@@ -18,8 +18,8 @@ class Registry:
     def has_account(self, user, account):
         return (user, account) in self.registrations
 
-    def select(self, user, account, operation):
-        return self.registrations[user, account][0]
+    def select_with_capabilities(self, user, account, operation):
+        return self.registrations[user, account][0], [operation]
 
     def execute(self, user, account, operation, target, *, request_id, connector):
         assert connector is self.registrations[user, account][0]
