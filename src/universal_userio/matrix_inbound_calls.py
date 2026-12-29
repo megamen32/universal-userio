@@ -581,8 +581,10 @@ class MatrixInboundCallWorker:
                         # Protect the existing conversation identity too; route
                         # resolution must never attach this event to a foreign chat.
                         from .contact_keys import peer_conversation_key
+                        from .rust_core_binding import store_read_evaluator
                         conversation_key = peer_conversation_key(
-                            account_ref, account_ref, call.room_id, engine_id)
+                            account_ref, account_ref, call.room_id, engine_id,
+                            evaluator=store_read_evaluator(store))
                         conversation_id = store.conversation_id_for_key(conversation_key, user_id=user_id)
                         conversation_id = conversation_id or "conv_" + hashlib.sha256(
                             user_id.encode()+bytes([0])+conversation_key.encode()).hexdigest()[:24]

@@ -54,6 +54,28 @@ _GMAIL_PASSWORD_HELPER = "/usr/local/bin/universal-userio-gmail-password"
 _DASHBOARD_SESSION_LIFETIME = 12 * 60 * 60
 
 
+def _project_attachment_metadata(metadata, *, evaluator=None):
+    """Display fields from an already selected metadata operation, not raw bytes."""
+    filename, content_type, size = (metadata.get(key) for key in ('filename', 'content_type', 'size'))
+    if evaluator is not None:
+        from .rust_core_binding import CoreBindingError, evaluate_result
+        wire = {'filename':filename if isinstance(filename, str) else None,
+                'content_type':content_type if isinstance(content_type, str) else None,
+                'size_decimal':str(size) if type(size) is int and size >= 0 else None}
+        try:
+            result = evaluate_result(evaluator, 'attachment.project_metadata', wire)
+            if (type(result) is dict and result == wire
+                    and all(type(value) is str for value in result.values())):
+                return {'filename':result['filename'], 'content_type':result['content_type'], 'size':size}
+        except CoreBindingError:
+            pass
+        return None
+    # REMOVE_AFTER 2027-03-31: retire duplicate display-only metadata projection after compiled parity.
+    if not isinstance(filename, str) or not isinstance(content_type, str) or type(size) is not int or size < 0:
+        return None
+    return {'filename':filename, 'content_type':content_type, 'size':size}
+
+
 def _context_preferences(service: UserIOService, user_id: str) -> dict[str, object]:
     settings = dict(service._store.context_settings(user_id=user_id))
     settings["models"] = {
@@ -2791,10 +2813,12 @@ def handler(
                     self._reply(500, {"error": f"collect tasks: {error}"})
                 return
             if path == "/v1/collect/results":
+                from .rust_core_binding import store_read_evaluator
                 try:
                     self._reply(200, collect.read_results(
                         task_id=(query.get("task_id", [""])[0].strip() or None),
                         limit=query.get("limit", ["50"])[0],
+                        evaluator=store_read_evaluator(service._store),
                     ))
                 except ValueError as error:
                     self._reply(400, {"error": str(error)})
@@ -3053,10 +3077,12 @@ def handler(
                         item.update(available=True, download_url=f'{base}?attachment_index={idx}')
                     payload.update({key: selected[key] for key in ('kind','filename','content_type','size','available','download_url')})
                     if metadata is not None:
-                        if (not isinstance(metadata.get('filename'), str) or not isinstance(metadata.get('content_type'), str)
-                                or type(metadata.get('size')) is not int or metadata['size'] < 0):
+                        from .rust_core_binding import store_read_evaluator
+                        projected = _project_attachment_metadata(metadata, evaluator=store_read_evaluator(service._store))
+                        if projected is None:
                             self._reply(503, {'error': 'invalid attachment metadata'}); return
-                        payload.update({key: metadata[key] for key in ('filename', 'content_type', 'size')})
+                        payload.update(projected)
+                        selected.update(projected)
                     payload['reason'] = ''
                     self._reply(200, payload); return
                 # REMOVE_AFTER 2027-01-24: remove unregistered local and direct-provider metadata fallback; use owned registered capability.

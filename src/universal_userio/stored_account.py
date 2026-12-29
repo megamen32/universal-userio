@@ -10,6 +10,8 @@ import re
 import time
 from datetime import datetime, timezone
 
+from .rust_core_binding import CoreBindingError
+
 #: A message older than this is a late history import, not something that just happened.
 FRESH_SECONDS = 86400
 #: How long a consumer may stay away before it has to repair from history.
@@ -116,7 +118,11 @@ def _event(api, account_ref, row):
                 'through': str(row['through'])}
     try:
         conv = api._conversation(account_ref, row['conversation_id'])
-        message = _message(api._project(conv, api._message(conv, row['message_id'])))
+        message = _message(api._project(conv, api._message(conv, row['message_id']),read_projection=True))
+    except CoreBindingError:
+        # A native failure is not a deleted event: refuse the page instead of
+        # silently advancing its cursor beyond an unprojected message.
+        raise
     except (KeyError, ValueError):
         return None  # Deleted since, or a local note without a provider id.
     event = {'cursor': row['seq'], 'type': 'outgoing' if message['outgoing'] else 'incoming',

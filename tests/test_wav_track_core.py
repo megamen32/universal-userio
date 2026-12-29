@@ -1,0 +1,146 @@
+"""Strict local metadata-only cutover; synthetic WAVs, never private archives."""
+import importlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import uuid
+import wave
+
+from universal_userio import call_audio
+
+
+class ArchiveTrackCore(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.call_id = str(uuid.uuid4())
+        self.folder = self.root / self.call_id
+        self.folder.mkdir()
+        self.conversation = {"id": "fixture", "source": "phone",
+                             "account_ref": "fixture-account", "peer_id": "fixture-peer"}
+        self.message = {"source": "phone", "conversation_id": "fixture",
+                        "sender": self.call_id, "message_id": "fixture-event"}
+        self.manifest()
+        self.wav("caller")
+        self.wav("assistant")
+
+    def manifest(self, rate=8000, complete=True):
+        (self.folder / "manifest.json").write_text(json.dumps({
+            "callId": self.call_id, "complete": complete, "sampleRate": rate,
+            "peerFields": {"accountRef": "fixture-account", "peerRef": "fixture-peer"},
+        }))
+
+    def wav(self, name, frames=40, rate=8000, channels=1, width=2, tail=b""):
+        path = self.folder / (name + ".wav")
+        with wave.open(str(path), "wb") as audio:
+            audio.setparams((channels, width, rate, 0, "NONE", "not compressed"))
+            audio.writeframes(bytes(frames * channels * width))
+        if tail:
+            with path.open("ab") as stream:
+                stream.write(tail)
+
+    def inspect(self, evaluator):
+        with patch.object(call_audio, "_archive_read_evaluator", return_value=evaluator,
+                          create=True):
+            return (call_audio.recorded_track_bytes(self.call_id, "caller", self.root),
+                    call_audio.recording(self.conversation, self.message, self.root))
+
+    def test_selected_core_receives_only_metadata_and_drives_both_outer_paths(self):
+        seen = []
+        def evaluate(raw):
+            request = json.loads(raw)
+            self.assertEqual(request["operation"], "archive.wav_track")
+            self.assertEqual(request["version"], 1)
+            seen.append(request["input"])
+            return json.dumps({"version": 1, "request_id": request["request_id"], "ok": True,
+                               "result": {"valid": True, "frames": 40, "pcm_bytes": 80}}).encode()
+
+        count, recording = self.inspect(evaluate)
+        self.assertEqual(count, 80)
+        self.assertTrue(recording["complete"])
+        self.assertEqual(recording["duration"], 40 / 8000)
+        common = {"initial_file_bytes": 124, "channels": 1, "sample_width": 2,
+                  "sample_rate": 8000, "frames": 40}
+        self.assertEqual(seen, [dict(common, manifest_rate=None),
+                                dict(common, manifest_rate=8000),
+                                dict(common, manifest_rate=8000)])
+
+    def test_selected_core_denial_or_bad_response_never_falls_back(self):
+        def response(raw, result):
+            request = json.loads(raw)
+            return json.dumps({"version": 1, "request_id": request["request_id"], "ok": True,
+                               "result": result}).encode()
+        for evaluate in (
+            lambda raw: response(raw, {"valid": False, "frames": 0, "pcm_bytes": 0}),
+            lambda raw: b"{}",
+            lambda raw: response(raw, {"valid": True, "frames": 40, "pcm_bytes": 82}),
+        ):
+            with self.subTest(evaluate=evaluate):
+                self.assertEqual(self.inspect(evaluate), (0, None))
+
+    def test_python_reference_preserves_synthetic_recording_semantics(self):
+        count, recording = self.inspect(None)
+        self.assertEqual((count, recording["complete"]), (80, True))
+        self.wav("assistant", frames=41)
+        self.assertFalse(self.inspect(None)[1]["complete"])
+        self.wav("caller", frames=0)
+        self.wav("assistant", frames=0)
+        self.assertEqual(self.inspect(None)[0], 0)
+        self.assertTrue(self.inspect(None)[1]["complete"])
+        self.wav("caller", rate=12000)
+        self.assertEqual(self.inspect(None), (80, None))
+        self.wav("caller", tail=b"x")
+        self.assertEqual(self.inspect(None), (0, None))
+
+    def test_runtime_mode_selects_same_core_and_missing_binding_is_closed(self):
+        seen = []
+        def evaluate(raw):
+            req = json.loads(raw)
+            seen.append(req["operation"])
+            result = {"valid": True, "frames": 40, "pcm_bytes": 80}
+            return json.dumps({"version": 1, "request_id": req["request_id"],
+                               "ok": True, "result": result}).encode()
+        call_audio._archive_read_evaluator.cache_clear()
+        self.addCleanup(call_audio._archive_read_evaluator.cache_clear)
+        with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}):
+            with patch.dict(sys.modules, {"_userio_core": SimpleNamespace(evaluate=evaluate)}):
+                self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 80)
+                self.assertTrue(call_audio.recording(self.conversation, self.message, self.root)["complete"])
+            self.assertEqual(seen, ["archive.wav_track"] * 3)
+            call_audio._archive_read_evaluator.cache_clear()
+            with patch.dict(sys.modules, {"_userio_core": None}):
+                self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 0)
+                self.assertIsNone(call_audio.recording(self.conversation, self.message, self.root))
+
+    def test_native_reference_parity_through_actual_archive_readers(self):
+        if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+            self.skipTest("native extension build gate not requested")
+        core = importlib.import_module("_userio_core")
+        cases = (
+            (40, 40, 8000, 1, 2, b"", 8000, True),
+            (0, 0, 8000, 1, 2, b"", 8000, True),
+            (40, 41, 8000, 1, 2, b"", 8000, True),
+            (40, 40, 8000, 2, 2, b"", 8000, True),
+            (40, 40, 8000, 1, 1, b"", 8000, True),
+            (40, 40, 12000, 1, 2, b"", 8000, True),
+            (40, 40, 22050, 1, 2, b"", 8000, True),
+            (40, 40, 8000, 1, 2, b"x", 8000, True),
+            (40, 40, 8000, 1, 2, b"", 8000, False),
+            (40, 40, 8000, 1, 2, b"", True, True),
+        )
+        for a, b, rate, channels, width, tail, manifest_rate, complete in cases:
+            with self.subTest(case=(a, b, rate, channels, width, tail, manifest_rate, complete)):
+                self.wav("caller", a, rate, channels, width, tail)
+                self.wav("assistant", b)
+                self.manifest(manifest_rate, complete)
+                self.assertEqual(self.inspect(core.evaluate), self.inspect(None))
+
+
+if __name__ == "__main__":
+    unittest.main()

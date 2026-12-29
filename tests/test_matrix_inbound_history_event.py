@@ -57,6 +57,23 @@ def test_verified_incoming_receipt_projects_exactly_one_local_event(scenario):
     assert mod.load_receipt(root,call_.receipt_id(account))['history_event_written'] is True
 
 
+def test_matrix_history_precheck_and_ingress_share_selected_peer_key(scenario,monkeypatch):
+    import json
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    seen=[]
+    def evaluate(raw):
+        req=json.loads(raw)
+        assert req["operation"]=="peer.conversation_key"
+        value=req["input"]
+        assert value["source"]==value["account_ref"]==account and value["peer_id"]==call_.room_id
+        seen.append(value)
+        return json.dumps({"version":1,"request_id":req["request_id"],"ok":True,
+            "result":{"conversation_key":account+":"+call_.room_id}}).encode()
+    monkeypatch.setattr(store,"_core_read_evaluator",evaluate)
+    assert worker().poll_once()==1 and len(rows())==1 and len(calls)==1
+    assert len(seen)==2 and seen[0]==seen[1]
+
+
 def test_verified_receipt_recovers_after_history_projection_failure(scenario,monkeypatch):
     mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
     original=service.receive
