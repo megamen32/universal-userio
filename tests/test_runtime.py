@@ -204,19 +204,29 @@ def test_main_starts_database_warmup_before_serving(tmp_path, monkeypatch):
 
     database = tmp_path / "userio.sqlite3"
     database.write_bytes(b"database")
-    read_complete = threading.Event()
+    warmup_started = threading.Event()
+    allow_warmup_complete = threading.Event()
+    ordering: list[str] = []
 
     original_start = runtime.start_database_warmup
 
     def start_warmup(path):
-        return original_start(path, record=lambda _bytes: read_complete.set())
+        warmup_started.set()
+
+        def record(_bytes):
+            allow_warmup_complete.wait(timeout=2)
+            ordering.append("warmup-complete")
+
+        return original_start(path, record=record)
 
     class WarmupMarker(RuntimeError):
         pass
 
     def fake_build_service(environment):
         assert environment["USERIO_DB_PATH"] == str(database)
-        assert read_complete.wait(timeout=2), "main opened the service before database warmup"
+        assert warmup_started.is_set(), "main opened the service before starting database warmup"
+        ordering.append("build-service-entered")
+        allow_warmup_complete.set()
         raise WarmupMarker
 
     monkeypatch.setattr(runtime, "start_database_warmup", start_warmup)
@@ -226,6 +236,8 @@ def test_main_starts_database_warmup_before_serving(tmp_path, monkeypatch):
 
     with pytest.raises(WarmupMarker):
         runtime.main()
+
+    assert ordering == ["build-service-entered", "warmup-complete"]
 
 
 
