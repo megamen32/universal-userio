@@ -195,7 +195,7 @@ def test_conversation_exact_plan_does_not_scan_all_messages(tmp_path):
         )
     ]
     assert not any(
-        "SCAN m" in step or "SCAN messages" in step
+        "SCAN d" in step or "SCAN m" in step or "SCAN messages" in step
         for step in plan
     )
     store.close()
