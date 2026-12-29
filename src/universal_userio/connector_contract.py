@@ -197,6 +197,8 @@ class ConnectorRegistry:
         return () if found is None else (found,)
 
     def advertised(self, user_id, account_ref):
+        if not self.has_account(user_id, account_ref):
+            raise ConnectorError('unavailable')
         try:
             return [(connector, set(connector.capabilities())) for connector in self.connectors(user_id, account_ref)]
         except ConnectorError as error:
