@@ -1,7 +1,8 @@
 """Synthetic login and scoped product calls, with no external connector."""
 import hashlib
 from universal_userio.contracts import InboxMessage, ConversationPolicy
-from test_account_links import setup
+import pytest
+from test_account_link_http import web, login
 from test_stored_account_operations import TelegramOutbox, PEER, KEY
 from universal_userio.mcp_dispatch import UserIOToolDispatcher
 from universal_userio.mcp_surface import UserIOMcpSurface
@@ -11,20 +12,20 @@ from universal_userio.service import UserIOService
 REF = 'telegram:2'
 
 
-def test_scoped_product_lifecycle(setup):
-    links, owner, _, start, _ = setup
-    store = links.store
-    def key():
-        token = PersonalTokens(store).create(owner.user_id, 'Product', scope='scoped_messenger', grants=[
-            dict(account_ref='telegram:1', access='read_only', chats=None)])
-        return store.authenticate_token(token['token'])
-    one, other = key(), key()
-    links.keys = {k.token_id: links.keys[owner.token_id] for k in (one, other)}
+@pytest.mark.parametrize('web', ['scoped_messenger'], indirect=True)
+def test_scoped_product_lifecycle(web):
+    _, first, product, _, store, one = web
+    token = PersonalTokens(store).create(one.user_id, 'Other', scope='scoped_messenger', grants=[
+        dict(account_ref='telegram:1', access='read_only', chats=None)])
+    other = store.authenticate_token(token['token'])
     service = UserIOService(store, object(), object(), telegram_outbox=TelegramOutbox())
     api = UserIOToolDispatcher(store, service)
     surface = UserIOMcpSurface(store, service)
     def call(k, tool, **args):
-        return api.dispatch('userio.' + tool, args, principal=k)
+        result = api.dispatch('userio.' + tool, args, principal=k)
+        assert not any(secret in str(result) for secret in ('fixture-correct', 'fixture-wrong', 'tg://',
+                                                            'data:image', 'credential_ref', 'session_string'))
+        return result
     def listed(k):
         result = call(k, 'accounts.list')
         assert result == surface.dispatch('userio.accounts.list', {}, principal=k)
@@ -52,12 +53,8 @@ def test_scoped_product_lifecycle(setup):
             assert not operation(k, op)['ok'], op
     denied(one)
     denied(other)
-    first = links.product(one, 'start', start)
+    login(web)
     rid = dict(request_id=first['request_id'])
-    browser = dict(**rid, browser='a'*64)
-    links.browser('claim', dict(ticket=first['link'].split('#')[1], browser=browser['browser']))
-    links.browser('consent', browser)
-    links.browser('finish', dict(**browser, account_ref=REF, display_name='Fixture', slot='account-2'))
     assert listed(one) == ['telegram:1', REF]
     manifest = {t['name'] for t in surface.tool_manifest(principal=one)['tools']}
     assert {'userio.messages.prepare', 'userio.messages.send', 'userio.messenger.account_write'} <= manifest
@@ -117,7 +114,7 @@ def test_scoped_product_lifecycle(setup):
     service.connector_registry = ConnectorRegistry({(user, REF): [ProfileConnector()]})
     assert not operation(one, 'flags')['flags']['set_profile']
     assert not operation(one, 'set_profile')['ok']
-    links.product(one, 'revoke', rid)
+    assert product('revoke', rid)['reason'] == 'revoked'
     denied(one)
     denied(other)
     artifacts(one, False)

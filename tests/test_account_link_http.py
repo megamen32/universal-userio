@@ -18,12 +18,15 @@ from universal_userio.store import SQLiteUserIOStore
 
 
 @pytest.fixture
-def web(tmp_path,monkeypatch):
+def web(tmp_path,monkeypatch,request):
     store=SQLiteUserIOStore(tmp_path/'test.sqlite')
     owner,_=store.create_user('fixture',secrets.token_hex(16))
     store.register_account(user_id=owner.user_id,account_id='telegram:1',provider='telegram',
                            display_name='Fixture',can_read=True,can_reply=True,credential_ref='fixture')
-    key=PersonalTokens(store).create(owner.user_id,'Test',scope='messenger_actions',account_refs=['telegram:1'])
+    scope = getattr(request, 'param', 'messenger_actions')
+    permissions = (dict(grants=[dict(account_ref='telegram:1', access='read_only', chats=None)])
+                   if scope == 'scoped_messenger' else dict(account_refs=['telegram:1']))
+    key = PersonalTokens(store).create(owner.user_id, 'Test', scope=scope, **permissions)
     destination='https://example.invalid/return'
     monkeypatch.setenv('USERIO_LINK_SECRET',secrets.token_hex(32))
     monkeypatch.setenv('USERIO_LINK_KEYS',json.dumps({key['id']:{'name':'Example','returns':[destination]}}))
@@ -46,7 +49,7 @@ def web(tmp_path,monkeypatch):
                 assert not any(marker in raw for marker in (b'fixture-correct',b'fixture-wrong',b'tg://',b'data:image',b'password',b'cookie'))
                 return json.loads(raw)
         first=product('start',dict(product_id='opaque',idempotency_key='attempt',return_url=destination))
-        yield origin,first,product,destination
+        yield origin, first, product, destination, store, store.authenticate_token(key['token'])
     finally:
         child.terminate()
         logs=''.join(child.communicate(timeout=5))
@@ -56,9 +59,8 @@ def web(tmp_path,monkeypatch):
         assert not any(marker in logs for marker in ('fixture-correct','fixture-wrong','tg://','data:image'))
 
 
-@pytest.mark.parametrize('person',[True,False])
-def test_browser_consent_scan_retry_return_and_revoke(web,person):
-    origin,first,product,destination=web
+def login(web):
+    origin, first, product, destination, _, _ = web
     rid={'request_id':first['request_id']}
     def counts():
         return json.load(urlopen(origin+'/counts',timeout=3))
@@ -89,6 +91,14 @@ def test_browser_consent_scan_retry_return_and_revoke(web,person):
     done=until(lambda v:v['state']=='connected')
     assert done['return_url']==destination+'?request_id='+rid['request_id']
     assert product('read',rid)['account_ref']=='telegram:2'
+    return post, cookie, counts
+
+
+@pytest.mark.parametrize('person',[True,False])
+def test_browser_consent_scan_retry_return_and_revoke(web,person):
+    _, first, product, _, _, _ = web
+    rid = {'request_id': first['request_id']}
+    post, cookie, counts = login(web)
     if person: post('revoke',rid,cookie)
     else: product('revoke',rid)
     assert product('read',rid)['reason']=='revoked'
