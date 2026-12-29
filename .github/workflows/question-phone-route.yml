@@ -22,6 +22,10 @@ on:
       - 'src/universal_userio/voice/agentcall_question_call.py'
       - 'tests/test_question_phone_*.py'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
