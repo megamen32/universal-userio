@@ -165,3 +165,37 @@ def test_initial_search_backfill_is_bounded_and_resumable(tmp_path):
     ).fetchone()[0] == "1"
     assert search_conversations(reopened, "архипелаг", match_type="exact")
     reopened.close()
+
+
+def test_conversation_exact_plan_does_not_scan_all_messages(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "conversation-plan.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    service.receive(
+        InboxMessage("sms", "needle", "peer", "needle", 1.0),
+        route_id="sms",
+    )
+    store.set_user_capability("download", True)
+    with store._connection:
+        store._connection.execute(
+            "INSERT INTO attachment_search_text(user_id,source,message_id,idx,text)"
+            " VALUES(?,?,?,?,?)",
+            (store._user(None), "sms", "needle", 0, "attachment needle"),
+        )
+    traced = []
+    store._connection.set_trace_callback(traced.append)
+    try:
+        assert search_conversations(store, "needle", match_type="exact")
+    finally:
+        store._connection.set_trace_callback(None)
+    query = next(statement for statement in traced if "SELECT d.*" in statement)
+    plan = [
+        row[3]
+        for row in store._connection.execute(
+            "EXPLAIN QUERY PLAN " + query
+        )
+    ]
+    assert not any(
+        "SCAN m" in step or "SCAN messages" in step
+        for step in plan
+    )
+    store.close()

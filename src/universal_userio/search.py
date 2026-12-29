@@ -920,25 +920,77 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
       LEFT JOIN search_profiles p ON p.user_id=c.user_id AND p.conversation_id=c.id'''
     evaluator = store_read_evaluator(store)
     exact_match, fuzzy_match = _fts_terms(tokens, evaluator=evaluator)
-    exact_clause=('d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)' if exact_match else '1=1')
-    exact_args=[*args,*([exact_match] if exact_match else [])]
-    for token in tokens:
-        exact_clause+=' AND instr(d.text,?)>0'; exact_args.append(token)
+    holds = lambda column: ''.join(f' AND instr({column},?)>0' for _ in tokens)
+    if exact_match:
+        if store.capability_enabled('download', user_id=uid):
+            found = (
+                "SELECT t.id FROM search_fts f CROSS JOIN search_documents t ON t.id=f.rowid"
+                " WHERE search_fts MATCH ?" + holds('t.text')
+            )
+            found_args = [exact_match, *tokens]
+        else:
+            found = (
+                "SELECT t.id FROM search_fts f CROSS JOIN search_documents t ON t.id=f.rowid"
+                " WHERE search_fts MATCH ? AND t.kind='contact'" + holds('t.text')
+                + " UNION ALL SELECT id FROM ("
+                "SELECT t.id FROM search_fts f CROSS JOIN search_documents t ON t.id=f.rowid"
+                " WHERE search_fts MATCH ? AND t.kind='message'" + holds('t.text')
+                + " ORDER BY f.rowid DESC LIMIT 30000)"
+            )
+            found_args = [exact_match, *tokens, exact_match, *tokens]
+    else:
+        found = 'SELECT t.id FROM search_documents t WHERE 1=1' + holds('t.text')
+        found_args = list(tokens)
     if store.capability_enabled('download', user_id=uid):
-        attach_clause = 'a.rowid IN (SELECT rowid FROM attachment_search_fts WHERE attachment_search_fts MATCH ?)' if exact_match else '1=1'
-        attach_args = [exact_match] if exact_match else []
-        for token in tokens:
-            attach_clause += ' AND instr(a.text,?)>0'; attach_args.append(token)
-        exact_clause = '(' + exact_clause + ''' OR (m.deleted_at IS NULL AND EXISTS (
-          SELECT 1 FROM attachment_search_text a WHERE a.user_id=m.user_id AND a.source=m.source
-          AND a.message_id=m.message_id AND ''' + attach_clause + ')))'
-        exact_args += attach_args
+        attachment_source = (
+            'attachment_search_fts f CROSS JOIN attachment_search_text a ON a.rowid=f.rowid'
+            if exact_match else 'attachment_search_text a'
+        )
+        attachment_match = 'attachment_search_fts MATCH ?' if exact_match else '1=1'
+        attachment_sql = (
+            " UNION SELECT t.id FROM " + attachment_source +
+            " CROSS JOIN messages x ON x.user_id=a.user_id AND x.source=a.source"
+            " AND x.message_id=a.message_id"
+            " CROSS JOIN search_documents t ON t.message_rowid=x.rowid WHERE " +
+            attachment_match + holds('a.text')
+        )
+        found += attachment_sql
+        found_args += ([exact_match] if exact_match else []) + list(tokens)
+    exact_clause = 'd.id IN (' + found + ')'
+    exact_args = [*args, *found_args]
     with store._lock:
-        # Collapse in SQL, before LIMIT: each page contains distinct conversations.
-        exact=store._connection.execute('''WITH hits AS ('''+base+' WHERE '+' AND '.join(where)+' AND '+exact_clause+'''), ranked AS (
-          SELECT *,ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY (kind='contact') DESC,received_at DESC,id DESC) AS rn FROM hits)
-          SELECT * FROM ranked WHERE rn=1 ORDER BY (kind='contact') DESC,COALESCE(received_at,updated_at) DESC,conversation_id LIMIT ? OFFSET ?''',
-          [*exact_args,limit if match_type!='fuzzy' else 100000,offset if match_type!='fuzzy' else 0]).fetchall()
+        # Select conversation ids before joining contact metadata. The old window
+        # query materialized every matching message, then evaluated display-name
+        # subqueries for all of them.
+        candidate_sql = (
+            "SELECT d.conversation_id,"
+            "MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END) AS priority,"
+            "MAX(COALESCE(m.received_at,c.updated_at)) AS latest "
+            "FROM search_documents d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id "
+            "LEFT JOIN messages m ON m.rowid=d.message_rowid WHERE "
+            + " AND ".join(where) + " AND " + exact_clause
+            + " GROUP BY d.conversation_id ORDER BY priority DESC,latest DESC,d.conversation_id "
+            + "LIMIT ? OFFSET ?"
+        )
+        top_rows = store._connection.execute(
+            candidate_sql,
+            [*exact_args, limit if match_type != 'fuzzy' else 100000,
+             offset if match_type != 'fuzzy' else 0],
+        ).fetchall()
+        if top_rows:
+            ids = [str(row['conversation_id']) for row in top_rows]
+            id_clause = "c.id IN (" + ",".join("?" for _ in ids) + ")"
+            exact = store._connection.execute(
+                "WITH hits AS (" + base + " WHERE " + " AND ".join(where)
+                + " AND " + id_clause + " AND " + exact_clause + "), ranked AS ("
+                + "SELECT *,ROW_NUMBER() OVER (PARTITION BY conversation_id "
+                + "ORDER BY (kind='contact') DESC,received_at DESC,id DESC) AS rn FROM hits)"
+                + " SELECT * FROM ranked WHERE rn=1 ORDER BY (kind='contact') DESC,"
+                + "COALESCE(received_at,updated_at) DESC,conversation_id",
+                [*args, *ids, *found_args],
+            ).fetchall()
+        else:
+            exact = []
         selected=[(dict(r),'exact') for r in exact] if match_type!='fuzzy' else []
         if match_type!='exact':
             # Trigram index narrows long typo searches; short names inspect contacts only.
@@ -947,7 +999,31 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
             if fuzzy_match:
                 fuzzy_clause="("+fuzzy_clause+" OR d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?))"
                 fuzzy_args.append(fuzzy_match)
-            rows=store._connection.execute(base+' WHERE '+' AND '.join(where)+' AND '+fuzzy_clause+" ORDER BY (d.kind='contact') DESC,m.received_at DESC LIMIT 5000",fuzzy_args).fetchall()
+            deadline = time.monotonic() + FUZZY_SECONDS
+            contact_rows = _rows_until(
+                deadline,
+                store._connection,
+                base + ' WHERE ' + ' AND '.join(where)
+                + " AND d.kind='contact' ORDER BY m.received_at DESC LIMIT 100",
+                args,
+            )
+            if fuzzy_match:
+                message_rows = _rows_until(
+                    deadline,
+                    store._connection,
+                    base + ' WHERE ' + ' AND '.join(where)
+                    + " AND d.kind='message' ORDER BY m.received_at DESC LIMIT 1000",
+                    args,
+                )
+            else:
+                message_rows = _rows_until(
+                    deadline,
+                    store._connection,
+                    base + ' WHERE ' + ' AND '.join(where)
+                    + " AND d.kind='message' ORDER BY m.received_at DESC LIMIT 100",
+                    args,
+                )
+            rows = [*contact_rows, *message_rows]
             near = lru_cache(maxsize=32768)(_distance)
             found={}; exact_ids={str(r['conversation_id']) for r in exact}
             for r in rows:
