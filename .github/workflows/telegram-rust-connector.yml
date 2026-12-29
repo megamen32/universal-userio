@@ -1,7 +1,7 @@
 name: Telegram Rust stored-read connector
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['**', '!archive/**']
     paths:
       - 'connectors/telegram-grammers/**'

@@ -34,3 +34,20 @@ def test_pull_request_workflows_cancel_superseded_runs():
         'workflows starting on pull_request must set concurrency '
         f'{{group: {GROUP!r}, cancel-in-progress: {CANCEL!r}}}: {_offenders()}'
     )
+
+
+def test_workflow_push_checks_are_main_only_when_pr_checks_exist():
+    offenders = []
+    for path in sorted(WORKFLOW_DIR.glob('*.y*ml')):
+        workflow = yaml.safe_load(path.read_text()) or {}
+        triggers = _triggers(workflow)
+        if 'pull_request' not in triggers or 'push' not in triggers:
+            continue
+        push = triggers['push']
+        branches = push.get('branches') if isinstance(push, dict) else None
+        if branches != ['main']:
+            offenders.append(path.name)
+    assert not offenders, (
+        'workflows with pull_request checks must restrict push checks to main: '
+        f'{offenders}'
+    )
