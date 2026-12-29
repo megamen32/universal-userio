@@ -5,11 +5,12 @@ Synthetic only: no provider, no number, no real call. Case IDs refer to
 """
 import sqlite3
 import threading
+import time
 
 import pytest
 
 from universal_userio.question_call_core import Config, Conflict, Refused, PROTOCOL
-from universal_userio.question_phone_route import QuestionCallRoute
+from universal_userio.question_phone_route import QuestionCallRoute, route_for
 
 CONFIG = Config(enabled=True, account_ref='phone:fixture-gateway', target_ref='agentcall.configured_owner',
                 actor='fixture-owner', store_generation='gen-1')
@@ -339,3 +340,31 @@ def test_admission_and_dial_are_rejected_outside_allowed_hours(tmp_path):
     clock.now = 8 * 3600
     with pytest.raises(Refused, match='outside_allowed_hours'):
         r.admit(payload(request='req-2', attempt='att-2'))
+
+
+def test_route_for_resumes_admitted_rows_after_restart(tmp_path, monkeypatch):
+    phone = FakeAsterisk(time.time, [{'kind': 'input', 'method': 'dtmf', 'value': '2'}, YES])
+    database = tmp_path / 'question-calls.sqlite'
+    first = QuestionCallRoute(database, phone, CONFIG)
+    first.admit(payload(not_after=time.time() + 600))
+
+    for key, value in {'ENABLED': '1', 'ACCOUNT': CONFIG.account_ref, 'TARGET_REF': CONFIG.target_ref,
+                       'ACTOR': CONFIG.actor, 'STORE_GENERATION': CONFIG.store_generation,
+                       'ALLOWED_HOURS': '00:00-24:00', 'DB': str(database)}.items():
+        monkeypatch.setenv('USERIO_QUESTION_PHONE_' + key, value)
+
+    class Service:
+        _manual_send_lock = threading.Lock()
+
+    resumed = route_for(Service(), {key: value for key, value in
+                                    ((f'USERIO_QUESTION_PHONE_{k}', v) for k, v in {
+                                        'ENABLED': '1', 'ACCOUNT': CONFIG.account_ref,
+                                        'TARGET_REF': CONFIG.target_ref, 'ACTOR': CONFIG.actor,
+                                        'STORE_GENERATION': CONFIG.store_generation,
+                                        'ALLOWED_HOURS': '00:00-24:00', 'DB': str(database)}.items())})
+    for _ in range(100):
+        if resumed.readback('att-1').get('state') == 'confirmed':
+            break
+        time.sleep(0.01)
+    assert resumed.readback('att-1')['state'] == 'confirmed'
+    assert len(phone.originated) == 1

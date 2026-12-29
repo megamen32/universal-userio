@@ -249,11 +249,15 @@ def route_for(service, env=os.environ) -> QuestionCallRoute:
     database = env.get('USERIO_QUESTION_PHONE_DB') or str(
         Path(env.get('USERIO_STATE_DIR', '.')) / 'question-phone-calls.sqlite3')
     adapter = getattr(service, '_question_phone_adapter', None)
+    resume = False
     with service._manual_send_lock:
         cached = getattr(service, '_question_phone_route', None)
         if cached is None or cached.store.path != database or cached.adapter is not adapter:
             cached = service._question_phone_route = QuestionCallRoute(database, adapter, config)
+            resume = True
         cached.config = config
+    if resume:
+        threading.Thread(target=cached.drain, name='question-phone-resume', daemon=True).start()
     return cached
 
 
