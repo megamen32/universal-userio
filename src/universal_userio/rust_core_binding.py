@@ -51,6 +51,46 @@ def evaluate_result(evaluate, operation, payload):
         raise CoreBindingError() from None
 
 
+def evaluate_batch(evaluate_many, calls):
+    """Call the private object batch binding once; reject an invalid whole batch.
+
+    Each entry has the same v1 request/result envelope as evaluate_result.
+    The native object boundary owns JSON-compatible value marshalling; the
+    facade verifies each correlated response and returns results in call order.
+    Never retry a batch as individual calls or select the Python reference.
+    """
+    try:
+        if type(calls) is not list or not 1 <= len(calls) <= 4096:
+            raise CoreBindingError()
+        requests = []
+        request_ids = []
+        for call in calls:
+            if type(call) is not tuple or len(call) != 2 or type(call[0]) is not str:
+                raise CoreBindingError()
+            operation, payload = call
+            request_id = uuid.uuid4().hex
+            request_ids.append(request_id)
+            requests.append({"version": 1, "request_id": request_id,
+                             "operation": operation, "input": payload})
+        response = evaluate_many(requests)
+        if type(response) is not list or len(response) != len(request_ids):
+            raise CoreBindingError()
+        results = []
+        for request_id, row in zip(request_ids, response):
+            if (type(row) is not dict or set(row) != {"version", "request_id", "ok", "result"}
+                    or not all(type(key) is str for key in row)
+                    or type(row["version"]) is not int or row["version"] != 1
+                    or type(row["request_id"]) is not str or row["request_id"] != request_id
+                    or row["ok"] is not True
+                    or type(row["result"]) not in (dict, list, str, int, float, bool, type(None))):
+                raise CoreBindingError()
+            results.append(row["result"])
+        return results
+    except Exception:
+        # Never leak an evaluator exception or its potentially private request.
+        raise CoreBindingError() from None
+
+
 def valid_read(evaluate, operation, payload):
     """Use only the correlated, typed result; errors are invalid, not fallback."""
     try:
