@@ -42,6 +42,12 @@ try:
     from universal_userio.voice.stt_provider import select as select_stt, transcript_events
 except ModuleNotFoundError:  # Native standalone voice payload ships sibling modules.
     from stt_provider import select as select_stt, transcript_events
+try:
+    from universal_userio.voice.agentcall_call_quality import (
+        QUIET_ASK_WORDS, QUIET_GOODBYE_WORDS, audio_measure, is_speech_for_us, quiet_line_step, warm_failure_detail)
+except ModuleNotFoundError:
+    from agentcall_call_quality import (
+        QUIET_ASK_WORDS, QUIET_GOODBYE_WORDS, audio_measure, is_speech_for_us, quiet_line_step, warm_failure_detail)
 
 # The native service executes this file as __main__. SDK wrappers import the
 # canonical module for shared exception/progress types; keep one identity.
@@ -3692,6 +3698,12 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     continue
                 if len(text) > 8192:
                     raise RuntimeError('recognized caller text exceeds bounded capacity')
+                if not is_speech_for_us(text, audio_measure(carry)):
+                    # A recognizer phrase on near silence (2026-12-29 owner call):
+                    # not a turn, no barge-in, and it does not keep the line up.
+                    _log(f'call={call_id} ignored empty-audio phrase chars={len(text)}')
+                    carry=b'';ended_at=oldest_at=None;stt_seconds=0.0
+                    continue
                 sequence += 1
                 # A confirmed new turn supersedes queued old PCM before event
                 # delivery yields. Native tools/history are never replayed.
@@ -4566,14 +4578,36 @@ async def handle_call(
 
         idle_reprompted = False
         last_wait_word = time.monotonic()
+        quiet_since, quiet_asked = time.monotonic(), False
         while not hung_up.is_set():
             jobs = access.read()['jobs'] if access is not None and turn_brain is fast_agent else []
+            if jobs or getattr(code_entry, 'active', False):
+                quiet_since = time.monotonic()  # a running command or a code being typed is not a quiet line
+            quiet_action, quiet_wait = quiet_line_step(outgoing=not incoming, quiet_seconds=time.monotonic() - quiet_since,
+                                                       asked=quiet_asked, busy=bool(jobs) or getattr(code_entry, 'active', False))
+            if quiet_action in ('ask', 'hang_up') and recognized.empty():
+                words = QUIET_ASK_WORDS if quiet_action == 'ask' else QUIET_GOODBYE_WORDS
+                _log(f'call={call_id} quiet outgoing line: {quiet_action}')
+                await say(words)
+                pipeline.history.append({'role': 'assistant', 'content': words})
+                if turn_brain is fast_agent:
+                    fast_agent.history.append(('ассистент', words))
+                if quiet_action == 'hang_up':
+                    if not recognized.empty() and not hung_up.is_set():
+                        quiet_since, quiet_asked = time.monotonic(), False
+                        continue
+                    if not hung_up.is_set():
+                        termination_reason = 'outgoing_quiet_timeout'
+                    break
+                quiet_asked = True
+                continue
             get_text = asyncio.create_task(recognized.get())
             closed = asyncio.create_task(hung_up.wait())
             timed_out = False
             text = None
             try:
-                done, _ = await asyncio.wait((get_text, closed), timeout=6 if jobs else config.idle_timeout_seconds,
+                done, _ = await asyncio.wait((get_text, closed),
+                                              timeout=6 if jobs else quiet_wait if quiet_action == 'wait' else config.idle_timeout_seconds,
                                               return_when=asyncio.FIRST_COMPLETED)
                 if get_text not in done:
                     timed_out = not hung_up.is_set()
@@ -4599,6 +4633,8 @@ async def handle_call(
                 if answer or time.monotonic() - last_wait_word > 45:
                     last_wait_word = time.monotonic()
                 continue
+            if timed_out and quiet_action != 'legacy':
+                continue  # an outgoing call: quiet_line_step decides on the next pass
             if timed_out and not hung_up.is_set():
                 # No recognized speech is not an explicit request to hang up.
                 # Offer one recovery window, without lowering VAD thresholds,
@@ -4717,6 +4753,7 @@ async def handle_call(
                     hung_up, stop_playback, peer_fields=peer_fields,
                     fixed_answer=failure_answer)
                 if refusal:pipeline.history.append({'role':'assistant','content':failure_answer})
+            quiet_since, quiet_asked = time.monotonic(), False  # real speech was answered: count quiet from here
             if end_requested or closed_after_turn:
                 break
     except (asyncio.IncompleteReadError, ConnectionResetError):
@@ -4786,6 +4823,8 @@ async def handle_call(
         ended_fields = {'reason':termination_reason}
         if termination_reason == 'no_recognized_speech_timeout':
             ended_fields['reasonText']='Звонок завершён после переспроса: речь собеседника не удалось распознать.'
+        elif termination_reason == 'outgoing_quiet_timeout':
+            ended_fields['reasonText']='Собеседник замолчал: помощник спросил, здесь ли он, попрощался и завершил звонок.'
         await broker.emit(safe_event("ended", call_id, **ended_fields, **peer_fields))
         writer.close()
         try:
@@ -4886,12 +4925,16 @@ def hold_recognition(*, seconds: int = 120, timeout: float = 30,
 
 
 def hold_quietly(timeout: float) -> bool:
-    try:
-        hold_recognition(timeout=timeout)
-        return True
-    except Exception as error:
-        _log(f"recognition is not loaded ({type(error).__name__})")
-        return False
+    """A refused warm-up is retried once at once, so the call does not stay on the small model."""
+    for attempt in (1, 2):
+        try:
+            hold_recognition(timeout=timeout)
+            if attempt > 1:
+                _log(f"recognition loaded on attempt={attempt}")
+            return True
+        except Exception as error:
+            _log(f"recognition is not loaded attempt={attempt} ({warm_failure_detail(error)})")
+    return False
 
 
 async def recognition_answers(transcribe, sample: bytes) -> None:
