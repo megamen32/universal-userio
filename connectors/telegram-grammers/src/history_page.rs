@@ -432,10 +432,17 @@ mod tests {
         };
         let e::MessageMedia::Poll(mut known) = history_test_fixtures::acceptance_poll(false)
         else { unreachable!() };
+        let e::Poll::Poll(ref native) = known.poll;
+        let e::PollAnswer::Answer(first) = &native.answers[0] else { unreachable!() };
         let e::PollResults::Results(ref mut results) = known.results;
         let voter = e::Peer::User(t::PeerUser { user_id: 987654321 });
         results.recent_voters = Some(vec![voter.clone()]);
-        let e::PollAnswerVoters::Voters(ref mut row) = results.results.as_mut().unwrap()[0];
+        // The baseline deliberately reverses tally rows. Match by opaque option
+        // bytes, not position, while keeping the result order unchanged.
+        let row = results.results.as_mut().unwrap().iter_mut().find_map(|value| {
+            let e::PollAnswerVoters::Voters(row) = value;
+            (row.option == first.option).then_some(row)
+        }).unwrap();
         // TL shares flag 2 between voters and recent_voters; keep both present.
         assert_eq!(row.voters, Some(4));
         row.recent_voters = Some(vec![voter]);
