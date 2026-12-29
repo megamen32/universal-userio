@@ -57,7 +57,7 @@ fn message(expected: &t::InputMediaPoll, id: i32) -> e::Message {
         e::PollAnswerVoters::Voters(t::PollAnswerVoters {
             chosen: false, correct: expected.correct_answers.as_ref()
                 .is_some_and(|indices| indices.contains(&(i as i32))),
-            option: answer.option.clone(), voters: Some(0), recent_voters: None,
+            option: answer.option.clone(), voters: Some(0), recent_voters: Some(vec![]),
         })
     }).collect());
     let e::Message::Message(mut message) = fixtures::raw_message_id(
