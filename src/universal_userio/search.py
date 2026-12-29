@@ -14,7 +14,9 @@ from functools import lru_cache, partial
 from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 
 SEARCH_BACKFILL_BATCH = 1_000
-FUZZY_PAGE = 2_000
+# A cold disk needs milliseconds for each compared text, so the pass for typos has a time limit.
+FUZZY_PAGE = 250
+FUZZY_SECONDS = 2.0
 COVERAGE_SECONDS = 30.0
 
 
@@ -466,8 +468,9 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
 
     The most similar texts are compared first: the trigram index ranks them by
     the parts they share with the query. Words too short for that index are
-    looked for in the newest messages. The number of compared texts is limited,
-    so a typo in a common word of a long history may still be missed.
+    looked for in the newest messages. The number of compared texts and
+    the time are limited, so a typo in a common word of a long history may
+    still be missed.
     """
     quoted = lambda token: '"' + token.replace('"', '""') + '"'
     trigrams = sorted({token[index:index + 3] for token in tokens if len(token) >= 6
@@ -484,10 +487,11 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
              ' WHERE ' + ' AND '.join(scope).replace('d.user_id=?', '+d.user_id=?'))
     found: list[tuple[int, int, int]] = []
     scope_args = [args[0], *args[2:]]
-    left = FUZZY_PAGE * max(4, min(64, 2 + (offset + limit) // 50))
+    left = 2_000 * max(4, min(64, 2 + (offset + limit) // 50))
+    deadline = time.monotonic() + FUZZY_SECONDS
     taken = 0
     cursor = None
-    while len(found) < offset + limit and left > 0:
+    while len(found) < offset + limit and left > 0 and time.monotonic() < deadline:
         size = min(FUZZY_PAGE, left)
         if trigrams:
             page = ranked_ids[taken:taken + FUZZY_PAGE]
