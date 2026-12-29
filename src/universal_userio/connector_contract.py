@@ -23,10 +23,11 @@ def http_download_policy(max_bytes=DEFAULT_HTTP_BYTES, max_index=99):
 
 
 class ConnectorError(ValueError):
-    def __init__(self, code, effect='unknown', *, rpc_error=None):
+    def __init__(self, code, effect='unknown', *, rpc_error=None, reason=None):
         super().__init__(code)
         self.effect = effect
         self.rpc_error = rpc_error
+        self.reason = reason
 
 
 _READ_REFUSALS = ('unsupported_operation', 'invalid_request', 'forbidden', 'not_found')
@@ -272,6 +273,13 @@ class ConnectorRegistry:
             if operation in ('channels.read', 'history', 'history.refresh'):
                 raise ConnectorError(*_normalized_read_error(code, effect, evaluator=self._read_evaluator))
             allowed = {'unsupported_operation', 'invalid_request', 'forbidden', 'not_found'}
+            if operation in ('forum_topics.list', 'forum_topics.create') and effect == 'none':
+                # A stable connector refusal reason, shown to the caller; nothing was changed.
+                reason, name = error.get('reason'), error.get('rpc_error')
+                if code == 'provider_rejected' and isinstance(name, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}', name):
+                    raise ConnectorError(code, 'none', rpc_error=name)
+                if isinstance(reason, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', reason):
+                    raise ConnectorError(code if code in allowed | {'unavailable'} else 'unknown', 'none', reason=reason)
             if operation == 'group_create' and effect == 'none':
                 if code == 'unavailable':
                     raise ConnectorError(code, 'none')
