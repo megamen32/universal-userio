@@ -383,7 +383,7 @@ class SQLiteUserIOStore:
                 product_id TEXT NOT NULL, destination TEXT NOT NULL, expires INTEGER NOT NULL,
                 ticket TEXT UNIQUE, browser TEXT, consent INTEGER DEFAULT 0,
                 state TEXT DEFAULT 'awaiting_person', reason TEXT, account TEXT, name TEXT,
-                premium INTEGER, slot TEXT, UNIQUE(token,attempt)
+                premium INTEGER, host_account TEXT, login INTEGER NOT NULL DEFAULT 0, UNIQUE(token,attempt)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS active_link ON account_links(account)
                 WHERE state='connected' OR reason='logout_pending';

@@ -488,7 +488,8 @@ def handler(
                 from .account_links import handle
                 handle(self, service._store, path.removeprefix('/v1/account-links/'), presented)
                 return
-            matches = authenticate(inbound_connectors, presented)
+            from .account_links import inbound
+            matches = authenticate(inbound_connectors, presented) or inbound(service._store, presented)
             if path == ARCHIVE_PATH:
                 # Never fall through to generic owner/service/personal authorization.
                 self.close_connection = True

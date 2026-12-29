@@ -92,6 +92,7 @@ class ConnectorRegistry:
     def __init__(self, registrations, *, read_evaluator=None):
         self._read_evaluator = read_evaluator
         self.registrations = {key: tuple(value) for key, value in registrations.items()}
+        self.linked = None  # (user_id, account_ref) -> connector of a connected account link
         self.local_media_factories = {}
         self.local_history_factories = {}
         self.local_messenger_factories = {}
@@ -186,11 +187,18 @@ class ConnectorRegistry:
         return cls(registrations, read_evaluator=read_evaluator)
 
     def has_account(self, user_id, account_ref):
-        return (user_id, account_ref) in self.registrations
+        return (user_id, account_ref) in self.registrations or bool(self.connectors(user_id, account_ref))
+
+    def connectors(self, user_id, account_ref):
+        key = (user_id, account_ref)
+        if key in self.registrations:
+            return self.registrations[key]
+        found = self.linked(user_id, account_ref) if self.linked else None
+        return () if found is None else (found,)
 
     def advertised(self, user_id, account_ref):
         try:
-            return [(connector, set(connector.capabilities())) for connector in self.registrations[(user_id, account_ref)]]
+            return [(connector, set(connector.capabilities())) for connector in self.connectors(user_id, account_ref)]
         except ConnectorError as error:
             if str(error) == 'forbidden':
                 raise
@@ -258,7 +266,7 @@ class ConnectorRegistry:
             connector = self.select(user_id, account_ref, 'history')
         except ConnectorError as error:
             if str(error) == 'unsupported_operation' or (str(error) == 'unavailable'
-                    and len(self.registrations[(user_id, account_ref)]) == 1):
+                    and len(self.connectors(user_id, account_ref)) == 1):
                 return None
             raise
         result = self.execute(user_id, account_ref, 'history', target, connector=connector)

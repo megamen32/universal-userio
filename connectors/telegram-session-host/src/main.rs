@@ -7,7 +7,11 @@ use sha2::{Digest, Sha256};
 use std::{
     env::var,
     fs,
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc, Mutex,
+    },
     thread,
     time::Duration,
 };
@@ -16,7 +20,10 @@ use tiny_http::{Header, Method, Request, Response, Server};
 mod account;
 mod events;
 mod format;
+mod links;
+mod login;
 mod notices;
+mod page;
 mod profile;
 
 struct App {
@@ -31,6 +38,10 @@ struct App {
     grant: Mutex<V>,
     claims: Mutex<Connection>,
     notices: Mutex<Connection>,
+    /// A client's own account behind a consent link, not an account of the operator.
+    linked: bool,
+    /// The link has ended: no grant is taken any more.
+    stopped: AtomicBool,
 }
 
 fn secret(name: &str) -> Result<String> {
@@ -58,6 +69,7 @@ fn id(v: &V) -> Result<i64> {
 impl App {
     fn refresh(&self, stale: Option<&V>) -> Result<V> {
         let mut g = self.grant.lock().unwrap();
+        ensure!(!self.stopped.load(SeqCst), "stopped");
         let expires = |v: &V| -> Result<i64> {
             Ok(
                 DateTime::parse_from_rfc3339(v["expires_at"].as_str().context("expires")?)?
@@ -271,23 +283,21 @@ impl App {
         }
     }
 
-    fn handle(&self, mut req: Request) {
-        let (status, body) = if !req
+    /// The connector contract of this one account; `path` is relative to its base URL.
+    fn answer(&self, req: &mut Request, path: &str) -> (u16, V) {
+        if !req
             .headers()
             .iter()
             .any(|h| h.field.equiv("Authorization") && h.value.as_str() == self.auth)
         {
             (401, V::Null)
-        } else if req.method() == &Method::Get && req.url() == "/v1/capabilities" {
+        } else if req.method() == &Method::Get && path == "/v1/capabilities" {
             match self.refresh(None) {
-                Ok(g) => (
-                    200,
-                    json!({"version":1,"capabilities":account::capabilities(&g)}),
-                ),
+                Ok(g) => (200, json!({"version":1,"capabilities":self.offers(&g)})),
                 Err(_) => (503, V::Null),
             }
         } else if req.method() == &Method::Post
-            && req.url() == "/v1/execute"
+            && path == "/v1/execute"
             && req.body_length().is_some_and(|n| n <= 1048576)
         {
             (
@@ -296,30 +306,46 @@ impl App {
             )
         } else {
             (404, V::Null)
-        };
-        let _ = req.respond(
-            Response::from_string(body.to_string())
-                .with_status_code(status as u16)
-                .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
-        );
+        }
     }
+}
+
+fn reply(req: Request, status: u16, body: V) {
+    let _ = req.respond(
+        Response::from_string(body.to_string())
+            .with_status_code(status)
+            .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
+    );
+}
+
+/// The durable state of accounts, and a second connection for their notices.
+fn database(path: &Path) -> Result<(Connection, Connection)> {
+    let db = Connection::open(path)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS gap_pages(account TEXT,cursor TEXT,peer TEXT,mid INTEGER,body TEXT,PRIMARY KEY(account,cursor,peer,mid));")?;
+    db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims(account TEXT,draft TEXT,peer TEXT,intent BLOB,mid INTEGER,PRIMARY KEY(account,draft));")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS feed(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,key TEXT,body TEXT,UNIQUE(account,key));
+        CREATE TABLE IF NOT EXISTS mutations(account TEXT,key TEXT,intent BLOB,PRIMARY KEY(account,key));")?;
+    let notices = Connection::open(path)?;
+    notices.execute_batch(notices::SCHEMA)?;
+    Ok((db, notices))
+}
+
+fn http_client() -> Result<Client> {
+    Ok(Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(36))
+        .build()?)
 }
 
 fn main() -> Result<()> {
     let server = Server::http(("127.0.0.1", var("PORT")?.parse::<u16>()?))
         .map_err(|_| anyhow::anyhow!("bind"))?;
-    let db = Connection::open(var("CLAIMS")?)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS gap_pages(account TEXT,cursor TEXT,peer TEXT,mid INTEGER,body TEXT,PRIMARY KEY(account,cursor,peer,mid));")?;
-    db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims(account TEXT,draft TEXT,peer TEXT,intent BLOB,mid INTEGER,PRIMARY KEY(account,draft));")?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS feed(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,key TEXT,body TEXT,UNIQUE(account,key));
-        CREATE TABLE IF NOT EXISTS mutations(account TEXT,key TEXT,intent BLOB,PRIMARY KEY(account,key));")?;
-    let notices = Connection::open(var("CLAIMS")?)?;
-    notices.execute_batch(notices::SCHEMA)?;
+    if var("LINK_SECRET_FILE").is_ok() {
+        return links::run(server);
+    }
+    let (db, notices) = database(Path::new(&var("CLAIMS")?))?;
     let app = Arc::new(App {
-        client: Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(36))
-            .build()?,
+        client: http_client()?,
         host: format!("{}/v1/cloud", var("HOST_URL")?.trim_end_matches('/')),
         host_token: secret("HOST_TOKEN_FILE")?,
         host_account: var("HOST_ACCOUNT")?,
@@ -330,6 +356,8 @@ fn main() -> Result<()> {
         grant: Mutex::new(V::Null),
         claims: Mutex::new(db),
         notices: Mutex::new(notices),
+        linked: false,
+        stopped: AtomicBool::new(false),
     });
     app.refresh(None)?;
     let renewal = app.clone();
@@ -346,8 +374,10 @@ fn main() -> Result<()> {
             thread::sleep(Duration::from_secs(1));
         }
     });
-    for req in server.incoming_requests() {
-        app.handle(req);
+    for mut req in server.incoming_requests() {
+        let path = req.url().to_owned();
+        let (status, body) = app.answer(&mut req, &path);
+        reply(req, status, body);
     }
     Ok(())
 }

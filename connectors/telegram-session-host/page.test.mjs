@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
-const page=readFileSync(new URL('./account-link.html',import.meta.url),'utf8');
+const page=readFileSync(new URL('./src/account-link.html',import.meta.url),'utf8');
 const script=page.split('<script nonce="__NONCE__">')[1].split('</script>')[0];
 
 // Drive the actual inline script with a deterministic clock, without a browser install.
