@@ -137,7 +137,10 @@ impl App {
             event["cursor"] = json!(next);
             events.push(event);
         }
-        Ok(json!({"head":head,"next_cursor":next,"events":events,"gap":after>head}))
+        Ok(
+            json!({"head":head,"next_cursor":next,"events":events,"gap":after>head,
+            "restrictions":self.restrictions()?}),
+        )
     }
     /// An exact username of a person. Groups and channels are not contacts.
     fn resolve(&self, x: &V) -> Result<V> {
@@ -169,7 +172,7 @@ impl App {
                     Some(_) => key.to_owned(),
                     None => mutation("send_message", key),
                 };
-                let m = self.settle(self.lookup(&sent)?)?;
+                let m = self.settle(self.lookup(&sent)?, true)?;
                 ensure!(m["peer_id"].as_i64() == Some(p.parse()?));
                 let n = id(&m["id"])?;
                 db.execute(
@@ -226,7 +229,10 @@ impl App {
                 params![self.account, k, &digest[..]],
                 |_| Ok(()),
             )?;
-            return self.settle(self.lookup(&k)?);
+            return self.settle(
+                self.lookup(&k)?,
+                method == "forward_messages" || method == "send_message",
+            );
         }
         let args = args().inspect_err(|_| {
             // Nothing was submitted: the same key may try again.

@@ -25,6 +25,11 @@ Rust HTTP contract documents native `get_messages` pages (`limit`, `offset_id`);
 only gap repair uses these pages for known peers. No Telegram fallback. A gap
 cannot establish history for unknown chats. No media download is attempted.
 
+A refused operation answers `unknown`, as before. When the refusal holds back the
+whole account, its reason is kept in the CLAIMS store and `account_events` returns
+the newest 20 under `restrictions`; the shape is in `docs/connector-contract-v1.md`.
+Refusals before this version, and restrictions met by other clients, are not known.
+
 `deploy/k3s.yaml` runs the connector next to the host when UserIO is on another
 node. The release binary is an artifact of the CI run on `main`.
 
