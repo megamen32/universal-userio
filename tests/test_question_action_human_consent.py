@@ -129,6 +129,20 @@ def approve_human(consent, human, action):
     )
 
 
+def test_pending_mirror_answer_survives_until_approved(fixture):
+    store, service, consent, provider, dot, human, action, lease, seq, _ = fixture
+    source = dict(account_ref=provider.account_ref, peer_id='12345', source_provider_message_id='77')
+    body = hashlib.sha256(b'dots:\nExact approved answer').hexdigest()
+    with pytest.raises(ValueError, match='requires_original_approval'):
+        consent.mirror_answer(dot, **source, message_sha256=body)
+    approve_human(consent, human, action)
+    assert consent.mirror_answer(dot, **source, message_sha256=None)['status'] == 'review'
+    assert provider.calls == 0
+    for _ in range(2):
+        assert consent.mirror_answer(dot, **source, message_sha256=body)['status'] == 'accepted'
+    assert provider.calls == 1
+
+
 def test_raw_dot_confirm_does_not_send_without_real_human_consent(fixture):
     store, service, consent, provider, dot, human, action, lease, seq, _ = fixture
     with pytest.raises(AccessDenied, match="original_human_consent_required"):
@@ -255,6 +269,22 @@ def test_interactive_session_csrf_and_dot_route_never_auto_approve(fixture):
         assert json.loads(receipt)["status"] == "approved"
         assert provider.calls == 0  # A human click records consent, not a send.
         dispatch_url = root + "/v1/questions/approved-original-send"
+        def mirror(**changes):
+            data = dict(account_ref=provider.account_ref, peer_id="12345",
+                        source_provider_message_id="77", message_sha256=snap["body_sha256"])
+            return fetch(root + "/v1/questions/mirror-answer", json.dumps(data | changes).encode(), {
+                "Authorization": "Bearer " + FAKE_RUNTIME_KEY, "Content-Type": "application/json"})
+
+        assert mirror(account_ref="telegram:888888")[0] == 409
+        assert mirror(peer_id="456")[0] == 409
+        assert mirror(message_sha256="0" * 64)[0] == 409
+        assert provider.calls == 0
+        assert json.loads(mirror(source_provider_message_id="78")[1])["status"] == "ordinary"
+        for _ in range(2):
+            code, answer = mirror()
+            assert code == 200, answer
+            assert json.loads(answer)["provider_message_id"] == "201"
+        assert provider.calls == 1
         payload = {"action_id": action["id"], "expected_hash": action["hash"],
                    **proof(lease, seq)}
         status, sent = fetch(dispatch_url, json.dumps(payload).encode(), {
@@ -320,6 +350,10 @@ def test_source_edit_after_human_review_blocks_original_send(fixture):
             ("source changed after review", 1700000200.0,
              store.default_user_id, provider.account_ref + "|12345:77"),
         )
+    with pytest.raises(ValueError):
+        consent.mirror_answer(dot, account_ref=provider.account_ref, peer_id="12345",
+                              source_provider_message_id="77",
+                              message_sha256=hashlib.sha256(b"dots:\nExact approved answer").hexdigest())
     with pytest.raises((ValueError, PermissionError, AccessDenied)):
         consent.send_approved_original(
             dot, action_id=action["id"], expected_hash=action["hash"], **proof(lease, seq))

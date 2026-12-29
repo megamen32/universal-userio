@@ -484,7 +484,12 @@ def handler(
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             presented = self.headers.get('Authorization', '')
-            matches = authenticate(inbound_connectors, presented)
+            if path.startswith('/v1/account-links/'):
+                from .account_links import handle
+                handle(self, service._store, path.removeprefix('/v1/account-links/'), presented)
+                return
+            from .account_links import inbound
+            matches = authenticate(inbound_connectors, presented) or inbound(service._store, presented)
             if path == ARCHIVE_PATH:
                 # Never fall through to generic owner/service/personal authorization.
                 self.close_connection = True
@@ -591,7 +596,7 @@ def handler(
                     return
                 self._reply(202, result, {"Cache-Control": "no-store"})
                 return
-            if path == "/v1/questions/approved-original-send":
+            if path in ("/v1/questions/approved-original-send", "/v1/questions/mirror-answer"):
                 try:
                     bounded = 0 < int(self.headers.get("Content-Length", "0")) <= 4096
                 except ValueError:
@@ -609,11 +614,15 @@ def handler(
                 payload = self._json()
                 required = {"action_id", "expected_hash", "event_seq",
                             "revision", "epoch", "lease_token"}
+                mirror = path.endswith('/mirror-answer')
+                if mirror:
+                    required = {'account_ref', 'peer_id', 'source_provider_message_id', 'message_sha256'}
                 if not isinstance(payload, dict) or set(payload) != required:
                     self._reply(400, {"error": "exact_original_action_required"})
                     return
                 try:
-                    result = consent.send_approved_original(restricted, **payload)
+                    send = consent.mirror_answer if mirror else consent.send_approved_original
+                    result = send(restricted, **payload)
                 except (PermissionError, ValueError, KeyError) as error:
                     self._reply(409, {"error": str(error).strip("'"),
                                       "retryable": False},
@@ -623,7 +632,7 @@ def handler(
                     # Provider may already have accepted it. Never suggest an
                     # automatic retry with this or a new request ID.
                     self._reply(202, {"status": "unknown", "retryable": False,
-                        "action_id": payload["action_id"],
+                        "action_id": payload.get("action_id"),
                         "error": "original_delivery_unknown_read_original_receipt"},
                         {"Cache-Control": "no-store"})
                     return

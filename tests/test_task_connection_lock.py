@@ -1,8 +1,6 @@
 """One SQLite connection serves every request thread, so each use needs the store lock."""
 
 import time
-import sqlite3
-from threading import RLock
 
 from test_task_mandate_outbox import (  # noqa: F401  (case is a fixture)
     ACCOUNT, ACTOR, PROVIDER, PURPOSE, TASK, case, draft, reserve, send,
@@ -35,13 +33,15 @@ def test_relay_approval_read_is_locked():
     from types import SimpleNamespace
     from universal_userio.messenger_relay import RelayMessengerProvider
 
-    lock = RLock()
-    connection = sqlite3.connect(':memory:', check_same_thread=False)
-    connection.row_factory = sqlite3.Row
-    connection.execute('CREATE TABLE messenger_actions(user_id TEXT, id TEXT, hash TEXT, status TEXT)')
-    connection.execute('INSERT INTO messenger_actions VALUES (?, ?, ?, ?)', ('user', 'action', 'wrong', 'sending'))
-    guard = LockedConnection(connection, lock)
-    store = SimpleNamespace(_connection=guard, _lock=lock)
+    from universal_userio.store import SQLiteUserIOStore
+
+    store = SQLiteUserIOStore(':memory:')
+    with store._lock:
+        store._connection.execute('CREATE TABLE IF NOT EXISTS messenger_actions(user_id TEXT, id TEXT, hash TEXT, status TEXT)')
+        store._connection.execute('INSERT INTO messenger_actions(user_id, id, hash, status) VALUES (?, ?, ?, ?)',
+                                  ('user', 'action', 'wrong', 'sending'))
+    guard = LockedConnection(store._connection, store._lock)
+    store._connection = guard
     provider = RelayMessengerProvider(service=SimpleNamespace(_store=store),
         base_url='http://unused', token_file='unused', approval_key='key',
         account_ref='telegram:1', authorized_user='user')

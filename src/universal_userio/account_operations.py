@@ -2,6 +2,7 @@
 import hashlib
 
 from . import connector_source, stored_account
+from .rust_core_binding import store_read_evaluator
 
 READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation', 'own_profile')
 WRITE = ('delete_own', 'join_group', 'forward', 'set_profile')
@@ -32,6 +33,9 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
             return {'ok': True, 'flags': {name: can.get(name, False) for name in FLAGS}}
         flags = {name: sum(name in caps for _, caps in routes) == 1 and (name in READ or name == 'read_receipts' or writable)
                  for name in FLAGS}
+        if grant and grant.get('linked'):
+            # The core opens a chat by itself; for a person only seen so far it asks who that is.
+            flags.update(set_profile=False, conversation=flags['profile'])
         return {'ok': True, 'flags': flags}
     elif operation not in READ:
         raise ValueError('unsupported_operation')
@@ -51,7 +55,8 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
     if 'entities' in data:
         # Styles reach only a connector, and only when they fit the text.
         from . import draft_formatting
-        spans = draft_formatting.normalize(str(data.get('text') or ''), data.pop('entities'))
+        spans = draft_formatting.normalize(str(data.get('text') or ''), data.pop('entities'),
+                                           evaluator=store_read_evaluator(api.store))
         if spans and registered and operation == 'forward':
             data['entities'] = spans
     if registered and operation != 'conversation':
