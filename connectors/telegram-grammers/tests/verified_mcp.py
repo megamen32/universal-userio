@@ -34,7 +34,8 @@ with tempfile.TemporaryDirectory() as directory:
     other_chat, _ = service.receive(InboxMessage('telegram', '-1000000000043:1', 'Other', 'other', 1, peer_id='-1000000000043'), route_id='telegram', account_ref=account)
     message_id = account + '|' + peer + ':1'
     draft_effects=Path(directory)/'draft-effects'
-    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0', USERIO_TEST_INVOCATIONS=str(invocations), USERIO_TEST_EFFECTS=str(effects), USERIO_CONNECTOR_ENABLE_REACT='1', USERIO_CONNECTOR_REACT_JOURNAL_DIR=directory,USERIO_TEST_DRAFT='1',USERIO_TEST_DRAFT_EFFECTS=str(draft_effects))
+    button_effects=Path(directory)/'button-effects'
+    env = dict(os.environ, USERIO_CONNECTOR_DB=str(db), USERIO_CONNECTOR_USER=owner, USERIO_CONNECTOR_ACCOUNT=account, USERIO_CONNECTOR_TOKEN_FILE=str(token), USERIO_CONNECTOR_ADDR='127.0.0.1:0', USERIO_TEST_INVOCATIONS=str(invocations), USERIO_TEST_EFFECTS=str(effects), USERIO_CONNECTOR_ENABLE_REACT='1', USERIO_CONNECTOR_REACT_JOURNAL_DIR=directory,USERIO_TEST_DRAFT='1',USERIO_TEST_DRAFT_EFFECTS=str(draft_effects),USERIO_TEST_REPLY_ANCHOR='1',USERIO_TEST_BUTTON_EFFECTS=str(button_effects))
     process = subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         address = process.stdout.readline().strip()
@@ -47,6 +48,8 @@ with tempfile.TemporaryDirectory() as directory:
         except urllib.error.HTTPError as error:
             assert error.code == 401
         connector = HttpConnector(url, token='synthetic-token')
+        capabilities = connector.capabilities()
+        assert 'button_click' in capabilities, capabilities
         service.connector_registry = ConnectorRegistry({(owner, account): [connector]})
         surface = UserIOMcpSurface(store, service)
         prepared=surface.dispatch('userio.messages.prepare',{'conversation_id':chat,'text':'synthetic reply','request_id':'synthetic-draft-0001'})
@@ -63,22 +66,40 @@ with tempfile.TemporaryDirectory() as directory:
         repeated=connector.execute(draft_request)
         assert repeated['ok'] and repeated['result']['message_ref']=='77', repeated
         assert draft_effects.read_text().splitlines()==['effect']
+        with sqlite3.connect(db) as conn:
+            for draft_id in ('anchor-draft','anchor-mismatch'):
+                conn.execute("INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,delivery_state,delivery_attempt_generation) VALUES(?,?,?,?,?,?,?,?)",
+                    (owner,draft_id,chat,'synthetic reply','sending',0,'claimed',1))
+        anchor={'message_ref':message_id,'expected_text':'anchor text','thread_ref':message_id}
+        anchor_request={'version':1,'request_id':'anchor-draft:1','account_ref':account,'operation':'reply',
+            'input':{**draft_input,'reply_to':anchor}}
+        anchored=connector.execute(anchor_request)
+        assert anchored.get('ok'), anchored
+        assert draft_effects.read_text().splitlines()==['effect','effect']
+        changed_anchor={**anchor_request,'request_id':'anchor-draft:1','input':{**anchor_request['input'],
+            'reply_to':{**anchor,'expected_text':'changed'}}}
+        assert not connector.execute(changed_anchor)['ok']
+        mismatch={**anchor_request,'request_id':'anchor-mismatch:1','input':{**anchor_request['input'],
+            'reply_to':{**anchor,'expected_text':'stale quote'}}}
+        mismatch_result=connector.execute(mismatch)
+        assert mismatch_result['error']['code']=='reply_anchor_mismatch' and mismatch_result['error']['effect']=='none', mismatch_result
+        assert draft_effects.read_text().splitlines()==['effect','effect']
         for identity,changed in enumerate(({'text':'altered reply'},{'peer_ref':'-1000000000043'},{'attachments':[{'filename':'x'}]},{'reply_to':{'message_ref':'1'}})):
             test={**draft_request,'input':{**draft_input,**changed}}
             if identity: test['request_id']=prepared['draft_id']+':'+str(generation+identity)
             assert not connector.execute(test)['ok'], test
-            assert draft_effects.read_text().splitlines()==['effect']
+            assert draft_effects.read_text().splitlines()==['effect','effect']
         assert b'synthetic reply' not in (Path(directory)/'reaction-claims.sqlite').read_bytes()
         process.terminate(); process.wait(timeout=5)
         process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
         connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token')
         assert connector.execute(draft_request)['result']==repeated['result']
-        assert draft_effects.read_text().splitlines()==['effect']
+        assert draft_effects.read_text().splitlines()==['effect','effect']
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=8) as pool:
             duplicates=list(pool.map(lambda _: connector.execute(draft_request),range(8)))
         assert all(item['ok'] and item['result']==repeated['result'] for item in duplicates)
-        assert draft_effects.read_text().splitlines()==['effect']
+        assert draft_effects.read_text().splitlines()==['effect','effect']
         with sqlite3.connect(db) as conn:
             conn.execute("INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,delivery_state,delivery_attempt_generation) VALUES(?,?,?,?,?,?,?,?)",(owner,'draft_lost',chat,'synthetic reply','sending',0,'claimed',1))
         lost={**draft_request,'request_id':'draft_lost:1'}
@@ -88,12 +109,12 @@ with tempfile.TemporaryDirectory() as directory:
         try: connector.execute(lost)
         except Exception: pass
         assert process.wait(timeout=5)==74
-        assert draft_effects.read_text().splitlines()==['effect','effect']
+        assert draft_effects.read_text().splitlines()==['effect','effect','effect']
         process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
         connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token')
         lost_retry=connector.execute(lost)
         assert not lost_retry['ok'] and lost_retry['error']['code']=='unknown', lost_retry
-        assert draft_effects.read_text().splitlines()==['effect','effect']
+        assert draft_effects.read_text().splitlines()==['effect','effect','effect']
         service.connector_registry=ConnectorRegistry({(owner,account):[connector]})
         reaction = json_rpc_response(surface, {'jsonrpc':'2.0','id':10,'method':'tools/call','params':{'name':'userio.messenger.safe_action','arguments':{'account_ref':account,'conversation_id':chat,'source_message_id':message_id,'action':'react','payload':{'emoji':'👍'},'request_id':'synthetic-react-00001'}}})['result']['structuredContent']
         assert reaction.get('action',{}).get('status')=='accepted', reaction  # exact independent readback proves state
@@ -104,6 +125,17 @@ with tempfile.TemporaryDirectory() as directory:
         replay=connector.execute(request)
         assert replay['ok'] and replay['result']['receipt']==reaction['action']['receipt']['receipt'], (replay,reaction)
         assert invocations.read_text().splitlines().count('d30d78d4')==1
+        button_envelope={**envelope,'action':'button_click',
+            'payload':{'row':0,'column':0,'button_text':'Open','callback_data_base64':base64.b64encode(b'open').decode()}}
+        button_envelope['request_id']='synthetic-button-00001'
+        button_request={'version':1,'request_id':'synthetic-button-00001','operation':'button_click',
+            'account_ref':account,'input':button_envelope}
+        button=connector.execute(button_request)
+        assert button.get('ok'), button
+        assert button_effects.read_text().splitlines()==['effect']
+        assert connector.execute(button_request)==button
+        assert button_effects.read_text().splitlines()==['effect']
+        env.pop('USERIO_TEST_REPLY_ANCHOR')
         process.terminate(); process.wait(timeout=5)
         process=subprocess.Popen([os.environ['TELEGRAM_VERIFIED_FIXTURE_BINARY']],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)
         connector=HttpConnector('http://'+process.stdout.readline().strip(),token='synthetic-token')

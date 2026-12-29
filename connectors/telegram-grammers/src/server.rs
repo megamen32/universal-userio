@@ -39,6 +39,13 @@ impl VerifiedOwner {
         let db=std::path::Path::new(&config.db);
         match self { Self::Client(owner)=>owner.react_stored(db,&config.user,&config.account,id,emoji).await, Self::Synthetic(owner)=>owner.react_stored(db,&config.user,&config.account,id,emoji).await }
     }
+    async fn button_click(&self,config:&Config,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
+        let db=std::path::Path::new(&config.db);
+        match self {
+            Self::Client(owner)=>owner.button_click_stored(db,&config.user,&config.account,id,row,column,text,data).await,
+            Self::Synthetic(owner)=>owner.button_click_stored(db,&config.user,&config.account,id,row,column,text,data).await,
+        }
+    }
     async fn download(&self,config:&Config,id:&str,index:usize)->Result<Value,&'static str> {
         let db=std::path::Path::new(&config.db);
         match self {
@@ -254,7 +261,16 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         let Some(chat)=input["conversation_id"].as_str() else { return error("invalid_request") };
         let Some(files)=input["attachments"].as_array() else {return error("invalid_request")};
         let Some(text)=input["text"].as_str().filter(|s| (!s.is_empty() || !files.is_empty()) && s.chars().count()<=4096) else { return error("invalid_request") };
-        if input["kind"]!="draft" || !input["reply_to"].is_null() || (op=="reply" && !files.is_empty()) { return error("invalid_request") }
+        if input["kind"]!="draft" || (op=="reply" && !files.is_empty()) { return error("invalid_request") }
+        let anchor=if input["reply_to"].is_null() {serde_json::Value::Null} else {
+            let anchor=&input["reply_to"];
+            if anchor["message_ref"].as_str().is_none_or(str::is_empty)
+                || anchor["expected_text"].as_str().is_none_or(str::is_empty)
+                || !(anchor["thread_ref"].is_null() || anchor["thread_ref"].as_str().is_some_and(|s|!s.is_empty())) {
+                return json!({"version":1,"request_id":id,"ok":false,"error":{"code":"invalid_reply_anchor","effect":"none","message":"reply refused: anchor must identify a message, expected text, and optional thread"}});
+            }
+            anchor.clone()
+        };
         let Ok(Some(reference))=config.scoped_conversation(chat) else { return error("forbidden") };
         if input["peer_ref"]!=reference.peer_id { return error("forbidden") }
         let Ok(conn)=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return error("unavailable") };
@@ -269,7 +285,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         if let Ok(m)=std::fs::symlink_metadata(&path) { if !m.file_type().is_file() || m.nlink()!=1 || m.permissions().mode()&0o077!=0 { return error("unavailable") } }
         let Ok(mut db)=rusqlite::Connection::open(&path) else { return error("unavailable") };
         if std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).is_err() || db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims (user TEXT NOT NULL, account TEXT NOT NULL, request TEXT NOT NULL, intent TEXT NOT NULL, receipt TEXT, PRIMARY KEY(user,account,request));").is_err() { return error("unavailable") }
-        let intent=if op=="reply" {json!(["draft",config.user,config.account,chat,reference.peer_id,text])} else {json!([op,config.user,config.account,input])};
+        let intent=if op=="reply" {json!(["draft",config.user,config.account,chat,reference.peer_id,text,anchor])} else {json!([op,config.user,config.account,input])};
         let digest=crate::native::hash(&serde_json::to_vec(&intent).unwrap());
         let success=|receipt:String|json!({"version":1,"request_id":id,"ok":true,"result":{"status":if op=="schedule"{"scheduled"}else{"sent"},"peer_ref":reference.peer_id,"message_ref":receipt}});
         let key=format!("draft:{id}");
@@ -290,9 +306,14 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
             };
             Ok(receipt.to_owned())
         } else {match owner {
-            VerifiedOwner::Client(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)),
-            VerifiedOwner::Synthetic(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random)),
+            VerifiedOwner::Client(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random,anchor.clone())),
+            VerifiedOwner::Synthetic(owner)=>runtime.block_on(owner.draft_stored(std::path::Path::new(&config.db),&config.user,&config.account,chat,text,random,anchor.clone())),
         }};
+        if receipt==Err("reply_anchor_mismatch") {
+            return if release(&db,&config.user,&config.account,&key,&digest).is_ok() {
+                json!({"version":1,"request_id":id,"ok":false,"error":{"code":"reply_anchor_mismatch","effect":"none","message":"reply refused: quoted message text changed before delivery"}})
+            } else { error("unknown") };
+        }
         if receipt==Err("not_submitted") {
             return if release(&db,&config.user,&config.account,&key,&digest).is_ok() { not_submitted(id) } else { error("unknown") };
         }
@@ -333,6 +354,48 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
         if runtime.block_on(owner.react(config,mid,emoji)).is_err() { return error("unknown") }
         let receipt=format!("telegram-reaction:{id}");
         if db.execute("UPDATE claims SET receipt=?1 WHERE user=?2 AND account=?3 AND request=?4 AND intent=?5",rusqlite::params![receipt,config.user,config.account,id,digest]).ok()!=Some(1) { return error("unknown") }
+        return json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":{"account_ref":config.account,"peer_id":reference.peer_id,"receipt":receipt}});
+    }
+    if request["operation"]=="button_click" {
+        let Some((owner,runtime))=owner else {return error("unsupported_operation")};
+        if !matches!(owner,VerifiedOwner::Client(_)) && std::env::var("USERIO_TEST_DRAFT").ok().as_deref()!=Some("1") {return error("unsupported_operation")}
+        let input=&request["input"];
+        let Some(mid)=input["source_message_id"].as_str() else {return error("invalid_request")};
+        let Some(row)=input["payload"]["row"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v<=99) else {return error("invalid_request")};
+        let Some(column)=input["payload"]["column"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v<=99) else {return error("invalid_request")};
+        let Some(text)=input["payload"]["button_text"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=256) else {return error("invalid_request")};
+        use base64::Engine;
+        let Some(encoded)=input["payload"]["callback_data_base64"].as_str() else {return error("invalid_request")};
+        let Ok(data)=base64::engine::general_purpose::STANDARD.decode(encoded) else {return error("invalid_request")};
+        if data.is_empty() || data.len()>64 || base64::engine::general_purpose::STANDARD.encode(&data)!=encoded {return error("invalid_request")}
+        if id.len()<16 || id.len()>128 || !id.bytes().all(|b|b.is_ascii_alphanumeric()||b":_-".contains(&b))
+            || input["request_id"]!=id || input["user_id"]!=config.user || input["account_ref"]!=config.account
+            || input["channel"]!="telegram" || input["action"]!="button_click" {return error("forbidden")}
+        let Ok(Some(reference))=config.scoped_message(mid) else {return error("forbidden")};
+        let prefix=format!("{}|{}:",config.account,reference.peer_id); let legacy=format!("{}:",reference.peer_id);
+        let Some(raw)=mid.strip_prefix(&prefix).or_else(||mid.strip_prefix(&legacy)) else {return error("forbidden")};
+        if raw.parse::<i32>().ok().filter(|v|*v>0).is_none() || input["source_provider_message_id"]!=raw
+            || input["conversation_id"]!=reference.conversation_id || input["peer_id"]!=reference.peer_id {return error("forbidden")}
+        let Some(dir)=std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR") else {return error("unavailable")};
+        use std::os::unix::fs::{MetadataExt,PermissionsExt};
+        let Ok(metadata)=std::fs::symlink_metadata(&dir) else {return error("unavailable")};
+        if !metadata.file_type().is_dir() || metadata.permissions().mode()&0o077!=0 {return error("unavailable")}
+        let journal=std::path::Path::new(&dir).join("reaction-claims.sqlite");
+        if let Ok(m)=std::fs::symlink_metadata(&journal) {if !m.file_type().is_file()||m.nlink()!=1||m.permissions().mode()&0o077!=0{return error("unavailable")}}
+        let digest=crate::native::hash(&serde_json::to_vec(&json!([config.user,config.account,reference.conversation_id,reference.peer_id,mid,row,column,text,encoded])).unwrap());
+        let Ok(mut db)=rusqlite::Connection::open(&journal) else {return error("unavailable")};
+        if std::fs::set_permissions(&journal,std::fs::Permissions::from_mode(0o600)).is_err()
+            || db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims (user TEXT NOT NULL, account TEXT NOT NULL, request TEXT NOT NULL, intent TEXT NOT NULL, receipt TEXT, PRIMARY KEY(user,account,request));").is_err() {return error("unavailable")}
+        let Ok(tx)=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else {return error("unavailable")};
+        use rusqlite::OptionalExtension;
+        let prior:Result<Option<(String,Option<String>)>,_>=tx.query_row("SELECT intent,receipt FROM claims WHERE user=?1 AND account=?2 AND request=?3",rusqlite::params![config.user,config.account,id],|r|Ok((r.get(0)?,r.get(1)?))).optional();
+        match prior {
+            Ok(Some((old,Some(receipt)))) if old==digest=>return json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":{"account_ref":config.account,"peer_id":reference.peer_id,"receipt":receipt}}),
+            Ok(Some(_))=>return error("unknown"), Ok(None)=>(), Err(_)=>return error("unavailable"),
+        }
+        if tx.execute("INSERT INTO claims(user,account,request,intent) VALUES(?1,?2,?3,?4)",rusqlite::params![config.user,config.account,id,digest]).is_err()||tx.commit().is_err(){return error("unavailable")}
+        let receipt=match runtime.block_on(owner.button_click(config,mid,row,column,text,data)) {Ok(receipt)=>receipt,Err(_)=>return error("unknown")};
+        if db.execute("UPDATE claims SET receipt=?1 WHERE user=?2 AND account=?3 AND request=?4 AND intent=?5",rusqlite::params![receipt,config.user,config.account,id,digest]).ok()!=Some(1){return error("unknown")}
         return json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":{"account_ref":config.account,"peer_id":reference.peer_id,"receipt":receipt}});
     }
     if request.get("operation").and_then(Value::as_str)==Some("download") {
@@ -600,8 +663,8 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
             let mut caps=vec!["channels.read"];
             if owner.is_some() {caps.extend(["download","history.refresh"]); if contact_resolution_ready(config) {caps.push("contact.resolve")} }
             match owner {
-                Some((VerifiedOwner::Client(_),_)) if reply_ready(config)=>caps.extend(["reply","schedule","media_send","scheduled_list","scheduled_edit","scheduled_cancel"]),
-                Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_TEST_DRAFT").as_deref()==Ok("1")=>caps.extend(["react","reply"]),
+                Some((VerifiedOwner::Client(_),_)) if reply_ready(config)=>caps.extend(["reply","schedule","media_send","scheduled_list","scheduled_edit","scheduled_cancel","button_click"]),
+                Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_TEST_DRAFT").as_deref()==Ok("1")=>caps.extend(["react","reply","button_click"]),
                 Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_CONNECTOR_ENABLE_REACT").as_deref()==Ok("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some()=>caps.push("react"),
                 _=>()
             }

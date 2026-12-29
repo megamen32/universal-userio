@@ -556,11 +556,14 @@ pub struct RunningClient {
 }
 impl RunningClient {
     pub(crate) fn actor_finished(&self)->bool { self.requests.is_closed() || self.task.as_ref().is_some_and(|task|task.is_finished()) }
-    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
-        crate::lifecycle::request_draft(&self.requests,db,user,account,chat,text,random).await
+    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64,anchor:serde_json::Value)->Result<String,&'static str> {
+        crate::lifecycle::request_draft(&self.requests,db,user,account,chat,text,random,anchor).await
     }
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> {
         crate::lifecycle::request_react(&self.requests,db,user,account,id,emoji).await
+    }
+    pub async fn button_click_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
+        crate::lifecycle::request_button_click(&self.requests,db,user,account,id,row,column,text,data).await
     }
     pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> {
         crate::lifecycle::request_download_stored(&self.requests,db,user,account,id,index).await

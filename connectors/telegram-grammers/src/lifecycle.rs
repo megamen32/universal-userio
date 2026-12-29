@@ -199,7 +199,8 @@ pub enum Command {
     ResolveUsername(String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     DownloadStored(PathBuf,String,String,String,usize,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
-    DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
+    ButtonClickStored(PathBuf,String,String,String,u32,u32,String,Vec<u8>,oneshot::Sender<Result<String,&'static str>>),
+    DraftStored(PathBuf,String,String,String,String,i64,serde_json::Value,oneshot::Sender<Result<String,&'static str>>),
     Post(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadAckStored(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     TypingStored(crate::store::Config,String,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
@@ -371,6 +372,21 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                 }.await;
                 let _=reply.send(result);
             }
+            Command::ButtonClickStored(db,user,account,id,row,column,text,data,reply) => {
+                let result=async {
+                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden") }
+                    let config=crate::store::Config {user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new()};
+                    let reference=config.scoped_message(&id).map_err(|_|"scope unavailable")?.ok_or("scope forbidden")?;
+                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let message_id=stored_message_id(&reference.message_id,&account,&reference.peer_id).ok_or("scope forbidden")?;
+                    let scope=Scope {account_ref:account.clone(),peer:peer.id.into(),input_peer:peer.into()};
+                    let message=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_|"unknown")?;
+                    let data=callback_button_data(&message,row,column,&text).filter(|actual|actual==&data).ok_or("scope forbidden")?;
+                    invoker.invoke(&callback_answer_request(scope.input_peer,message_id,data)).await.map_err(|_|"unknown")?;
+                    Ok(format!("telegram-button:{account}:{}:{message_id}:{row}:{column}",reference.peer_id))
+                }.await;
+                let _=reply.send(result);
+            }
             Command::ReadAckStored(config,input,reply) => {
                 let result=async {
                     if !guard.matches(expected) || config.account!=format!("telegram:{expected}") {
@@ -426,14 +442,32 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                 }.await;
                 let _=reply.send(result);
             }
-            Command::DraftStored(db,user,account,chat,text,random,reply) => {
+            Command::DraftStored(db,user,account,chat,text,random,anchor,reply) => {
                 let result=async {
                     // Every refusal before SendMessage is a known non-delivery.
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("not_submitted") }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_conversation(&chat).map_err(|_| "not_submitted")?.ok_or("not_submitted")?;
                     let peer=send_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&reference).await?;
-                    let updates=invoker.invoke(&grammers_tl_types::functions::messages::SendMessage { no_webpage:true,silent:false,background:false,clear_draft:false,noforwards:false,update_stickersets_order:false,invert_media:false,allow_paid_floodskip:false,peer:peer.into(),reply_to:None,message:text,random_id:random,reply_markup:None,entities:None,schedule_date:None,schedule_repeat_period:None,send_as:None,quick_reply_shortcut:None,effect:None,allow_paid_stars:None,suggested_post:None,rich_message:None }).await.map_err(|_| "unknown")?;
+                    let reply_to=if anchor.is_null() {None} else {
+                        let message_ref=anchor["message_ref"].as_str().ok_or("not_submitted")?;
+                        let expected=anchor["expected_text"].as_str().ok_or("not_submitted")?;
+                        let quoted=config.scoped_message(message_ref).map_err(|_|"not_submitted")?.ok_or("not_submitted")?;
+                        if quoted.conversation_id!=chat || quoted.peer_id!=reference.peer_id { return Err("not_submitted") }
+                        let quoted_peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&quoted).await?;
+                        let quoted_id=stored_message_id(&quoted.message_id,&account,&quoted.peer_id).ok_or("not_submitted")?;
+                        let quoted_scope=Scope {account_ref:account.clone(),peer:quoted_peer.id.into(),input_peer:quoted_peer.into()};
+                        let quoted_message=provider::fetch(&invoker,&quoted_scope,&quoted_scope.account_ref,quoted_id).await.map_err(|_|"not_submitted")?;
+                        if !matches!(quoted_message,grammers_tl_types::enums::Message::Message(ref item) if item.message==expected) { return Err("reply_anchor_mismatch") }
+                        let top_id=if anchor["thread_ref"].is_null() {None} else {
+                            let thread_ref=anchor["thread_ref"].as_str().ok_or("not_submitted")?;
+                            let thread=config.scoped_message(thread_ref).map_err(|_|"not_submitted")?.ok_or("not_submitted")?;
+                            if thread.conversation_id!=chat || thread.peer_id!=reference.peer_id { return Err("not_submitted") }
+                            Some(stored_message_id(&thread.message_id,&account,&thread.peer_id).filter(|id|*id>0).ok_or("not_submitted")?)
+                        };
+                        Some(reply_to_message(quoted_id,top_id))
+                    };
+                    let updates=invoker.invoke(&grammers_tl_types::functions::messages::SendMessage { no_webpage:true,silent:false,background:false,clear_draft:false,noforwards:false,update_stickersets_order:false,invert_media:false,allow_paid_floodskip:false,peer:peer.into(),reply_to,message:text,random_id:random,reply_markup:None,entities:None,schedule_date:None,schedule_repeat_period:None,send_as:None,quick_reply_shortcut:None,effect:None,allow_paid_stars:None,suggested_post:None,rich_message:None }).await.map_err(|_| "unknown")?;
                     let list=match updates {
                         grammers_tl_types::enums::Updates::UpdateShortSentMessage(v) if v.out && v.id>0 => return Ok(v.id.to_string()),
                         grammers_tl_types::enums::Updates::Updates(v)=>v.updates,
@@ -463,10 +497,13 @@ impl SyntheticRunner {
     pub fn generation_fence(&self)->Arc<OwnershipGuard> { self.fence.clone() }
     pub(crate) fn actor_finished(&self)->bool { self.requests.is_closed() }
     pub(crate) fn watchdog_requests(&self)->mpsc::Sender<Command> { self.requests.clone() }
-    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
-        request_draft(&self.requests,db,user,account,chat,text,random).await
+    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64,anchor:serde_json::Value)->Result<String,&'static str> {
+        request_draft(&self.requests,db,user,account,chat,text,random,anchor).await
     }
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> { request_react(&self.requests,db,user,account,id,emoji).await }
+    pub async fn button_click_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
+        request_button_click(&self.requests,db,user,account,id,row,column,text,data).await
+    }
     pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> { request_download_stored(&self.requests,db,user,account,id,index).await }
     pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_history_stored(&self.requests,db,user,account,id).await }
     pub(crate) async fn resolve_username(&self, account:&str, name:&str)->Result<serde_json::Value,&'static str> {
@@ -487,15 +524,60 @@ impl SyntheticRunner {
     }
 }
 
-pub async fn request_draft(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
+pub async fn request_draft(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64,anchor:serde_json::Value)->Result<String,&'static str> {
     let (tx,rx)=oneshot::channel();
-    requests.send(Command::DraftStored(db.into(),user.into(),account.into(),chat.into(),text.into(),random,tx)).await.map_err(|_| "unknown")?;
+    requests.send(Command::DraftStored(db.into(),user.into(),account.into(),chat.into(),text.into(),random,anchor,tx)).await.map_err(|_| "unknown")?;
     rx.await.map_err(|_| "unknown")?
+}
+
+fn stored_message_id(id:&str,account:&str,peer:&str)->Option<i32> {
+    id.strip_prefix(&format!("{account}|{peer}:"))
+        .or_else(||id.strip_prefix(&format!("{peer}:"))).unwrap_or(id)
+        .parse::<i32>().ok().filter(|id|*id>0)
+}
+fn reply_to_message(message_id:i32,top_msg_id:Option<i32>)->grammers_tl_types::enums::InputReplyTo {
+    use grammers_tl_types::{enums as e,types as t};
+    e::InputReplyTo::Message(t::InputReplyToMessage {reply_to_msg_id:message_id,top_msg_id,reply_to_peer_id:None,
+        quote_text:None,quote_entities:None,quote_offset:None,monoforum_peer_id:None,todo_item_id:None,poll_option:None})
+}
+fn callback_button_data(message:&grammers_tl_types::enums::Message,row:u32,column:u32,text:&str)->Option<Vec<u8>> {
+    use grammers_tl_types::enums as e;
+    let e::Message::Message(message)=message else {return None};
+    let Some(e::ReplyMarkup::ReplyInlineMarkup(markup))=&message.reply_markup else {return None};
+    let e::KeyboardInlineButtonRow::Row(buttons)=markup.rows.get(row as usize)? else {return None};
+    let e::KeyboardInlineButton::Button(button)=buttons.buttons.get(column as usize)? else {return None};
+    if button.text!=text {return None}
+    match &button.r#type {
+        e::InlineButtonType::Callback(callback) if !callback.data.is_empty() && callback.data.len()<=64=>Some(callback.data.clone()),
+        _=>None,
+    }
+}
+fn callback_answer_request(peer:grammers_tl_types::enums::InputPeer,msg_id:i32,data:Vec<u8>)->grammers_tl_types::functions::messages::GetBotCallbackAnswer {
+    grammers_tl_types::functions::messages::GetBotCallbackAnswer {game:false,peer,msg_id,data:Some(data),password:None}
+}
+#[cfg(test)]
+mod action_request_tests {
+    use super::*;
+    #[test]
+    fn reply_request_keeps_topic_anchor_and_callback_request_uses_exact_data() {
+        use grammers_tl_types::enums as e;
+        let e::InputReplyTo::Message(reply)=reply_to_message(73,Some(70)) else {panic!("message reply expected")};
+        assert_eq!((reply.reply_to_msg_id,reply.top_msg_id),(73,Some(70)));
+        let request=callback_answer_request(e::InputPeer::PeerSelf,73,b"callback".to_vec());
+        assert_eq!(request.msg_id,73);
+        assert_eq!(request.data,Some(b"callback".to_vec()));
+        assert!(matches!(request.peer,e::InputPeer::PeerSelf));
+    }
 }
 pub async fn request_react(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> {
     let (tx,rx)=oneshot::channel();
     requests.send(Command::ReactStored(db.into(),user.into(),account.into(),id.into(),emoji.into(),tx)).await.map_err(|_| "unknown")?;
     rx.await.map_err(|_| "unknown")?
+}
+pub async fn request_button_click(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::ButtonClickStored(db.into(),user.into(),account.into(),id.into(),row,column,text.into(),data,tx)).await.map_err(|_|"unknown")?;
+    rx.await.map_err(|_|"unknown")?
 }
 pub async fn request_download_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> {
     let (tx,rx)=oneshot::channel();
