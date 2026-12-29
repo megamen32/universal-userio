@@ -707,7 +707,7 @@ def search_coverage_payload(store: Any, *, user_id: str,
     coverage is the derived ledger: what is really indexed, what is still owed
     and what failed, both globally and for the conversations actually requested.
     Counting walks the whole history, so the numbers are kept for a short time
-    and ``age_seconds`` says how old they are.
+    and ``age_seconds`` in repeated ones says how old they are.
     """
     from . import semantic_index
 
@@ -724,8 +724,8 @@ def search_coverage_payload(store: Any, *, user_id: str,
             for old in [k for k, (then, _) in list(kept.items()) if now - then >= COVERAGE_SECONDS]:
                 kept.pop(old, None)
             value = count()
-            at = now
-            kept[key] = (at, value)
+            kept[key] = (now, value)
+            return dict(value)
         return {**value, 'age_seconds': int(now - at)}
 
     payload: dict[str, Any] = {'text': counted('text', lambda: text_coverage(store, user_id=user_id))}
