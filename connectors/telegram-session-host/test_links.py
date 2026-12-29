@@ -261,3 +261,15 @@ def test_unknown_is_never_an_end_and_a_logout_is_repeated(world):
     world.logins.accounts[again.uuid] = 'ended'
     assert world.product('read', again.rid)['reason'] == 'session_ended'
     world.until(lambda: any(call.startswith(f'grants/{again.uuid}') for call in world.host.calls))
+
+
+def test_a_session_ended_in_telegram_is_noticed_without_a_reader(world):
+    link = world.connect('one', 11)
+    world.until(lambda: link.host.grants)
+    link.host.broken = True
+    world.logins.accounts[link.uuid] = 'unknown'
+    row = lambda: world.store._connection.execute('SELECT state,reason FROM account_links').fetchone()
+    time.sleep(33)  # The connector asks twice a minute; an unknown state changes nothing.
+    assert row()['state'] == 'connected'
+    world.logins.accounts[link.uuid] = 'ended'
+    world.until(lambda: tuple(row()) == ('disconnected', 'session_ended'), 40)

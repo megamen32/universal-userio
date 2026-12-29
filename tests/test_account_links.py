@@ -180,7 +180,7 @@ def test_offline_probe_preserves_grant_until_definite_end(setup):
 
 def test_consent_names_product_ai_and_first_contacts():
     from pathlib import Path
-    page = Path('connectors/telegram-session-host/src/account-link.html').read_text()
+    page = (Path(__file__).parents[1] / 'connectors/telegram-session-host/src/account-link.html').read_text()
     for term in ('v.name', 'искусственный интеллект', 'любые чаты', 'от вашего имени',
                  'незнакомым людям', 'лимитов', 'профили', 'группы', 'Отозвать доступ', 'завершить сеанс'):
         assert term in page
