@@ -1,1788 +1,245 @@
 [
   {
     "id": "direct",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "direct_outgoing",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "outgoing",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "outgoing", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "outgoing", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "1",
-      "name": "",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "owner"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "1", "name": "", "username": "", "first_name": "", "last_name": "", "role": "owner"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "outgoing", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "outgoing_nonprefix",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "alias",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "outgoing",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "alias",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "telegram", "account_ref": "alias", "conversation_kind": "direct", "peer_id": "2", "direction": "outgoing", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "alias", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "outgoing", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "Counterpart",
-      "name": "",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "owner"
-    },
-    "expected_source": {
-      "account_ref": "alias",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "Counterpart", "name": "", "username": "", "first_name": "", "last_name": "", "role": "owner"},
+    "expected_source": {"account_ref": "alias", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "outgoing", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "outgoing_nested_account",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:alias:5",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "outgoing",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:alias:5",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "telegram", "account_ref": "telegram:alias:5", "conversation_kind": "direct", "peer_id": "2", "direction": "outgoing", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:alias:5", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "outgoing", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "alias:5",
-      "name": "",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "owner"
-    },
-    "expected_source": {
-      "account_ref": "telegram:alias:5",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "alias:5", "name": "", "username": "", "first_name": "", "last_name": "", "role": "owner"},
+    "expected_source": {"account_ref": "telegram:alias:5", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "outgoing", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "group",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "group",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "group",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "group", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "group", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "Counterpart",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "group",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "Counterpart", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "group", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "group_routed",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "group",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "group",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "author_id": 55,
-      "author_name": "Example",
-      "author_username": "test",
-      "author_first_name": "Test",
-      "author_last_name": "Peer"
-    },
-    "lexemes": {
-      "author_id": "55",
-      "author_name": "Example",
-      "author_username": "test",
-      "author_first_name": "Test",
-      "author_last_name": "Peer",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "55",
-      "name": "Example",
-      "username": "test",
-      "first_name": "Test",
-      "last_name": "Peer",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "group",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "group", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "group", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"author_id": 55, "author_name": "Example", "author_username": "test", "author_first_name": "Test", "author_last_name": "Peer"},
+    "lexemes": {"author_id": "55", "author_name": "Example", "author_username": "test", "author_first_name": "Test", "author_last_name": "Peer", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "55", "name": "Example", "username": "test", "first_name": "Test", "last_name": "Peer", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "group", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "owner_routed",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "outgoing",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "author_id": "77",
-      "author_name": "Owner"
-    },
-    "lexemes": {
-      "author_id": "77",
-      "author_name": "Owner",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "77",
-      "name": "Owner",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "owner"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "outgoing", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "outgoing", "thread_id": "", "reply_to": ""},
+    "routing": {"author_id": "77", "author_name": "Owner"},
+    "lexemes": {"author_id": "77", "author_name": "Owner", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "77", "name": "Owner", "username": "", "first_name": "", "last_name": "", "role": "owner"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "outgoing", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "gmail_incoming",
-    "author": {
-      "channel": "gmail",
-      "account_ref": "gmail:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "fixture@example.com",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "gmail:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "gmail",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "gmail", "account_ref": "gmail:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "fixture@example.com", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "gmail:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "gmail", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "fixture@example.com",
-      "name": "fixture@example.com",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "gmail:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "gmail",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "fixture@example.com", "name": "fixture@example.com", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "gmail:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "gmail", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "gmail_outgoing",
-    "author": {
-      "channel": "gmail",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "outgoing",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": "owner@example.com"
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "gmail",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "gmail", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "outgoing", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": "owner@example.com"},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "gmail", "message_id": "account|message", "provider_message_id": "42", "direction": "outgoing", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "owner@example.com",
-      "name": "",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "owner"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "gmail",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "owner@example.com", "name": "", "username": "", "first_name": "", "last_name": "", "role": "owner"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "gmail", "direction": "outgoing", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "gmail_search_outgoing",
-    "author": {
-      "channel": "gmail",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "outgoing",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "gmail",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "gmail", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "outgoing", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "gmail", "message_id": "account|message", "provider_message_id": "42", "direction": "outgoing", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "",
-      "name": "",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "owner"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "gmail",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "", "name": "", "username": "", "first_name": "", "last_name": "", "role": "owner"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "gmail", "direction": "outgoing", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "dion_outgoing",
-    "author": {
-      "channel": "dion",
-      "account_ref": "dion:scope:8",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "outgoing",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "dion:scope:8",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "dion",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "dion", "account_ref": "dion:scope:8", "conversation_kind": "direct", "peer_id": "2", "direction": "outgoing", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "dion:scope:8", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "dion", "message_id": "account|message", "provider_message_id": "42", "direction": "outgoing", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "8",
-      "name": "",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "owner"
-    },
-    "expected_source": {
-      "account_ref": "dion:scope:8",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "dion",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "8", "name": "", "username": "", "first_name": "", "last_name": "", "role": "owner"},
+    "expected_source": {"account_ref": "dion:scope:8", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "dion", "direction": "outgoing", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "dion_wrong_prefix",
-    "author": {
-      "channel": "dion",
-      "account_ref": "alias",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "outgoing",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "alias",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "dion",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "dion", "account_ref": "alias", "conversation_kind": "direct", "peer_id": "2", "direction": "outgoing", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "alias", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "dion", "message_id": "account|message", "provider_message_id": "42", "direction": "outgoing", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "Counterpart",
-      "name": "",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "owner"
-    },
-    "expected_source": {
-      "account_ref": "alias",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "dion",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "Counterpart", "name": "", "username": "", "first_name": "", "last_name": "", "role": "owner"},
+    "expected_source": {"account_ref": "alias", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "dion", "direction": "outgoing", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "dion_incoming",
-    "author": {
-      "channel": "dion",
-      "account_ref": "dion:8",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "dion:8",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "dion",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "dion", "account_ref": "dion:8", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "dion:8", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "dion", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "Counterpart",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "dion:8",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "dion",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "Counterpart", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "dion:8", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "dion", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "matrix_outgoing",
-    "author": {
-      "channel": "matrix",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "outgoing",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "matrix",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to": ""
-    },
+    "author": {"channel": "matrix", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "outgoing", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "matrix", "message_id": "account|message", "provider_message_id": "42", "direction": "outgoing", "thread_id": "", "reply_to": ""},
     "routing": {},
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "Counterpart",
-      "name": "",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "owner"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "matrix",
-      "direction": "outgoing",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "Counterpart", "name": "", "username": "", "first_name": "", "last_name": "", "role": "owner"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "matrix", "direction": "outgoing", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "sender_name",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "Name",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "author_name": ""
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Name",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "Name", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"author_name": ""},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "Name", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "author_override",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "Name",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "author_name": "Other",
-      "author_id": 0
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "Other",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Other",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "Name", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"author_name": "Other", "author_id": 0},
+    "lexemes": {"author_id": "", "author_name": "Other", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "Other", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "explicit_coordinates",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "24",
-      "reply_to": "16"
-    },
-    "routing": {
-      "reply_to_message_id": 99,
-      "reply_to_top_id": 88
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "99",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "88",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "24",
-      "reply_to_provider_message_id": "16",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "24", "reply_to": "16"},
+    "routing": {"reply_to_message_id": 99, "reply_to_top_id": 88},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "99", "reply_to_msg_id": "", "reply_to_top_id": "88", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "24", "reply_to_provider_message_id": "16", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "primary_coordinates",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "reply_to_message_id": 13,
-      "reply_to_msg_id": 16,
-      "reply_to_top_id": 25,
-      "thread_id": 30
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "13",
-      "reply_to_msg_id": "16",
-      "reply_to_top_id": "25",
-      "thread_id": "30",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "25",
-      "reply_to_provider_message_id": "13",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"reply_to_message_id": 13, "reply_to_msg_id": 16, "reply_to_top_id": 25, "thread_id": 30},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "13", "reply_to_msg_id": "16", "reply_to_top_id": "25", "thread_id": "30", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "25", "reply_to_provider_message_id": "13", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "fallback_coordinates",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "reply_to_message_id": 0,
-      "reply_to_msg_id": 16,
-      "reply_to_top_id": null,
-      "thread_id": "30"
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "16",
-      "reply_to_top_id": "",
-      "thread_id": "30",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "30",
-      "reply_to_provider_message_id": "16",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"reply_to_message_id": 0, "reply_to_msg_id": 16, "reply_to_top_id": null, "thread_id": "30"},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "16", "reply_to_top_id": "", "thread_id": "30", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "30", "reply_to_provider_message_id": "16", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "forum_parent",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "reply_to_msg_id": 16,
-      "forum_topic": true
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "16",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": true,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "16",
-      "reply_to_provider_message_id": "16",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"reply_to_msg_id": 16, "forum_topic": true},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "16", "reply_to_top_id": "", "thread_id": "", "forum_topic": true, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "16", "reply_to_provider_message_id": "16", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "forum_nonbool",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "reply_to_msg_id": 16,
-      "forum_topic": 1
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "16",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "16",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"reply_to_msg_id": 16, "forum_topic": 1},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "16", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "16", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "forum_other_channel",
-    "author": {
-      "channel": "matrix",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "matrix",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "reply_to_msg_id": 16,
-      "forum_topic": true
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "16",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": true,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "Counterpart",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "matrix",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "16",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "matrix", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "matrix", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"reply_to_msg_id": 16, "forum_topic": true},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "16", "reply_to_top_id": "", "thread_id": "", "forum_topic": true, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "Counterpart", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "matrix", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "16", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "typed_invocation_true",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "is_exact_account_mention": true,
-      "is_reply_to_account": true
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": true,
-      "is_reply_to_account": true
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": true,
-        "reply": true
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"is_exact_account_mention": true, "is_reply_to_account": true},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": true, "is_reply_to_account": true},
+    "expected_author": {"id": "2", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": true, "reply": true}}
   },
   {
     "id": "typed_invocation_false",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "is_exact_account_mention": "true",
-      "is_reply_to_account": 1
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "Counterpart",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"is_exact_account_mention": "true", "is_reply_to_account": 1},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "Counterpart", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "unicode_name",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Στραße",
-      "sender_name": "😀",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "author_username": "名字"
-    },
-    "lexemes": {
-      "author_id": "",
-      "author_name": "",
-      "author_username": "名字",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "2",
-      "name": "😀",
-      "username": "名字",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to_provider_message_id": "",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Στραße", "sender_name": "😀", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"author_username": "名字"},
+    "lexemes": {"author_id": "", "author_name": "", "author_username": "名字", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "2", "name": "😀", "username": "名字", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "", "reply_to_provider_message_id": "", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "legacy_json_values",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": "",
-      "reply_to": ""
-    },
-    "routing": {
-      "author_id": [
-        1
-      ],
-      "author_name": {
-        "x": true
-      },
-      "reply_to_message_id": false,
-      "reply_to_msg_id": true,
-      "reply_to_top_id": 0.0,
-      "thread_id": -2
-    },
-    "lexemes": {
-      "author_id": "[1]",
-      "author_name": "{'x': True}",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "True",
-      "reply_to_top_id": "",
-      "thread_id": "-2",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": "[1]",
-      "name": "{'x': True}",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": "-2",
-      "reply_to_provider_message_id": "True",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": "", "reply_to": ""},
+    "routing": {"author_id": [1], "author_name": {"x": true}, "reply_to_message_id": false, "reply_to_msg_id": true, "reply_to_top_id": 0.0, "thread_id": -2},
+    "lexemes": {"author_id": "[1]", "author_name": "{'x': True}", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "True", "reply_to_top_id": "", "thread_id": "-2", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": "[1]", "name": "{'x': True}", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": "-2", "reply_to_provider_message_id": "True", "invocation": {"mention": false, "reply": false}}
   },
   {
     "id": "space_not_trimmed",
-    "author": {
-      "channel": "telegram",
-      "account_ref": "telegram:1",
-      "conversation_kind": "direct",
-      "peer_id": "2",
-      "direction": "incoming",
-      "sender": "Counterpart",
-      "sender_name": "",
-      "gmail_sender_id": ""
-    },
-    "source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "channel": "telegram",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "direction": "incoming",
-      "thread_id": " ",
-      "reply_to": " "
-    },
-    "routing": {
-      "author_id": " ",
-      "author_name": " "
-    },
-    "lexemes": {
-      "author_id": " ",
-      "author_name": " ",
-      "author_username": "",
-      "author_first_name": "",
-      "author_last_name": "",
-      "reply_to_message_id": "",
-      "reply_to_msg_id": "",
-      "reply_to_top_id": "",
-      "thread_id": "",
-      "forum_topic": false,
-      "is_exact_account_mention": false,
-      "is_reply_to_account": false
-    },
-    "expected_author": {
-      "id": " ",
-      "name": " ",
-      "username": "",
-      "first_name": "",
-      "last_name": "",
-      "role": "interlocutor"
-    },
-    "expected_source": {
-      "account_ref": "telegram:1",
-      "conversation_id": "conv_fixture",
-      "peer_id": "2",
-      "conversation_kind": "direct",
-      "message_id": "account|message",
-      "provider_message_id": "42",
-      "channel": "telegram",
-      "direction": "incoming",
-      "thread_id": " ",
-      "reply_to_provider_message_id": " ",
-      "invocation": {
-        "mention": false,
-        "reply": false
-      }
-    }
+    "author": {"channel": "telegram", "account_ref": "telegram:1", "conversation_kind": "direct", "peer_id": "2", "direction": "incoming", "sender": "Counterpart", "sender_name": "", "gmail_sender_id": ""},
+    "source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "channel": "telegram", "message_id": "account|message", "provider_message_id": "42", "direction": "incoming", "thread_id": " ", "reply_to": " "},
+    "routing": {"author_id": " ", "author_name": " "},
+    "lexemes": {"author_id": " ", "author_name": " ", "author_username": "", "author_first_name": "", "author_last_name": "", "reply_to_message_id": "", "reply_to_msg_id": "", "reply_to_top_id": "", "thread_id": "", "forum_topic": false, "is_exact_account_mention": false, "is_reply_to_account": false},
+    "expected_author": {"id": " ", "name": " ", "username": "", "first_name": "", "last_name": "", "role": "interlocutor"},
+    "expected_source": {"account_ref": "telegram:1", "conversation_id": "conv_fixture", "peer_id": "2", "conversation_kind": "direct", "message_id": "account|message", "provider_message_id": "42", "channel": "telegram", "direction": "incoming", "thread_id": " ", "reply_to_provider_message_id": " ", "invocation": {"mention": false, "reply": false}}
   }
 ]

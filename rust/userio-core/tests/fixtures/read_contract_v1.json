@@ -5,866 +5,272 @@
       "name": "chat_object",
       "operation": "channels.read",
       "account_ref": "fixture-account",
-      "target": {
-        "chat_id": "fixture-conversation"
-      },
-      "result": {
-        "chat": {
-          "id": "fixture-conversation"
-        }
-      },
+      "target": {"chat_id": "fixture-conversation"},
+      "result": {"chat": {"id": "fixture-conversation"}},
       "valid": true
     },
     {
       "name": "message_object",
       "operation": "channels.read",
       "account_ref": "fixture-account",
-      "target": {
-        "message_id": "fixture-message"
-      },
-      "result": {
-        "message": {
-          "message_id": "fixture-message"
-        }
-      },
+      "target": {"message_id": "fixture-message"},
+      "result": {"message": {"message_id": "fixture-message"}},
       "valid": true
     },
     {
       "name": "empty_object",
       "operation": "channels.read",
       "account_ref": "fixture-account",
-      "target": {
-        "chat_id": "fixture-conversation"
-      },
-      "result": {
-        "chat": {}
-      },
+      "target": {"chat_id": "fixture-conversation"},
+      "result": {"chat": {}},
       "valid": true
     },
     {
       "name": "extra_key",
       "operation": "channels.read",
       "account_ref": "fixture-account",
-      "target": {
-        "chat_id": "fixture-conversation"
-      },
-      "result": {
-        "chat": {},
-        "other": true
-      },
+      "target": {"chat_id": "fixture-conversation"},
+      "result": {"chat": {}, "other": true},
       "valid": false
     },
     {
       "name": "wrong_key",
       "operation": "channels.read",
       "account_ref": "fixture-account",
-      "target": {
-        "chat_id": "fixture-conversation"
-      },
-      "result": {
-        "message": {}
-      },
+      "target": {"chat_id": "fixture-conversation"},
+      "result": {"message": {}},
       "valid": false
     },
     {
       "name": "not_object",
       "operation": "channels.read",
       "account_ref": "fixture-account",
-      "target": {
-        "message_id": "fixture-message"
-      },
-      "result": {
-        "message": []
-      },
+      "target": {"message_id": "fixture-message"},
+      "result": {"message": []},
       "valid": false
     },
     {
       "name": "not_result_object",
       "operation": "channels.read",
       "account_ref": "fixture-account",
-      "target": {
-        "chat_id": "fixture-conversation"
-      },
-      "result": [
-        "chat"
-      ],
+      "target": {"chat_id": "fixture-conversation"},
+      "result": ["chat"],
       "valid": false
     },
     {
       "name": "stored_valid",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": true
     },
     {
       "name": "provider_read_acknowledged_8",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false,
-        "provider_read_acknowledged": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false, "provider_read_acknowledged": false},
       "valid": true
     },
     {
       "name": "provider_read_acknowledged_9",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false,
-        "provider_read_acknowledged": true
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false, "provider_read_acknowledged": true},
       "valid": false
     },
     {
       "name": "provider_read_acknowledged_10",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false,
-        "provider_read_acknowledged": null
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false, "provider_read_acknowledged": null},
       "valid": false
     },
     {
       "name": "fresh_11",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": 0,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": 0, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "fresh_12",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": true,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": true, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "mode_13",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "provider",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "provider", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "partial_14",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": 0,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": 0, "more_stored": false},
       "valid": false
     },
     {
       "name": "more_stored_15",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": null
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": null},
       "valid": false
     },
     {
       "name": "schema_16",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "other",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "other", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "account_ref_17",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "foreign",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "foreign", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "conversation_id_18",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "foreign",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "foreign", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "messages_19",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {}
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": true
     },
     {
       "name": "messages_20",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {},
-          {}
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{}, {}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "messages_21",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          null
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [null], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "messages_22",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": {},
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": {}, "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "next_cursor_23",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": true
     },
     {
       "name": "next_cursor_24",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "next_cursor_25",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": true
     },
     {
       "name": "next_cursor_26",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": null,
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": null, "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "extra_metadata_27",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false,
-        "extra_metadata": {
-          "future": true
-        }
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false, "extra_metadata": {"future": true}},
       "valid": true
     },
     {
       "name": "missing_schema",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "missing_messages",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "next_cursor": "", "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "missing_fresh",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "partial": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "missing_partial",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "more_stored": false},
       "valid": false
     },
     {
       "name": "missing_more_stored",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "next_cursor": "",
-        "mode": "stored",
-        "fresh": false,
-        "partial": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "next_cursor": "", "mode": "stored", "fresh": false, "partial": false},
       "valid": false
     },
     {
       "name": "missing_next_cursor",
       "operation": "history",
       "account_ref": "fixture-account",
-      "target": {
-        "conversation_id": "fixture-conversation",
-        "limit": 1,
-        "cursor": ""
-      },
-      "result": {
-        "schema": "userio.messenger.v1",
-        "account_ref": "fixture-account",
-        "conversation_id": "fixture-conversation",
-        "messages": [
-          {
-            "source": {
-              "account_ref": "fixture-account",
-              "conversation_id": "fixture-conversation",
-              "peer_id": "fixture-peer"
-            }
-          }
-        ],
-        "mode": "stored",
-        "fresh": false,
-        "partial": false,
-        "more_stored": false
-      },
+      "target": {"conversation_id": "fixture-conversation", "limit": 1, "cursor": ""},
+      "result": {"schema": "userio.messenger.v1", "account_ref": "fixture-account", "conversation_id": "fixture-conversation", "messages": [{"source": {"account_ref": "fixture-account", "conversation_id": "fixture-conversation", "peer_id": "fixture-peer"}}], "mode": "stored", "fresh": false, "partial": false, "more_stored": false},
       "valid": false
     }
   ]
