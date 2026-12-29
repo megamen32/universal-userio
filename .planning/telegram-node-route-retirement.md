@@ -42,7 +42,7 @@ Dates are exact existing REMOVE_AFTER markers, 'none' means no route marker.
 | /folders | C profile_sharing.py:_folder, owner profile_share folder metadata | No registered native dialog filter metadata/peer expansion; do not change sharing policy | none |
 | /react | C adapters.py:795, mirror action | Rust current real gate absent (synthetic fixture only), local future exact set/clear proof not deployed | 2027-03-14 |
 | /react/readback | C adapters.py:815, mirror counter-read | Native own selection proof missing from registered runtime; exact receipt not aggregate counts | 2027-03-14 |
-| /read | C adapters.py:780, service.read_conversation human auto-read (stealth respected) | Native passive reads/history are not mark-read; exact messages/channels.readHistory owner path needed | none |
+| /read | C adapters.py:780, service.read_conversation human auto-read (stealth respected) | Local future read.ack uses native ReadHistory + exact GetPeerDialogs watermark; hosted parity required, unregistered fallback remains | none |
 | /reconcile | C messenger_telegram_mirror.py:254,320; history/repair | Rust history_page::fetch/history.refresh and passive incoming repair, but mirror absence/tombstones, scan certificate and identity flags differ | 2027-02-14 |
 | /resolve | C adapters.py:631 first contact + mirror username history | Rust contact_resolve::resolve registered username; new consumer method uses it; legacy phone import and typed errors remain distinct | 2027-02-14 |
 | /send | C adapters.py:541,683 draft/anchored reply | Rust reply draft and scheduled::execute; native anchored/formatted Messenger source parity not fully enabled | 2027-03-14 |

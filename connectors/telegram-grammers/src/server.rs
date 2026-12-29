@@ -145,6 +145,19 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
     if request.get("version") != Some(&json!(1)) || id.is_empty() { return error("invalid_request"); }
     if request.get("account_ref").and_then(Value::as_str) != Some(&config.account) { return error("forbidden"); }
     let op=request["operation"].as_str().unwrap_or("");
+    if op=="read.ack" {
+        let Some((owner @ VerifiedOwner::Client(_),runtime))=owner else {return error("unsupported_operation")};
+        if !contact_resolution_ready(config) {return error("forbidden")}
+        let scope=Config {db:config.db.clone(),user:config.user.clone(),account:config.account.clone(),token_file:String::new()};
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        if owner.watchdog_requests().try_send(crate::lifecycle::Command::ReadAckStored(scope,request["input"].clone(),tx)).is_err() {
+            return error("unavailable");
+        }
+        return match runtime.block_on(rx).unwrap_or(Err("unknown")) {
+            Ok(result)=>json!({"version":1,"request_id":id,"ok":true,"effect":"accepted","result":result}),
+            Err(code)=>error(code),
+        };
+    }
     if op=="typing" {
         let Some((owner @ VerifiedOwner::Client(_),runtime))=owner else {
             return json!({"version":1,"request_id":id,"ok":false,"error":{"code":"unsupported_operation","effect":"none"}});
@@ -592,6 +605,7 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
                 Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_CONNECTOR_ENABLE_REACT").as_deref()==Ok("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some()=>caps.push("react"),
                 _=>()
             }
+            if owner.is_some_and(|(owner,_)| matches!(owner,VerifiedOwner::Client(_))) && contact_resolution_ready(config) {caps.push("read.ack");}
             if owner.is_some_and(|(owner,_)| matches!(owner,VerifiedOwner::Client(_))) && typing_ready(config) {caps.push("typing");}
             if owner.is_some_and(|(owner,_)| group_create_owner(owner)) && group_create_ready(config) { caps.push("group_create"); }
             (200,json!({"version":1,"capabilities":caps}))

@@ -899,15 +899,37 @@ class UserIOService:
             accounts = self._store.accounts(user_id=user)
             if not any(a['id']==account and a['enabled'] and 'read' in a['capabilities'] for a in accounts):
                 raise ValueError('read account is unavailable')
-            acknowledge = getattr(self.telegram_outbox,'acknowledge',None)
-            if not account or not peer or not callable(acknowledge): raise ValueError('account-bound read receipt unavailable')
+            if not account or not peer: raise ValueError('account-bound read receipt unavailable')
             raw_id = message_id.removeprefix(account+'|')
             if ':' in raw_id:
                 id_peer,provider_id=raw_id.rsplit(':',1)
                 if id_peer!=peer: raise ValueError('read cursor peer mismatch')
             else: provider_id=raw_id
             if not provider_id.isdigit() or int(provider_id)<=0: raise ValueError('invalid Telegram read cursor')
-            acknowledge(account_ref=account,chat_id=peer,message_id=provider_id)
+            registry = getattr(self, 'connector_registry', None)
+            if registry is not None and registry.has_account(user, account):
+                # Explicit human read acknowledgement is distinct from
+                # passive channels.read/history. Never select the old QR
+                # owner for a registered account or mark local read first.
+                maximum = int(provider_id)
+                if maximum > 2**31-1:
+                    raise ValueError('invalid Telegram read cursor')
+                result = registry.execute(user, account, 'read.ack', {
+                    'conversation_id': conversation['id'], 'peer_ref': peer,
+                    'message_id': message_id, 'max_id': maximum,
+                })
+                watermark = result.get('read_inbox_max_id')
+                if (result.get('account_ref') != account or result.get('peer_ref') != peer
+                        or type(result.get('max_id')) is not int or result['max_id'] != maximum
+                        or type(watermark) is not int or not maximum <= watermark <= 2**31-1
+                        or result.get('provider_read_acknowledged') is not True):
+                    raise RuntimeError('Telegram read acknowledgement identity or watermark conflict')
+            else:
+                # Legacy unregistered QR accounts retain their existing route
+                # until the read.ack native cutover gate is verified.
+                acknowledge = getattr(self.telegram_outbox,'acknowledge',None)
+                if not callable(acknowledge): raise ValueError('account-bound read receipt unavailable')
+                acknowledge(account_ref=account,chat_id=peer,message_id=provider_id)
             self._store.telegram_mirror_state(account_ref=account,peer_id=peer,user_id=user,read_inbox_max_id=int(provider_id))
             acknowledged = True
         changed = self._store.mark_read_through(conversation_id,message_id,user_id=user)
