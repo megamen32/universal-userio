@@ -182,13 +182,14 @@ async fn prepare<I: Invoker, S: Session>(
     ))
 }
 
-struct Journal<'a> {
-    config: &'a Config,
-    id: &'a str,
+/// Durable claim of one admin mutation, shared with forum topic creation.
+pub(crate) struct Journal<'a> {
+    pub(crate) config: &'a Config,
+    pub(crate) id: &'a str,
 }
 
 impl Journal<'_> {
-    fn open(&self) -> Result<Connection> {
+    pub(crate) fn open(&self) -> Result<Connection> {
         let db = Connection::open(&self.config.db).map_err(|_| "unavailable")?;
         db.busy_timeout(Duration::from_secs(2))
             .map_err(|_| "unavailable")?;
@@ -203,7 +204,7 @@ impl Journal<'_> {
         Ok(db)
     }
 
-    fn read(&self, db: &Connection) -> Result<Option<(String, Value)>> {
+    pub(crate) fn read(&self, db: &Connection) -> Result<Option<(String, Value)>> {
         let row: Option<(String, String)> = db.query_row(
             "SELECT intent,result FROM rust_group_create WHERE user=?1 AND account=?2 AND request=?3",
             params![self.config.user, self.config.account, self.id],
@@ -217,7 +218,7 @@ impl Journal<'_> {
         .transpose()
     }
 
-    fn claim(&self, intent: &str, result: &Value) -> Result<Option<Value>> {
+    pub(crate) fn claim(&self, intent: &str, result: &Value) -> Result<Option<Value>> {
         let mut db = self.open()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -244,7 +245,7 @@ impl Journal<'_> {
         Ok(None)
     }
 
-    fn release(&self) -> Result<()> {
+    pub(crate) fn release(&self) -> Result<()> {
         self.open()?
             .execute(
                 "DELETE FROM rust_group_create WHERE user=?1 AND account=?2 AND request=?3",
@@ -254,7 +255,7 @@ impl Journal<'_> {
             .map_err(|_| "unknown")
     }
 
-    fn save(&self, result: &Value) -> Result<()> {
+    pub(crate) fn save(&self, result: &Value) -> Result<()> {
         self.open()?.execute(
             "UPDATE rust_group_create SET result=?4 WHERE user=?1 AND account=?2 AND request=?3",
             params![self.config.user, self.config.account, self.id, result.to_string()],
