@@ -28,13 +28,11 @@ def _python_reference(account_ref, requested_username, result):
             "display_name": (name or "").strip() or f"@{username}"}
 
 
-def project_registered_telegram_contact(evaluate, account_ref, requested_username, result):
-    if evaluate is None:
-        projection = _python_reference(account_ref, requested_username, result)
-    else:
-        projection = evaluate_result(evaluate, "contact.telegram_projection",
-                                     {"account_ref": account_ref, "requested_username": requested_username,
-                                      "result": result})
+def _contact_input(account_ref, requested_username, result):
+    return {"account_ref": account_ref, "requested_username": requested_username, "result": result}
+
+
+def _checked_contact_projection(result, projection):
     if (type(result) is not dict or type(projection) is not dict
             or set(projection) != {"valid", "peer_id", "username", "display_name"}
             or projection["valid"] is not True
@@ -46,3 +44,25 @@ def project_registered_telegram_contact(evaluate, account_ref, requested_usernam
         # Never select the Python reference or another connector here.
         raise CoreBindingError()
     return projection
+
+
+def project_registered_telegram_contact(evaluate, account_ref, requested_username, result):
+    if evaluate is None:
+        projection = _python_reference(account_ref, requested_username, result)
+    else:
+        projection = evaluate_result(evaluate, "contact.telegram_projection",
+                                     _contact_input(account_ref, requested_username, result))
+    return _checked_contact_projection(result, projection)
+
+
+def project_registered_telegram_contact_object(evaluate_many, account_ref, requested_username, result):
+    """Unselected one-operation object path for the actual contact consumer.
+
+    It uses the same pure operation, payload and validation as the existing
+    byte binding, without a mode switch, reference fallback or provider effect.
+    """
+    from .rust_core_binding import evaluate_batch
+    projection = evaluate_batch(evaluate_many, [
+        ("contact.telegram_projection", _contact_input(account_ref, requested_username, result)),
+    ])[0]
+    return _checked_contact_projection(result, projection)

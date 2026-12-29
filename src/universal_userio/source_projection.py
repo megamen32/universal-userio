@@ -96,6 +96,11 @@ def canonical_message_batch(evaluate_many, rows):
             source_routing = dict(source_kwargs.pop("routing", None) or {})
             author = _author_value(**author_kwargs)
             identity, source = _source_values(**source_kwargs)
+            # A prepared pair refers to one message scope; do not combine
+            # one account's author projection with another source row.
+            if any(author[key] != identity[key] for key in
+                   ("channel","account_ref","conversation_kind","peer_id","direction")):
+                raise CoreBindingError()
             calls.append(("message.project_author", _projection_input("author", author, author_routing)))
             calls.append(("message.project_source", _projection_input("source", source, source_routing)))
             identities.append(identity)

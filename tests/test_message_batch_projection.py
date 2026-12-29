@@ -100,3 +100,11 @@ def test_bad_prepared_row_does_not_invoke_native():
     with pytest.raises(CoreBindingError, match="^unknown$"):
         canonical_message_batch(lambda r: invoked.append(r), prepared)
     assert invoked == []
+
+
+def test_mixed_prepared_source_scope_is_refused_before_call():
+    invoked = []
+    first, second = rows(2)
+    with pytest.raises(CoreBindingError, match="^unknown$"):
+        canonical_message_batch(lambda r: invoked.append(r), [(first[0], second[1])])
+    assert invoked == []
