@@ -522,23 +522,76 @@ class MatrixInboundCallWorker:
         from .contracts import InboxMessage
         event_id = "matrixcall-" + receipt_id + "-answered"
         body = "Входящий звонок принят через Matrix"
+        message = InboxMessage(
+            account_ref, event_id, engine_id, body, when, peer_id=call.room_id,
+            sender_name="Matrix", conversation_kind="direct",
+            direction="system", reconciliation=True)
+        user_id = account["user_id"]
+        store = self.service._store
+
+        def existing(connection):
+            # Include tombstones: the ordinary public message reader hides
+            # them and a duplicate ingest must not modify or revive one.
+            return connection.execute("""
+                SELECT m.sender,m.body,m.direction,m.received_at,m.deleted_at,
+                       c.source conversation_source,c.account_ref,c.peer_id
+                FROM messages m LEFT JOIN conversations c
+                    ON c.user_id=m.user_id AND c.id=m.conversation_id
+                WHERE m.user_id=? AND m.source=? AND m.message_id=?
+                """, (user_id, account_ref, event_id)).fetchone()
+
+        def matches(row):
+            return (row is not None and row["deleted_at"] is None
+                    and row["sender"] == engine_id and row["body"] == body
+                    and row["direction"] == "system" and row["received_at"] == when
+                    and row["conversation_source"] == account_ref
+                    and row["account_ref"] == account_ref and row["peer_id"] == call.room_id)
+
         try:
-            conversation_id, _ = self.service.receive(InboxMessage(
-                account_ref, event_id, engine_id, body, when, peer_id=call.room_id,
-                sender_name="Matrix", conversation_kind="direct",
-                direction="system", reconciliation=True),
-                route_id="matrix-read-only", user_id=account["user_id"], account_ref=account_ref)
-            # A repeated insert can be an already committed event; verify the
-            # exact local identity before marking the receipt projected.
-            message = self.service._store.message(event_id, source=account_ref, user_id=account["user_id"])
-            conversation = self.service._store.conversation_identity(conversation_id, user_id=account["user_id"])
-            if (not message or not conversation
-                    or message.get("conversation_id") != conversation_id
-                    or message.get("sender") != engine_id
-                    or message.get("direction") != "system" or message.get("body") != body
-                    or conversation.get("account_ref") != account_ref
-                    or conversation.get("peer_id") != call.room_id):
-                return
+            # The normal ingest path may update a duplicate message. Acquire
+            # the SQLite writer fence BEFORE checking its primary key. The
+            # same connection's native receive/ingest uses this transaction;
+            # its inner connection context commits only after the insert.
+            with store._lock, store._connection:
+                connection = store._connection
+                connection.execute("BEGIN IMMEDIATE")
+                owned = connection.execute("""
+                    SELECT 1 FROM provider_accounts
+                    WHERE user_id=? AND id=? AND provider='matrix' AND enabled=1
+                      AND can_read=1 AND credential_ref=?
+                    """,(user_id,account_ref,account["credential_ref"])).fetchone()
+                policy = store.policy_for(message, fallback_route_id="matrix-read-only", user_id=user_id)
+                if owned is None or not store.route_allowed(
+                        user_id=user_id, source=account_ref, route_id=policy.route_id):
+                    return
+                row = existing(connection)
+                if row is not None:
+                    # An exact already-inserted event needs no ingest at all.
+                    # A collision is not a request to edit any existing row.
+                    if not matches(row):
+                        return
+                else:
+                    # Protect the existing conversation identity too; route
+                    # resolution must never attach this event to a foreign chat.
+                    from .contact_keys import peer_conversation_key
+                    conversation_key = peer_conversation_key(
+                        account_ref, account_ref, call.room_id, engine_id)
+                    conversation_id = store.conversation_id_for_key(conversation_key, user_id=user_id)
+                    conversation_id = conversation_id or "conv_" + hashlib.sha256(
+                        user_id.encode()+bytes([0])+conversation_key.encode()).hexdigest()[:24]
+                    conversation = connection.execute("""
+                        SELECT source,account_ref,peer_id FROM conversations
+                        WHERE user_id=? AND id=?
+                        """,(user_id,conversation_id)).fetchone()
+                    if conversation is not None and (
+                            conversation["source"] != account_ref
+                            or conversation["account_ref"] != account_ref
+                            or conversation["peer_id"] != call.room_id):
+                        return
+                    self.service.receive(message, route_id="matrix-read-only",
+                                         user_id=user_id, account_ref=account_ref)
+                    if not matches(existing(connection)):
+                        return
             write_receipt(self.call_root, receipt_id, dict(record, history_event_written=True))
         except Exception as error:
             # Keep the durable verified receipt pending. The same receipt can

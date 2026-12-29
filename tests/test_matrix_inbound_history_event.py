@@ -118,3 +118,103 @@ def test_commit_before_projection_marker_is_idempotent(scenario,monkeypatch):
     new=mod.load_receipt(root,call_.receipt_id(account))
     assert new['history_event_written'] is True
     assert new['history_event_at']==old['history_event_at']
+
+
+def test_conflicting_native_event_is_preserved_before_any_ingest(scenario,monkeypatch):
+    from universal_userio.contracts import InboxMessage
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw): raise RuntimeError('synthetic failure before local insert')
+    monkeypatch.setattr(service,'receive',fail)
+    assert worker().poll_once()==1 and rows()==[]
+    record=mod.load_receipt(root,call_.receipt_id(account))
+    monkeypatch.setattr(service,'receive',original)
+    original(InboxMessage(account,'matrixcall-'+record['call_id']+'-answered',
+        'foreign-engine','unrelated synthetic message',10,peer_id=call_.room_id,
+        direction='outgoing',conversation_kind='direct'),
+        route_id='matrix-read-only',user_id=store.default_user_id,account_ref=account)
+    before=[tuple(r) for r in store._connection.execute(
+        'SELECT sender,body,direction,received_at,deleted_at FROM messages').fetchall()]
+    assert len(before)==1
+    traces=[]
+    store._connection.set_trace_callback(traces.append)
+    try:
+        assert worker().poll_once()==0 and len(calls)==1
+    finally:
+        store._connection.set_trace_callback(None)
+    assert not any(sql.lstrip().upper().startswith(('INSERT','UPDATE','DELETE','REPLACE'))
+                   for sql in traces),traces
+    after=[tuple(r) for r in store._connection.execute(
+        'SELECT sender,body,direction,received_at,deleted_at FROM messages').fetchall()]
+    assert after==before
+    assert mod.load_receipt(root,record['call_id']).get('history_event_written') is not True
+
+def test_deleted_exact_id_is_not_revived(scenario,monkeypatch):
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def commit_then_fail(*a,**kw):
+        original(*a,**kw)
+        raise RuntimeError('synthetic crash after local insert')
+    monkeypatch.setattr(service,'receive',commit_then_fail)
+    assert worker().poll_once()==1 and len(rows())==1
+    record=mod.load_receipt(root,call_.receipt_id(account))
+    with store._connection:
+        store._connection.execute('UPDATE messages SET deleted_at=99')
+    monkeypatch.setattr(service,'receive',original)
+    assert worker().poll_once()==0 and len(calls)==1
+    assert store._connection.execute('SELECT deleted_at FROM messages').fetchone()[0]==99
+    assert mod.load_receipt(root,record['call_id']).get('history_event_written') is not True
+
+
+def test_competing_projection_workers_share_one_atomic_insert(scenario,monkeypatch):
+    import threading
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw): raise RuntimeError('synthetic pre-insert failure')
+    monkeypatch.setattr(service,'receive',fail)
+    assert worker().poll_once()==1 and rows()==[]
+    record=mod.load_receipt(root,call_.receipt_id(account))
+    second_store=SQLiteUserIOStore(store._path)
+    second=UserIOService(second_store,object(),object())
+    second_begin=threading.Event()
+    first_ready=threading.Event()
+    insertion_attempts=[]
+    failures=[]
+    second_store._connection.set_trace_callback(
+        lambda sql:second_begin.set() if sql.strip().upper()=='BEGIN IMMEDIATE' else None)
+    second_original=second.receive
+    def first_insert(*a,**kw):
+        assert store._connection.in_transaction
+        insertion_attempts.append('first')
+        first_ready.set()
+        assert second_begin.wait(5)
+        return original(*a,**kw)
+    def second_insert(*a,**kw):
+        insertion_attempts.append('second')
+        return second_original(*a,**kw)
+    monkeypatch.setattr(service,'receive',first_insert)
+    monkeypatch.setattr(second,'receive',second_insert)
+    one=worker()
+    two=worker()
+    two.service=second
+    owned={'id':account,'user_id':store.default_user_id,'credential_ref':'connector:synthetic'}
+    def projection(w):
+        try:
+            w._project_verified_history(record,account=owned,own_user_id=QA_CALLEE,
+                                        call=call_,receipt_id=record['call_id'])
+        except BaseException as e:
+            failures.append(e)
+    t1=threading.Thread(target=projection,args=(one,))
+    t2=threading.Thread(target=projection,args=(two,))
+    try:
+        t1.start()
+        assert first_ready.wait(5)
+        t2.start()
+        t1.join(10);t2.join(10)
+        assert not t1.is_alive() and not t2.is_alive()
+        assert not failures,failures
+        assert insertion_attempts==['first'] and len(rows())==1 and len(calls)==1
+        assert mod.load_receipt(root,record['call_id'])['history_event_written'] is True
+    finally:
+        second_store._connection.set_trace_callback(None)
+        second_store.close()
