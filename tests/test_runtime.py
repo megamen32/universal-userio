@@ -289,3 +289,29 @@ def test_main_closes_database_warmup_when_http_server_construction_fails(monkeyp
         runtime.main()
 
     assert warmup.closed
+
+
+
+def test_main_closes_database_warmup_when_startup_configuration_fails(monkeypatch):
+    import types
+    import universal_userio.runtime as runtime
+
+    class Warmup:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    warmup = Warmup()
+    service = types.SimpleNamespace()
+
+    monkeypatch.setattr(runtime, "start_database_warmup", lambda _path: warmup)
+    monkeypatch.setattr(runtime, "build_service", lambda _environment: service)
+    monkeypatch.setenv("USERIO_DB_PATH", "/tmp/userio.sqlite3")
+    monkeypatch.delenv("USERIO_API_TOKEN", raising=False)
+
+    with pytest.raises(RuntimeError, match="USERIO_API_TOKEN"):
+        runtime.main()
+
+    assert warmup.closed
