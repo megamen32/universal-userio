@@ -75,6 +75,9 @@ def test_host(tmp_path):
             if 'operations:by-key' in self.path:
                 if forwarded in self.path and forwarded in sends:
                     return self.answer(dict(operation=dict(state='succeeded', result=message(8, True))))
+                if 'flood' in self.path:
+                    return self.answer(dict(operation=dict(operation_id='op-flood', state='failed',
+                        error=dict(code='peer_flood', telegram_error='PEER_FLOOD'))))
                 if 'unknown' in self.path:
                     return self.answer(dict(state='running'))
                 if 'lost' in self.path:
@@ -146,6 +149,9 @@ def test_host(tmp_path):
             sends.append(body['operation_key'])
             if 'lost' in sends[-1]:
                 return self.connection.close()
+            if 'flood' in sends[-1]:
+                return self.answer(dict(operation_id='op-flood', state='failed',
+                    error=dict(code='peer_flood', telegram_error='PEER_FLOOD')))
             if 'unknown' in sends[-1]:
                 return self.answer(dict(state='unknown'))
             started.set()
@@ -225,6 +231,16 @@ def test_host(tmp_path):
             return surface.dispatch('userio.messenger.account_read',dict(account_ref=ACCOUNT,operation=operation,**data))
         assert read('flags')['flags']['read_receipts']
         assert not read('delete_own',peer_ref='42',message_ref='8')['ok']
+        # A refusal of the whole account keeps its reason, once, and stays readable.
+        assert read('account_events')['result']['restrictions'] == []
+        for _ in range(2):
+            assert execute('flood')['error']['code'] == 'unknown'
+        held = read('account_events')['result']
+        assert held['events'] == [] and len(held['restrictions']) == 1
+        assert held['restrictions'][0]['reason'] == 'first_contact_blocked'
+        assert held['restrictions'][0]['code'] == 'PEER_FLOOD'
+        assert held['restrictions'][0]['wait_seconds'] is None
+        assert abs(held['restrictions'][0]['at'] - time.time()) < 60
         feed = read('account_events',after=0)['result']
         assert [e['type'] for e in feed['events']] == ['incoming','read','gap','gap','outgoing','outgoing','incoming']
         assert feed['events'][1]['through']=='8' and feed['events'][-2]['origin']=='unattributed'
