@@ -24,6 +24,10 @@ full_paths = [
   "src/universal_userio/voice/stt_provider.py", "src/universal_userio/messenger_max_media.py",
   "src/universal_userio/mcp_catalog.py", "src/universal_userio/mcp_surface.py",
   "src/universal_userio/mcp_dispatch.py", "src/universal_userio/http_api.py",
+  # Telemost authorization/orchestration and container startup remain cross-cutting.
+  "src/universal_userio/telemost/__init__.py", "src/universal_userio/telemost/meetings.py",
+  "src/universal_userio/telemost/client.py", "tests/test_meeting_recording_tokens.py",
+  "tests/test_container_runtime.py",
   "tests/conftest.py", "tests/fixtures/**", "tests/test_messenger.py",
   "tests/test_connector_contract_external.py", "tests/test_connector_unified_routes.py",
   "tests/test_scoped_permissions.py", "tests/test_store_write_hotspots_sol.py",
@@ -154,4 +158,18 @@ boundary = ["tests/test_voice_engine_fast_agent.py", "tests/test_voice_scoped_in
             "tests/test_voice_engine_recording.py", "tests/test_voice_engine_telegram_gate.py",
             "tests/test_voice_first_handoff.py", "tests/test_voice_incoming_host_contract.py",
             "tests/test_secretary_sdk_tunnel.py", "tests/test_userio_secretary.py"]
+depends_on = []
+
+# Telemost receive/worker transport: direct import graph is
+# transport -> worker, tests/test_telemost_signaling and test_telemost;
+# worker -> test_telemost, test_telemost_live and test_telemost_reconciliation.
+# Select the full Telemost transport group for either leaf and retain adjacent
+# recording authorization and process startup tests as boundary coverage.
+# Meeting orchestration, package URL policy, and standalone client stay full.
+[modules.telemost_transport]
+sources = ["src/universal_userio/telemost/transport.py",
+           "src/universal_userio/telemost/worker.py"]
+tests = ["tests/test_telemost.py", "tests/test_telemost_live.py",
+         "tests/test_telemost_reconciliation.py", "tests/test_telemost_signaling.py"]
+boundary = ["tests/test_meeting_recording_tokens.py", "tests/test_container_runtime.py"]
 depends_on = []

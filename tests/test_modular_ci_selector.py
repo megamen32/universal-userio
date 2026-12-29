@@ -126,3 +126,29 @@ def test_observed_imports_guard_no_missing_fixture_consumer_or_uncertain_dispatc
     assert not selector.audit_python_imports(manifest,changes,paths)['requires_full_suite']
     paths['src/universal_userio/channels/max_wire.py']='import importlib\ndef f(name): return importlib.import_module(name)'
     assert selector.audit_python_imports(manifest,changes,paths)['requires_full_suite']
+
+
+def test_telemost_transport_cluster_covers_live_observed_import_closure():
+    import subprocess
+    manifest=selector.read_manifest(MANIFEST)
+    paths=subprocess.check_output(['git','-C',str(ROOT),'ls-files','-z']).decode().split('\0')
+    files={p:(ROOT/p).read_text(encoding='utf-8') for p in paths
+           if p.endswith('.py') and p.startswith(('src/','tests/'))}
+    expected={'tests/test_telemost.py','tests/test_telemost_live.py',
+              'tests/test_telemost_reconciliation.py','tests/test_telemost_signaling.py',
+              'tests/test_meeting_recording_tokens.py','tests/test_container_runtime.py'}
+    for module in ('transport','worker'):
+        changes=[change(f'src/universal_userio/telemost/{module}.py')]
+        result=selector.audit_python_imports(manifest,changes,files)
+        assert result['mode']=='selected',result
+        assert result['modules']==['telemost_transport']
+        assert expected <= set(result['tests'])
+        assert 'tests/test_channels_email.py' not in result['tests']
+        assert result['import_audit']['coverage']=='observed_python_imports_only'
+    # A caller importing the transport's test fixture is new observed
+    # transitive evidence, not justification to silently omit that test.
+    files['tests/test_telemost_unknown_consumer.py']='from test_telemost_signaling import test_requested_stop_is_not_partial'
+    assert selector.audit_python_imports(manifest,[change('src/universal_userio/telemost/transport.py')],files)['requires_full_suite']
+    assert select(change('src/universal_userio/telemost/meetings.py'))['requires_full_suite']
+    assert select(change('src/universal_userio/telemost/__init__.py'))['requires_full_suite']
+    assert select(change('src/universal_userio/telemost/client.py'))['requires_full_suite']
