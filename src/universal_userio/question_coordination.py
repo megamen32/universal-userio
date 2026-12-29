@@ -19,6 +19,8 @@ import threading
 import time
 from typing import Callable
 
+from .rust_core_binding import CoreBindingError, evaluate_result
+
 
 class Rejected(ValueError):
     pass
@@ -54,6 +56,74 @@ class Binding:
     permitted_holders: frozenset[str]
 
 
+_ACQUIRE_BLOCKERS = {
+    "question_unavailable", "delivery_receipt_must_be_reconciled",
+    "terminal_delivery_receipt_incomplete",
+}
+
+
+def _delivery_facts(row):
+    delivery = row["delivery_state"] if row else None
+    # Unknown legacy values never matched either predicate; collapse them to
+    # null rather than passing arbitrary persisted strings into the core.
+    return {
+        "delivery_state": delivery if delivery in {"none", "in_flight", "unknown", "sent", "failed"} else None,
+        "has_receipt": bool(row and row["receipt_ref"]),
+        "has_result": bool(row and row["result_ref"]),
+    }
+
+
+def _terminal_ready(facts):
+    # Independent durable-write evidence fence, also used by the legacy
+    # reference branch until the selected Rust cutover.
+    return (facts["delivery_state"] in {"sent", "failed"}
+            and facts["has_receipt"] and facts["has_result"])
+
+
+def _completion_ready(row, *, evaluator=None):
+    facts = _delivery_facts(row)
+    # REMOVE_AFTER 2027-03-31: retire the selectable Python completion
+    # reference after compiled parity and selected core cutover.
+    if evaluator is None:
+        return _terminal_ready(facts)
+    result = evaluate_result(evaluator, "question.complete_ready", facts)
+    if type(result) is not dict or set(result) != {"ready"} or type(result["ready"]) is not bool:
+        raise CoreBindingError()
+    # Do not let a broken evaluator manufacture terminal evidence before the
+    # existing durable write. This is an invariant fence, not Python fallback.
+    if result["ready"] and not _terminal_ready(facts):
+        raise CoreBindingError()
+    return result["ready"]
+
+
+def _acquire_blocker(row, *, evaluator=None):
+    # Only durable enum/presence facts cross the pure ABI: never references,
+    # identities, tokens, clocks, authorization or provider payloads.
+    state = row["state"] if row else None
+    delivery = row["delivery_state"] if row else None
+    facts = {
+        "state": state if state in {"active", "completed", "paused", "handoff", "transferring"} else None,
+        **_delivery_facts(row),
+    }
+    if evaluator is not None:
+        result = evaluate_result(evaluator, "question.acquire_blocker", facts)
+        if type(result) is not dict or set(result) != {"blocker"}:
+            raise CoreBindingError()
+        blocker = result["blocker"]
+        if blocker is not None and (type(blocker) is not str or blocker not in _ACQUIRE_BLOCKERS):
+            raise CoreBindingError()
+        return blocker
+    # REMOVE_AFTER 2027-03-31: remove Python acquisition decision after
+    # compiled question coordination parity and selected core cutover.
+    if state in {"completed", "paused", "handoff", "transferring"}:
+        return "question_unavailable"
+    if delivery in {"in_flight", "unknown"}:
+        return "delivery_receipt_must_be_reconciled"
+    if delivery in {"sent", "failed"} and not _terminal_ready(facts):
+        return "terminal_delivery_receipt_incomplete"
+    return None
+
+
 class QuestionCoordination:
     """A single SQLite-transaction state machine, not a second worker/queue.
 
@@ -78,6 +148,7 @@ class QuestionCoordination:
         result_exists: Callable[[dict, str], bool],
         delivery_authorized: Callable[[Actor, dict, str], bool],
         clock: Callable[[], float] = time.time,
+        core_evaluator=None,
     ):
         if not token_key or len(token_key) < 32:
             raise ValueError("existing app key of at least 32 bytes required")
@@ -91,6 +162,7 @@ class QuestionCoordination:
         self.result_exists = result_exists
         self.delivery_authorized = delivery_authorized
         self.clock = clock
+        self.core_evaluator = core_evaluator
 
     def install(self) -> None:
         """Call from the normal UserIO schema migration, not on HTTP requests."""
@@ -280,14 +352,9 @@ class QuestionCoordination:
                 return duplicate
             row = self._existing(source)
             now = self.clock()
-            if row and row["state"] in {"completed", "paused", "handoff", "transferring"}:
-                raise Busy("question_unavailable")
-            if row and row["delivery_state"] in {"in_flight", "unknown"}:
-                raise Busy("delivery_receipt_must_be_reconciled")
-            if row and row["delivery_state"] in {"sent", "failed"} and (
-                not row["receipt_ref"] or not row["result_ref"]
-            ):
-                raise Busy("terminal_delivery_receipt_incomplete")
+            blocker = _acquire_blocker(row, evaluator=self.core_evaluator)
+            if blocker is not None:
+                raise Busy(blocker)
             # A settled original operation can be adopted for completion only;
             # reserve_delivery still rejects every second send on this question.
             if row and row["state"] == "active" and row["lease_expires_at"] > now:
@@ -529,7 +596,7 @@ class QuestionCoordination:
                 return duplicate
             row = self._existing(src)
             self._assert_owner(row, actor, token, epoch)
-            if not row["result_ref"] or row["delivery_state"] not in {"sent", "failed"} or not row["receipt_ref"]:
+            if not _completion_ready(row, evaluator=self.core_evaluator):
                 raise Rejected("defined_delivery_and_result_required")
             self.db.execute("""
                 UPDATE question_coordination SET state='completed',updated_at=?

@@ -116,6 +116,74 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertEqual(actual, listed)
 
 
+    def test_capability_source_hashes_are_bound_to_revision_presence(self):
+        sources = {'rust/userio-core/src/connector_capabilities.rs',
+                   'src/universal_userio/connector_capabilities.py'}
+        self.assertTrue(sources <= set(container_release.BACKEND_NATIVE_CORE_HASH_PATHS))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertFalse(sources & set(container_release.backend_recovery_hash_paths('earlier-native', {})))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER,*sorted(sources)])):
+            self.assertTrue(sources <= set(container_release.backend_recovery_hash_paths('new-native', {})))
+        with patch.object(container_release, 'output', return_value=''):
+            self.assertFalse(sources & set(container_release.backend_recovery_hash_paths(
+                'legacy', {'/opt/userio-telegram-qr/server.mjs': 'hash'})))
+
+    def test_attachment_module_recovery_follows_exact_historical_git_tree(self):
+        module = 'rust/userio-core/src/attachment_presentation.rs'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            git(root, 'init', '-q', '-b', 'main')
+            git(root, 'config', 'user.email', 'fixture@example.invalid')
+            git(root, 'config', 'user.name', 'Fixture')
+
+            def commit(name, paths):
+                for relative in paths:
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('fixture ' + relative)
+                git(root, 'add', '-A')
+                git(root, 'commit', '-qm', name)
+                return git(root, 'rev-parse', 'HEAD')
+
+            pre_marker = commit('before native package marker', CRATE_PATHS)
+            marker_only = commit('native package before attachment module', [MARKER])
+            current = commit('native package with attachment module', [module])
+            with patch.object(container_release, 'ROOT', root):
+                old_paths = container_release.backend_recovery_hash_paths(pre_marker, {})
+                historical_paths = container_release.backend_recovery_hash_paths(marker_only, {})
+                current_paths = container_release.backend_recovery_hash_paths(current, {})
+                legacy_paths = container_release.backend_recovery_hash_paths(
+                    current, {'/opt/userio-telegram-qr/server.mjs':'fixture-hash'})
+            self.assertNotIn(module, old_paths)
+            self.assertNotIn(module, historical_paths)
+            self.assertTrue(set((*CRATE_PATHS, MARKER)) <= set(historical_paths))
+            self.assertIn(module, current_paths)
+            self.assertNotIn(module, legacy_paths)
+            self.assertIn(module, container_release.BACKEND_SOURCE_HASH_PATHS)
+
+    def test_group_receipt_sources_are_revision_added_provenance(self):
+        added = {'rust/userio-core/src/group_create_receipt.rs',
+                 'src/universal_userio/group_create_receipt.py'}
+        self.assertTrue(added <= set(container_release.BACKEND_SOURCE_HASH_PATHS))
+        self.assertTrue(added <= set(container_release.BACKEND_REVISION_ADDED_SOURCES))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertFalse(added & set(container_release.backend_recovery_hash_paths('before-group', {})))
+        present = '\n'.join([MARKER, *sorted(added)])
+        with patch.object(container_release, 'output', return_value=present):
+            self.assertTrue(added <= set(container_release.backend_recovery_hash_paths('with-group', {})))
+
+    def test_member_readback_sources_are_revision_added_provenance(self):
+        added = {'rust/userio-core/src/telegram_member_readback.rs',
+                 'src/universal_userio/telegram_member_readback.py'}
+        self.assertTrue(added <= set(container_release.BACKEND_SOURCE_HASH_PATHS))
+        self.assertTrue(added <= set(container_release.BACKEND_REVISION_ADDED_SOURCES))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertFalse(added & set(container_release.backend_recovery_hash_paths('before-member', {})))
+        present = '\n'.join([MARKER, *sorted(added)])
+        with patch.object(container_release, 'output', return_value=present):
+            self.assertTrue(added <= set(container_release.backend_recovery_hash_paths('with-member', {})))
+
     def test_recovery_selection_requires_new_packaging_marker_not_old_rust_source(self):
         self.assertIn(MARKER, container_release.BACKEND_SOURCE_HASH_PATHS)
         for path in CRATE_PATHS:
@@ -127,6 +195,157 @@ class CoreContainerPackaging(unittest.TestCase):
             self.assertTrue(set((*CRATE_PATHS, MARKER)) <= set(container_release.backend_recovery_hash_paths('new', {})))
         with patch.object(container_release, 'output', return_value=''):
             self.assertFalse(set((*CRATE_PATHS, MARKER)) & set(container_release.backend_recovery_hash_paths('legacy', {'/opt/userio-telegram-qr/server.mjs': 'hash'})))
+
+    def test_question_provenance_requires_its_own_immutable_revision(self):
+        new_core = 'rust/userio-core/src/question_acquire.rs'
+        adapters = ('src/universal_userio/question_coordination.py',
+                    'src/universal_userio/question_runtime.py')
+        paths = {new_core, *adapters}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            git(root, 'init', '-q', '-b', 'main')
+            git(root, 'config', 'user.email', 'fixture@example.invalid')
+            git(root, 'config', 'user.name', 'Fixture')
+
+            def commit(names, label):
+                for name in names:
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('committed ' + name)
+                git(root, 'add', '-A')
+                git(root, 'commit', '-qm', label)
+                return git(root, 'rev-parse', 'HEAD')
+
+            prior = commit((*CRATE_PATHS, MARKER, *adapters), 'old native package with Python questions')
+            current = commit((new_core,), 'selected native question core')
+            with patch.object(container_release, 'ROOT', root):
+                old_paths = set(container_release.backend_recovery_hash_paths(prior, {}))
+                new_paths = set(container_release.backend_recovery_hash_paths(current, {}))
+                self.assertTrue(set((*CRATE_PATHS, MARKER)) <= old_paths)
+                self.assertFalse(paths & old_paths)
+                self.assertTrue(paths <= new_paths)
+                legacy_paths = set(container_release.backend_recovery_hash_paths(
+                    current, {'/opt/userio-telegram-qr/server.mjs': 'old'}))
+                self.assertFalse(paths & legacy_paths)
+            self.assertTrue(paths <= set(container_release.BACKEND_SOURCE_HASH_PATHS))
+
+
+
+    def test_linked_native_sources_recover_only_after_their_revision_addition(self):
+        additions = tuple("rust/userio-core/src/" + name + ".rs" for name in
+                          ("archive_wav", "contact_projection", "scheduling", "limits"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            git(root, "init", "-q", "-b", "main")
+            git(root, "config", "user.email", "fixture@example.invalid")
+            git(root, "config", "user.name", "Fixture")
+
+            def commit(paths, name):
+                for relative in paths:
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("committed " + relative)
+                git(root, "add", "-A")
+                git(root, "commit", "-qm", name)
+                return git(root, "rev-parse", "HEAD")
+
+            marker_only = commit((*CRATE_PATHS, MARKER), "original native package")
+            partial = commit(additions[:1], "first linked source")
+            complete = commit(additions[1:], "remaining linked sources")
+            with patch.object(container_release, "ROOT", root):
+                old_paths = set(container_release.backend_recovery_hash_paths(marker_only, {}))
+                partial_paths = set(container_release.backend_recovery_hash_paths(partial, {}))
+                new_paths = set(container_release.backend_recovery_hash_paths(complete, {}))
+                self.assertTrue(set((*CRATE_PATHS, MARKER)) <= old_paths)
+                self.assertFalse(set(additions) & old_paths)
+                self.assertEqual(set(additions) & partial_paths, {additions[0]})
+                self.assertEqual(set(additions) & new_paths, set(additions))
+                legacy_paths = set(container_release.backend_recovery_hash_paths(
+                    complete, {"/opt/userio-telegram-qr/server.mjs": "old"}))
+                self.assertFalse(set((*additions, *CRATE_PATHS, MARKER)) & legacy_paths)
+
+    def test_delivery_and_formatting_provenance_preserves_marker_only_history(self):
+        draft = 'rust/userio-core/src/draft_formatting.rs'
+        delivery = 'rust/userio-core/src/delivery_presentation.rs'
+        draft_adapters = {'src/universal_userio/account_operations.py', 'src/universal_userio/draft_formatting.py'}
+        delivery_adapter = 'src/universal_userio/delivery_receipt.py'
+        additions = {draft, delivery, delivery_adapter, *draft_adapters}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            git(root, 'init', '-q', '-b', 'main')
+            git(root, 'config', 'user.email', 'fixture@example.invalid')
+            git(root, 'config', 'user.name', 'Fixture')
+
+            def commit(paths, name):
+                for relative in paths:
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('committed ' + relative)
+                git(root, 'add', '-A')
+                git(root, 'commit', '-qm', name)
+                return git(root, 'rev-parse', 'HEAD')
+
+            prior = commit((*CRATE_PATHS, MARKER, *draft_adapters, delivery_adapter), 'old native package')
+            draft_only = commit((draft,), 'formatting module')
+            current = commit((delivery,), 'delivery module')
+            with patch.object(container_release, 'ROOT', root):
+                old_paths = set(container_release.backend_recovery_hash_paths(prior, {}))
+                partial_paths = set(container_release.backend_recovery_hash_paths(draft_only, {}))
+                new_paths = set(container_release.backend_recovery_hash_paths(current, {}))
+                self.assertTrue(set((*CRATE_PATHS, MARKER)) <= old_paths)
+                self.assertFalse(additions & old_paths)
+                self.assertEqual(additions & partial_paths, {draft, *draft_adapters})
+                self.assertTrue(additions <= new_paths)
+                legacy = set(container_release.backend_recovery_hash_paths(current, {'/opt/userio-telegram-qr/server.mjs': 'fixture'}))
+                self.assertFalse(additions & legacy)
+
+
+    def test_mail_display_sources_require_their_own_revision(self):
+        module = 'rust/userio-core/src/mail_display.rs'
+        adapters = {'src/universal_userio/channels/gmail.py', 'src/universal_userio/gmail_ingress.py'}
+        self.assertTrue({module, *adapters} <= set(container_release.BACKEND_SOURCE_HASH_PATHS))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertFalse({module, *adapters} & set(container_release.backend_recovery_hash_paths('old-native', {})))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, module])):
+            self.assertTrue({module, *adapters} <= set(container_release.backend_recovery_hash_paths('new-native', {})))
+        with patch.object(container_release, 'output', return_value=''):
+            self.assertFalse({module, *adapters} & set(container_release.backend_recovery_hash_paths(
+                'legacy', {'/opt/userio-telegram-qr/server.mjs':'fixture'})))
+
+    def test_fts_and_archive_timeline_require_exact_introducing_revision(self):
+        fixture = 'rust/userio-core/tests/fixtures/search_fts_terms_v1.json'
+        search = 'src/universal_userio/search.py'
+        timeline = 'rust/userio-core/src/archive_timeline.rs'
+        sources = set(container_release.BACKEND_SOURCE_HASH_PATHS)
+        self.assertTrue({search, timeline} <= sources)
+        self.assertNotIn(fixture, sources)
+        # Search existed earlier; its new fixture is a revision marker only.
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertFalse({search, timeline} & set(container_release.backend_recovery_hash_paths('old', {})))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, fixture])):
+            self.assertIn(search, container_release.backend_recovery_hash_paths('fts', {}))
+            self.assertNotIn(timeline, container_release.backend_recovery_hash_paths('fts', {}))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, fixture, timeline])):
+            self.assertTrue({search, timeline} <= set(container_release.backend_recovery_hash_paths('both', {})))
+            self.assertNotIn(fixture, container_release.backend_recovery_hash_paths('both', {}))
+        self.assertFalse({search, timeline} & set(container_release.backend_recovery_hash_paths(
+            'legacy', {'/opt/userio-telegram-qr/server.mjs': 'fixture'})))
+
+    def test_semantic_chunk_hashes_require_own_revision(self):
+        module = 'rust/userio-core/src/semantic_chunk.rs'
+        caller = 'src/universal_userio/semantic_index.py'
+        paths = {module, caller}
+        self.assertTrue(paths <= set(container_release.BACKEND_SOURCE_HASH_PATHS))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertFalse(paths & set(container_release.backend_recovery_hash_paths('prior', {})))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, module])):
+            self.assertTrue(paths <= set(container_release.backend_recovery_hash_paths('new', {})))
+        self.assertFalse(paths & set(container_release.backend_recovery_hash_paths(
+            'legacy', {'/opt/userio-telegram-qr/server.mjs': 'fixture'})))
+
 
 
 if __name__ == '__main__':

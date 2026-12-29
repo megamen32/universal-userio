@@ -20,6 +20,7 @@ import uuid
 
 from .contracts import InboxMessage
 from .contact_keys import peer_conversation_key
+from .rust_core_binding import store_read_evaluator
 from .agentcall_archive_ingress import FILES, MAX_CALL_BYTES
 from .call_audio import validate_completed_recording, recorded_track_bytes
 
@@ -169,7 +170,7 @@ def _same_binding(stored, binding):
     return old == binding
 
 
-def _plan(db, evidence, when):
+def _plan(db, evidence, when, *, evaluator):
     account, room, call_id = evidence["account_ref"],evidence["peer_ref"],evidence["call_id"]
     accounts = db.execute("SELECT user_id,provider,enabled,can_read FROM provider_accounts WHERE id=?",
                           (account,)).fetchall()
@@ -178,7 +179,7 @@ def _plan(db, evidence, when):
     user = accounts[0]["user_id"]
     rooms = db.execute("""SELECT id,conversation_key,sender,updated_at FROM conversations
         WHERE user_id=? AND source=? AND account_ref=? AND peer_id=?""",(user,account,account,room)).fetchall()
-    key = peer_conversation_key(account,account,room,call_id)
+    key = peer_conversation_key(account,account,room,call_id,evaluator=evaluator)
     if len(rooms) != 1 or rooms[0]["conversation_key"] != key:
         return "skipped_room_unproven",None,None
     conversation = rooms[0]
@@ -218,12 +219,13 @@ def project_imported_archive(store, *, archive, call_id, checkpoint=None, apply=
         return "skipped_archive_unproven"
     with store._lock:
         db = store._connection
+        evaluator = store_read_evaluator(store)
         if db.in_transaction:
             return "skipped_transaction_busy"
         try:
             if apply:
                 db.execute("BEGIN IMMEDIATE")
-            status,binding,conversation = _plan(db,evidence,when)
+            status,binding,conversation = _plan(db,evidence,when,evaluator=evaluator)
             if status != "ready":
                 return status
             account,room,user = binding["account_ref"],binding["peer_ref"],binding["user_id"]
@@ -248,7 +250,7 @@ def project_imported_archive(store, *, archive, call_id, checkpoint=None, apply=
             # a competing archive replacement must not mint an association.
             current, current_when = _evidence(archive,call_id)
             if (current != evidence or current_when != when or not inserted
-                    or _plan(db,evidence,when)[0] != "already_projected"):
+                    or _plan(db,evidence,when,evaluator=evaluator)[0] != "already_projected"):
                 raise ValueError("archive history readback failed")
             db.commit()
             return "projected"
@@ -299,9 +301,14 @@ def main():
             raise ValueError("noncanonical UUID")
     except (OSError,ValueError,TypeError,RecursionError):
         parser.error("exact call UUIDs required")
+    # Select the same documented runtime mode once, before either opening the
+    # write store (which runs migrations) or the read-only review handle.
+    from .rust_core_binding import configured_read_evaluator
+    evaluator = configured_read_evaluator()
     if args.apply:
         from .store import SQLiteUserIOStore
         store=SQLiteUserIOStore(args.database)
+        store._core_read_evaluator = evaluator
         try:
             for call_id in args.call_id:
                 print(json.dumps({"call_id":call_id,"status":project_imported_archive(store,archive=args.archive,
@@ -317,7 +324,7 @@ def main():
                 evidence = None
                 try:
                     evidence,when=_evidence(args.archive,call_id)
-                    status=_plan(db,evidence,when)[0]
+                    status=_plan(db,evidence,when,evaluator=evaluator)[0]
                     if status=="ready": status="ready_for_apply_policy_check"
                 except (OSError,ValueError,TypeError,KeyError,AttributeError,sqlite3.Error,EOFError,RecursionError,OverflowError):
                     status="skipped_archive_unproven"

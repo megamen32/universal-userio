@@ -12,11 +12,18 @@ from .ocr_task import Completed, Unknown, configuration, run_ocr
 from .contracts import ChannelFile
 
 from .limits import Limits, limits_from_sources
+from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 _OCR_SLOT = threading.BoundedSemaphore(1)
 
 
-def max_mcp_file_bytes():
-    return limits_from_sources(os.environ).mcp_file_bytes
+def _runtime_limits(store=None):
+    # File caps are process-wide; retain the same environment-only policy.
+    # The owning store carries the registry's frozen native selection.
+    return limits_from_sources(os.environ, evaluator=store_read_evaluator(store))
+
+
+def max_mcp_file_bytes(*, store=None):
+    return _runtime_limits(store).mcp_file_bytes
 
 
 # REMOVE_AFTER 2027-02-28: replace Python indexed file cache/projection with Rust file resource boundary and equivalent authorization recheck.
@@ -46,7 +53,8 @@ def indexed_download(store, principal, channel, provider_ref, attachment_index, 
             store._connection.execute('INSERT OR IGNORE INTO attachment_search_revision(user_id,source,message_id,idx) VALUES(?,?,?,?)', key)
             version = store._connection.execute('SELECT revision FROM attachment_search_revision WHERE user_id=? AND source=? AND message_id=? AND idx=?', key).fetchone()[0]
     file = download()
-    metadata, blocks = mcp_attachment(file, include_images=include_images)
+    metadata, blocks = mcp_attachment(file, include_images=include_images,
+                                      limits=_runtime_limits(store), evaluator=store_read_evaluator(store))
     if before and metadata.get('extraction') in {'oar-ocr', 'mesh-ocr', 'external-ocr', 'firecrawl-anydoc', 'utf8'} and metadata.get('text'):
         metadata['search_index'] = 'skipped_concurrent_change'
         with store._lock, store._connection:
@@ -85,6 +93,38 @@ _DOCUMENT_TYPES = {
     "application/vnd.oasis.opendocument.text", "application/vnd.oasis.opendocument.spreadsheet",
     "application/vnd.oasis.opendocument.presentation", "application/epub+zip", "text/csv",
 }
+
+
+_VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv"}
+_DOCUMENT_SUFFIXES = {
+    ".pdf", ".doc", ".docx", ".docm", ".xls", ".xlsx", ".xlsm", ".xlsb",
+    ".ppt", ".pptx", ".pptm", ".pps", ".ppsx", ".ppsm", ".pot", ".odt", ".ods", ".odp",
+    ".rtf", ".epub", ".csv", ".tsv",
+}
+
+
+def _presentation(mime, suffix, *, evaluator=None):
+    # Independent flags, not a single media kind: a MIME/suffix mismatch can
+    # select text extraction while still requiring image/video binary opt-out.
+    if evaluator is not None:
+        result = evaluate_result(evaluator, "attachment.presentation", {"mime":mime, "suffix":suffix})
+        if (type(result) is not dict or set(result) != {"image", "video", "text", "document"}
+                or any(type(value) is not bool for value in result.values())):
+            raise CoreBindingError()
+        # Independent effect fence: a broken selection must never expose
+        # media bytes when the existing MIME/suffix opt-out applies.
+        if (result["image"] != (mime in _IMAGE_TYPES)
+                or result["video"] != (mime in _VIDEO_TYPES or suffix in _VIDEO_SUFFIXES)):
+            raise CoreBindingError()
+        return result
+    # REMOVE_AFTER 2027-02-28: retire Python presentation classification after
+    # compiled MCP attachment parity and selected core cutover.
+    return {
+        "image":mime in _IMAGE_TYPES,
+        "video":mime in _VIDEO_TYPES or suffix in _VIDEO_SUFFIXES,
+        "text":mime in _TEXT_TYPES or suffix in _TEXT_SUFFIXES,
+        "document":mime in _DOCUMENT_TYPES or suffix in _DOCUMENT_SUFFIXES,
+    }
 
 
 def _extract_anydoc(data: bytes, filename: str) -> str:
@@ -158,8 +198,8 @@ def _video_blocks(data: bytes, *, include_images: bool) -> tuple[dict, list[dict
 
 
 # REMOVE_AFTER 2027-02-28: move MCP attachment presentation to bounded Rust worker; preserve exact download and extraction limits.
-def mcp_attachment(file: ChannelFile, *, include_images: bool = True, limits: Limits | None = None) -> tuple[dict, list[dict]]:
-    limits = limits or limits_from_sources(os.environ)
+def mcp_attachment(file: ChannelFile, *, include_images: bool = True, limits: Limits | None = None, evaluator=None) -> tuple[dict, list[dict]]:
+    limits = limits or _runtime_limits()
     """Return extracted text and MCP media blocks without exceeding byte caps."""
     if type(include_images) is not bool:
         raise ValueError("include_images_must_be_boolean")
@@ -179,14 +219,9 @@ def mcp_attachment(file: ChannelFile, *, include_images: bool = True, limits: Li
     if is_rtf and not data.lstrip().startswith(b"{\\rtf"):
         raise ValueError("invalid_rtf_signature")
 
-    is_image = mime in _IMAGE_TYPES
-    is_video = mime in _VIDEO_TYPES or suffix in {".mp4", ".mov", ".webm", ".mkv"}
-    is_text = mime in _TEXT_TYPES or suffix in _TEXT_SUFFIXES
-    is_document = mime in _DOCUMENT_TYPES or suffix in {
-        ".pdf", ".doc", ".docx", ".docm", ".xls", ".xlsx", ".xlsm", ".xlsb",
-        ".ppt", ".pptx", ".pptm", ".pps", ".ppsx", ".ppsm", ".pot", ".odt", ".ods", ".odp",
-        ".rtf", ".epub", ".csv", ".tsv",
-    }
+    presentation = _presentation(mime, suffix, evaluator=evaluator)
+    is_image, is_video, is_text, is_document = (
+        presentation["image"], presentation["video"], presentation["text"], presentation["document"])
     if not (is_image or is_video or is_text or is_document):
         raise ValueError("unsupported_mcp_document_type")
 
