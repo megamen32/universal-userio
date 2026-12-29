@@ -11,6 +11,8 @@ import urllib.request
 import urllib.parse
 import uuid
 
+from .rust_core_binding import configured_read_evaluator, valid_read
+
 DEFAULT_HTTP_BYTES = 2 * 1024 * 1024
 MAX_HTTP_BYTES = 20 * 1024 * 1024
 
@@ -84,7 +86,8 @@ class HttpConnector:
 
 class ConnectorRegistry:
     """Only application configuration may create registrations, never MCP input."""
-    def __init__(self, registrations):
+    def __init__(self, registrations, *, read_evaluator=None):
+        self._read_evaluator = read_evaluator
         self.registrations = {key: tuple(value) for key, value in registrations.items()}
         self.local_media_factories = {}
         self.local_history_factories = {}
@@ -151,6 +154,7 @@ class ConnectorRegistry:
 
     @classmethod
     def from_environment(cls, local_factories=None):
+        read_evaluator = configured_read_evaluator()
         entries = json.loads(os.environ.get('USERIO_CONNECTORS_V1', '[]'))
         if not isinstance(entries, list):
             raise ValueError('invalid connector configuration')
@@ -172,7 +176,7 @@ class ConnectorRegistry:
             if policy != (DEFAULT_HTTP_BYTES, 99):
                 connector.http_download_policy = policy
             registrations.setdefault(key, []).append(connector)
-        return cls(registrations)
+        return cls(registrations, read_evaluator=read_evaluator)
 
     def has_account(self, user_id, account_ref):
         return (user_id, account_ref) in self.registrations
@@ -230,6 +234,10 @@ class ConnectorRegistry:
 
     def read(self, user_id, account_ref, target):
         result = self.execute(user_id, account_ref, 'channels.read', target)
+        if self._read_evaluator is not None:
+            if not valid_read(self._read_evaluator, 'read.validate_one', {'target':target,'result':result}):
+                raise ConnectorError('unknown')
+            return result
         key = 'chat' if 'chat_id' in target else 'message'
         if set(result) != {key} or not isinstance(result[key], dict):
             raise ConnectorError('unknown')
@@ -244,6 +252,11 @@ class ConnectorRegistry:
                 return None
             raise
         result = self.execute(user_id, account_ref, 'history', target, connector=connector)
+        if self._read_evaluator is not None:
+            if not valid_read(self._read_evaluator, 'history.validate_stored',
+                              {'account_ref':account_ref,'target':target,'result':result}):
+                raise ConnectorError('unknown')
+            return result
         if (result.get('schema') != 'userio.messenger.v1' or result.get('account_ref') != account_ref
                 or result.get('conversation_id') != target['conversation_id']
                 or not isinstance(result.get('messages'), list) or len(result['messages']) > target['limit']
