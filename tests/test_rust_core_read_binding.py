@@ -184,3 +184,15 @@ def test_selection_frozen_and_non_json_rejected(monkeypatch):
     with pytest.raises(ConnectorError,match="^unknown$"):
         call(reg,VALID)
     assert len(seen)==1 and len(connector.calls)==2
+
+def test_actual_native_shared_command_fixtures_when_explicitly_requested():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    from test_rust_delivery_state_reference import shared_wire_cases
+    rows=shared_wire_cases()
+    assert len(rows)==145
+    for request,expected in rows:
+        result=json.loads(_userio_core.evaluate(json.dumps(request,ensure_ascii=False).encode()))
+        assert result==expected, request["request_id"]

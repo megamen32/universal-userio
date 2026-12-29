@@ -1,4 +1,4 @@
-# UserIO shared Rust core: first READ, PEER and STATE slices
+# UserIO shared Rust core: first READ, PEER, STATE and MESSAGE slices
 
 Integration base: `66b1cd8411a4c490fef7e3b99233311baa2f481e`. Read reference source: `b13e1c8b8f8b27a99772594f478b24b71f66266f`. State reference: `eaa6ce74c26cbf0386f5272035400456b3c8c76b`. Both actual Python function bodies are byte-identical across the integration base and their reference revisions.
 This library starts the provider-neutral domain/command core. The first
@@ -26,7 +26,8 @@ The Python reference behavior is not replaced in production yet. There is
 one versioned local core command envelope
 `{version:1,request_id,operation,input}` with the internal pure operations
 `read.validate_one`, `history.validate_stored`, `peer.conversation_key` and
-`delivery.record_reconciliation`
+`delivery.record_reconciliation`, plus `message.project_author` and
+`message.project_source`
 (the latter returns an immutable row-write/audit decision, detailed in
 [DELIVERY-STATE.md](DELIVERY-STATE.md)). The library and
 `userio-core` JSON-lines executable share exactly the same implementation.
@@ -69,42 +70,39 @@ One lightweight integrated compile/test step on an existing Rust 1.95
 toolchain, after the sibling core module is consolidated:
 
 ```sh
-cargo test --manifest-path rust/userio-core/Cargo.toml
-cargo build --manifest-path rust/userio-core/Cargo.toml --bin userio-core
+cargo test --locked --manifest-path rust/userio-core/Cargo.toml
+cargo build --locked --manifest-path rust/userio-core/Cargo.toml --bin userio-core
 PYTHONPATH=src python3 tests/test_rust_core_read_contract_reference.py \
   --binary rust/userio-core/target/debug/userio-core
 PYTHONPATH=src python3 tests/test_rust_delivery_state_reference.py \
   --binary rust/userio-core/target/debug/userio-core
 ```
 
-Generate and review Cargo.lock during the integrated hosted build, then
-pin it before production artifact packaging. No new dependency besides
+The standalone Cargo.lock is pinned and was compiled offline on the M1. No new dependency besides
 the exact serde_json version already used by the future facade. The
 reference binary is test-only; the core binding is one library artifact,
 not a provider-specific deployment. The existing full hosted suite
 runs once on the final integrated revision, not on this isolated commit.
 
-Current evidence: Python reference read 34/34, peer identity 35/35 and
-state 22/22 fixtures passed, plus shared Python DTO serialization for all 91 cases. Rust source
-and call-site tests are staged; no rustc/cargo is installed in the permitted server-88
-environment, so compilation and Rust test execution are not claimed here.
+Current evidence: exact baseline f3f5e5f compiled on M1 (9/9 Rust tests).
+The new message projection slice adds 27 old Python cases (54 expected
+projections), and the combined DTO parity harness now has 145 cases
+(34 read, 35 peer, 22 state, 54 projection). Python reference and wire
+checks are green; actual Rust compile/parity of the new integrated slice
+is a pending hosted gate.
 
 
 ## One staged in-process binding (no packaging change yet)
 
 Use the existing versioned envelope as the sole local Rust command entry.
-A separately reviewed thin CPython binding may export one function
-`evaluate(request_bytes) -> response_bytes` calling `command::execute_pure`
-directly in the same process, with bounded bytes (enforce agreed local
-connector result limits) and exact version/request-ID validation. PyO3
-abi3-py310 is a viable build choice for the existing Python >=3.10 contract
-(runtime image Python3.12), but is not yet a dependency in this repository.
-No speculative dependency, lockfile, setuptools/maturin replacement, native
-binary loading or production configuration change is made here. After the
-shared library compiles, pin/review the one optional binding crate/toolchain
-and wheel build in the existing Rust Docker build stage; run all exact
-fixture calls both directly and through that one imported artifact before
-enabling any old Python call site. The Python process continues to own
+The staged [private ABI3 extension](../userio-core-python/README.md) exports
+one function `evaluate(request_bytes) -> response_bytes` calling
+`command::execute_pure` directly in process. PyO3 is exactly pinned and its
+separate lock generated from public crates.io metadata. The lock is not
+proof of build/import: require actual compiled extension and native fixture
+gate. Python read validators remain default; the trusted registry
+composition can explicitly select Rust only after this gate. No production
+packaging or configuration has changed. The Python process continues to own
 authority, leases, transactions and provider effects until the corresponding
 Rust replacement is proven. One selected library must fail closed on missing
 or malformed output rather than falling back per operation.
@@ -124,5 +122,5 @@ The Rust state DTO is not send permission and never moves a pending provider
 operation to another route. No external API or MCP operation is added.
 
 The delivery reference script's optional single-process test exercises all
-91 read/peer/state DTOs against the common executable. It is not a production
+145 read/peer/state/projection DTOs against the common executable. It is not a production
 runtime transport; the later in-process binding consumes the same envelopes.

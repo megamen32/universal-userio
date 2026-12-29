@@ -1,4 +1,5 @@
-use serde_json::Value;
+use serde_json::{json, Value};
+use userio_core::command::execute_pure;
 use userio_core::source_projection::{canonical_author, canonical_source, Author, Routing, Source};
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str { v[key].as_str().unwrap() }
@@ -34,5 +35,29 @@ fn canonical_projections_match_python_reference() {
         },r);
         assert_eq!(author,row["expected_author"],"case {}",row["id"]);
         assert_eq!(source,row["expected_source"],"case {}",row["id"]);
+    }
+}
+
+
+#[test]
+fn command_projection_parity_and_malformed_lexemes() {
+    let fixtures: Value = serde_json::from_str(include_str!("fixtures/source_projection_v1.json")).unwrap();
+    let rows = fixtures.as_array().unwrap();
+    assert_eq!(rows.len(), 27);
+    for row in rows {
+        for kind in ["author","source"] {
+            let input = match kind {
+                "author" => json!({"author":row["author"],"routing":row["lexemes"]}),
+                _ => json!({"source":row["source"],"routing":row["lexemes"]}),
+            };
+            let id = format!("{}-{kind}",row["id"]);
+            let mut request = json!({"version":1,"request_id":id,
+                "operation":format!("message.project_{kind}"),"input":input});
+            let expected = &row[format!("expected_{kind}").as_str()];
+            assert_eq!(execute_pure(&request),json!({"version":1,"request_id":id,"ok":true,"result":expected}));
+            request["input"]["routing"]["forum_topic"] = json!(1);
+            assert_eq!(execute_pure(&request),json!({"version":1,"request_id":id,"ok":false,
+                "error":{"code":"invalid_request"}}));
+        }
     }
 }

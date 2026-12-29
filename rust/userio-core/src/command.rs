@@ -2,7 +2,7 @@
 //! No connector calls, listeners, credentials, or write authority.
 use serde_json::{json, Value};
 
-use crate::{delivery_command, peer_identity, read_contract};
+use crate::{delivery_command, peer_identity, read_contract, source_projection_command};
 
 fn error(id: &Value, code: &str) -> Value {
     json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}})
@@ -63,6 +63,14 @@ pub fn execute_pure(request: &Value) -> Value {
             });
             json!({"conversation_key":key})
         }
+        Some("message.project_author") => match source_projection_command::author(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
+        Some("message.project_source") => match source_projection_command::source(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
         Some("delivery.record_reconciliation") => match delivery_command::evaluate(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),
