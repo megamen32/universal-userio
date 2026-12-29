@@ -111,6 +111,43 @@ neither may create a duplicate call.
 | C9 | Voice ledger missing/empty; provider reports exact same-ID active lifecycle | Get; start | Both report unknown because local ownership/claim continuity is unproved; no originate | Treating missing ledger as not_admitted/absent, redialing, claiming active without owned ledger |
 | C10 | Fresh voice ledger; lifecycle observation raises connection error/unavailable | Get; start; repeat start | Unknown; no originate; no blind retry | Dispatch when observation is unavailable, report not_admitted, invent terminal state |
 
+### Owner question calls (noticeplace.question.v1)
+
+Placement: the dial boundary stays in the existing phone gateway (one voice
+transport owner, see "Shared contract and one owner"), so the question route is
+Python next to the fenced-v1 incident routes and reuses their expected-binding
+check and machine bearer. The pure part (`question_call_core.py`: admission
+parsing, stable call id, dialogue step function, receipt) is the piece the
+native runtime owner ports at milestone 9; the SQLite ledger and adapter glue
+(`question_phone_route.py`) are the I/O shell. Off by default
+(`USERIO_QUESTION_PHONE_ENABLED`), and readiness stays false until a gateway
+adapter is attached, so Notice Place keeps refusing with
+`userio_missing_dial_deadline_and_confirmed_answer` until then.
+
+Cases taken as tests in `tests/test_question_phone_route.py`: A1 (refusal
+leaves no row), A2 (repeat and restart return the same call id; any change of
+account, destination, actor, generation, deadline or words conflicts), A3/B4/C6
+(six ledger instances, one dial), A7 (unrecognised provider result is unknown),
+A9/C1/C2 (crash or exception after originate reads unknown and never redials),
+B2 (unknown is not retried). Not applicable here: A4/A5/A6 (no file ledger or
+stop route), B6/C9 (no provider-side lifecycle read yet), C3/C4 (no hangup
+route).
+
+Production adapter: `question_phone_gateway.GatewayAdapter` talks to the one
+AgentCall gateway over its existing control socket (`question_call`,
+`question_call_probe`); the gateway side is `voice/agentcall_question_call.py`,
+wired into `CallController` (same `channel originate ... AudioSocket` and the
+same AudioSocket listener as incident calls, existing speech output and
+recogniser). The gateway refuses a late originate with its own clock; a failed
+originate is unknown; no AudioSocket within the ring window is no_answer and a
+later one is hung up. Readiness is true only when the gateway reports it is
+enabled, has a target and the line is registered. Two switches, both off by
+default: `USERIO_QUESTION_PHONE_ENABLED=1` (API, plus optional
+`USERIO_QUESTION_PHONE_GATEWAY_SOCKET`) and `AGENTCALL_QUESTION_CALLS=1` with
+`AGENTCALL_QUESTION_TARGET_REF` (gateway; the number stays its configured
+outbound target). Wire-level tests with a fake Asterisk:
+`tests/test_question_phone_gateway.py`. Not rolled out.
+
 ### Dropped assertions contradicted by this contract
 
 - PR #72 `test_durable_request_identity_no_replay_after_restart`: the exact

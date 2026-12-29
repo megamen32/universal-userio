@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
-import signal
 import threading
 import json
 import logging
@@ -12,6 +12,7 @@ log = logging.getLogger("userio.sms_ingress")
 
 from .channels.sms_gateway import AndroidSmsGatewayClient
 from .gmail_ingress import UserIOIngressClient
+from .graceful_stop import Stopped, install_stop_signals
 
 
 def poll_once(sink: UserIOIngressClient, gateway: AndroidSmsGatewayClient, *, user_source: str = "sms") -> int:
@@ -60,19 +61,22 @@ def main(argv: list[str] | None = None) -> int:
     interval = float(os.environ.get("USERIO_SMS_POLL_INTERVAL_SECONDS", "5"))
     logging.basicConfig(level=os.environ.get("USERIO_LOG_LEVEL", "INFO"))
     stop = threading.Event()
-    if not args.once:
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            signal.signal(sig, lambda *_: stop.set())
+    # A gateway history read may wait up to 65 s. A stop signal aborts it: the
+    # cursor only advances after delivery and the core deduplicates messages.
+    interruptible = (lambda: contextlib.nullcontext()) if args.once else install_stop_signals(stop)
     failures = 0
     while not stop.is_set():
         try:
-            delivered = poll_once(sink, gateway)
+            with interruptible():
+                delivered = poll_once(sink, gateway)
             failures = 0
             if delivered:
                 log.info("SMS ingress delivered %d message(s)", delivered)
             if args.once:
                 break
             stop.wait(interval)
+        except Stopped:
+            break
         except Exception as error:
             if args.once:
                 raise

@@ -223,6 +223,16 @@ class ContactStarter:
                         "forbidden":"contact_resolution_forbidden","invalid_request":"contact_identifier_invalid"}.get(
                             str(error), "connector_status_unavailable")
                 raise ContactStartError(code) from None
+            try:
+                projection = registry.project_telegram_contact(account_ref, value, found)
+            except ConnectorError:
+                raise ContactStartError("contact_telegram_not_resolved") from None
+            return ResolvedContact(
+                provider="telegram", account_ref=account_ref, source="telegram",
+                peer_id=projection["peer_id"], display_name=projection["display_name"],
+                route_id="telegram", identifier=identifier,
+                detail={"username": projection["username"], "phone": ""},
+            )
         else:
             # REMOVE_AFTER 2027-02-14: remove unregistered Telegram contact lookup after
             # native username/phone parity and account-scoped availability have passed.

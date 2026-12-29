@@ -43,3 +43,30 @@ fn context_allocation_matches_frozen_python_planner() {
             "result":{"allocations":row["allocations"]}}));
     }
 }
+
+#[test]
+fn context_suffix_matches_frozen_python_selection() {
+    let rows: Value = serde_json::from_str(include_str!("fixtures/context_suffix_v1.json")).unwrap();
+    for row in rows.as_array().unwrap() {
+        let id = format!("suffix-{}", row["id"]);
+        let request = json!({"version":1,"request_id":id,"operation":"context.select_suffix",
+            "input":{"metadata":row["metadata"],"token_limit":row["token_limit"]}});
+        assert_eq!(execute_pure(&request), json!({"version":1,"request_id":id,"ok":true,
+            "result":{"start":row["start"],"available":row["available"]}}), "{id}");
+    }
+}
+
+#[test]
+fn context_suffix_rejects_invalid_wire_values() {
+    for input in [
+        json!({"metadata":[1],"token_limit":2}),
+        json!({"metadata":"abc","token_limit":2}),
+        json!({"metadata":["abc"],"token_limit":true}),
+        json!({"metadata":["abc"],"token_limit":-1}),
+        json!({"metadata":["abc"],"token_limit":2,"extra":false}),
+    ] {
+        let request = json!({"version":1,"request_id":"bad","operation":"context.select_suffix","input":input});
+        assert_eq!(execute_pure(&request),json!({"version":1,"request_id":"bad","ok":false,
+            "error":{"code":"invalid_request"}}));
+    }
+}

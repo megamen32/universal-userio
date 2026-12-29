@@ -10,7 +10,7 @@ from typing import Any, Mapping, Sequence
 
 from .semantic_index import body_hash
 from urllib.parse import quote
-from functools import lru_cache, partial
+from functools import lru_cache
 from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 
 SEARCH_BACKFILL_BATCH = 1_000
@@ -292,6 +292,50 @@ def _distance(a: str, b: str, maximum: int, *, evaluator=None) -> int:
     return previous[-1]
 
 
+def _fuzzy_score(tokens: Sequence[str], text: str, words: Sequence[str], *,
+                 evaluator=None, near=None) -> int | None:
+    """Shared candidate score; Python owns the existing lexical preparation.
+
+    The caller prepares normalized indexed text and its words. Only already-
+    scoped candidate words and exact-hit flags cross the pure command boundary.
+    """
+    exact = [token in text for token in tokens]
+    if evaluator is not None:
+        # Words outside even the widest native distance bound cannot affect
+        # a minimum. Keep irrelevant body text out of the command envelope.
+        lengths = {length for token, matched in zip(tokens, exact) if not matched
+                   for length in range(max(0, len(token) - 2), len(token) + 3)}
+        candidates = sorted({word for word in words if len(word) in lengths})
+        result = evaluate_result(evaluator, "search.fuzzy_score",
+                                 {"tokens": list(tokens), "exact": exact, "words": candidates})
+        if type(result) is not dict or set(result) != {"score"}:
+            raise CoreBindingError()
+        score = result["score"]
+        if score is not None and (type(score) is not int or score <= 0
+                                  or score == 99 or score > 2 * len(tokens)):
+            raise CoreBindingError()
+        return score
+
+    # REMOVE_AFTER 2027-03-31: remove the duplicate Python candidate score
+    # after compiled search-ranking parity and selected core cutover.
+    if near is None:
+        near = _distance
+    candidates = set(words)
+    score = 0
+    for token, matched in zip(tokens, exact):
+        if matched:
+            continue
+        maximum = 2 if len(token) >= 9 else 1
+        if len(token) < 4:
+            return None
+        best = min((near(token, word, maximum) for word in candidates
+                    if abs(len(word) - len(token)) <= maximum), default=99)
+        if best > maximum:
+            return None
+        score += best
+    return score if score not in (0, 99) else None
+
+
 def source_clause(source: str) -> str:
     """Platform families accept their per-account variants too."""
     if source in {'mail', 'email', 'gmail'}:
@@ -431,17 +475,40 @@ def _message_scope(store: Any, *, user_id: str, source: str | None, account_ref:
     return where, args
 
 
+def _fts_terms(tokens: Sequence[str], *, evaluator=None) -> tuple[str, str]:
+    """Bound MATCH values only; the caller owns SQL clauses and scope."""
+    if evaluator is not None:
+        result = evaluate_result(evaluator, "search.fts_terms", {"tokens": list(tokens)})
+        if type(result) is not dict or set(result) != {"exact", "fuzzy"}:
+            raise CoreBindingError()
+        exact, fuzzy = result["exact"], result["fuzzy"]
+        if (type(exact) is not str or type(fuzzy) is not str
+                or bool(exact) != any(len(token) >= 3 for token in tokens)
+                or bool(fuzzy) != any(len(token) >= 6 for token in tokens)):
+            raise CoreBindingError()
+        return exact, fuzzy
+
+    # REMOVE_AFTER 2027-03-31: retire duplicate Python MATCH parameter
+    # projection after compiled search query parity and selected core cutover.
+    quoted = lambda token: '"' + token.replace('"', '""') + '"'
+    indexed = [token for token in tokens if len(token) >= 3]
+    trigrams = {token[index:index + 3] for token in tokens if len(token) >= 6
+                for index in range(len(token) - 2)}
+    return ' AND '.join(map(quoted, indexed)), ' OR '.join(map(quoted, sorted(trigrams)))
+
+
 def _exact_message_rows(store: Any, where: list[str], args: list[object],
                          tokens: Sequence[str], *, offset: int, limit: int, db: Any,
-                         include_attachments: bool = False) -> list[Any]:
+                         include_attachments: bool = False, exact_match: str | None = None) -> list[Any]:
     """Trigram-indexed exact pass. Paged in SQL, so no hit is silently dropped.
 
     Texts and attachments are looked up separately, each through its own index:
     one OR over both makes SQLite walk every message of the user.
     """
-    quoted = lambda token: '"' + token.replace('"', '""') + '"'
-    indexed = [token for token in tokens if len(token) >= 3]
-    fts = [' AND '.join(map(quoted, indexed))] if indexed else []
+    if exact_match is None:
+        exact_match, _ = _fts_terms(tokens, evaluator=store_read_evaluator(store))
+    indexed = bool(exact_match)
+    fts = [exact_match] if indexed else []
     holds = lambda column: ''.join(f' AND instr({column},?)>0' for _ in tokens)
     if indexed:
         found = ("SELECT t.id FROM search_fts f CROSS JOIN search_documents t ON t.id=f.rowid"
@@ -466,7 +533,8 @@ def _exact_message_rows(store: Any, where: list[str], args: list[object],
 
 
 def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens: Sequence[str],
-                        *, offset: int, limit: int, seen: set[int], db: Any) -> list[tuple[dict[str, Any], float]]:
+                        *, offset: int, limit: int, seen: set[int], db: Any,
+                        fuzzy_match: str | None = None) -> list[tuple[dict[str, Any], float]]:
     """Typo-tolerant pass over the same rows, ranked and paged.
 
     The most similar texts are compared first: the trigram index ranks them by
@@ -475,14 +543,14 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
     the time are limited, so a typo in a common word of a long history may
     still be missed.
     """
-    quoted = lambda token: '"' + token.replace('"', '""') + '"'
-    trigrams = sorted({token[index:index + 3] for token in tokens if len(token) >= 6
-                       for index in range(len(token) - 2)})
-    near = lru_cache(maxsize=32768)(partial(_distance, evaluator=store_read_evaluator(store)))
+    evaluator = store_read_evaluator(store)
+    if fuzzy_match is None:
+        _, fuzzy_match = _fts_terms(tokens, evaluator=evaluator)
+    near = lru_cache(maxsize=32768)(_distance)
     deadline = time.monotonic() + FUZZY_SECONDS
     ranked_ids = [int(row[0]) for row in _rows_until(
         deadline, db, 'SELECT rowid FROM search_fts WHERE search_fts MATCH ? ORDER BY rank',
-        (' OR '.join(map(quoted, trigrams)),))] if trigrams else []
+        (fuzzy_match,))] if fuzzy_match else []
     # The messages themselves are read only for the answer: that is a slow disk read for each.
     # An edited or a deleted message has no document with the old text.
     scope = [clause for clause in where if not clause.startswith('m.')]
@@ -496,7 +564,7 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
     cursor = None
     while len(found) < offset + limit and left > 0 and time.monotonic() < deadline:
         size = min(FUZZY_PAGE, left)
-        if trigrams:
+        if fuzzy_match:
             page = ranked_ids[taken:taken + FUZZY_PAGE]
             taken += len(page)
             if not page:
@@ -514,10 +582,12 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
         for row in rows:
             if int(row['message_rowid']) in seen:
                 continue
-            score = _typo_score(str(row['text']), tokens, near)
+            text = str(row['text'])
+            score = (_typo_score(text, tokens, near) if evaluator is None else
+                     _fuzzy_score(tokens, text, text.split(), evaluator=evaluator, near=near))
             if score:
                 found.append((score, -int(row['id']), int(row['id'])))
-        if not trigrams and len(rows) < size:
+        if not fuzzy_match and len(rows) < size:
             break
     page = sorted(found)[offset:offset + limit]
     scores = {document: score for score, _, document in page}
@@ -602,15 +672,17 @@ def search_messages(store: Any, query: str, *, source: str | None = None, accoun
     selected: list[tuple[dict[str, Any], str, float]] = []
     seen: set[int] = set()
     if mode in {'text', 'hybrid'}:
+        exact_match, fuzzy_match = _fts_terms(tokens, evaluator=store_read_evaluator(store))
         with store._read_connection() as db:
             rows = _exact_message_rows(store, where, args, tokens, offset=offset, limit=limit, db=db,
+                                       exact_match=exact_match,
                                        include_attachments=store.capability_enabled('download', user_id=uid))
             selected += [(dict(row), 'exact', 1.0) for row in rows]
             seen |= {int(row['message_rowid']) for row in rows}
             # Exact hits stand first, so a full page of them leaves no place for others.
             if match_type != 'exact' and len(rows) < limit:
                 for row, score in _fuzzy_message_rows(store, where, args, tokens, offset=offset,
-                                                      limit=limit, seen=seen, db=db):
+                                                      limit=limit, seen=seen, db=db, fuzzy_match=fuzzy_match):
                     selected.append((row, 'fuzzy', score))
 
     semantic = {'available': False, 'reason': 'not_requested'}
@@ -846,15 +918,15 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
       FROM search_documents d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id
       LEFT JOIN messages m ON m.rowid=d.message_rowid
       LEFT JOIN search_profiles p ON p.user_id=c.user_id AND p.conversation_id=c.id'''
-    quoted=lambda t:'"'+t.replace('"','""')+'"'
-    indexed=[t for t in tokens if len(t)>=3]
-    exact_clause=('d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)' if indexed else '1=1')
-    exact_args=[*args,*([' AND '.join(map(quoted,indexed))] if indexed else [])]
+    evaluator = store_read_evaluator(store)
+    exact_match, fuzzy_match = _fts_terms(tokens, evaluator=evaluator)
+    exact_clause=('d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)' if exact_match else '1=1')
+    exact_args=[*args,*([exact_match] if exact_match else [])]
     for token in tokens:
         exact_clause+=' AND instr(d.text,?)>0'; exact_args.append(token)
     if store.capability_enabled('download', user_id=uid):
-        attach_clause = 'a.rowid IN (SELECT rowid FROM attachment_search_fts WHERE attachment_search_fts MATCH ?)' if indexed else '1=1'
-        attach_args = [*([' AND '.join(map(quoted,indexed))] if indexed else [])]
+        attach_clause = 'a.rowid IN (SELECT rowid FROM attachment_search_fts WHERE attachment_search_fts MATCH ?)' if exact_match else '1=1'
+        attach_args = [exact_match] if exact_match else []
         for token in tokens:
             attach_clause += ' AND instr(a.text,?)>0'; attach_args.append(token)
         exact_clause = '(' + exact_clause + ''' OR (m.deleted_at IS NULL AND EXISTS (
@@ -870,31 +942,20 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
         selected=[(dict(r),'exact') for r in exact] if match_type!='fuzzy' else []
         if match_type!='exact':
             # Trigram index narrows long typo searches; short names inspect contacts only.
-            chunks=set()
-            for t in tokens:
-                if len(t)>=6:
-                    # All trigrams retain candidates when a typo destroys a middle chunk.
-                    chunks.update(t[i:i+3] for i in range(len(t)-2))
             fuzzy_clause="d.kind='contact'"
             fuzzy_args=list(args)
-            if chunks:
+            if fuzzy_match:
                 fuzzy_clause="("+fuzzy_clause+" OR d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?))"
-                fuzzy_args.append(' OR '.join(map(quoted,sorted(chunks))))
+                fuzzy_args.append(fuzzy_match)
             rows=store._connection.execute(base+' WHERE '+' AND '.join(where)+' AND '+fuzzy_clause+" ORDER BY (d.kind='contact') DESC,m.received_at DESC LIMIT 5000",fuzzy_args).fetchall()
-            near = lru_cache(maxsize=32768)(partial(_distance, evaluator=store_read_evaluator(store)))
+            near = lru_cache(maxsize=32768)(_distance)
             found={}; exact_ids={str(r['conversation_id']) for r in exact}
             for r in rows:
                 cid=str(r['conversation_id'])
                 if cid in exact_ids: continue
-                words=r['text'].split(); score=0
-                for t in tokens:
-                    if t in r['text']: continue
-                    maximum=2 if len(t)>=9 else 1
-                    if len(t)<4: score=99; break
-                    dist=min((near(t,w,maximum) for w in set(words) if abs(len(w)-len(t))<=maximum),default=99)
-                    if dist>maximum: score=99; break
-                    score+=dist
-                if score==99 or score==0: continue
+                score = _fuzzy_score(tokens, r['text'], r['text'].split(),
+                                     evaluator=evaluator, near=near)
+                if score is None: continue
                 rank=(score,0 if r['kind']=='contact' else 1,-float(r['received_at'] or r['updated_at']))
                 if cid not in found or rank<found[cid][0]: found[cid]=(rank,dict(r))
             fuzzy=[(r,'fuzzy') for _,r in sorted(found.values(),key=lambda x:x[0])]
