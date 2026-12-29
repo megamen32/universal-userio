@@ -10,3 +10,6 @@ tools/userio-ocr/target
 **/*.session*
 **/*.sqlite3*
 tools/userio-archive-intake/target
+
+rust/userio-core/target
+rust/userio-core-python/target

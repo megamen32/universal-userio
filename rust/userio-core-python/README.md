@@ -51,9 +51,21 @@ cp rust/userio-core-python/target/debug/lib_userio_core.so "$tmp/_userio_core.ab
 PYTHONPATH="$tmp:src" USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py
 rm -rf "$tmp"
 ```
-For production package the exact tested extension as an ABI3 wheel via a
-pinned, reviewed PyO3-compatible maturin/setuptools-rust build on the target
-architecture. Verify wheel hash, import in final runtime and native test gate
-there. Do not copy a random debug .so into production. Add the source and lock
-to the container's actual release contexts/manifest and ensure image rollback
-before enabling. No runtime image changes in this candidate; the public-build gate compiles a test-only artifact in the existing job. Phase switching is explicit only after real compiled binding parity.
+The backend image packaging uses the existing Rust 1.95 trixie build stage,
+the two pinned crate source trees and locks, and one release ABI3 build with
+`PYO3_BUILD_EXTENSION_MODULE=1 PYO3_NO_PYTHON=1` (see the pinned PyO3 guide).
+Only its private `_userio_core.abi3.so` is installed in the backend Python 3.12
+site-packages; voice inherits that backend, not a second compilation. This is
+an image-internal install, not a public wheel; independently distributed
+packages would need a pinned wheel builder. The actual container release
+context/manifest and replacement source checks cover the pinned native
+inputs; recovery opts in only for revisions with the packaging check marker.
+The final image build and candidate preflight import the installed extension
+and verify positive/negative read-contract cases, and the candidate records
+the actual artifact SHA256 for same-image recovery.
+
+This packaging patch is source-only until the existing hosted extension
+parity gate and target backend image build succeed. Replacing an image is
+separate from enabling Rust; the default remains Python. Do not set
+`USERIO_CORE_READ_VALIDATION=rust` before the actual packaged binding passes
+its gate and rollback is available. There is no default runtime activation.
