@@ -25,10 +25,91 @@ def _routing_lexemes(routing):
             | {key: routing.get(key) is True for key in _ROUTING_FLAGS})
 
 
+def _projection_input(kind, value, routing):
+    return {kind: value, "routing": _routing_lexemes(routing)}
+
+
+def _author_value(*, channel, account_ref, conversation_kind, peer_id, direction,
+                  sender, sender_name="", gmail_sender_id=""):
+    return {"channel": channel, "account_ref": account_ref,
+            "conversation_kind": conversation_kind, "peer_id": peer_id,
+            "direction": direction, "sender": sender, "sender_name": sender_name,
+            "gmail_sender_id": gmail_sender_id}
+
+
+def _source_values(*, account_ref, conversation_id, peer_id, conversation_kind,
+                   channel, message_id, provider_message_id, direction,
+                   thread_id="", reply_to=""):
+    identity = {"account_ref": account_ref, "conversation_id": conversation_id,
+                "peer_id": peer_id, "conversation_kind": conversation_kind,
+                "channel": channel, "message_id": message_id,
+                "provider_message_id": provider_message_id, "direction": direction}
+    return identity, {**identity, "thread_id": thread_id, "reply_to": reply_to}
+
+
+def _checked_author(result):
+    if (type(result) is not dict or set(result) != {"id","name","username","first_name","last_name","role"}
+            or not all(type(item) is str for item in result.values())
+            or result["role"] not in {"owner","interlocutor"}):
+        raise CoreBindingError()
+    return result
+
+
+def _checked_source(identity, result):
+    # The authorized caller fixes these coordinates; do not infer them from
+    # a native response or accept a projection from another row.
+    if (type(result) is not dict
+            or set(result) != set(identity) | {"thread_id","reply_to_provider_message_id","invocation"}
+            or any(result[key] != value for key,value in identity.items())
+            or type(result["thread_id"]) is not str
+            or type(result["reply_to_provider_message_id"]) is not str):
+        raise CoreBindingError()
+    invocation = result["invocation"]
+    if (type(invocation) is not dict or set(invocation) != {"mention","reply"}
+            or not all(type(item) is bool for item in invocation.values())):
+        raise CoreBindingError()
+    return result
+
+
+def canonical_message_batch(evaluate_many, rows):
+    """Project already-authorized prepared (author kwargs, source kwargs) rows.
+
+    This pure seam makes no database, attachment, or provider reads. The
+    caller must prepare each row using its existing authorized path. No
+    runtime selects this path yet. Keep the same author-then-source order
+    and result checks; a failed native batch refuses all of its results.
+    """
+    from .rust_core_binding import evaluate_batch
+
+    try:
+        # Two operations per row under the native batch's 4096-call bound.
+        if type(rows) is not list or not 1 <= len(rows) <= 2048:
+            raise CoreBindingError()
+        calls = []
+        identities = []
+        for row in rows:
+            if (type(row) is not tuple or len(row) != 2
+                    or any(type(kwargs) is not dict for kwargs in row)):
+                raise CoreBindingError()
+            author_kwargs, source_kwargs = (dict(values) for values in row)
+            author_routing = dict(author_kwargs.pop("routing", None) or {})
+            source_routing = dict(source_kwargs.pop("routing", None) or {})
+            author = _author_value(**author_kwargs)
+            identity, source = _source_values(**source_kwargs)
+            calls.append(("message.project_author", _projection_input("author", author, author_routing)))
+            calls.append(("message.project_source", _projection_input("source", source, source_routing)))
+            identities.append(identity)
+        outcomes = evaluate_batch(evaluate_many, calls)
+        return [(_checked_author(outcomes[2*i]), _checked_source(identity, outcomes[2*i+1]))
+                for i, identity in enumerate(identities)]
+    except Exception:
+        raise CoreBindingError() from None
+
+
 def _native_projection(evaluator, kind, value, routing):
     try:
         return evaluate_result(evaluator, "message.project_" + kind,
-                               {kind:value,"routing":_routing_lexemes(routing)})
+                               _projection_input(kind, value, routing))
     except Exception:
         raise CoreBindingError() from None
 
@@ -66,16 +147,11 @@ def canonical_author(*, channel: str, account_ref: str, conversation_kind: str, 
     """
     routing = dict(routing or {})
     if evaluator is not None:
-        value = {"channel":channel, "account_ref":account_ref,
-                 "conversation_kind":conversation_kind, "peer_id":peer_id,
-                 "direction":direction, "sender":sender, "sender_name":sender_name,
-                 "gmail_sender_id":gmail_sender_id}
-        result = _native_projection(evaluator, "author", value, routing)
-        if (type(result) is not dict or set(result) != {"id","name","username","first_name","last_name","role"}
-                or not all(type(item) is str for item in result.values())
-                or result["role"] not in {"owner","interlocutor"}):
-            raise CoreBindingError()
-        return result
+        value = _author_value(channel=channel, account_ref=account_ref,
+                              conversation_kind=conversation_kind, peer_id=peer_id,
+                              direction=direction, sender=sender, sender_name=sender_name,
+                              gmail_sender_id=gmail_sender_id)
+        return _checked_author(_native_projection(evaluator, "author", value, routing))
     # REMOVE_AFTER 2027-03-31: retire only the duplicate Python author transformation;
     # after compiled message.project_author + authorized consumers and approval/source-hash
     # and media-coordinate parity, remove legacy branch, not routing lexemes or auth.
@@ -110,25 +186,12 @@ def canonical_source(*, account_ref: str, conversation_id: str, peer_id: str,
     """The exact source coordinates of one message, as the messenger API reports them."""
     routing = dict(routing or {})
     if evaluator is not None:
-        identity = {"account_ref":account_ref,"conversation_id":conversation_id,
-                    "peer_id":peer_id,"conversation_kind":conversation_kind,
-                    "channel":channel,"message_id":message_id,
-                    "provider_message_id":provider_message_id,"direction":direction}
-        result = _native_projection(evaluator, "source",
-                                    {**identity,"thread_id":thread_id,"reply_to":reply_to}, routing)
-        # Those coordinates are fixed by the authorized caller, not derived by
-        # projection. Preserve them exactly rather than trust a malformed ABI.
-        if (type(result) is not dict
-                or set(result) != set(identity) | {"thread_id","reply_to_provider_message_id","invocation"}
-                or any(result[key] != value for key,value in identity.items())
-                or type(result["thread_id"]) is not str
-                or type(result["reply_to_provider_message_id"]) is not str):
-            raise CoreBindingError()
-        invocation = result["invocation"]
-        if (type(invocation) is not dict or set(invocation) != {"mention","reply"}
-                or not all(type(item) is bool for item in invocation.values())):
-            raise CoreBindingError()
-        return result
+        identity, value = _source_values(account_ref=account_ref, conversation_id=conversation_id,
+                                         peer_id=peer_id, conversation_kind=conversation_kind,
+                                         channel=channel, message_id=message_id,
+                                         provider_message_id=provider_message_id,
+                                         direction=direction, thread_id=thread_id, reply_to=reply_to)
+        return _checked_source(identity, _native_projection(evaluator, "source", value, routing))
     # REMOVE_AFTER 2027-03-31: retire only the duplicate Python source-coordinate transformation;
     # message.project_source must prove exact source identity, reply/topic, invocation,
     # approval digest and provider media-coordinate parity before removing this branch.
