@@ -34,8 +34,9 @@ def web(tmp_path,monkeypatch,request):
     base='http://127.0.0.1:'+str(server.server_port)
     thread=threading.Thread(target=server.serve_forever)
     thread.start()
+    image = request.getfixturevalue('synthetic_qr') if 'synthetic_qr' in request.fixturenames else ''
     child=subprocess.Popen(['node',str(Path(__file__).with_name('account-link-fixture.mjs'))],
-                           env={'FIXTURE_CORE':base,'PATH':os.environ['PATH'],'USERIO_LINK_SECRET':os.environ['USERIO_LINK_SECRET']},
+                           env={'FIXTURE_CORE':base,'FIXTURE_IMAGE':image,'PATH':os.environ['PATH'],'USERIO_LINK_SECRET':os.environ['USERIO_LINK_SECRET']},
                            stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     try:
         origin=child.stdout.readline().strip()

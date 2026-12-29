@@ -78,9 +78,9 @@ export function accountLinkHandler({secret,origin,base,body,start,control}){
       if(!secret||!origin) return send(404,{});
       if(path==='/link/'&&req.method==='GET'){
         const nonce=randomBytes(18).toString('base64');
-        const page=readFileSync(new URL('./account-link.html',import.meta.url),'utf8').replace('__NONCE__',nonce);
+        const page=readFileSync(new URL('./account-link.html',import.meta.url),'utf8').replaceAll('__NONCE__',nonce);
         res.writeHead(200,{'Content-Type':'text/html; charset=utf-8',
-          'Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`});
+          'Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`});
         return res.end(page);
       }
       if(req.method!=='POST') return send(405,{});

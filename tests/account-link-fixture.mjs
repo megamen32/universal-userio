@@ -14,12 +14,12 @@ server.listen(0,'127.0.0.1',()=>{
     async start(state,id,core){
       const client={connect:async()=>{scans++},async signInUserWithQrCode(_,cb){
         await cb.qrCode({token:Buffer.alloc(20,7)});
-        await new Promise(resolve=>setTimeout(resolve,350));
+        await new Promise(resolve=>setTimeout(resolve,process.env.FIXTURE_IMAGE?2350:350));
         while(await cb.password()!=='fixture-correct')cb.onError({errorMessage:'PASSWORD_HASH_INVALID'});
         authorized=true;
         return {id:2,firstName:'Fixture',premium:true};
       }};
-      await beginLogin(state,{client,render:async()=> 'data:image/png;base64,AA==',
+      await beginLogin(state,{client,render:async()=>process.env.FIXTURE_IMAGE||'data:image/png;base64,AA==',
         finish:identity=>core('finish',{...identity,slot:'account-2'})});
     },
     async control(id,logout){
