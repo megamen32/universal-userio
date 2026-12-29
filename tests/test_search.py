@@ -199,3 +199,74 @@ def test_conversation_exact_plan_does_not_scan_all_messages(tmp_path):
         for step in plan
     )
     store.close()
+
+
+def test_conversation_search_keeps_old_typo_contact_and_offset_results(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "conversation-correctness.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    old_typo, _ = service.receive(
+        InboxMessage("sms", "old-typo", "old-peer", "архипелаг", 1.0),
+        route_id="sms",
+    )
+    old_contact, _ = service.receive(
+        InboxMessage("sms", "old-contact", "Oldest Contact", "ordinary", 2.0),
+        route_id="sms",
+    )
+    shared, _ = service.receive(
+        InboxMessage("sms", "shared-old", "shared-old", "shared common", 3.0),
+        route_id="sms",
+    )
+    for index in range(1200):
+        service.receive(
+            InboxMessage(
+                "sms",
+                f"filler-{index}",
+                f"filler-{index}",
+                f"filler text {index}",
+                float(index + 10),
+            ),
+            route_id="sms",
+        )
+    for index in range(20):
+        service.receive(
+            InboxMessage(
+                "sms",
+                f"shared-{index}",
+                f"shared-{index}",
+                "shared common",
+                float(index + 2000),
+            ),
+            route_id="sms",
+        )
+
+    typo_ids = [
+        row["id"]
+        for row in search_conversations(
+            store,
+            "архипелагг",
+            match_type="fuzzy",
+            limit=20,
+        )
+    ]
+    assert old_typo in typo_ids
+
+    contact_ids = [
+        row["id"]
+        for row in search_conversations(
+            store,
+            "Oldest Contcat",
+            match_type="fuzzy",
+            limit=20,
+        )
+    ]
+    assert old_contact in contact_ids
+
+    last_page = search_conversations(
+        store,
+        "shared common",
+        match_type="exact",
+        limit=5,
+        offset=20,
+    )
+    assert [row["id"] for row in last_page] == [shared]
+    store.close()

@@ -935,7 +935,7 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                 + " UNION ALL SELECT id FROM ("
                 "SELECT t.id FROM search_fts f CROSS JOIN search_documents t ON t.id=f.rowid"
                 " WHERE search_fts MATCH ? AND t.kind='message'" + holds('t.text')
-                + " ORDER BY f.rowid DESC LIMIT 30000)"
+                + ")"
             )
             found_args = [exact_match, *tokens, exact_match, *tokens]
     else:
@@ -993,34 +993,43 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
             exact = []
         selected=[(dict(r),'exact') for r in exact] if match_type!='fuzzy' else []
         if match_type!='exact':
-            # Trigram index narrows long typo searches; short names inspect contacts only.
-            fuzzy_clause="d.kind='contact'"
-            fuzzy_args=list(args)
-            if fuzzy_match:
-                fuzzy_clause="("+fuzzy_clause+" OR d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?))"
-                fuzzy_args.append(fuzzy_match)
+            # Contacts are small and must not be truncated. Message typos use
+            # the global trigram ranking before applying the conversation scope.
             deadline = time.monotonic() + FUZZY_SECONDS
             contact_rows = _rows_until(
                 deadline,
                 store._connection,
                 base + ' WHERE ' + ' AND '.join(where)
-                + " AND d.kind='contact' ORDER BY m.received_at DESC LIMIT 100",
+                + " AND d.kind='contact' ORDER BY m.received_at DESC",
                 args,
             )
             if fuzzy_match:
-                message_rows = _rows_until(
-                    deadline,
-                    store._connection,
-                    base + ' WHERE ' + ' AND '.join(where)
-                    + " AND d.kind='message' ORDER BY m.received_at DESC LIMIT 1000",
-                    args,
-                )
+                ranked_ids = [
+                    int(row[0]) for row in _rows_until(
+                        deadline,
+                        store._connection,
+                        "SELECT rowid FROM search_fts WHERE search_fts MATCH ?"
+                        " ORDER BY rank LIMIT 5000",
+                        (fuzzy_match,),
+                    )
+                ]
+                if ranked_ids:
+                    placeholders = ",".join("?" for _ in ranked_ids)
+                    message_rows = _rows_until(
+                        deadline,
+                        store._connection,
+                        base + ' WHERE ' + ' AND '.join(where)
+                        + " AND d.kind='message' AND d.id IN (" + placeholders + ")",
+                        [*args, *ranked_ids],
+                    )
+                else:
+                    message_rows = []
             else:
                 message_rows = _rows_until(
                     deadline,
                     store._connection,
                     base + ' WHERE ' + ' AND '.join(where)
-                    + " AND d.kind='message' ORDER BY m.received_at DESC LIMIT 100",
+                    + " AND d.kind='message' ORDER BY m.received_at DESC",
                     args,
                 )
             rows = [*contact_rows, *message_rows]
