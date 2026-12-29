@@ -294,7 +294,11 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
 def main() -> None:
     environment = os.environ
     database_warmup = start_database_warmup(_required(environment, "USERIO_DB_PATH"))
-    service = build_service(environment)
+    try:
+        service = build_service(environment)
+    except BaseException:
+        database_warmup.close()
+        raise
     token = _required(environment, "USERIO_API_TOKEN")
     runtime_identity = load_runtime_identity(
         environment.get("USERIO_RELEASE_FILE", "/opt/universal-userio/.userio-release.json")
@@ -317,14 +321,18 @@ def main() -> None:
             maintenance.run_if_due()
             self.RequestHandlerClass.max_connections.expire()
 
-    server = UserIOHTTPServer(
-        (environment.get("USERIO_HOST", "127.0.0.1"), int(environment.get("USERIO_PORT", "18093"))),
-        handler(
-            service, token=token, vkid_app_id=environment.get("USERIO_VKID_APP_ID", ""),
-            trusted_proxy_token=environment.get("USERIO_TRUSTED_PROXY_TOKEN", ""),
-            runtime_identity=runtime_identity,
-        ),
-    )
+    try:
+        server = UserIOHTTPServer(
+            (environment.get("USERIO_HOST", "127.0.0.1"), int(environment.get("USERIO_PORT", "18093"))),
+            handler(
+                service, token=token, vkid_app_id=environment.get("USERIO_VKID_APP_ID", ""),
+                trusted_proxy_token=environment.get("USERIO_TRUSTED_PROXY_TOKEN", ""),
+                runtime_identity=runtime_identity,
+            ),
+        )
+    except BaseException:
+        database_warmup.close()
+        raise
     # New interactive connections are user-scoped and do not share systemd
     # Matrix/IMAP environment secrets. Legacy sidecars remain unaffected.
     from .account_connections import UserAccountPoller
