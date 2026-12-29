@@ -71,6 +71,51 @@ def test_unenrolled_account_conversation_is_refused_not_sent(tmp_path):
     finally:
         store.close()
 
+
+def test_route_only_pending_rows_do_not_use_a_global_outbox(tmp_path):
+    from universal_userio.contracts import InboxMessage
+    from universal_userio.service import UserIOService
+    from universal_userio.store import SQLiteUserIOStore
+
+    class Outbox:
+        def __init__(self):
+            self.calls = []
+
+        def send_reply(self, **kwargs):
+            self.calls.append(kwargs)
+            return 'sent'
+
+    class WhatsApp:
+        def __init__(self):
+            self.calls = []
+
+        def send(self, **kwargs):
+            self.calls.append(kwargs)
+            return 'sent'
+
+    class Generator:
+        def suggest(self, **_kwargs):
+            return 'draft'
+
+    store = SQLiteUserIOStore(tmp_path / 'route-only.sqlite3')
+    outbox, whatsapp = Outbox(), WhatsApp()
+    try:
+        service = UserIOService(store, Generator(), outbox,
+                                telegram_outbox=outbox, whatsapp_outbox=whatsapp)
+        for source in ('sms', 'chatgpt', 'whatsapp', 'max', 'matrix', 'telegram'):
+            message = InboxMessage(source, f'{source}:message', 'peer', 'hello', 1.0,
+                                   peer_id='peer')
+            conversation_id, _ = service.receive(message, route_id=source, account_ref='')
+            draft = service.prepare_manual_message(
+                conversation_id, body='reply', request_id=f'pending-{source}-0001', notify=False,
+            )
+            with pytest.raises(Exception, match='binding|required|unavailable'):
+                service.approve(draft.id)
+        assert outbox.calls == []
+        assert whatsapp.calls == []
+    finally:
+        store.close()
+
 def test_old_shape_store_keeps_user_accounts_across_http_reply_boundary(tmp_path, monkeypatch):
     """Origin/main's old rows still route replies only through each user's account."""
     import json

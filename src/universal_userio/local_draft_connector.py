@@ -130,6 +130,10 @@ def prepare_local(self, conversation, draft, user_id, scheduled):
     from .contracts import DeliveryNotSubmittedError
     registry = getattr(self, 'connector_registry', None)
     account_ref = str(conversation.get('account_ref') or '') if hasattr(conversation, 'get') else ''
+    source = str(conversation.get('source') or '') if hasattr(conversation, 'get') else ''
+    if not account_ref and (source in {'sms', 'whatsapp', 'max', 'telegram', 'matrix'}
+                            or source.startswith(('chatgpt:', 'matrix:'))):
+        raise DeliveryUnavailableError('account connector binding is required')
     binding = None if registry is None else (
         registry.bound(user_id, account_ref, 'outbox') if account_ref else registry.route_outbox)
     if binding is None:
