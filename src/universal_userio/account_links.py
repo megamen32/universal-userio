@@ -22,7 +22,7 @@ def require(ok, status=400):
 def linked_principal(store, principal, operation, args):
     if operation == 'propose' and args.get('action') != 'reply':
         return principal
-    if (not principal.token_id or principal.messenger_accounts is None or principal.messenger_grants is not None
+    if (not getattr(principal, "token_id", None) or principal.messenger_accounts is None or principal.messenger_grants is not None
             or operation not in {'capabilities','history','events','resolve','media','propose','get','approve','has_contacted'}):
         return principal
     with store._lock:
