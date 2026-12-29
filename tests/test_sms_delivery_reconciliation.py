@@ -2,6 +2,7 @@
 import io,json,hashlib,urllib.error
 import pytest
 
+from account_bindings import enroll
 from test_telegram_delivery_reconciliation import _uncertain_draft,_make_due
 from universal_userio.channels.sms_gateway import AndroidSmsGatewayClient
 from universal_userio.delivery_reconciliation import TelegramDeliveryReconciliationWorker
@@ -72,6 +73,7 @@ def test_native_positive_evidence_can_be_processed_by_existing_worker(tmp_path):
 
 def test_legacy_default_sms_sender_pins_draft_id_on_first_send(tmp_path):
     svc,draft_id=fixture(tmp_path)
+    enroll(svc._store,'sms','sms')  # the default device's explicit account binding
     draft=svc._store.draft(draft_id)
     send=svc._prepare_claimed_draft(draft,user_id=svc._store.default_user_id)
     assert svc.sms_gateway.calls==[]

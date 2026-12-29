@@ -236,6 +236,7 @@ class SQLiteUserIOStore:
         )
         self._connection.row_factory = sqlite3.Row
         self._lock = threading.RLock()
+        self._account_listeners: list = []
         from .search import normalize
         self._connection.create_function("userio_search_text", 1, normalize, deterministic=True)
         with self._lock, self._connection:
@@ -1922,6 +1923,30 @@ class SQLiteUserIOStore:
                     int(can_read), int(can_reply), credential_ref, int(enabled),
                 ),
             )
+        self._account_changed(self._user(user_id), account_id)
+
+    def add_account_listener(self, listener) -> None:
+        """Call listener(user_id, account_id) after each enrollment or removal.
+
+        A listener that returns False is dropped.
+        """
+        with self._lock:
+            self._account_listeners.append(listener)
+
+    def _account_changed(self, user_id: str, account_id: str) -> None:
+        with self._lock:
+            listeners = list(self._account_listeners)
+        gone = [listener for listener in listeners if listener(user_id, account_id) is False]
+        if gone:
+            with self._lock:
+                self._account_listeners[:] = [item for item in self._account_listeners if item not in gone]
+
+    def account_keys(self) -> list[tuple[str, str]]:
+        """Every enrolled (user_id, account_id), for binding at startup."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT user_id,id FROM provider_accounts ORDER BY user_id,id").fetchall()
+        return [(row["user_id"], row["id"]) for row in rows]
 
     def accounts(self, *, user_id: str | None = None) -> list[dict[str, object]]:
         with self._lock:
@@ -1970,10 +1995,13 @@ class SQLiteUserIOStore:
 
     def delete_account(self, account_id: str, *, user_id: str | None = None) -> bool:
         with self._lock, self._connection:
-            return self._connection.execute(
+            deleted = self._connection.execute(
                 "DELETE FROM provider_accounts WHERE user_id=? AND id=?",
                 (self._user(user_id), account_id),
             ).rowcount == 1
+        if deleted:
+            self._account_changed(self._user(user_id), account_id)
+        return deleted
 
     def set_rule(
         self, *, identity_id: str, source: str, route_id: str, mode: str,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from account_bindings import enroll
 from universal_userio.adapters import UnifiedChannels
 from universal_userio.contracts import InboxMessage
 from universal_userio.service import UserIOService
@@ -36,6 +37,7 @@ def test_android_sms_syncs_to_userio_and_approved_draft_uses_gateway(tmp_path) -
         store, Generator(), Outbox(), sms_gateway=gateway,
         sms_user_id=store.default_user_id, sms_route_id="sms",
     )
+    enroll(store, "sms", "sms")  # the default device's explicit account binding
     channels = UnifiedChannels(store, service, store.default_user_id)
 
     chats = channels.adapter("sms").list()
@@ -57,6 +59,7 @@ def _locked_service(tmp_path, *, manual: bool):
         sms_user_id=store.default_user_id, sms_route_id="sms",
         sms_manual_approve=manual,
     )
+    enroll(store, "sms", "sms")  # the default device's explicit account binding
     store.register_identity(
         source="sms", external_id="+15551234567", identity_id="person_sms", display_name="SMS Peer"
     )

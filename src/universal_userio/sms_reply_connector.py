@@ -39,7 +39,8 @@ class SMSReplyConnector:
             return error('not_found')
         device_id = ''
         if self.legacy:
-            if account or self.user_id != self.service.sms_user_id: return error('forbidden')
+            # The default device: only through its explicitly enrolled 'sms' account.
+            if not account or self.user_id != self.service.sms_user_id: return error('forbidden')
         else:
             if not account or not self.account_ref.startswith('sms:'): return error('forbidden')
             ref = str(account.get('credential_ref') or '')

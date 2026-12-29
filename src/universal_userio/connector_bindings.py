@@ -38,13 +38,6 @@ def configure(self, store, max_user_id, max_client):
         'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
     }
     self.connector_registry = ConnectorRegistry.from_environment(factories)
-    # Bind every persisted account once at startup. Approval only selects an
-    # operation from these owned registrations.
-    for account in store.accounts(user_id=max_user_id):
-        factory = factories.get(account.get('provider'))
-        key = (max_user_id, account.get('id'))
-        if factory and key not in self.connector_registry.registrations:
-            self.connector_registry.registrations[key] = (factory(*key),)
     from .account_links import link_connector
     self.connector_registry.linked = lambda user, account: link_connector(store, user, account)
     # Search helpers and Messenger receive this same store, including scoped
@@ -99,10 +92,22 @@ def configure(self, store, max_user_id, max_client):
             metadata_without_attachments=name == 'telegram', registered_metadata=name != 'telegram'))
         for name in RAW
     }
-    self.connector_draft_defaults = {'max': factories['max-reply'], 'matrix': factories['matrix-reply'],
-                                     'vk': factories['vk-reply'], 'yandex': factories['yandex-reply'],
-                                     'gmail': factories['gmail-reply'], 'chatgpt': factories['chatgpt-reply'],
-                                     'sms': factories['sms-reply'], 'dion': factories['dion-reply']}
+    # Declared once: the built-in connector each provider's enrolled accounts
+    # are bound to (account_binding binds them at startup and enrollment).
+    from .local_draft_connector import OutboxReplyConnector
+    outbox = OutboxReplyConnector(self)
+    self.connector_registry.route_outbox = outbox
+    self.account_binding_tables = {
+        'reply': {'max': factories['max-reply'], 'matrix': factories['matrix-reply'],
+                  'vk': factories['vk-reply'], 'yandex': factories['yandex-reply'],
+                  'gmail': factories['gmail-reply'], 'chatgpt': factories['chatgpt-reply'],
+                  'sms': lambda user, account: SMSReplyConnector(store, self, user, account,
+                                                                 legacy=account == 'sms'),
+                  'dion': factories['dion-reply']},
+        'outbox': {'telegram': lambda user, account: outbox, 'whatsapp': lambda user, account: outbox},
+        'messenger': self.connector_registry.local_messenger_factories,
+        'history': self.connector_registry.local_history_factories,
+    }
 
 
 def mirror_receipt(self, approved, receipt, user_id):

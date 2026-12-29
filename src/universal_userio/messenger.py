@@ -411,7 +411,7 @@ class Messenger:
             provider=self._provider(account_ref)
             if getattr(provider, 'authentication_required', False) is True:
                 raise ProviderAuthenticationRequiredError(conv['source'])
-            binding=registry.select_legacy_history(self.store,self.user,account_ref,provider) if registry else None
+            binding = registry.bound(self.user, account_ref, 'legacy_history') if registry else None
             if binding is None: raise ValueError('provider_history_unavailable')
             page=registry.execute(self.user,account_ref,'history.refresh',
                 {'conversation_id':conv['id'],'limit':limit,'cursor':cursor},connector=binding)

@@ -14,8 +14,12 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     account = next((item for item in store.accounts(user_id=user_id)
                     if item['id'] == account_ref), None)
     source = str(conversation.get('source') or '')
-    if source == 'sms' and not account_ref and not registry.has_account(user_id, 'sms'):
-        raise ValueError('sms_account_binding_required')
+    if source == 'sms' and not account_ref:
+        # The default device delivers only through its explicitly enrolled 'sms' account.
+        if not registry.has_account(user_id, 'sms') and registry.bound(user_id, 'sms', 'reply') is None:
+            raise ValueError('sms_account_binding_required')
+        account_ref = 'sms'
+        account = next((item for item in store.accounts(user_id=user_id) if item['id'] == 'sms'), None)
     if source == 'chatgpt' or source.startswith('chatgpt:'):
         key = source if source.startswith('chatgpt:') else ''
         accounts = [item for item in store.accounts(user_id=user_id) if item['provider'] == 'chatgpt']
@@ -24,6 +28,10 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
         if key:
             account_ref = key
             account = next((item for item in accounts if item['id'] == key), None)
+        if not account:
+            # An unbound conversation delivers only through the account enrolled for its source.
+            account = next((item for item in accounts if item['id'] == (account_ref or source)), None)
+            account_ref = account['id'] if account else account_ref
         if not account and not registry.has_account(user_id, account_ref or source):
             raise ValueError('chatgpt_account_binding_required')
     if source == 'gmail' or source.startswith('gmail:'):
@@ -34,8 +42,12 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
             account, account_ref = matched, matched['id']
     if not account_ref:
         return None
+    bound = None
     if not registry.has_account(user_id, account_ref):
-        return None
+        # The built-in connector bound to this enrolled account, if any.
+        bound = registry.bound(user_id, account_ref, 'reply')
+        if bound is None:
+            return None
     if not account or not account['enabled'] or 'reply' not in account['capabilities']:
         if source == 'gmail' or source.startswith('gmail:'):
             from .service import DeliveryUnavailableError
@@ -66,7 +78,12 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     if operation != 'reply':
         if reply_to or len(draft.body) > (1024 if snapshot else 4096):
             raise ValueError('invalid_post_length_or_reply')
-    connector = registry.select(user_id, account_ref, operation)
+    if bound is None:
+        connector = registry.select(user_id, account_ref, operation)
+    elif operation in bound.capabilities():
+        connector = bound
+    else:
+        raise ConnectorError('unsupported_operation')
 
     def send():
         current = store.draft_attachment_snapshot(draft.id, user_id=user_id)
