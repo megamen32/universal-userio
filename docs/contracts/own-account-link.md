@@ -64,5 +64,7 @@ Read `flags` before acting. Check `first_contact`, `profile`, `own_profile`,
 `history_page`, `conversation`, `account_events`, `reconcile` and `search_groups`
 individually. Use `userio.messenger.account_write` only when the connector
 advertises `join_group`, `delete_own` or `forward` and confirm the action.
-Unsupported operations are false. `set_profile` is always false and denied,
+Unsupported operations are false. The session host connector sends text, also as an answer:
+pass `reply_to` to `userio.messages.prepare`. It has no files, reactions or other
+`userio.messenger.propose` actions. `set_profile` is always false and denied,
 even if the connector supports it. Unknown tools receive no link authority.

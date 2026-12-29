@@ -7,7 +7,10 @@ use std::{
     collections::{HashMap, HashSet},
     panic::{catch_unwind, AssertUnwindSafe},
     path::PathBuf,
-    sync::atomic::AtomicUsize,
+    sync::{
+        atomic::AtomicUsize,
+        mpsc::{channel, Sender},
+    },
     thread::JoinHandle,
 };
 
@@ -39,6 +42,8 @@ pub(super) struct Links {
     /// Told to log out: an answer of UserIO read before that must not bring them back.
     left: Mutex<HashSet<String>>,
     busy: Mutex<HashSet<String>>,
+    /// Makes the keeper look at the links now, not at its next tick.
+    pub(super) changed: Sender<()>,
 }
 
 pub(super) fn is_id(id: &str) -> bool {
@@ -236,55 +241,6 @@ impl Links {
         });
     }
 
-    /// Tells UserIO how the login ended. `None` while the person is still at it.
-    pub(super) fn advance(&self, link: &str, login: &V) -> Result<Option<V>> {
-        match login["state"].as_str() {
-            Some("connected") => {
-                let person = login["telegram_user_id"].as_i64().context("person")?;
-                let name = [&login["display_name"], &login["username"]]
-                    .into_iter()
-                    .filter_map(V::as_str)
-                    .find(|name| !name.trim().is_empty());
-                self.core(
-                    "finish",
-                    &json!({"request_id":link,"account_ref":format!("telegram:{person}"),
-                        "host_account":login["account_id"],"display_name":name.unwrap_or("Telegram"),
-                        "premium":login["premium"]}),
-                )
-            }
-            Some("failed" | "cancelled" | "expired") => self.core(
-                "fail",
-                &json!({"request_id":link,"reason":login["reason"].as_str().unwrap_or_default()}),
-            ),
-            _ => Ok(None),
-        }
-    }
-
-    /// Carries a login on without the page, and leaves nothing behind one that has come to
-    /// nothing: a person who signed in too late is logged out again.
-    fn settle(&self, link: &str, row: &V) -> Result<()> {
-        let mut login = self.login.of(link)?;
-        if row["state"] == "awaiting_person" {
-            return self.advance(link, &login).map(|_| ());
-        }
-        let ended = |login: &V| {
-            let state = login["state"].as_str();
-            matches!(
-                state,
-                Some("connected" | "failed" | "cancelled" | "expired")
-            )
-        };
-        if !ended(&login) {
-            login = self.login.cancel(&login)?;
-        }
-        if ended(&login)
-            && (login["state"] != "connected" || self.login.logout(&login["account_id"])?)
-        {
-            self.core("settled", &json!({"request_id":link}))?;
-        }
-        Ok(())
-    }
-
     /// Stops the account and logs it out; `false` until Telegram has confirmed.
     fn leave(&self, link: &str, account: &V) -> Result<bool> {
         self.left.lock().unwrap().insert(link.to_owned());
@@ -347,6 +303,7 @@ pub(super) fn run(server: Server) -> Result<()> {
     let dir = PathBuf::from(var("CLAIMS")?);
     fs::create_dir_all(&dir)?;
     let client = http_client()?;
+    let (changed, changes) = channel();
     let links = Arc::new(Links {
         core: format!("{userio}/v1/account-links/internal"),
         sink: format!("{userio}/v1/messages"),
@@ -364,6 +321,7 @@ pub(super) fn run(server: Server) -> Result<()> {
         running: Mutex::default(),
         left: Mutex::default(),
         busy: Mutex::default(),
+        changed,
     });
     let keeper = links.clone();
     let keeping = thread::spawn(move || {
@@ -377,7 +335,7 @@ pub(super) fn run(server: Server) -> Result<()> {
             if keeper.sync(doubt).is_err() {
                 eprintln!("links unavailable; the running accounts stay");
             }
-            thread::sleep(TICK);
+            let _ = changes.recv_timeout(TICK);
         }
     });
     thread::spawn(move || {

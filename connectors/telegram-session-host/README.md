@@ -1,6 +1,7 @@
 # Telegram through the session host
 
-One process per trusted UserIO account binding. No Telegram session, Python SDK,
+One process per trusted UserIO account binding; people's own accounts share one more
+process, see [Linked accounts](#linked-accounts). No Telegram session, Python SDK,
 handshake, or provider connection. Register the loopback listener (`PORT`) with
 `CONNECTOR_TOKEN_FILE` for discovery and execute. Set `ACCOUNT_REF` to the UserIO
 account and `HOST_ACCOUNT` to the corresponding broker account id. Configure
@@ -33,8 +34,42 @@ Refusals before this version, and restrictions met by other clients, are not kno
 `deploy/k3s.yaml` runs the connector next to the host when UserIO is on another
 node. The release binary is an artifact of the CI run on `main`.
 
-Offline CI: build with `cargo build`, then run `python -m pytest -q test_offline.py`
-with UserIO installed. Only synthetic loopback servers and temporary stores are used.
+## Linked accounts
+
+With `LINK_SECRET_FILE` set the same binary serves, in one process, every account that a
+person connected on the consent page, and the page itself at `/account-link/`. It refuses
+to start together with `ACCOUNT_REF` or `HOST_ACCOUNT`: the accounts of the operator keep
+their own processes. The [product contract](../../docs/contracts/own-account-link.md) is UserIO's.
+
+| Setting | Value |
+| --- | --- |
+| `PORT`, `HOST_URL`, `HOST_TOKEN_FILE`, `USERIO_URL` | as above; the host token must be of the consumer that `tsh-login` connects accounts for |
+| `CLAIMS` | a private persistent **directory**; each link has a file in it, deleted after the link ends |
+| `LINK_SECRET_FILE` | the same value as `USERIO_LINK_SECRET` of UserIO |
+| `LINK_ORIGIN` | the public origin of the page, the same as `USERIO_LINK_ORIGIN` |
+| `LOGIN_URL`, `LOGIN_TOKEN_FILE` | origin and token of the login service `tsh-login` |
+
+UserIO reaches this process at `USERIO_LINK_CONNECTOR_URL`. Publish only the page; `/links/`
+and UserIO's `/v1/account-links/internal/` are for these two processes alone:
+
+```nginx
+location ^~ /account-link/ { proxy_pass http://LINKS_CONNECTOR; proxy_read_timeout 30s; client_max_body_size 8k; }
+location ^~ /v1/account-links/internal/ { return 404; }
+```
+
+Every two seconds, and right after a login, the process asks UserIO for the connected links.
+An account comes and goes without a restart and has a reader, a cursor, a store and two tokens
+of its own; its connector address is `/links/<request id>`. When UserIO does not answer, the
+accounts go on as they are. A login is named by its link in the login service, so a restart
+loses neither a link nor a person in the middle of a login. One who signs in after the link
+was cancelled or expired is logged out, and an unconfirmed logout is repeated until Telegram
+confirms it. The QR text and the password pass through memory only.
+
+`set_profile` is never offered for a linked account. `first_contact` needs both sending and
+`get_entity`: a stranger is resolved by username, or was seen in a group, before the first message.
+
+Run one such process. Offline CI: build with `cargo build`, then run `cargo test`,
+`node --test page.test.mjs` and `python -m pytest -q .` with UserIO installed. Only synthetic loopback servers and temporary stores are used.
 
 ### Операции аккаунта
 
