@@ -23,7 +23,7 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     if source == 'chatgpt' or source.startswith('chatgpt:'):
         key = source if source.startswith('chatgpt:') else ''
         accounts = [item for item in store.accounts(user_id=user_id) if item['provider'] == 'chatgpt']
-        if account_ref and account_ref != key:
+        if key and account_ref and account_ref != key:
             raise ValueError('chatgpt_account_binding_mismatch')
         if key:
             account_ref = key

@@ -70,3 +70,145 @@ def test_unenrolled_account_conversation_is_refused_not_sent(tmp_path):
         assert outbox.calls == []
     finally:
         store.close()
+
+def test_old_shape_store_keeps_user_accounts_across_http_reply_boundary(tmp_path, monkeypatch):
+    """Origin/main's old rows still route replies only through each user's account."""
+    import json
+    from pathlib import Path
+    import subprocess
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    root = Path(__file__).parents[1]
+    origin = tmp_path / 'origin'
+    origin.mkdir()
+    archive = subprocess.run(
+        ['git', 'archive', 'origin/main', 'src/universal_userio', 'src/userio_adapter_sdk'],
+        cwd=root, check=True, stdout=subprocess.PIPE,
+    ).stdout
+    subprocess.run(['tar', '-x', '-C', str(origin)], input=archive, check=True)
+    database = tmp_path / 'old.sqlite3'
+    writer = r'''
+import json
+import sys
+sys.path.insert(0, sys.argv[2])
+from universal_userio.contracts import InboxMessage
+from universal_userio.service import UserIOService
+from universal_userio.store import SQLiteUserIOStore
+store = SQLiteUserIOStore(sys.argv[1])
+users = []
+for name in ('user_a', 'user_b'):
+    user, _ = store.create_user(name, 'fixture-password')
+    users.append(user.user_id)
+    for provider in ('sms', 'chatgpt'):
+        store.register_account(
+            account_id=f'{provider}:{name}', provider=provider, display_name=name,
+            can_read=True, can_reply=True, credential_ref='fixture',
+            user_id=user.user_id,
+        )
+        store.bind_channel_route(user_id=user.user_id, source=provider, route_id=provider)
+service = UserIOService(store, None, None)
+for user_id, name in zip(users, ('user_a', 'user_b')):
+    for provider in ('sms', 'chatgpt'):
+        service.receive(
+            InboxMessage(provider, f'{provider}:message', f'{name}-peer', 'hello', 1,
+                        peer_id=f'{name}-peer'),
+            route_id=provider, user_id=user_id, account_ref='',
+        )
+print(json.dumps(users))
+store.close()
+'''
+    result = subprocess.run(
+        [sys.executable, '-c', writer, str(database), str(origin / 'src')],
+        check=True, capture_output=True, text=True,
+    )
+    users = json.loads(result.stdout)
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            body = json.dumps({'version': 1, 'capabilities': ['reply']}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            length = int(self.headers['Content-Length'])
+            request = json.loads(self.rfile.read(length))
+            calls.append(request)
+            target = request['input']
+            body = json.dumps({
+                'version': 1, 'request_id': request['request_id'], 'ok': True,
+                'result': {'status': 'sent', 'message_ref': f"receipt-{len(calls)}",
+                           'peer_ref': target['peer_ref']},
+            }).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f'http://127.0.0.1:{server.server_port}'
+        token_file = tmp_path / 'connector-token'
+        token_file.write_text('fixture-token')
+        monkeypatch.setenv('USERIO_CONNECTORS_V1', json.dumps([
+            {'user_id': user_id, 'account_ref': f'{provider}:{name}',
+             'url': url, 'token_file': str(token_file)}
+            for user_id, name in zip(users, ('user_a', 'user_b'))
+            for provider in ('sms', 'chatgpt')
+        ]))
+        from universal_userio.service import UserIOService
+        from universal_userio.store import SQLiteUserIOStore
+
+        store = SQLiteUserIOStore(database)
+        service = UserIOService(store, None, None)
+        rows = store._connection.execute(
+            'SELECT user_id,source,account_ref,id FROM conversations ORDER BY user_id,source'
+        ).fetchall()
+        assert sorted((row['user_id'], row['source'], row['account_ref']) for row in rows) == sorted([
+            (users[0], 'chatgpt', 'chatgpt:user_a'),
+            (users[0], 'sms', 'sms:user_a'),
+            (users[1], 'chatgpt', 'chatgpt:user_b'),
+            (users[1], 'sms', 'sms:user_b'),
+        ])
+        rows_a = [row for row in rows if row['user_id'] == users[0]]
+        for row in rows_a:
+            draft = service.prepare_manual_message(
+                row['id'], body='reply', request_id=f'old-data-{row["source"]}-0001',
+                user_id=users[0], notify=False,
+            )
+            assert service.approve(draft.id, user_id=users[0]).status == 'approved'
+            assert service.approve(draft.id, user_id=users[0]).replayed
+        assert [call['account_ref'] for call in calls] == [
+            'chatgpt:user_a', 'sms:user_a',
+        ]
+        assert all(call['account_ref'] != 'chatgpt:user_b' for call in calls)
+        store.register_account(
+            account_id='sms:second', provider='sms', display_name='second',
+            can_read=True, can_reply=True, credential_ref='fixture', user_id=users[0],
+        )
+        ambiguous = store.create_conversation(
+            'sms', 'ambiguous-peer', user_id=users[0], route_id='sms',
+        )
+        draft = service.prepare_manual_message(
+            ambiguous['id'], body='reply', request_id='old-data-ambiguous-0001',
+            user_id=users[0], notify=False,
+        )
+        with pytest.raises(Exception, match='sms_account_binding_required|account'):
+            service.approve(draft.id, user_id=users[0])
+        assert len(calls) == 2
+        store.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()

@@ -975,6 +975,38 @@ class SQLiteUserIOStore:
             self._connection.execute("ALTER TABLE conversations ADD COLUMN account_ref TEXT NOT NULL DEFAULT ''")
         except Exception:  # column already exists
             pass
+        # Recover deterministic account ownership for conversations written before
+        # account_ref was stored. Leave genuinely ambiguous rows unbound so reply
+        # preparation can refuse with an actionable account-selection error.
+        legacy = self._connection.execute(
+            "SELECT user_id,id,source FROM conversations WHERE account_ref=''"
+        ).fetchall()
+        for row in legacy:
+            source = str(row["source"] or "")
+            candidates = []
+            if source.startswith("chatgpt:"):
+                candidates = self._connection.execute(
+                    "SELECT id FROM provider_accounts WHERE user_id=? AND provider='chatgpt' AND id=?",
+                    (row["user_id"], source),
+                ).fetchall()
+            elif source == "chatgpt":
+                candidates = self._connection.execute(
+                    "SELECT id FROM provider_accounts WHERE user_id=? AND provider='chatgpt' AND enabled=1",
+                    (row["user_id"],),
+                ).fetchall()
+            elif source == "sms":
+                candidates = self._connection.execute(
+                    "SELECT id FROM provider_accounts WHERE user_id=? AND provider='sms' AND enabled=1",
+                    (row["user_id"],),
+                ).fetchall()
+                exact = [candidate for candidate in candidates if str(candidate["id"]) == "sms"]
+                if exact:
+                    candidates = exact
+            if len(candidates) == 1:
+                self._connection.execute(
+                    "UPDATE conversations SET account_ref=? WHERE user_id=? AND id=? AND account_ref=''",
+                    (str(candidates[0]["id"]), row["user_id"], row["id"]),
+                )
         for column in ("conversation_kind TEXT NOT NULL DEFAULT 'unknown'", "peer_id TEXT NOT NULL DEFAULT ''"):
             try:
                 self._connection.execute(f"ALTER TABLE conversations ADD COLUMN {column}")
