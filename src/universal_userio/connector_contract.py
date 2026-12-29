@@ -58,7 +58,7 @@ class HttpConnector:
                 data=None if body is None else json.dumps(body).encode(),
                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
             limit = 4 * (((download_limit or DEFAULT_HTTP_BYTES) + 2) // 3) + 65536 if body and body.get('operation') == 'download' else 2_000_000
-            timeout = max(self.timeout,120) if body and body.get('operation') in ('schedule','media_send','group_create') else self.timeout
+            timeout = max(self.timeout,120) if body and body.get('operation') in ('schedule','media_send','group_create','set_profile') else self.timeout
             with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
                 raw = response.read(limit + 1)
             if len(raw) > limit:

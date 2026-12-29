@@ -16,6 +16,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 mod account;
 mod events;
 mod format;
+mod profile;
 
 struct App {
     client: Client,

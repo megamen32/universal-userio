@@ -109,6 +109,17 @@ before acknowledging the upstream cursor. Replays are expected.
 For approved drafts `request_id` is `<draft id>:<generation>`. The session-host
 connector uses the draft id as operation key across generations.
 
+### The account's own profile
+
+`own_profile` (read, no peer) answers `{"profile":{"display_name","about","username","photo_ref","limits":{"display_name","about"}}}`:
+what people see on the account and how long its texts may be in this network.
+`set_profile` (write) takes `request_id` and any of `display_name`, `about`,
+`photo` `{"data_base64","sha256"}` (JPEG) and `remove_photo_ref`, checks all of
+them before the first provider call and answers the profile read back plus the
+`photo_ref` it uploaded. A repeated `request_id` finishes the missing parts and
+never uploads a photo twice. Advertise both or, for a read-only account, only
+`own_profile`.
+
 ### Accounts without a connector
 
 `userio.messenger.account_read` answers `flags`, `account_events`, `history_page`,
