@@ -49,6 +49,16 @@ their own processes. The [product contract](../../docs/contracts/own-account-lin
 | `LINK_ORIGIN` | the public origin of the page, the same as `USERIO_LINK_ORIGIN` |
 | `LOGIN_URL`, `LOGIN_TOKEN_FILE` | origin and token of the login service `tsh-login` |
 
+UserIO itself needs four settings. Without `USERIO_LINK_SECRET` or `USERIO_LINK_ORIGIN` every link call
+is refused; without a product in `USERIO_LINK_KEYS` that product cannot start a link.
+
+| UserIO setting | Value |
+| --- | --- |
+| `USERIO_LINK_SECRET` | shared with this process, see `LINK_SECRET_FILE` |
+| `USERIO_LINK_ORIGIN` | the public `https://` origin of the page |
+| `USERIO_LINK_CONNECTOR_URL` | the address of this process inside the cluster |
+| `USERIO_LINK_KEYS` | JSON, the products that may ask for accounts: `{"<id of the product's API key>": {"name": "shown to the person", "returns": ["https://exact return address"]}}` |
+
 UserIO reaches this process at `USERIO_LINK_CONNECTOR_URL`. Publish only the page; `/links/`
 and UserIO's `/v1/account-links/internal/` are for these two processes alone:
 
