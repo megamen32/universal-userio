@@ -176,3 +176,45 @@ def test_process_round_uses_agentcall_transcriber_path(tmp_path, monkeypatch):
     monkeypatch.setattr(platform.subprocess, 'run', lambda args, **k: (seen.append(args) or type('Result', (), {'returncode': 0})()))
     platform.process_transcription_round(0.0, 0.0)
     assert seen[0][1] == '/usr/local/lib/agentcall/agentcall_recording_transcribe.py'
+
+
+def test_transcriptions_keeps_fast_path_responsive_while_slow_scans_back_off(tmp_path, monkeypatch):
+    recordings = tmp_path / 'recordings'
+    jobs = recordings / '.container-jobs'
+    jobs.mkdir(parents=True)
+    call_id = '123e4567-e89b-12d3-a456-426614174012'
+    queue = jobs / f'{call_id}.json'
+    clock = {'now': 0.0}
+    sleep_calls = []
+    scans = {'handover': 0, 'recovery': 0}
+
+    monkeypatch.setattr(platform, 'RECORDINGS', recordings)
+    monkeypatch.setattr(platform, 'JOBS', jobs)
+    monkeypatch.setenv('USERIO_CALL_HANDOVER_DIR', str(tmp_path / 'handover'))
+    monkeypatch.setattr(platform, 'hand_over_finished', lambda *a: scans.__setitem__('handover', scans['handover'] + 1) or 0)
+    monkeypatch.setattr(platform, 'recover_transcription_jobs', lambda: scans.__setitem__('recovery', scans['recovery'] + 1) or 0)
+    monkeypatch.setattr(platform.signal, 'signal', lambda *a: None)
+    monkeypatch.setattr(platform.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(platform.subprocess, 'run', lambda *a, **k: type('Result', (), {'returncode': 0})())
+
+    class StopRounds(Exception):
+        pass
+
+    def sleep(seconds):
+        sleep_calls.append(seconds)
+        clock['now'] += seconds
+        if clock['now'] >= 5 and not queue.exists():
+            queue.write_text(json.dumps({'id': call_id, 'status': 'QUEUED'}))
+        if clock['now'] >= 61:
+            raise StopRounds()
+
+    monkeypatch.setattr(platform.time, 'sleep', sleep)
+    try:
+        platform.transcriptions()
+    except StopRounds:
+        pass
+
+    assert sleep_calls[:6] == [1, 1, 1, 1, 1, 1]
+    assert json.loads(queue.read_text())['status'] == 'COMPLETE'
+    assert sum(seconds == 60 for seconds in sleep_calls) == 0
+    assert scans == {'handover': 2, 'recovery': 2}
