@@ -38,6 +38,13 @@ def configure(self, store, max_user_id, max_client):
         'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
     }
     self.connector_registry = ConnectorRegistry.from_environment(factories)
+    # Bind every persisted account once at startup. Approval only selects an
+    # operation from these owned registrations.
+    for account in store.accounts(user_id=max_user_id):
+        factory = factories.get(account.get('provider'))
+        key = (max_user_id, account.get('id'))
+        if factory and key not in self.connector_registry.registrations:
+            self.connector_registry.registrations[key] = (factory(*key),)
     from .account_links import link_connector
     self.connector_registry.linked = lambda user, account: link_connector(store, user, account)
     # Search helpers and Messenger receive this same store, including scoped

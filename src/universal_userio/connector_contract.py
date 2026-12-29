@@ -118,18 +118,14 @@ class ConnectorRegistry:
         policy = self.http_file_send_policies.get(conversation.get('source'))
         return policy(user_id, account_ref, conversation) if policy else None
 
-    # REMOVE_AFTER 2027-01-17: remove unregistered local messenger action selection, including
-    # injected direct providers; expose each owned provider's actions through registered capabilities.
     def select_local_messenger(self, user_id, account_ref, account, injected=None):
-        if self.has_account(user_id, account_ref):
+        if not self.has_account(user_id, account_ref):
             return None
-        factory = self.local_messenger_factories.get(account['provider'])
-        return factory(user_id, account_ref, account, injected) if factory else injected
+        return self.local_messenger_factories.get(account['provider'], lambda *args: None)(
+            user_id, account_ref, account, injected)
 
-    # REMOVE_AFTER 2027-01-17: remove per-request local history factory selection; register
-    # account-scoped history.refresh capability with the same connector registry used for actions.
     def select_local_history(self, store, user_id, account_ref):
-        if self.has_account(user_id, account_ref):
+        if not self.has_account(user_id, account_ref):
             return None
         account = next((a for a in store.accounts(user_id=user_id) if a['id'] == account_ref), None)
         if not account or not account['enabled'] or 'read' not in account['capabilities']:
@@ -137,19 +133,8 @@ class ConnectorRegistry:
         factory = self.local_history_factories.get(account['provider'])
         return factory(user_id, account_ref, account) if factory else None
 
-    # REMOVE_AFTER 2027-01-17: delete LegacyHistoryConnector direct-provider compatibility route;
-    # registered history.refresh must project exact account/peer/message IDs and preserve pagination.
     def select_legacy_history(self, store, user_id, account_ref, provider):
-        if self.has_account(user_id, account_ref):
-            return None
-        account=next((a for a in store.accounts(user_id=user_id) if a['id']==account_ref),None)
-        if (not account or not account['enabled'] or 'read' not in account['capabilities']
-                or getattr(provider,'authorized_user',user_id)!=user_id
-                or not callable(getattr(provider,'history',None))
-                or not callable(getattr(provider,'import_projection',None))):
-            return None
-        from .legacy_history_connector import LegacyHistoryConnector
-        return LegacyHistoryConnector(store,provider,user_id,account_ref)
+        return None
 
     def select_local_media(self, store, user_id, account_ref, source, operation, *, presentation=False):
         if self.has_account(user_id, account_ref) and not presentation:

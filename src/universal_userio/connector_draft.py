@@ -14,16 +14,8 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
     account = next((item for item in store.accounts(user_id=user_id)
                     if item['id'] == account_ref), None)
     source = str(conversation.get('source') or '')
-    # REMOVE_AFTER 2027-01-10: remove the synthetic SMS registry and unbound account; migrate default
-    # device conversations to a persisted owned SMS account with declared reply and status readback.
     if source == 'sms' and not account_ref and not registry.has_account(user_id, 'sms'):
-        if any(item['provider'] == 'sms' for item in store.accounts(user_id=user_id)):
-            raise ValueError('sms_account_binding_ambiguous')
-        from .sms_reply_connector import SMSReplyConnector
-        from .connector_contract import ConnectorRegistry
-        registry = ConnectorRegistry({(user_id, 'sms'): [SMSReplyConnector(store, service, user_id, 'sms', legacy=True)]})
-        account_ref = 'sms'
-        account = {'enabled': True, 'capabilities': ['reply']}
+        raise ValueError('sms_account_binding_required')
     if source == 'chatgpt' or source.startswith('chatgpt:'):
         key = source if source.startswith('chatgpt:') else ''
         accounts = [item for item in store.accounts(user_id=user_id) if item['provider'] == 'chatgpt']
@@ -32,17 +24,8 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
         if key:
             account_ref = key
             account = next((item for item in accounts if item['id'] == key), None)
-        # REMOVE_AFTER 2027-01-10: remove unbound ChatGPT fallback registry; bind each conversation
-        # to its persistent owned chat/session connector before approval, with exact original status.
         if not account and not registry.has_account(user_id, account_ref or source):
-            if (not key and accounts) or (key and any(item['id'] == key for item in accounts)):
-                raise ValueError('chatgpt_account_binding_ambiguous')
-            from .chatgpt_reply_connector import ChatGPTReplyConnector
-            from .connector_contract import ConnectorRegistry
-            binding = account_ref or source
-            registry = ConnectorRegistry({(user_id, binding): [ChatGPTReplyConnector(store, service, user_id, binding, legacy=True)]})
-            account_ref = binding
-            account = {'enabled': True, 'capabilities': ['reply']}
+            raise ValueError('chatgpt_account_binding_required')
     if source == 'gmail' or source.startswith('gmail:'):
         alias = 'gmail' if source == 'gmail' else source.partition(':')[2]
         matched = next((item for item in store.accounts(user_id=user_id)
@@ -51,14 +34,8 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
             account, account_ref = matched, matched['id']
     if not account_ref:
         return None
-    # REMOVE_AFTER 2027-01-17: remove per-send default connector registry construction; declare
-    # built-in account bindings once during account enrollment/startup and select by operation.
     if not registry.has_account(user_id, account_ref):
-        factory = service.connector_draft_defaults.get((account or {}).get('provider'))
-        if factory is None:
-            return None
-        from .connector_contract import ConnectorRegistry
-        registry = ConnectorRegistry({(user_id, account_ref): [factory(user_id, account_ref)]})
+        return None
     if not account or not account['enabled'] or 'reply' not in account['capabilities']:
         if source == 'gmail' or source.startswith('gmail:'):
             from .service import DeliveryUnavailableError
