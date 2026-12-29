@@ -38,6 +38,10 @@ def configure(self, store, max_user_id, max_client):
         'dion-reply': lambda user, account: DionReplyConnector(store, self, user, account),
     }
     self.connector_registry = ConnectorRegistry.from_environment(factories)
+    # Search helpers and Messenger receive this same store, including scoped
+    # HTTP/MCP paths. Reuse the registry's one startup-selected pure evaluator;
+    # no per-request environment lookup and no new DB field.
+    store._core_read_evaluator = self.connector_registry.read_evaluator
     from .vk_web import VKWeb
     from .max_web import MaxWeb
     self.connector_registry.draft_upload_factories = {'vk': VKWeb, 'max': MaxWeb}

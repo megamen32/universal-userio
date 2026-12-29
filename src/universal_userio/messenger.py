@@ -16,6 +16,7 @@ from .connector_contract import ConnectorError
 from .contracts import DeliveryNotSubmittedError, ProviderAuthenticationRequiredError
 from .channels.core import AdapterNotSupported
 from .source_projection import canonical_author, canonical_source
+from .rust_core_binding import store_read_evaluator
 
 SCHEMA = 'userio.messenger.v1'
 OPERATIONS = ('read', 'history', 'has_contacted', 'download', 'reply', 'edit', 'react', 'sticker', 'file', 'file_upload', 'typing', 'button_click')
@@ -282,7 +283,10 @@ class Messenger:
             raise KeyError('message_not_found')
         return msg
 
-    def _project(self, conv, msg):
+    def _project(self, conv, msg, *, read_projection=False):
+        # The approval/source binding and provider media-coordinate consumers
+        # stay on the existing Python authority path for this read-only phase.
+        evaluator = store_read_evaluator(self.store) if read_projection else None
         account_ref, peer, mid = conv['account_ref'], str(conv['peer_id']), str(msg['message_id'])
         provider_id = ''
         if conv['source'] in {'telegram','vk','max'} and mid.startswith(account_ref+'|'+peer+':'):
@@ -322,7 +326,7 @@ class Messenger:
             channel=channel, account_ref=account_ref,
             conversation_kind=str(conv['conversation_kind']), peer_id=peer,
             direction=str(msg['direction']), sender=str(msg['sender']),
-            sender_name=str(msg.get('sender_name') or ''), routing=routing,
+            sender_name=str(msg.get('sender_name') or ''), routing=routing, evaluator=evaluator,
             gmail_sender_id=(self._provider(account_ref).sender_id
                              if outgoing and channel == 'gmail' else ''),
         )
@@ -332,7 +336,7 @@ class Messenger:
             message_id=mid, provider_message_id=provider_id,
             direction=str(msg['direction']), routing=routing,
             thread_id=str(msg.get('provider_thread_id') or ''),
-            reply_to=str(msg.get('provider_reply_to') or ''))
+            reply_to=str(msg.get('provider_reply_to') or ''), evaluator=evaluator)
         # Provider-ingested sender classification, never inferred from names,
         # usernames, forwarded-message authors or other group participants.
         # Omit unknown metadata rather than claiming an unclassified bot is human.
@@ -352,7 +356,7 @@ class Messenger:
             cid=provider.resolve(peer_id,provider_message_id)
             conv=self._conversation(account_ref,cid)
             return {'account_ref':account_ref,'conversation_id':cid,
-                'message':self._project(conv,self._message(conv,provider_message_id)),
+                'message':self._project(conv,self._message(conv,provider_message_id),read_projection=True),
                 'fresh':False,'mode':'stored','provider_read_acknowledged':False}
         if not isinstance(peer_id,str) or not (re.fullmatch(r'-?[1-9][0-9]*',peer_id)
                                               or peer_id=='0' and channel=='max'):
@@ -378,7 +382,7 @@ class Messenger:
         kind=p['source'].get('conversation_kind') or 'unknown'
         provider.import_projection(p,peer_id=peer_id,conversation_id=conversation_id,kind=kind)
         conv=self._conversation(account_ref,conversation_id)
-        projected=self._project(conv,self._message(conv,p['source']['message_id']))
+        projected=self._project(conv,self._message(conv,p['source']['message_id']),read_projection=True)
         if isinstance(p.get('reaction_info'),dict): projected['reaction_info']=p['reaction_info']
         if isinstance(p.get('reaction_readback'),dict): projected['reaction_readback']=p['reaction_readback']
         return {'account_ref':account_ref,'conversation_id':conversation_id,
@@ -447,7 +451,7 @@ class Messenger:
             next_cursor = base64.urlsafe_b64encode(canonical({'account_ref':account_ref,
                 'conversation_id':conv['id'], 'at':last['received_at'], 'rowid':last['_rowid']})).decode()
         return {'schema':SCHEMA,'account_ref':account_ref,'conversation_id':conv['id'],
-                'messages':[self._project(conv,dict(row)) for row in reversed(page)],
+                'messages':[self._project(conv,dict(row),read_projection=True) for row in reversed(page)],
                 'next_cursor':next_cursor,'partial':True,'fresh':False,'mode':'stored',
                 'more_stored':bool(next_cursor)}
 
@@ -488,7 +492,7 @@ class Messenger:
             for row in rows[:limit]:
                 conv = self._conversation(account_ref, row['conversation_id'])
                 events.append({'seq':row['seq'], 'analysis_eligible':bool(row['eligible']),
-                    'message':self._project(conv, self._message(conv, row['message_id']))})
+                    'message':self._project(conv, self._message(conv, row['message_id']),read_projection=True)})
         return {'schema':SCHEMA, 'account_ref':account_ref, 'events':events,
                 'head':head, 'next_cursor':events[-1]['seq'] if more else max(head, after or 0),
                 'has_more':more, 'initialized':after is None, 'provider_read_acknowledged':False}

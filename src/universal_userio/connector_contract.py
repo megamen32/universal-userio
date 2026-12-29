@@ -95,6 +95,10 @@ class ConnectorRegistry:
         self.http_file_send_policies = {}
         self.draft_upload_factories = {}
 
+    @property
+    def read_evaluator(self):
+        return self._read_evaluator
+
     def http_file_send_mode(self, user_id, account_ref, conversation):
         if self.has_account(user_id, account_ref):
             advertised = self.advertised(user_id, account_ref)

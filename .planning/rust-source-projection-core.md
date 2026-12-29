@@ -37,3 +37,40 @@ integration-owned crate command module, run the same existing consolidated
 `cargo test --locked --manifest-path rust/userio-core/Cargo.toml` and add
 these fixtures to the shared command parity check. No dependency changes,
 no compiled claim or runtime activation from this branch.
+
+## Runtime cutover (next isolated delivery)
+
+The same selected evaluator as `ConnectorRegistry.read/history` is reused by
+the store-based search helpers at service startup; the pointer is ordinary
+process-local composition, not a persisted field or new configuration.
+`USERIO_CORE_READ_VALIDATION` remains the only selection and defaults to
+Python. A missing explicitly selected extension aborts service startup.
+The source/author wrappers encode the exact previous Python routing lexemes,
+call `message.project_author` and `message.project_source` through the same
+correlated envelope, then verify the existing result shape and retained
+source identity. Malformed results fail with the existing unknown error;
+there is no per-message fallback. An HTTP search failure returns 502 with
+that same sanitized error, not a disconnected response or partial stale hit.
+
+Stored history, event listing, resolved-source read output, and text or ID
+message search use this migration path. Search authorization, filters,
+ranking, store access, Gmail HTML snippets, provider routing and bot metadata
+remain with their existing owners. No authorization or provider write moves.
+
+Deliberately **not migrated** yet: Messenger approval/source-binding hashes
+and provider-facing media coordinates still use the old Python projection.
+Their exact mutation-precondition/authority parity must be verified before
+cutover; no new native dependency is introduced into an existing write.
+No database migration, new service, packaging change or activation.
+
+The 27 reference cases (54 projections) now pass through the real Python
+wrapper with a fake binder; actual modern and legacy MCP stored history and
+message search over disposable SQLite, scoped denial, and authenticated
+loopback HTTP success/failure are tested. The native extension gate is
+explicitly runnable after building the tested artifact:
+```sh
+PYTHONPATH="$native_dir:src" USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_message_cutover.py
+```
+This verifies all projections plus actual entry-point imports; it is not
+claimed until the built artifact runs. Do not separately start a full CI
+run for this isolated follow-up.
