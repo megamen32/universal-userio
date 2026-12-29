@@ -1,84 +1,263 @@
-"""Durable, owner-bound question calls over an injected Asterisk adapter."""
+"""Durable owner question calls over an injected Asterisk adapter.
+
+Order of effects for one attempt: admit (insert, no dial) -> claim
+(``admitted`` -> ``dialling`` in one conditional UPDATE, with the internal
+clock checked against the exclusive ``not_after``) -> originate -> dialogue
+-> one terminal write. A found ``dialling``/``in_call`` that this process does
+not own reads as unknown and is never dialled again. Terminal rows are
+frozen by a trigger. Off by default; there is no production adapter here.
+
+Adapter port (fake in tests): ``originate(spec)`` returns
+``{'outcome': 'answered', 'handle': h}``, ``{'outcome': 'no_answer'}`` or
+``{'outcome': 'refused'}``; ``h.say(text)``, ``h.listen() -> event`` and
+``h.hangup()``. Anything else, or an exception, ends as unknown.
+"""
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 import sqlite3
+import threading
+import time
 import uuid
-from dataclasses import dataclass
 
-PROTOCOL = "noticeplace.question.v1"
+from .question_call_core import (NOT_READY, PROTOCOL, Config, Conflict, Intent, Refused, TERMINAL, Talk,
+                                 call_id_for, config_from_env, config_ready, digest, never_admitted, opening,
+                                 parse_intent, readback_view, receipt_for, step)
+
+MAX_EVENTS = 24
+_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS question_calls (
+    request_id TEXT PRIMARY KEY, attempt_id TEXT UNIQUE NOT NULL, call_id TEXT UNIQUE NOT NULL,
+    digest TEXT NOT NULL, intent TEXT NOT NULL, store_generation TEXT NOT NULL, not_after REAL NOT NULL,
+    admitted_at REAL NOT NULL, status TEXT NOT NULL, owner TEXT, claimed_at REAL,
+    reason TEXT NOT NULL DEFAULT '', receipt TEXT);
+CREATE TRIGGER IF NOT EXISTS question_calls_frozen BEFORE UPDATE ON question_calls
+WHEN OLD.status IN ({','.join(repr(s) for s in TERMINAL)})
+BEGIN SELECT RAISE(ABORT, 'question call is final'); END;
+"""
 
 
-class UnknownAdmission(RuntimeError):
-    pass
+class _Tx:
+    """BEGIN IMMEDIATE ... COMMIT around one short block, then close."""
+
+    def __init__(self, db): self.db = db
+
+    def __enter__(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        return self.db
+
+    def __exit__(self, kind, *_):
+        try:
+            self.db.execute('COMMIT' if kind is None else 'ROLLBACK')
+        finally:
+            self.db.close()
 
 
-@dataclass(frozen=True)
-class Admission:
-    request_id: str
-    attempt_id: str
-    call_id: str
-    not_after: float
+def _intent_json(intent: Intent) -> dict:
+    return {**intent.__dict__, 'choices': [list(c) for c in intent.choices]}
+
+
+def _intent(row) -> Intent:
+    data = json.loads(row['intent'])
+    return Intent(**{**data, 'choices': tuple(tuple(c) for c in data['choices'])})
+
+
+class QuestionCallStore:
+    """SQLite ledger shared by every process that points at the same file."""
+
+    def __init__(self, path):
+        self.path = str(path)
+        db = sqlite3.connect(self.path, timeout=30)
+        try:
+            db.executescript(_SCHEMA)
+        finally:
+            db.close()
+
+    def _db(self):
+        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        return _Tx(db)
+
+    def admit(self, intent: Intent, now: float):
+        row = (intent.request_id, intent.attempt_id, call_id_for(intent), digest(intent),
+               json.dumps(_intent_json(intent), ensure_ascii=False), intent.store_generation,
+               intent.not_after, now, 'admitted')
+        with self._db() as db:
+            db.execute('INSERT OR IGNORE INTO question_calls (request_id, attempt_id, call_id, digest, intent, '
+                       'store_generation, not_after, admitted_at, status) VALUES (?,?,?,?,?,?,?,?,?)', row)
+            found = db.execute('SELECT * FROM question_calls WHERE request_id=? OR attempt_id=?',
+                               (intent.request_id, intent.attempt_id)).fetchall()
+        if len(found) != 1 or found[0]['digest'] != row[3]:
+            raise Conflict('question request conflict')
+        return found[0]
+
+    def get(self, attempt_id):
+        with self._db() as db:
+            return db.execute('SELECT * FROM question_calls WHERE attempt_id=?', (attempt_id,)).fetchone()
+
+    def due(self):
+        with self._db() as db:
+            return [r['attempt_id'] for r in db.execute(
+                "SELECT attempt_id FROM question_calls WHERE status='admitted' ORDER BY admitted_at, rowid")]
+
+    def claim(self, attempt_id, owner, now, generation) -> bool:
+        """Exactly one process moves admitted -> dialling, and only before not_after."""
+        with self._db() as db:
+            return db.execute("UPDATE question_calls SET status='dialling', owner=?, claimed_at=? "
+                              "WHERE attempt_id=? AND status='admitted' AND not_after>? AND store_generation=?",
+                              (owner, now, attempt_id, now, generation)).rowcount == 1
+
+    def move(self, attempt_id, owner, frm, to) -> bool:
+        with self._db() as db:
+            return db.execute('UPDATE question_calls SET status=? WHERE attempt_id=? AND status=? AND owner=?',
+                              (to, attempt_id, frm, owner)).rowcount == 1
+
+    def finish(self, attempt_id, state, receipt, reason='', *, owner=None, frm=('dialling', 'in_call')) -> bool:
+        """One terminal write; a later event finds a frozen row and changes nothing."""
+        marks = ','.join('?' * len(frm))
+        owned = ' AND owner=?' if owner else ''
+        with self._db() as db:
+            return db.execute(f'UPDATE question_calls SET status=?, receipt=?, reason=? '
+                              f'WHERE attempt_id=? AND status IN ({marks}){owned}',
+                              (state, json.dumps(receipt, ensure_ascii=False) if receipt else None, reason,
+                               attempt_id, *frm, *((owner,) if owner else ()))).rowcount == 1
 
 
 class QuestionCallRoute:
-    def __init__(self, database, asterisk, *, account, destination, actor, enabled=False,
-                 store_generation="1"):
-        self.asterisk = asterisk
-        self.account, self.destination, self.actor = account, destination, actor
-        self.enabled, self.store_generation = enabled, store_generation
-        self.db = sqlite3.connect(database)
-        self.db.execute("""CREATE TABLE IF NOT EXISTS question_calls (
-            request_id TEXT PRIMARY KEY, attempt_id TEXT UNIQUE NOT NULL, call_id TEXT UNIQUE NOT NULL,
-            account TEXT NOT NULL, destination TEXT NOT NULL, actor TEXT NOT NULL, generation TEXT NOT NULL,
-            question TEXT NOT NULL, choices TEXT NOT NULL, not_after REAL NOT NULL,
-            status TEXT NOT NULL, receipt TEXT)""")
-        self.db.commit()
+    def __init__(self, database, adapter, config: Config, *, clock=time.time):
+        self.store, self.adapter, self.config, self.clock = QuestionCallStore(database), adapter, config, clock
+        self.owner = str(uuid.uuid4())  # this process's dial claims
+        self._drain = threading.Lock()
 
-    def admit(self, request_id, question, choices, attempt_id, *, not_after):
-        if not self.enabled: raise UnknownAdmission("unknown admission")
-        if not isinstance(request_id, str) or not request_id or not isinstance(attempt_id, str) or not attempt_id:
-            raise ValueError("invalid identity")
-        if not isinstance(question, str) or not question or not isinstance(choices, list) or not choices:
-            raise ValueError("invalid question")
-        row = self.db.execute("SELECT * FROM question_calls WHERE request_id=?", (request_id,)).fetchone()
-        if row:
-            if row[1] != attempt_id or row[7] != question or json.loads(row[8]) != choices: raise ValueError("request conflict")
-            return Admission(request_id, row[1], row[2], row[9])
-        call_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.actor}\0{self.account}\0{request_id}\0{attempt_id}"))
-        self.db.execute("INSERT INTO question_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (request_id, attempt_id, call_id, self.account, self.destination, self.actor,
-             str(self.store_generation), question, json.dumps(choices), float(not_after), "admitted", None))
-        self.db.commit()
-        return Admission(request_id, attempt_id, call_id, float(not_after))
+    def readiness(self) -> dict:
+        if not config_ready(self.config) or self.adapter is None:
+            return {'ready': False, 'dial_deadline': False, 'confirmed_answer': False, 'reason': NOT_READY}
+        return {'ready': True, 'dial_deadline': True, 'confirmed_answer': True, 'protocol': PROTOCOL}
 
-    def readback(self, attempt_id):
-        row = self.db.execute("SELECT * FROM question_calls WHERE attempt_id=?", (attempt_id,)).fetchone()
-        if not row: raise KeyError(attempt_id)
-        return Admission(row[0], row[1], row[2], row[9])
+    def admit(self, payload) -> dict:
+        """Store one attempt or return the same one; never dials."""
+        if self.adapter is None:
+            raise Refused('question_phone_disabled')
+        intent = parse_intent(payload, self.config)
+        return {'ok': True, **self._view(self.store.admit(intent, self.clock()))}
 
-    def dial(self, admission, *, now):
-        row = self.db.execute("SELECT * FROM question_calls WHERE attempt_id=?", (admission.attempt_id,)).fetchone()
-        if not row: raise UnknownAdmission("unknown admission")
-        if row[10] == "unknown": return {"status": "unknown", "call_id": row[2]}
-        if row[10] in {"expired", "no_answer", "confirmed"}: return {"status": row[10], "call_id": row[2]}
-        if now >= row[9]:
-            self.db.execute("UPDATE question_calls SET status='expired' WHERE attempt_id=?", (admission.attempt_id,)); self.db.commit()
-            return {"status": "expired", "call_id": row[2]}
-        if row[10] == "admitted":
-            result = self.asterisk.dial(account=row[3], destination=row[4], call_id=row[2], request_id=row[0], attempt_id=row[1], question=row[7], choices=json.loads(row[8]), not_after=row[9])
-            if result.get("call_id") != row[2]: raise ValueError("provider call identity mismatch")
-            self.db.execute("UPDATE question_calls SET status='dialled' WHERE attempt_id=?", (admission.attempt_id,)); self.db.commit()
-        return {"status": "dialled", "call_id": row[2]}
+    def readback(self, attempt_id) -> dict:
+        """Query only, by attempt key."""
+        return self._view(self.store.get(attempt_id)) or never_admitted(str(attempt_id))
 
-    def mark_unknown(self, admission):
-        self.db.execute("UPDATE question_calls SET status='unknown' WHERE attempt_id=?", (admission.attempt_id,)); self.db.commit()
+    def _view(self, row):
+        return readback_view(row, owned=row is not None and row['owner'] == self.owner)
 
-    def event(self, call_id, request_id, attempt_id, value, *, method, readback, confirmed):
-        row = self.db.execute("SELECT * FROM question_calls WHERE attempt_id=? AND call_id=? AND request_id=?", (attempt_id, call_id, request_id)).fetchone()
-        if not row or value not in json.loads(row[8]): raise ValueError("unbound answer")
-        status = "confirmed" if readback and confirmed else "no_answer"
-        receipt = {"protocol": PROTOCOL, "call_id": call_id, "request_id": request_id, "attempt_id": attempt_id,
-                   "actor": row[5], "value": value, "method": method, "readback": bool(readback), "confirmation": bool(confirmed), "status": status}
-        self.db.execute("UPDATE question_calls SET status=?,receipt=? WHERE attempt_id=?", (status, json.dumps(receipt), attempt_id)); self.db.commit()
-        return receipt
+    def drain(self):
+        """Dial queued attempts in order; each claim re-checks not_after."""
+        with self._drain:
+            for attempt_id in self.store.due():
+                self.dial(attempt_id)
+
+    def dial(self, attempt_id) -> dict:
+        row = self.store.get(attempt_id)
+        if row is None:
+            return never_admitted(str(attempt_id))
+        if row['status'] != 'admitted':
+            return self._view(row)
+        intent, now = _intent(row), self.clock()
+        if self.store.claim(attempt_id, self.owner, now, self.config.store_generation):
+            self._call(intent, row['call_id'])
+        else:
+            reason = ('store_generation_changed' if row['store_generation'] != self.config.store_generation
+                      else 'not_after_passed' if now >= row['not_after'] else '')
+            if reason:
+                self.store.finish(attempt_id, 'not_dialled', receipt_for(intent, row['call_id'], 'not_dialled'),
+                                  reason, frm=('admitted',))
+        return self.readback(attempt_id)
+
+    def _call(self, intent: Intent, call_id: str):
+        def finish(state, talk=None, reason=''):
+            self.store.finish(intent.attempt_id, state, receipt_for(intent, call_id, state, talk), reason,
+                              owner=self.owner)
+
+        if self.clock() >= intent.not_after:  # claim and dial are adjacent; re-check anyway
+            return finish('not_dialled', reason='not_after_passed')
+        spec = {'call_id': call_id, 'request_id': intent.request_id, 'attempt_id': intent.attempt_id,
+                'account_ref': intent.account_ref, 'target_ref': intent.target_ref, 'not_after': intent.not_after}
+        try:
+            result = self.adapter.originate(spec)
+        except Exception:
+            return finish('unknown', reason='originate_failed')
+        outcome = result.get('outcome') if isinstance(result, dict) else None
+        if outcome in {'no_answer', 'refused'}:
+            return finish(outcome, reason='provider_' + outcome)
+        if outcome != 'answered' or result.get('handle') is None:
+            return finish('unknown', reason='unrecognised_provider_result')
+        handle = result['handle']
+        self.store.move(intent.attempt_id, self.owner, 'dialling', 'in_call')
+        try:
+            talk = converse(intent, handle)
+        except Exception:
+            return finish('unknown', reason='conversation_failed')
+        finally:
+            try:
+                handle.hangup()
+            except Exception:
+                pass
+        return finish(talk.outcome, talk, '' if talk.outcome == 'confirmed' else 'dialogue_' + talk.outcome)
+
+
+def converse(intent: Intent, handle) -> Talk:
+    """Drive the pure dialogue over the call handle; bounded."""
+    talk = opening(intent)
+    for _ in range(MAX_EVENTS):
+        for prompt in talk.prompts:
+            handle.say(prompt)
+        if talk.phase == 'done':
+            return talk
+        talk = step(intent, talk, handle.listen())
+    return Talk(phase='done', outcome='no_answer')
+
+
+# HTTP glue (called from http_api.py).
+
+PATH = '/v1/calls/phone/noticeplace/question-v1'
+PATHS = frozenset({PATH, PATH + '/readback', PATH + '/readiness'})
+
+
+def machine_token(env=os.environ) -> str:
+    return str(env.get('USERIO_QUESTION_PHONE_TOKEN', ''))
+
+
+def route_for(service, env=os.environ) -> QuestionCallRoute:
+    config = config_from_env(env)
+    database = env.get('USERIO_QUESTION_PHONE_DB') or str(
+        Path(env.get('USERIO_STATE_DIR', '.')) / 'question-phone-calls.sqlite3')
+    adapter = getattr(service, '_question_phone_adapter', None)
+    with service._manual_send_lock:
+        cached = getattr(service, '_question_phone_route', None)
+        if cached is None or cached.store.path != database or cached.adapter is not adapter:
+            cached = service._question_phone_route = QuestionCallRoute(database, adapter, config)
+        cached.config = config
+    return cached
+
+
+def handle_http(service, path, payload, env=os.environ):
+    """Return (status, body). Admission queues the attempt; a worker dials it."""
+    route = route_for(service, env)
+    if path.endswith('/readiness'):
+        return 200, route.readiness()
+    if path.endswith('/readback'):
+        attempt_id = payload.get('attempt_id') if isinstance(payload, dict) else None
+        if not isinstance(attempt_id, str) or not attempt_id:
+            return 400, {'error': 'attempt_id required'}
+        return 200, route.readback(attempt_id)
+    try:
+        admitted = route.admit(payload)
+    except Conflict:
+        return 409, {'error': 'question_request_conflict'}
+    except Refused as error:
+        code = 'question_phone_disabled' if str(error) == 'question_phone_disabled' else 'question_admission_refused'
+        return 403, {'error': code}
+    except PermissionError:
+        return 403, {'error': 'question_binding_mismatch'}
+    threading.Thread(target=route.drain, name='question-phone-dial', daemon=True).start()
+    return 200, admitted

@@ -871,6 +871,10 @@ def handler(
                     and hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+matrix_notice_token)):
                 principal = service._store.owner()
                 noticeplace_machine=True
+            from .question_phone_route import PATHS as QUESTION_PHONE_PATHS, machine_token as question_token
+            if (principal is None and path in QUESTION_PHONE_PATHS and question_token()
+                    and hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+question_token())):
+                principal = service._store.owner()
             if principal is None:
                 if path == "/mcp":
                     self._mcp_unauthorized()
@@ -1389,6 +1393,13 @@ def handler(
                     else:
                         self._reply(200, operation(service,user_id,self._json(),channel='telegram',
                                                    machine_authorized=noticeplace_machine))
+                    return
+                if path in QUESTION_PHONE_PATHS:
+                    from .question_phone_route import handle_http as question_phone_http
+                    if service._store.owner().user_id != user_id or not service._store.capability_enabled('send', user_id=user_id):
+                        self._reply(403, {'error':'owner_send_capability_required'})
+                        return
+                    self._reply(*question_phone_http(service, path, self._json()))
                     return
                 if path in {'/v1/calls/matrix/noticeplace', '/v1/calls/telegram/noticeplace'}:
                     from .noticeplace_calls import noticeplace_call
