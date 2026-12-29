@@ -95,3 +95,36 @@ def test_adapter_library_imports_without_site_packages_or_daemons():
         capture_output=True, text=True, timeout=5)
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == 'library-ready'
+
+
+def test_real_entrypoint_sigterm_during_long_worker_pause_exits_cleanly(tmp_path):
+    config = tmp_path / 'processes.json'
+    script = (
+        'import signal,time;'
+        'signal.signal(signal.SIGTERM, lambda *_: None);'
+        'time.sleep(60)'
+    )
+    config.write_text(json.dumps({
+        'ready_url': 'http://127.0.0.1:1/never-ready',
+        'processes': [{
+            'name': 'core',
+            'command': [sys.executable, '-c', script],
+            'cwd': str(tmp_path),
+        }],
+    }))
+    started = time.monotonic()
+    proc = subprocess.Popen(
+        [sys.executable, '-m', 'universal_userio.container_runtime',
+         '--config', str(config), '--status', str(tmp_path / 'processes.json.state')],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        env={**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[1] / 'src')},
+    )
+    try:
+        time.sleep(.5)
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=5) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert time.monotonic() - started < 5

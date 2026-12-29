@@ -96,7 +96,7 @@ class Supervisor:
         # Ingress/dispatchers stop first; the core writer remains until last.
         children = list(self.children.items())
         groups = ([p for n, p in children if n != self.primary], [p for n, p in children if n == self.primary])
-        for group, grace in zip(groups, (25, 5)):
+        for group, grace in zip(groups, (25, 3)):
             for child in group:
                 if child.poll() is None:
                     os.killpg(child.pid, signal.SIGTERM)
@@ -161,10 +161,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', type=Path, default=Path('/etc/userio-containers/processes.json'))
     parser.add_argument('--health', action='store_true')
+    parser.add_argument('--status', type=Path, default=STATUS)
     args = parser.parse_args()
     if args.health:
         return health(load_config(args.config))
-    Supervisor(load_config(args.config)).run()
+    Supervisor(load_config(args.config), status=args.status).run()
     return 0
 
 
