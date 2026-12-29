@@ -104,6 +104,8 @@ jobs:
           images=true
           if [[ -n "$BASE" ]] && git diff --quiet "$BASE"...HEAD -- Dockerfile .dockerignore compose.yaml \
               pyproject.toml deploy scripts/voice_container.py tools connectors/telegram-grammers \
+              rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock rust/userio-core/src \
+              rust/userio-core-python/Cargo.toml rust/userio-core-python/Cargo.lock rust/userio-core-python/src \
               tests/public_image_smoke.sh .github/workflows/public-build.yml; then
             images=false
           fi
