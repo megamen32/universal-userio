@@ -3,8 +3,8 @@ import hashlib
 
 from . import stored_account
 
-READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation')
-WRITE = ('delete_own', 'join_group', 'forward')
+READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation', 'own_profile')
+WRITE = ('delete_own', 'join_group', 'forward', 'set_profile')
 FLAGS = (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts', 'formatting')
 
 
@@ -40,7 +40,7 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
         if 'peer_ref' in data and data['peer_ref'] != str(chat['peer_id']):
             raise ValueError('chat_mismatch')
         data['peer_ref'] = str(chat['peer_id'])
-    if operation not in ('account_events', 'search_groups') and not data.get('peer_ref'):
+    if operation not in ('account_events', 'search_groups', 'own_profile', 'set_profile') and not data.get('peer_ref'):
         raise ValueError('peer_required')
     if operation in WRITE or operation == 'reconcile':
         key = data.get('request_id')
