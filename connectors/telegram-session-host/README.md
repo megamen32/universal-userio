@@ -11,12 +11,14 @@ Use private files and a persistent, account-specific SQLite path `CLAIMS` for
 draft keys, intent digests and sent ids. Keep the same consumer and executor.
 Never run a second reader on this binding. See the [v1 contract](../../docs/connector-contract-v1.md).
 
-Only approved text draft `reply` is advertised with `rpc` and `send_message`.
+Approved text draft `reply` is advertised with `rpc` and `send_message`. With `send_file` on
+the host `media_send` and `media_inline` are advertised too: one file of at most 16 MiB with a
+caption. The bytes are checked and staged on the host before the draft is claimed.
 `formatting` is advertised when the host grant lists `formatting_entities`: draft and
 forward `entities` (UTF-16 offsets) then go out as explicit host entities. A span that does
 not fit the text, or an older host, sends the same plain text.
 Numeric reply anchors require `get_messages` and an exact text match. Unsupported:
-attachments, threaded sends, group search and public unbounded history reads.
+albums, threaded sends, group search and public unbounded history reads.
 The passive stream requires `events` and `events.subscribe`. The host owns the
 cursor. Pending sends are reconciled by key only; unresolved outgoing events
 remain unattributed. A missing receipt never authorizes another send.

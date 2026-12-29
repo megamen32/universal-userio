@@ -8,6 +8,9 @@ pub(super) fn capabilities(g: &V) -> Vec<&'static str> {
     }
     if rpc("send_message") {
         caps.extend(["reply", "first_contact"]);
+        if rpc("send_file") {
+            caps.extend(["media_send", "media_inline"]);
+        }
         if format::host_formats(g) {
             caps.push("formatting");
         }

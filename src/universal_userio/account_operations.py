@@ -9,7 +9,7 @@ READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile
 WRITE = ('delete_own', 'join_group', 'forward', 'set_profile', 'set_showcase')
 # These concern the account itself and name no chat with a person.
 ACCOUNT_WIDE = ('account_events', 'search_groups', 'own_profile', 'set_profile', 'own_showcase', 'set_showcase')
-FLAGS = (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts', 'formatting')
+FLAGS = (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts', 'formatting', 'media_send')
 
 
 def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=False, **data):
@@ -33,6 +33,7 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
     elif operation == 'flags':
         if not registered:
             can = stored_account.offered(api, account_ref)
+            can['media_send'] = writable and sum('media_send' in caps for _, caps in routes) == 1
             return {'ok': True, 'flags': {name: can.get(name, False) for name in FLAGS}}
         flags = {name: sum(name in caps for _, caps in routes) == 1 and (name in READ or name == 'read_receipts' or writable)
                  for name in FLAGS}

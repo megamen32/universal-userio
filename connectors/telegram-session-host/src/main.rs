@@ -22,6 +22,7 @@ mod events;
 mod format;
 mod links;
 mod login;
+mod media;
 mod notices;
 mod page;
 mod profile;
@@ -61,14 +62,12 @@ fn supports(g: &V, capability: &str, method: &str) -> bool {
         })
 }
 
-/// A file of the profile travels inside a request, in base64.
-const MAX_BODY: usize = 16 * 1024 * 1024;
 const SHORT: usize = 40;
 
 /// How many tenths of a second to wait for an operation of the host.
 fn patience(method: &str) -> usize {
     match method {
-        "stories.sendStory" | "account.saveMusic" => 620,
+        "send_file" | "stories.sendStory" | "account.saveMusic" => 650,
         _ => SHORT,
     }
 }
@@ -171,7 +170,8 @@ impl App {
                 Some("succeeded") if !op["result"].is_null() => return Ok(op["result"].take()),
                 Some("queued" | "running" | "succeeded") => (),
                 _ => {
-                    let writes = matches!(method, "send_message" | "forward_messages");
+                    let writes =
+                        matches!(method, "send_message" | "send_file" | "forward_messages");
                     self.notice(&op, writes);
                     bail!("unconfirmed")
                 }
@@ -203,9 +203,16 @@ impl App {
         .and_then(|op| self.settle(op, method))
     }
 
-    fn send(&self, key: &str, peer: &str, input: &V, uncertain: &mut bool) -> Result<i64> {
+    fn send(
+        &self,
+        key: &str,
+        peer: &str,
+        input: &V,
+        with_media: bool,
+        uncertain: &mut bool,
+    ) -> Result<i64> {
         let db = self.claims.lock().unwrap();
-        let digest = Sha256::digest(input.to_string());
+        let digest = Sha256::digest(media::intent(input));
         let binding = params![self.account, key, peer, &digest[..]];
         let existing: Option<Option<i64>> = db
             .query_row(
@@ -219,6 +226,7 @@ impl App {
             Some(None) => self.settle(self.lookup(key)?, "send_message")?,
             None => {
                 *uncertain = false;
+                let file = with_media.then(|| media::file(input)).transpose()?;
                 let plain = json!({"entity":peer,"message":input["text"],"parse_mode":null});
                 let mut args = format::styled(plain, input, &self.refresh(None)?);
                 let anchor = &input["reply_to"];
@@ -234,12 +242,18 @@ impl App {
                     ensure!(rows[0]["id"] == mid && rows[0]["message"] == anchor["expected_text"]);
                     args["reply_to"] = json!(mid);
                 }
+                let method = if let Some(file) = &file {
+                    args = self.with_file(args, file)?;
+                    "send_file"
+                } else {
+                    "send_message"
+                };
                 db.execute(
                     "INSERT INTO claims(account,draft,peer,intent) VALUES(?,?,?,?)",
                     binding,
                 )?;
                 *uncertain = true;
-                self.submit("send_message", args, Some(key))
+                self.submit(method, args, Some(key))
                     .or_else(|_| self.settle(self.lookup(key)?, "send_message"))?
             }
         };
@@ -258,11 +272,9 @@ impl App {
             json!({"version":1,"request_id":rid,"ok":false,
             "error":{"code":code,"effect":if code=="unknown" {"unknown"} else {"none"}}})
         };
-        if req["operation"] != "reply"
-            && req["version"] == 1
-            && req["account_ref"] == self.account
-            && rid.is_string()
-        {
+        let with_media = req["operation"] == "media_send";
+        let draft = with_media || req["operation"] == "reply";
+        if !draft && req["version"] == 1 && req["account_ref"] == self.account && rid.is_string() {
             let op = req["operation"].as_str().unwrap_or_default();
             return match self.account_op(op, input) {
                 Ok(result) => {
@@ -271,7 +283,7 @@ impl App {
                 Err(_) => error("unknown"),
             };
         }
-        if req["operation"] != "reply" || input["kind"] != "draft" {
+        if !draft || input["kind"] != "draft" {
             return error("unsupported_operation");
         }
         let Some((key, generation)) = rid.as_str().and_then(|s| s.rsplit_once(':')) else {
@@ -283,14 +295,16 @@ impl App {
             || key.is_empty()
             || generation.parse::<u64>().is_err()
             || peer.parse::<i64>().unwrap_or(0) == 0
-            || input["attachments"] != json!([])
+            || with_media == (input["attachments"] == json!([]))
             || !input["conversation_id"].is_string()
-            || !input["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+            || !input["text"]
+                .as_str()
+                .is_some_and(|s| with_media || !s.trim().is_empty())
         {
             return error("invalid_request");
         }
         let mut uncertain = true;
-        match self.send(key, peer, input, &mut uncertain) {
+        match self.send(key, peer, input, with_media, &mut uncertain) {
             Ok(mid) => json!({"version":1,"request_id":rid,"ok":true,"effect":"accepted",
                 "result":{"status":"sent","peer_ref":peer,"message_ref":mid.to_string()}}),
             Err(_) if uncertain => error("unknown"),
@@ -313,8 +327,10 @@ impl App {
             }
         } else if req.method() == &Method::Post
             && path == "/v1/execute"
-            && req.body_length().is_some_and(|n| n <= MAX_BODY)
+            && req.body_length().is_some_and(|n| n <= media::REQUEST)
         {
+            let _turn = (req.body_length() > Some(media::SMALL))
+                .then(|| media::TURN.lock().unwrap_or_else(|e| e.into_inner()));
             (
                 200,
                 self.execute(serde_json::from_reader(req.as_reader()).unwrap_or_default()),
