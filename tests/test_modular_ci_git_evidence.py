@@ -194,13 +194,31 @@ def test_existing_public_gate_runs_locked_shared_core_and_one_wire_fixture():
     assert step.count('cargo +1.95.0 build --locked --manifest-path rust/userio-core/Cargo.toml --bin userio-core')==1
     assert step.count('PYTHONPATH=src python tests/test_rust_delivery_state_reference.py --binary rust/userio-core/target/debug/userio-core')==1
     assert 'test_rust_core_read_contract_reference.py --binary' not in step
-    assert step.count('cargo +1.95.0 build --locked --manifest-path rust/userio-core-python/Cargo.toml')==1
+    assert step.count('cargo +1.95.0 build --release --locked --manifest-path rust/userio-core-python/Cargo.toml')==1
     assert 'lib_userio_core.so "$native_dir/_userio_core.abi3.so"' in step
     assert 'USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py' in step
     assert 'tests/test_rust_core_read_binding.py tests/test_rust_core_message_cutover.py' in step
-    assert 'PYO3_BUILD_EXTENSION_MODULE=1 cargo +1.95.0 build --locked --manifest-path rust/userio-core-python/Cargo.toml' in step
+    assert 'PYO3_BUILD_EXTENSION_MODULE=1 cargo +1.95.0 build --release --locked --manifest-path rust/userio-core-python/Cargo.toml' in step
     assert 'PYTHONPATH="$native_dir:src"' in step
     assert 'trap' in step and 'mktemp -d' in step
     assert (root/'rust/userio-core-python/Cargo.lock').is_file()
-    assert not full_gate.strip()
+    assert 'target/release/lib_userio_core.so' in step
+    assert test_job.count('--manifest-path rust/userio-core-python/Cargo.toml') == 1
+    assert test_job.count('actions/upload-artifact@') == 1
+    assert step.index('USERIO_TEST_NATIVE_CORE=1 python -m pytest') < step.index('cp "$native_dir/_userio_core.abi3.so"')
+    assert 'cp "$native_dir/_userio_core.abi3.so" "$native_artifact_dir/_userio_core.abi3.so"' in step
+    record, upload = full_gate.split('      - name: Upload exact tested native extension\n', 1)
+    main_only = "if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
+    assert main_only in record and main_only in upload
+    assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in record
+    assert 'sha256sum _userio_core.abi3.so | tee SHA256SUMS' in record
+    assert '> SOURCE_SHA' in record
+    assert 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' in upload
+    assert 'name: userio-native-core-${{ github.sha }}' in upload
+    paths = upload.split('          path: |\n', 1)[1].split('          if-no-files-found:', 1)[0].splitlines()
+    assert [path.strip() for path in paths] == [
+        '${{ runner.temp }}/userio-native-core-artifact/_userio_core.abi3.so',
+        '${{ runner.temp }}/userio-native-core-artifact/SHA256SUMS',
+        '${{ runner.temp }}/userio-native-core-artifact/SOURCE_SHA',
+    ]
     assert (root/'rust/userio-core/Cargo.lock').is_file()
