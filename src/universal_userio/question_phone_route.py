@@ -174,6 +174,9 @@ class QuestionCallRoute:
             return never_admitted(str(attempt_id))
         if row['status'] != 'admitted':
             return self._view(row)
+        if not self.config.enabled:
+            self.store.finish(attempt_id, 'not_dialled', receipt_for(_intent(row), row['call_id'], 'not_dialled'), 'disabled', frm=('admitted',))
+            return self.readback(attempt_id)
         intent, now = _intent(row), self.clock()
         if self.store.claim(attempt_id, self.owner, now, self.config.store_generation):
             self._call(intent, row['call_id'])
