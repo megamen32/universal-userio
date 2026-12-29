@@ -253,3 +253,39 @@ def test_main_closes_database_warmup_when_service_construction_fails(monkeypatch
         runtime.main()
 
     assert warmup.closed
+
+
+def test_main_closes_database_warmup_when_http_server_construction_fails(monkeypatch):
+    import types
+    import universal_userio.runtime as runtime
+
+    class Warmup:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    warmup = Warmup()
+    service = types.SimpleNamespace(
+        _store=types.SimpleNamespace(maintain_conversation_summaries=lambda: 0)
+    )
+
+    class ServerConstructionError(RuntimeError):
+        pass
+
+    class FailingHTTPServer:
+        def __init__(self, *_args, **_kwargs):
+            raise ServerConstructionError("HTTP server construction failed")
+
+    monkeypatch.setattr(runtime, "start_database_warmup", lambda _path: warmup)
+    monkeypatch.setattr(runtime, "build_service", lambda _environment: service)
+    monkeypatch.setattr(runtime, "handler", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(runtime, "ThreadingHTTPServer", FailingHTTPServer)
+    monkeypatch.setenv("USERIO_DB_PATH", "/tmp/userio.sqlite3")
+    monkeypatch.setenv("USERIO_API_TOKEN", "test-token")
+
+    with pytest.raises(ServerConstructionError, match="HTTP server construction failed"):
+        runtime.main()
+
+    assert warmup.closed
