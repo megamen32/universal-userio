@@ -111,6 +111,58 @@ def canonical_message_batch(evaluate_many, rows):
         raise CoreBindingError() from None
 
 
+def _routing_tuple(routing):
+    # The same permissive lexemes as the v1 JSON path, without intermediate
+    # maps. Author and source routing stay independent.
+    return (tuple(str(routing.get(key) or "") for key in _ROUTING_STRINGS)
+            + tuple(routing.get(key) is True for key in _ROUTING_FLAGS))
+
+
+def canonical_message_direct_batch(evaluator, rows):
+    """Typed companion of the exact selected native evaluator.
+
+    Prepared rows only, no I/O or authorization changes. This seam is not yet
+    selected by a production consumer; it never retries another ABI.
+    """
+    from .rust_core_binding import _native_companion_for, _checked_object_response
+    from uuid import uuid4
+
+    try:
+        if type(rows) is not list or not 1 <= len(rows) <= 2048:
+            raise CoreBindingError()
+        selected = _native_companion_for(evaluator, "evaluate_message_pairs")
+        if selected is None:
+            raise CoreBindingError()
+        packed, identities = [], []
+        for row in rows:
+            if (type(row) is not tuple or len(row) != 2
+                    or any(type(kwargs) is not dict for kwargs in row)):
+                raise CoreBindingError()
+            author_kwargs, source_kwargs = (dict(values) for values in row)
+            author_routing = dict(author_kwargs.pop("routing", None) or {})
+            source_routing = dict(source_kwargs.pop("routing", None) or {})
+            author = _author_value(**author_kwargs)
+            identity, source = _source_values(**source_kwargs)
+            if any(author[key] != identity[key] for key in
+                   ("channel","account_ref","conversation_kind","peer_id","direction")):
+                raise CoreBindingError()
+            packed.append((tuple(author.values()), tuple(source.values()),
+                           _routing_tuple(author_routing), _routing_tuple(source_routing)))
+            identities.append(identity)
+        request_id = uuid4().hex
+        outcome = _checked_object_response(selected[1](request_id, packed), request_id)
+        if type(outcome) is not list or len(outcome) != len(identities):
+            raise CoreBindingError()
+        result = []
+        for identity, pair in zip(identities, outcome):
+            if type(pair) is not list or len(pair) != 2:
+                raise CoreBindingError()
+            result.append((_checked_author(pair[0]), _checked_source(identity, pair[1])))
+        return result
+    except Exception:
+        raise CoreBindingError() from None
+
+
 def _native_projection(evaluator, kind, value, routing):
     try:
         return evaluate_result(evaluator, "message.project_" + kind,

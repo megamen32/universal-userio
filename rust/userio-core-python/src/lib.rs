@@ -6,6 +6,8 @@ use pyo3::{
     IntoPyObjectExt,
 };
 use serde_json::{Map, Number, Value};
+mod message_projection;
+use message_projection::evaluate_message_pairs;
 
 // A bounded batch of the existing v1 envelopes, not a new domain command.
 const MAX_BATCH: usize = 4096;
@@ -359,5 +361,6 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
+    module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;
     Ok(())
 }
