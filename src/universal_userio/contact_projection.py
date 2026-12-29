@@ -1,7 +1,7 @@
 """One registered contact projection adapter, selected by the existing core mode."""
 import re
 
-from .rust_core_binding import CoreBindingError, evaluate_result, native_batch_evaluator_for
+from .rust_core_binding import CoreBindingError, evaluate_result, native_contact_evaluator_for
 
 
 # REMOVE_AFTER 2027-02-21: retire the explicit Python reference mode for
@@ -50,12 +50,19 @@ def project_registered_telegram_contact(evaluate, account_ref, requested_usernam
     if evaluate is None:
         projection = _python_reference(account_ref, requested_username, result)
     else:
-        companion = native_batch_evaluator_for(evaluate)
+        companion = native_contact_evaluator_for(evaluate)
         if companion is not None:
-            return project_registered_telegram_contact_object(
+            return project_registered_telegram_contact_direct(
                 companion, account_ref, requested_username, result)
         projection = evaluate_result(evaluate, "contact.telegram_projection",
                                      _contact_input(account_ref, requested_username, result))
+    return _checked_contact_projection(result, projection)
+
+
+def project_registered_telegram_contact_direct(evaluate_one, account_ref, requested_username, result):
+    """Typed direct object call; reuse the exact consumer-side result validation."""
+    from .rust_core_binding import evaluate_direct_contact
+    projection = evaluate_direct_contact(evaluate_one, account_ref, requested_username, result)
     return _checked_contact_projection(result, projection)
 
 

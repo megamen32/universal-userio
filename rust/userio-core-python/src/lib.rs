@@ -160,8 +160,6 @@ fn contact_object_response<'py>(
     py: Python<'py>,
     request: &Bound<'py, PyAny>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    use userio_core::contact_projection::{project, ContactFields};
-
     let Ok(request) = request.cast_exact::<PyDict>() else {
         return Ok(None);
     };
@@ -215,6 +213,20 @@ fn contact_object_response<'py>(
     let Ok(result) = result.cast_exact::<PyDict>() else {
         return Ok(None);
     };
+
+    Ok(Some(contact_response(py, id, account, requested, result)?))
+}
+
+// Shared exact contact object projection. Both ABI entry points retain the
+// same graph validation, core algorithm and correlated result envelope.
+fn contact_response<'py>(
+    py: Python<'py>,
+    id: &str,
+    account: &str,
+    requested: &str,
+    result: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use userio_core::contact_projection::{project, ContactFields};
 
     // Preserve generic graph validation even for unused provider metadata.
     // Common exact strings are validated without allocating a serde value;
@@ -272,7 +284,27 @@ fn contact_object_response<'py>(
             response.set_item("result", result)?;
         }
     }
-    Ok(Some(response.into_any()))
+    Ok(response.into_any())
+}
+
+// The selected single-contact consumer avoids a generic singleton batch.
+// Strict plain types and explicit correlated error handling remain required.
+#[pyfunction]
+fn evaluate_contact<'py>(
+    py: Python<'py>,
+    request_id: &Bound<'py, PyAny>,
+    account: &Bound<'py, PyAny>,
+    requested: &Bound<'py, PyAny>,
+    result: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let id = plain_string(Some(request_id)).ok_or_else(invalid_request)?;
+    if id.is_empty() || id.chars().count() > 512 {
+        return Err(invalid_request());
+    }
+    let account = plain_string(Some(account)).ok_or_else(invalid_request)?;
+    let requested = plain_string(Some(requested)).ok_or_else(invalid_request)?;
+    let result = result.cast_exact::<PyDict>().map_err(|_| invalid_request())?;
+    contact_response(py, id, account, requested, result)
 }
 
 /// Evaluate independent v1 requests in order using the existing pure
@@ -317,5 +349,6 @@ fn evaluate_batch<'py>(
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
+    module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     Ok(())
 }

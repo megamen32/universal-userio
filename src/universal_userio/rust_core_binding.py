@@ -53,8 +53,8 @@ def evaluate_result(evaluate, operation, payload):
         raise CoreBindingError() from None
 
 
-def native_batch_evaluator_for(evaluate):
-    """Object companion of the *same* selected native evaluator.
+def _native_companion_for(evaluate, companion_name):
+    """Named object companion of the *same* selected native evaluator.
 
     The configured mode and callable are already fixed by the caller.
     Explicitly injected Python byte evaluators (including test fixtures) retain
@@ -68,7 +68,7 @@ def native_batch_evaluator_for(evaluate):
         native_callable = (isinstance(evaluate, BuiltinFunctionType)
                            and getattr(evaluate, "__module__", None) == "_userio_core")
         if module is not None and getattr(module, "evaluate", None) is evaluate:
-            companion = getattr(module, "evaluate_batch", None)
+            companion = getattr(module, companion_name, None)
             if isinstance(evaluate, BuiltinFunctionType):
                 # PyO3 registers these as C functions bound to the exact
                 # imported module (wrap_pyfunction!(..., module)).
@@ -77,11 +77,11 @@ def native_batch_evaluator_for(evaluate):
                         or not isinstance(companion, BuiltinFunctionType)
                         or companion.__self__ is not module
                         or companion.__module__ != "_userio_core"
-                        or companion.__name__ != "evaluate_batch"):
+                        or companion.__name__ != companion_name):
                     raise CoreBindingError()
-                return companion
+                return module, companion
             if callable(companion):
-                return companion
+                return module, companion
             if isinstance(module, ModuleType):
                 raise CoreBindingError()
         elif native_callable:
@@ -89,6 +89,64 @@ def native_batch_evaluator_for(evaluate):
             # not pick up a replacement module's evaluator or another path.
             raise CoreBindingError()
         return None
+    except Exception:
+        raise CoreBindingError() from None
+
+
+def native_batch_evaluator_for(evaluate):
+    selected = _native_companion_for(evaluate, "evaluate_batch")
+    return selected[1] if selected is not None else None
+
+
+# A single genuine selected extension binding per process. Cache identities,
+# never payloads; a replacement module or companion must fail closed even
+# after the first validated contact call.
+_native_contact_binding = None
+
+
+def native_contact_evaluator_for(evaluate):
+    global _native_contact_binding
+    try:
+        cached = _native_contact_binding
+        if cached is not None and cached[0] is evaluate:
+            _, module, companion = cached
+            if (sys.modules.get("_userio_core") is not module
+                    or getattr(module, "evaluate", None) is not evaluate
+                    or getattr(module, "evaluate_contact", None) is not companion):
+                raise CoreBindingError()
+            return companion
+        selected = _native_companion_for(evaluate, "evaluate_contact")
+        if selected is None:
+            return None
+        module, companion = selected
+        if isinstance(evaluate, BuiltinFunctionType):
+            if (sys.modules.get("_userio_core") is not module
+                    or getattr(module, "evaluate", None) is not evaluate
+                    or getattr(module, "evaluate_contact", None) is not companion):
+                raise CoreBindingError()
+            _native_contact_binding = evaluate, module, companion
+        return companion
+    except Exception:
+        raise CoreBindingError() from None
+
+
+def _checked_object_response(row, request_id):
+    if (type(row) is not dict or not all(type(key) is str for key in row)
+            or set(row) != {"version", "request_id", "ok", "result"}
+            or type(row["version"]) is not int or row["version"] != 1
+            or type(row["request_id"]) is not str or row["request_id"] != request_id
+            or row["ok"] is not True
+            or type(row["result"]) not in (dict, list, str, int, float, bool, type(None))):
+        raise CoreBindingError()
+    return row["result"]
+
+
+def evaluate_direct_contact(evaluate_one, account_ref, requested_username, result):
+    """One typed call, one correlated object result, never retry another ABI."""
+    try:
+        request_id = uuid.uuid4().hex
+        row = evaluate_one(request_id, account_ref, requested_username, result)
+        return _checked_object_response(row, request_id)
     except Exception:
         raise CoreBindingError() from None
 
@@ -119,14 +177,7 @@ def evaluate_batch(evaluate_many, calls):
             raise CoreBindingError()
         results = []
         for request_id, row in zip(request_ids, response):
-            if (type(row) is not dict or set(row) != {"version", "request_id", "ok", "result"}
-                    or not all(type(key) is str for key in row)
-                    or type(row["version"]) is not int or row["version"] != 1
-                    or type(row["request_id"]) is not str or row["request_id"] != request_id
-                    or row["ok"] is not True
-                    or type(row["result"]) not in (dict, list, str, int, float, bool, type(None))):
-                raise CoreBindingError()
-            results.append(row["result"])
+            results.append(_checked_object_response(row, request_id))
         return results
     except Exception:
         # Never leak an evaluator exception or its potentially private request.

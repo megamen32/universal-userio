@@ -30,14 +30,12 @@ def test_selected_contact_uses_native_companion_once_and_preserves_projection(mo
     def old(raw):
         byte_calls.append(raw)
         raise AssertionError("selected contact must use native object binding")
-    def many(requests):
-        object_calls.append(requests)
-        assert len(requests) == 1
-        request = requests[0]
-        assert request["operation"] == "contact.telegram_projection"
-        assert request["input"] == {"account_ref":ACCOUNT, "requested_username":USERNAME, "result":RESULT}
-        return [response(request)]
-    module.evaluate, module.evaluate_batch = old, many
+    def direct(request_id, account_ref, requested_username, result):
+        object_calls.append(request_id)
+        assert (account_ref, requested_username, result) == (ACCOUNT, USERNAME, RESULT)
+        return response({"request_id": request_id})
+    module.evaluate = module.evaluate_batch = old
+    module.evaluate_contact = direct
     registry = selected_registry(monkeypatch, module)
     assert registry.project_telegram_contact(ACCOUNT, USERNAME, RESULT) == PROJECTION
     assert len(object_calls) == 1
@@ -51,19 +49,19 @@ def test_selected_contact_fails_closed_never_calls_byte_fallback(monkeypatch, fa
     def old(raw):
         byte_calls.append(raw)
         return json.dumps(response(json.loads(raw))).encode()
-    def many(requests):
-        object_calls.append(requests)
+    def direct(request_id, account_ref, requested_username, result):
+        object_calls.append(request_id)
         if failure == "exception":
             raise RuntimeError("PRIVATE")
-        row = response(requests[0])
+        row = response({"request_id": request_id})
         if failure == "wrong_peer":
             row["result"] = {**PROJECTION, "peer_id":"999"}
         else:
             row["request_id"] = "unrelated"
-        return [row]
-    module.evaluate = old
+        return row
+    module.evaluate = module.evaluate_batch = old
     if failure != "missing":
-        module.evaluate_batch = many
+        module.evaluate_contact = direct
     registry = selected_registry(monkeypatch, module)
     with pytest.raises(ConnectorError, match="^unknown$"):
         registry.project_telegram_contact(ACCOUNT, USERNAME, RESULT)
@@ -75,7 +73,7 @@ def test_explicit_python_mode_never_uses_object_or_bytes(monkeypatch):
     module = ModuleType("_userio_core")
     def refused(_):
         raise AssertionError("Python rollback must be independent of native")
-    module.evaluate = module.evaluate_batch = refused
+    module.evaluate = module.evaluate_batch = module.evaluate_contact = refused
     registry = selected_registry(monkeypatch, module, "python")
     assert registry.project_telegram_contact(ACCOUNT, USERNAME, RESULT) == PROJECTION
 
@@ -97,7 +95,7 @@ def test_injected_evaluator_is_not_replaced_by_another_modules_batch(monkeypatch
     module = ModuleType("_userio_core")
     def refused(_):
         raise AssertionError("must not switch evaluator identity")
-    module.evaluate = module.evaluate_batch = refused
+    module.evaluate = module.evaluate_batch = module.evaluate_contact = refused
     monkeypatch.setitem(sys.modules, "_userio_core", module)
     seen = []
     def injected(raw):
@@ -125,20 +123,20 @@ def test_genuine_selected_builtin_refuses_wrong_companion_identity(monkeypatch, 
             self.__name__ = name
             self.__module__ = module_name
 
-        def __call__(self, requests):
-            invoked.append(requests)
+        def __call__(self, *args):
+            invoked.append(args)
             raise AssertionError("unverified function must not be called")
 
     monkeypatch.setattr(binding, "BuiltinFunctionType", FixtureBuiltin)
     module.evaluate = FixtureBuiltin(module, "evaluate")
     if damage == "python":
-        module.evaluate_batch = lambda requests: invoked.append(requests)
+        module.evaluate_contact = lambda *args: invoked.append(args)
     elif damage == "foreign":
-        module.evaluate_batch = FixtureBuiltin(ModuleType("_userio_core"), "evaluate_batch")
+        module.evaluate_contact = FixtureBuiltin(ModuleType("_userio_core"), "evaluate_contact")
     elif damage == "wrong_name":
-        module.evaluate_batch = FixtureBuiltin(module, "evaluate")
+        module.evaluate_contact = FixtureBuiltin(module, "evaluate")
     else:
-        module.evaluate_batch = FixtureBuiltin(module, "evaluate_batch", "different")
+        module.evaluate_contact = FixtureBuiltin(module, "evaluate_contact", "different")
     registry = selected_registry(monkeypatch, module)
     with pytest.raises(ConnectorError, match="^unknown$"):
         registry.project_telegram_contact(ACCOUNT, USERNAME, RESULT)
