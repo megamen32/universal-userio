@@ -484,6 +484,10 @@ def handler(
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             presented = self.headers.get('Authorization', '')
+            if path.startswith('/v1/account-links/'):
+                from .account_links import handle
+                handle(self, service._store, path.removeprefix('/v1/account-links/'), presented)
+                return
             matches = authenticate(inbound_connectors, presented)
             if path == ARCHIVE_PATH:
                 # Never fall through to generic owner/service/personal authorization.

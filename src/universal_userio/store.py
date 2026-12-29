@@ -378,6 +378,15 @@ class SQLiteUserIOStore:
                 scope TEXT
             );
             CREATE INDEX IF NOT EXISTS api_tokens_user_idx ON api_tokens(user_id,revoked_at);
+            CREATE TABLE IF NOT EXISTS account_links (
+                id TEXT PRIMARY KEY, token TEXT NOT NULL, attempt TEXT NOT NULL,
+                product_id TEXT NOT NULL, destination TEXT NOT NULL, expires INTEGER NOT NULL,
+                ticket TEXT UNIQUE, browser TEXT, consent INTEGER DEFAULT 0,
+                state TEXT DEFAULT 'awaiting_person', reason TEXT, account TEXT, name TEXT,
+                premium INTEGER, slot TEXT, UNIQUE(token,attempt)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS active_link ON account_links(account)
+                WHERE state='connected' OR reason='logout_pending';
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS oauth_clients (
                 id TEXT PRIMARY KEY,
