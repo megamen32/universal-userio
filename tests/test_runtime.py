@@ -199,7 +199,30 @@ def test_database_warmup_missing_file_does_not_fail_start(tmp_path, caplog):
     assert "userio database warmup complete" in caplog.text
 
 
-def test_main_starts_database_warmup_before_serving():
-    source = Path(__file__).parents[1] / "src" / "universal_userio" / "runtime.py"
-    text = source.read_text(encoding="utf-8")
-    assert text.index("start_database_warmup(") < text.index("server.serve_forever()")
+def test_main_starts_database_warmup_before_serving(tmp_path, monkeypatch):
+    import universal_userio.runtime as runtime
+
+    database = tmp_path / "userio.sqlite3"
+    database.write_bytes(b"database")
+    read_complete = threading.Event()
+
+    original_start = runtime.start_database_warmup
+
+    def start_warmup(path):
+        return original_start(path, record=lambda _bytes: read_complete.set())
+
+    class WarmupMarker(RuntimeError):
+        pass
+
+    def fake_build_service(environment):
+        assert environment["USERIO_DB_PATH"] == str(database)
+        assert read_complete.wait(timeout=2), "main opened the service before database warmup"
+        raise WarmupMarker
+
+    monkeypatch.setattr(runtime, "start_database_warmup", start_warmup)
+    monkeypatch.setattr(runtime, "build_service", fake_build_service)
+    monkeypatch.setenv("USERIO_DB_PATH", str(database))
+    monkeypatch.setenv("USERIO_API_TOKEN", "test-token")
+
+    with pytest.raises(WarmupMarker):
+        runtime.main()
