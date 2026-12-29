@@ -126,6 +126,37 @@ def seed_owner_from_file(store: SQLiteUserIOStore, path: str | Path) -> bool:
     return True
 
 
+def enroll_configured_legacy_accounts(
+    store: SQLiteUserIOStore,
+    environment: Mapping[str, str],
+    *,
+    sms_gateway: object | None,
+) -> None:
+    """Enroll only the unambiguous built-in accounts before conversation binding."""
+    if sms_gateway is not None:
+        user_id = environment.get("USERIO_SMS_USER_ID", store.default_user_id).strip()
+        sms_accounts = [a for a in store.accounts(user_id=user_id) if a["provider"] == "sms"]
+        if not sms_accounts:
+            store.register_account(
+                account_id="sms", provider="sms", display_name="SMS · устройство по умолчанию",
+                can_read=True, can_reply=True, credential_ref="sms-native:default",
+                user_id=user_id,
+            )
+
+    session_file = environment.get("USERIO_CHATGPT_SESSION_FILE", "").strip()
+    if session_file:
+        user_id = environment.get("USERIO_CHATGPT_USER_ID", store.default_user_id).strip()
+        chatgpt_accounts = [
+            a for a in store.accounts(user_id=user_id) if a["provider"] == "chatgpt"
+        ]
+        if not chatgpt_accounts:
+            store.register_account(
+                account_id="chatgpt", provider="chatgpt", display_name="ChatGPT · сессия по умолчанию",
+                can_read=True, can_reply=True, credential_ref="chatgpt-session:" + session_file,
+                user_id=user_id,
+            )
+
+
 def telegram_outbox_from_env(environment: Mapping[str, str], *, store=None):
     """Prefer the telegram-qr connector HTTP outbox; fall back to in-process Telethon."""
     qr_url = environment.get("USERIO_TELEGRAM_QR_URL", "").strip()
@@ -152,6 +183,7 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     if bool(sms_url) != bool(sms_token):
         raise ValueError("USERIO_SMS_GATEWAY_URL and USERIO_SMS_GATEWAY_TOKEN must be set together")
     gateway = AndroidSmsGatewayClient(sms_url, sms_token) if sms_url else None
+    enroll_configured_legacy_accounts(store, environment, sms_gateway=gateway)
     sms_user_id = environment.get("USERIO_SMS_USER_ID", store.default_user_id).strip()
     sms_manual_approve = environment.get("USERIO_SMS_MANUAL_APPROVE_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
     max_client = None
