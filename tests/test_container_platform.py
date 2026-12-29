@@ -136,32 +136,50 @@ def test_queued_job_runs_before_next_expensive_scan(tmp_path, monkeypatch):
     assert scan_at == 2.0
     assert json.loads((jobs / f'{call_id}.json').read_text())['status'] == 'COMPLETE'
 
-def test_transcriptions_runs_queued_job_and_loops_three_rounds(tmp_path, monkeypatch):
+def test_transcriptions_checks_queued_jobs_each_second_and_scans_idle_once(tmp_path, monkeypatch):
     recordings = tmp_path / 'recordings'
     jobs = recordings / '.container-jobs'
     jobs.mkdir(parents=True)
     call_id = '123e4567-e89b-12d3-a456-426614174010'
     queue = jobs / f'{call_id}.json'
-    queue.write_text(json.dumps({'id': call_id, 'status': 'QUEUED'}))
     monkeypatch.setattr(platform, 'RECORDINGS', recordings)
     monkeypatch.setattr(platform, 'JOBS', jobs)
     monkeypatch.setattr(platform.signal, 'signal', lambda *a: None)
-    monkeypatch.setattr(platform.subprocess, 'run', lambda *a, **k: type('Result', (), {'returncode': 0})())
-    rounds = {'count': 0}
-    class StopRounds(Exception): pass
-    def sleep(_):
-        rounds['count'] += 1
-        if rounds['count'] == 3:
+
+    clock = {'now': 0.0}
+    monkeypatch.setattr(platform.time, 'monotonic', lambda: clock['now'])
+    scans = {'count': 0}
+    monkeypatch.setattr(platform, 'recover_transcription_jobs',
+                        lambda: scans.__setitem__('count', scans['count'] + 1) or 0)
+    runs = []
+    started_at = []
+    monkeypatch.setattr(
+        platform.subprocess, 'run',
+        lambda args, **kwargs: (started_at.append(clock['now']) or runs.append(args) or type('Result', (), {'returncode': 0})()),
+    )
+
+    class StopRounds(Exception):
+        pass
+
+    def sleep(seconds):
+        clock['now'] += seconds
+        if clock['now'] == 5.0:
+            queue.write_text(json.dumps({'id': call_id, 'status': 'QUEUED'}))
+        if clock['now'] >= 62.0:
             raise StopRounds()
+
     monkeypatch.setattr(platform.time, 'sleep', sleep)
     try:
         platform.transcriptions()
     except StopRounds:
         pass
     else:
-        raise AssertionError('transcriptions did not run three rounds')
-    assert json.loads(queue.read_text())['status'] == 'COMPLETE'
+        raise AssertionError('transcriptions did not run until the idle interval')
 
+    assert runs, 'the queued job written at second 5 was not started'
+    assert started_at[0] < 7.0
+    assert json.loads(queue.read_text())['status'] == 'COMPLETE'
+    assert scans['count'] == 2
 
 def test_process_round_uses_agentcall_transcriber_path(tmp_path, monkeypatch):
     recordings = tmp_path / 'recordings'
