@@ -177,3 +177,22 @@ def test_workflow_shadow_step_keeps_full_required_gate():
     assert 'if:' not in step
     assert '\n      - run: python -m pytest -q -n auto\n' in rest
     assert 'fetch-depth: 0' in before
+
+
+def test_existing_public_gate_runs_locked_shared_core_and_one_wire_fixture():
+    root=Path(__file__).resolve().parents[1]
+    workflow=(root/'.github/workflows/public-build.yml').read_text()
+    test_job=workflow.split('  tests:\n',1)[1].split('\n  web:',1)[0]
+    marker='      - name: Test shared Rust core and compiled wire parity\n'
+    assert test_job.count(marker)==1
+    before,after=test_job.split(marker)
+    step,full_gate=after.split('      - run: python -m pytest -q -n auto\n',1)
+    assert 'rustup toolchain install 1.95.0 --profile minimal' in before
+    assert 'python -m pip install ' in before
+    assert 'if:' not in step and 'continue-on-error:' not in step
+    assert step.count('cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml')==1
+    assert step.count('cargo +1.95.0 build --locked --manifest-path rust/userio-core/Cargo.toml --bin userio-core')==1
+    assert step.count('PYTHONPATH=src python tests/test_rust_delivery_state_reference.py --binary rust/userio-core/target/debug/userio-core')==1
+    assert 'test_rust_core_read_contract_reference.py --binary' not in step
+    assert not full_gate.strip()
+    assert (root/'rust/userio-core/Cargo.lock').is_file()
