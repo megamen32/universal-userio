@@ -186,6 +186,33 @@ def summary(samples, metric):
     return f"{median(values):g}[{min(values)},{max(values)}]"
 
 
+def phase_lines(samples, phase):
+    reset_key = f"{phase}_phase_reset"
+    extra_key = f"{phase}_peak_extra_kib"
+    reset = [x[reset_key] for x in samples]
+    def peak(sample):
+        return sample["snapshots"][f"{phase}_after"]["hwm_kib"]
+    def extra(sample):
+        return sample[extra_key]
+    # VmHWM is a phase peak only if the subprocess successfully reset it.
+    # Historical peaks and exact phase peaks must never share one median.
+    if all(reset):
+        return [f"phase_peak_rss={summary(samples, peak)} "
+                f"phase_peak_extra_rss={summary(samples, extra)}"]
+    if not any(reset):
+        return [f"historical_hwm={summary(samples, peak)} "
+                f"additional_historical_hwm_lower_bound={summary(samples, extra)}"]
+    lines = ["mixed reset availability; individual phase records only"]
+    for sample in samples:
+        if sample[reset_key]:
+            lines.append(f"reset=True phase_peak_rss={peak(sample)} "
+                         f"phase_peak_extra_rss={extra(sample)}")
+        else:
+            lines.append(f"reset=False historical_hwm={peak(sample)} "
+                         f"additional_historical_hwm_lower_bound={extra(sample)}")
+    return lines
+
+
 def run():
     if not sys.platform.startswith("linux"):
         raise RuntimeError("RSS benchmark requires Linux hosted wheel job")
@@ -216,9 +243,7 @@ def run():
             ("binding_rss", snap("binding_import")), ("fixture_rss", snap("fixture_ready")),
             ("process_peak", lambda x: x["process_peak_rss_kib"]),
             ("rusage_peak", lambda x: x["process_rusage_maxrss_kib"]),
-            ("cold_phase_peak", lambda x: x["snapshots"]["cold_after"]["hwm_kib"]),
             ("steady_baseline_rss", snap("steady_before")),
-            ("steady_phase_peak", lambda x: x["snapshots"]["steady_after"]["hwm_kib"]),
             ("steady_retained_delta", lambda x: x["steady_retained_rss_delta_kib"]),
         )
         print(f"native RAM {route}: count={samples[0]['count']} "
@@ -226,22 +251,8 @@ def run():
               f"native_loaded={samples[0]['native_module_loaded']} "
               + " ".join(f"{key}={summary(samples, get)}" for key, get in metrics))
         for phase in ("cold", "steady"):
-            reset = [x[f"{phase}_phase_reset"] for x in samples]
-            # Do not combine exact phase reset and historical-HWM lower-bound
-            # samples under one misleading median.
-            if all(reset):
-                label = "phase_peak_extra_rss"
-            elif not any(reset):
-                label = "additional_historical_hwm_lower_bound"
-            else:
-                print(f"native RAM {route} {phase}: mixed reset availability; "
-                      "individual phase records only")
-                for sample in samples:
-                    print(f"reset={sample[f'{phase}_phase_reset']} "
-                          f"extra_kib={sample[f'{phase}_peak_extra_kib']}")
-                continue
-            print(f"native RAM {route} {phase}: "
-                  f"{label}={summary(samples, lambda x: x[f'{phase}_peak_extra_kib'])}")
+            for line in phase_lines(samples, phase):
+                print(f"native RAM {route} {phase}: {line}")
 
 
 def self_test():
@@ -252,6 +263,19 @@ def self_test():
     assert phase_extra(before, after, True) == 30
     assert phase_extra(before, after, False) == 5
     assert phase_extra(before, {"hwm_kib": 125}, False) == 0
+    def fixture(reset, peak, extra):
+        return {"steady_phase_reset": reset, "steady_peak_extra_kib": extra,
+                "snapshots": {"steady_after": {"hwm_kib": peak}}}
+    exact = fixture(True, 130, 30)
+    fallback = fixture(False, 180, 5)
+    assert phase_lines([exact, fixture(True, 140, 40)], "steady") == [
+        "phase_peak_rss=135[130,140] phase_peak_extra_rss=35[30,40]"]
+    assert phase_lines([fallback, fixture(False, 190, 0)], "steady") == [
+        "historical_hwm=185[180,190] additional_historical_hwm_lower_bound=2.5[0,5]"]
+    assert phase_lines([exact, fallback], "steady") == [
+        "mixed reset availability; individual phase records only",
+        "reset=True phase_peak_rss=130 phase_peak_extra_rss=30",
+        "reset=False historical_hwm=180 additional_historical_hwm_lower_bound=5"]
     assert len(ROUTES) == 8 and all(
         {mode for f, mode in ROUTES.values() if f == family} == {"python", "rust"}
         for family in ("message", "contact", "search"))
