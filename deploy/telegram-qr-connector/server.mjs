@@ -1335,11 +1335,11 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
       if (control.stopped) break;
       resolveReady(true);
       setSync(slot, { status: "connecting" });
-      await withTimeout(() => client.connect(), `${slot}:connect`, syncOperationTimeoutMs);
+      await withTimeout(() => client.connect(), `${slot}:connect`, syncOperationTimeoutMs, () => client.disconnect());
       // A revoked auth key and a slow network both make the GramJS boolean
       // false. Classify the real provider answer so the owner gets a relogin
       // instruction instead of an endless "not connected" retry loop.
-      const auth = await withTimeout(() => probeAuthorization(client, Api), `${slot}:authorization`, syncOperationTimeoutMs);
+      const auth = await withTimeout(() => probeAuthorization(client, Api), `${slot}:authorization`, syncOperationTimeoutMs, () => client.disconnect());
       if (!auth.authorized) {
         setSync(slot, { status: auth.terminal ? "relogin-required" : "connecting",
           lastError: `auth ${auth.code}`, authCode: auth.code });
@@ -1349,7 +1349,7 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
         authTerminal = auth.terminal;
         throw failure;
       }
-      const me = await withTimeout(() => client.getMe(), `${slot}:identity`, syncOperationTimeoutMs);
+      const me = await withTimeout(() => client.getMe(), `${slot}:identity`, syncOperationTimeoutMs, () => client.disconnect());
       if (control.stopped || disconnectedSlots.has(slot)) break;
       const accountId = `telegram:${me.id}`;
       saveSlotProfile(slot, accountId);
@@ -1378,9 +1378,9 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
       let chats = 0;
       // Bots receive push updates but cannot enumerate user dialogs/contacts.
       if (!me.bot) {
-        await withTimeout(() => syncContactProfiles(client, accountId, postUserIO), `${slot}:contacts`, syncOperationTimeoutMs).catch(error => console.error("contact index failed"));
-        chats = await withTimeout(() => backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me), `${slot}:dialogs`, syncOperationTimeoutMs);
-        await withTimeout(() => refreshUnreadSnapshot(client, accountId), `${slot}:unread`, syncOperationTimeoutMs).catch(error => console.error("unread snapshot failed"));
+        await withTimeout(() => syncContactProfiles(client, accountId, postUserIO), `${slot}:contacts`, syncOperationTimeoutMs, () => client.disconnect()).catch(error => console.error("contact index failed"));
+        chats = await withTimeout(() => backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me), `${slot}:dialogs`, syncOperationTimeoutMs, () => client.disconnect());
+        await withTimeout(() => refreshUnreadSnapshot(client, accountId), `${slot}:unread`, syncOperationTimeoutMs, () => client.disconnect()).catch(error => console.error("unread snapshot failed"));
       }
       if (control.stopped || disconnectedSlots.has(slot)) break;
       setSync(slot, { status: "live", chats, lastError: "", lastSyncAt: Date.now() });
