@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import re
 
+from .rust_core_binding import CoreBindingError, evaluate_result
+
 TYPES = ('bold', 'italic', 'link', 'quote')
 MAX_SPANS = 100
 _KEYS = {'type', 'offset', 'length', 'url'}
@@ -50,8 +52,45 @@ def _span(item, edges: set[int], shift: int):
     return span
 
 
-def normalize(text: str, entities, *, shift: int = 0) -> list[dict]:
+def _native_entities(text: str, entities, shift: int) -> list[dict]:
+    # Transport only exact JSON lexemes. Python's unbounded integers and the
+    # stripped-prefix adjustment stay here; invalid styles are simply absent.
+    if not isinstance(entities, list) or not entities or len(entities) > MAX_SPANS:
+        return []
+    maximum = 2 * len(text)
+    wire = []
+    for item in entities:
+        if not isinstance(item, dict) or set(item) - _KEYS:
+            return []
+        offset, length = item.get('offset'), item.get('length')
+        if type(offset) is not int or type(length) is not int:
+            return []
+        offset -= shift
+        if not 0 <= offset <= maximum or not 0 < length <= maximum:
+            return []
+        kind = item.get('type')
+        span = {'type': kind, 'offset': offset, 'length': length}
+        if kind == 'link':
+            span['url'] = item.get('url')
+        wire.append(span)
+    return wire
+
+
+def normalize(text: str, entities, *, shift: int = 0, evaluator=None) -> list[dict]:
     """Valid spans over ``text`` sorted by offset, or an empty list if any is broken."""
+    if evaluator is not None:
+        wire = _native_entities(text, entities, shift)
+        if not wire:
+            return []
+        try:
+            result = evaluate_result(evaluator, "draft.normalize_spans", {"text": text, "entities": wire})
+        except CoreBindingError:
+            return []  # Formatting is optional, even if the selected core fails.
+        if (type(result) is dict and set(result) == {"spans"} and type(result["spans"]) is list
+                and all(type(span) is dict for span in result["spans"])):
+            return result["spans"]
+        return []
+    # REMOVE_AFTER 2027-03-31: duplicate Python span normalization, after native parity and cutover.
     if not isinstance(entities, list) or not entities or len(entities) > MAX_SPANS:
         return []
     edges = _edges(text)
@@ -61,10 +100,10 @@ def normalize(text: str, entities, *, shift: int = 0) -> list[dict]:
     return sorted(spans, key=lambda span: (span['offset'], -span['length']))
 
 
-def for_body(raw_text, body: str, entities) -> list[dict]:
+def for_body(raw_text, body: str, entities, *, evaluator=None) -> list[dict]:
     """Spans of the submitted text, moved onto the body that UserIO stores stripped."""
     raw = str(raw_text or '')
-    return normalize(body, entities, shift=_units(raw[:len(raw) - len(raw.lstrip())]))
+    return normalize(body, entities, shift=_units(raw[:len(raw) - len(raw.lstrip())]), evaluator=evaluator)
 
 
 def save(store, draft_id: str, spans: list[dict], *, user_id=None) -> None:

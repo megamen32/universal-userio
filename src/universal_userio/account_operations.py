@@ -2,6 +2,7 @@
 import hashlib
 
 from . import connector_source, stored_account
+from .rust_core_binding import store_read_evaluator
 
 READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation', 'own_profile')
 WRITE = ('delete_own', 'join_group', 'forward', 'set_profile')
@@ -54,7 +55,8 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
     if 'entities' in data:
         # Styles reach only a connector, and only when they fit the text.
         from . import draft_formatting
-        spans = draft_formatting.normalize(str(data.get('text') or ''), data.pop('entities'))
+        spans = draft_formatting.normalize(str(data.get('text') or ''), data.pop('entities'),
+                                           evaluator=store_read_evaluator(api.store))
         if spans and registered and operation == 'forward':
             data['entities'] = spans
     if registered and operation != 'conversation':
