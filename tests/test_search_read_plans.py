@@ -35,3 +35,32 @@ def test_conversation_context_uses_unread_index(tmp_path):
     ).fetchone()[3]
     assert "messages_unread_conversation_idx" in plan
     store.close()
+
+
+def test_conversation_context_uses_two_queries_not_one_per_chat(tmp_path):
+    from contextlib import contextmanager
+
+    store = SQLiteUserIOStore(tmp_path / "query-count.sqlite3")
+    service = UserIOService(store, _Generator(), _Outbox())
+    one, _ = service.receive(InboxMessage("sms", "one", "one", "one", 1.0), route_id="sms")
+    two, _ = service.receive(InboxMessage("sms", "two", "two", "two", 2.0), route_id="sms")
+    original = store._read_connection
+    executed = []
+
+    @contextmanager
+    def traced_connection():
+        with original() as connection:
+            class Proxy:
+                def execute(self, sql, parameters=()):
+                    executed.append(str(sql))
+                    return connection.execute(sql, parameters)
+
+                def __getattr__(self, name):
+                    return getattr(connection, name)
+
+            yield Proxy()
+
+    store._read_connection = traced_connection
+    _conversation_context(store, store._user(None), [one, two])
+    assert len(executed) == 2
+    store.close()
