@@ -239,6 +239,9 @@ class QuestionActionConsent:
             ''', (actor.user_id, account_ref, f'{account_ref}|{peer_id}:{mid}')).fetchall()
         if not rows:
             return {'status': 'ordinary'}
+        # A shape check has no approved text digest and must never dispatch.
+        if message_sha256 is None:
+            return {'status': 'review'}
         row = rows[0]
         if (len(rows) != 1 or row['holder'] != actor.holder or not row['action_id']
                 or row['body_sha256'] != message_sha256):

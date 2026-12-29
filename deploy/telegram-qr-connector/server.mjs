@@ -969,6 +969,13 @@ function getDotRelay(accountId,binding) {
           headers:{'Content-Type':'application/json',Authorization:`Bearer ${process.env.USERIO_API_TOKEN || ''}`},
           body:JSON.stringify(source),
         });
+        if(response.status===409){
+          const {error}=await response.json();
+          const reasons=new Map([['mirror_answer_requires_original_approval','pending'],
+            ['source_revision_changed','stale'],['original_question_source_mismatch','stale'],
+            ['not_bound_dot_owner_question','foreign_account'],['stale_holder_or_epoch','stale']]);
+          if(reasons.has(error))return {status:'held',reason:reasons.get(error)};
+        }
         if(response.status!==200)throw Error('mirror_question_not_confirmed');
         return response.json();
       },

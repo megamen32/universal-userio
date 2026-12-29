@@ -38,14 +38,18 @@ export function resolveMirrorReply(relay,replyTo){
 async function consumeQuestion(relay,message,receipt,body){
  const account=relay.botAccountId,peer=relay.peerId;
  const matches=Object.entries(relay.state.incoming).filter(([,r])=>r.echo===message.reply_to);
+ if(!matches.length)return null;
  const [key,entry]=matches[0]||[];
  if(matches.length!==1||key!==`${account}:${peer}:${receipt}`||entry.source!=='telegram'
     ||entry.status!=='accepted'||!nativeTelegramMessageId(receipt)
-    ||entry.source_message_ids?.length!==1||entry.source_message_ids[0]!==receipt)return null;
- const hash=textHash(body);
+    ||entry.source_message_ids?.length!==1||entry.source_message_ids[0]!==receipt)
+  return {status:'held',reason:'ambiguous_echo'};
+ const hash=body===null?null:textHash(body);
  const result=await relay.questionApproval({account_ref:account,peer_id:peer,
   source_provider_message_id:receipt,message_sha256:hash});
  if(result.status==='ordinary')return null;
+ if(body===null)return {status:'held',reason:'question_shape_requires_review'};
+ if(result.status==='held')return result;
  if(result.status!=='accepted'||result.question_delivery_state!=='sent'
     ||result.account_ref!==account||result.peer_id!==peer||result.source_provider_message_id!==receipt
     ||result.source_message_id!==`${account}|${peer}:${receipt}`||result.message_sha256!==hash
@@ -165,7 +169,11 @@ export class DotMirror{
     if(!old||old.hash!==hash||old.format_hash!==format_hash)state.candidates[m.id]={hash,format_hash,since:this.now()};
    }
    this.relay.save();let changed=false;
-   for(const m of newRows){
+   const retries=rows.slice(0,index+1).filter(m=>state.held[m.id]?.retryQuestion);
+   for(const m of [...retries,...newRows]){
+    const retry=state.held[m.id]?.retryQuestion;
+    if(retry&&(state.held[m.id].hash!==mirrorSourceHash(m)||state.held[m.id].replyTo!==m.reply_to
+      ||state.candidates[m.id]?.format_hash!==formatHash(m)))continue;
     if(!['user','assistant'].includes(m.role)){state.cursor=m.id;continue;}
     const origin=this.relay.mirrorOrigin(m);
     if(origin==='uncertain'){state.status='incoming_origin_uncertain';this.relay.save();return {status:state.status};}
@@ -178,6 +186,18 @@ export class DotMirror{
      state.held[m.id]={reason:sensitiveText(m.text)?'sensitive_content':'no_visible_text',hash:c.hash};state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;
     }
     let reply=resolveMirrorReply(this.relay,m.reply_to);
+    const holdQuestion=(reason,retryQuestion)=>{
+     if(state.held[m.id]?.reason!==reason)console.warn('dot mirror: question held for review:',reason);
+     state.held[m.id]={reason,hash:c.hash,replyTo:m.reply_to,retryQuestion};
+     if(!retry)state.cursor=m.id;
+     if(!retryQuestion)delete state.candidates[m.id];
+     changed=true;
+    };
+    if(this.relay.questionApproval&&m.reply_to&&Object.entries(this.relay.state.incoming).some(([key,r])=>
+      r.source==='telegram'&&r.echo===m.reply_to&&!key.startsWith(`${this.relay.botAccountId}:${this.relay.peerId}:`))){
+     holdQuestion('foreign_account',true);continue;
+    }
+    if(retry&&reply.status!=='resolved')continue;
     if(reply.status==='unresolved'&&this.relay.questionApproval){
      console.warn('dot mirror: unverified reply target, keeping ordinary message');
      reply={status:'none',receipt:null};
@@ -196,6 +216,17 @@ export class DotMirror{
     let parts;try{parts=m.text.trim()?mirrorParts(m,this.relay.labels):[];}catch{state.held[m.id]={reason:'oversize_requires_review',hash:c.hash};state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;}
     let formatted;try{formatted=mirrorPartEntities(m,parts);}catch{state.held[m.id]={reason:'format_requires_review',hash:c.hash};state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;}
     let media=null,caption=null,captionEntities=[];
+    let result;
+    if(this.relay.questionApproval&&m.reply_to&&reply.receipt){
+     if(this.relay.state.outgoing['mirror:'+m.id+':0']){state.blocked='delivery_requires_review';this.relay.save();return {status:state.blocked};}
+     try{result=await consumeQuestion(this.relay,m,reply.receipt,!imageCount&&parts.length===1?parts[0]:null);}
+     catch{holdQuestion('question_requires_review',false);continue;}
+     if(result?.status==='held'){
+      holdQuestion(result.reason,result.reason!=='question_shape_requires_review');continue;
+     }
+     if(!result&&retry)continue;
+     if(!result)console.warn('dot mirror: no verified question, keeping ordinary message');
+    }
     if(imageCount){
      if(typeof this.relay.sendMedia!=='function'){state.status='media_transport_requires_review';this.relay.save();return {status:state.status};}
      // Download, validate and stage ALL images before any irreversible send.
@@ -217,24 +248,13 @@ export class DotMirror{
     const pub={hash:c.hash,format_hash:c.format_hash,role:m.role,reply_to:m.reply_to||null,reply_receipt:reply.receipt,...(topic.known?{topic_id:topic.topicId}:{}),
      receipts:[],media_receipts:[],media_count:imageCount,
      media_sha256:media?.map(f=>f.sha256)||[],partHashes:parts.map(textHash),partFormats:formatted,status:'sending'};
-    if(this.relay.questionApproval&&m.reply_to&&reply.receipt&&!imageCount&&parts.length===1){
+    if(result){
      const key='mirror:'+m.id+':0';
-     if(this.relay.state.outgoing[key]){state.blocked='delivery_requires_review';this.relay.save();return {status:state.blocked};}
-     // A restart before local publication reads back the same fenced action.
-     let result;
-     try{result=await consumeQuestion(this.relay,m,reply.receipt,parts[0]);}
-     catch{
-      console.warn('dot mirror: question approval or receipt requires review');
-      state.held[m.id]={reason:'question_requires_review',hash:c.hash};
-      state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;
-     }
-     if(result){
       const receipt=result.provider_message_id;
       state.published[m.id]={...pub,status:'accepted',receipts:[receipt],question_receipt_ref:result.receipt_ref};
       this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,part:0,receipt,receipt_ref:result.receipt_ref};
-      state.cursor=m.id;delete state.candidates[m.id];changed=true;this.relay.save();continue;
-     }
-     console.warn('dot mirror: no verified question, keeping ordinary message');
+      if(!retry)state.cursor=m.id;
+      delete state.held[m.id];delete state.candidates[m.id];changed=true;this.relay.save();continue;
     }
     state.published[m.id]=pub;this.relay.save();
     if(imageCount){

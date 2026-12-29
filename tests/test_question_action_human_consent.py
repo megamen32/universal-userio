@@ -129,6 +129,20 @@ def approve_human(consent, human, action):
     )
 
 
+def test_pending_mirror_answer_survives_until_approved(fixture):
+    store, service, consent, provider, dot, human, action, lease, seq, _ = fixture
+    source = dict(account_ref=provider.account_ref, peer_id='12345', source_provider_message_id='77')
+    body = hashlib.sha256(b'dots:\nExact approved answer').hexdigest()
+    with pytest.raises(ValueError, match='requires_original_approval'):
+        consent.mirror_answer(dot, **source, message_sha256=body)
+    approve_human(consent, human, action)
+    assert consent.mirror_answer(dot, **source, message_sha256=None)['status'] == 'review'
+    assert provider.calls == 0
+    for _ in range(2):
+        assert consent.mirror_answer(dot, **source, message_sha256=body)['status'] == 'accepted'
+    assert provider.calls == 1
+
+
 def test_raw_dot_confirm_does_not_send_without_real_human_consent(fixture):
     store, service, consent, provider, dot, human, action, lease, seq, _ = fixture
     with pytest.raises(AccessDenied, match="original_human_consent_required"):

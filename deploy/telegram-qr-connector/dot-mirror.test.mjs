@@ -55,7 +55,7 @@ test('accepted explicit echo uses original approval once across restart',async()
  assert.deepEqual(f.sends,[]);
  assert.deepEqual(f.relay.state.mirror.published.reply.receipts,['201']);
 });
-test('foreign echo stays ordinary; uncertain approval never falls through to direct send',async()=>{
+test('foreign echo and uncertain approval never fall through to direct send',async()=>{
  let approvals=0;
  const f=fixture({questionApproval:async()=>{approvals++;throw Error('unknown');}});
  await f.mirror.tick();
@@ -65,9 +65,32 @@ test('foreign echo stays ordinary; uncertain approval never falls through to dir
  f.rows([msg('baseline','user','old history'),{...msg('a','user','first'),reply_to:'foreign'},
   {...msg('b','user','second'),reply_to:'local'}]);
  await f.mirror.tick();f.advance();await f.mirror.tick();f.restart();await f.mirror.tick();
- assert.equal(approvals,1);assert.equal(f.sends.length,1);
- assert.equal(f.sends[0].replyTo,undefined);assert.match(f.sends[0].text,/first/);
+ assert.equal(approvals,1);assert.equal(f.sends.length,0);
+ assert.equal(f.relay.state.mirror.held.a.reason,'foreign_account');
  assert.equal(f.relay.state.mirror.held.b.reason,'question_requires_review');
+});
+for(const kind of ['pending','stale','multipart','attachment'])test(`hold ${kind} question without ordinary delivery`,async()=>{
+ let approved=false,calls=0;
+ const f=fixture({media:[imageEntry(1)],questionApproval:async source=>{
+  calls++;
+  if(source.message_sha256===null)return {status:'review'};
+  if(!approved)return {status:'held',reason:kind};
+  return {...source,status:'accepted',question_delivery_state:'sent',provider_message_id:'202',
+   source_message_id:`telegram:999999|${OWNER}:77`,action_id:'action_'+'b'.repeat(64),
+   receipt_ref:'messenger:action_'+'b'.repeat(64)};
+ }});
+ await f.mirror.tick();
+ f.relay.state.incoming[`telegram:999999:${OWNER}:77`]={source:'telegram',status:'accepted',echo:'baseline',source_message_ids:['77']};
+ const answer=kind==='attachment'?withImages('answer','user','caption'):msg('answer','user',kind==='multipart'?'x'.repeat(3200):'text');
+ f.rows([msg('baseline','user','old history'),{...answer,reply_to:'baseline'}]);
+ await f.mirror.tick();f.advance();await f.mirror.tick();
+ assert.equal(f.sends.length+f.mediaSends.length,0);
+ assert.equal(f.relay.state.mirror.held.answer.reason,['pending','stale'].includes(kind)?kind:'question_shape_requires_review');
+ if(kind==='pending'||kind==='stale'){
+  approved=true;f.restart();await f.mirror.tick();f.restart();await f.mirror.tick();
+  assert.equal(calls,2);assert.deepEqual(f.relay.state.mirror.published.answer.receipts,['202']);
+  assert.equal(f.relay.state.mirror.held.answer,undefined);
+ }
 });
 const imageEntry=(index,seed=index)=>{
  const bytes=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(512,seed)]);
