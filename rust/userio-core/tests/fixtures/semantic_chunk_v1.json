@@ -1,0 +1,24 @@
+[
+  {"id": "empty", "body": "", "text": "", "size": 3, "chunks": []},
+  {"id": "whitespace", "body": " \t\r\n \u001c ", "text": "", "size": 3, "chunks": []},
+  {"id": "fits", "body": "abc", "text": "abc", "size": 3, "chunks": ["abc"]},
+  {"id": "short", "body": "abc", "text": "abc", "size": 4, "chunks": ["abc"]},
+  {"id": "one", "body": "a b😀", "text": "a b😀", "size": 1, "chunks": ["a", "b", "😀"]},
+  {"id": "separator-half", "body": "ab cdef", "text": "ab cdef", "size": 4, "chunks": ["ab", "cdef"]},
+  {"id": "separator-under-half", "body": "a bcdef", "text": "a bcdef", "size": 5, "chunks": ["a bcd", "ef"]},
+  {"id": "separator-excluded-end", "body": "abcd efgh", "text": "abcd efgh", "size": 4, "chunks": ["abcd", "efgh"]},
+  {"id": "separator-last", "body": "abc de", "text": "abc de", "size": 4, "chunks": ["abc", "de"]},
+  {"id": "hard-cut", "body": "abcdefghijk", "text": "abcdefghijk", "size": 4, "chunks": ["abcd", "efgh", "ijk"]},
+  {"id": "many-words", "body": "a bb ccc dddd", "text": "a bb ccc dddd", "size": 5, "chunks": ["a bb", "ccc", "dddd"]},
+  {"id": "repeated-spaces", "body": " a  \t b\n c  ", "text": "a b c", "size": 3, "chunks": ["a", "b c"]},
+  {"id": "python-controls", "body": "a\u001cb\u001dc\u001ed\u001fe", "text": "a b c d e", "size": 3, "chunks": ["a", "b", "c", "d e"]},
+  {"id": "unicode-space", "body": "слово другое третье", "text": "слово другое третье", "size": 7, "chunks": ["слово", "другое", "третье"]},
+  {"id": "unicode-scalars", "body": "😀界яx😀界", "text": "😀界яx😀界", "size": 3, "chunks": ["😀界я", "x😀界"]},
+  {"id": "combining", "body": "ééé", "text": "ééé", "size": 3, "chunks": ["ée", "́é"]},
+  {"id": "mixed-script", "body": "אבג abc 界😀", "text": "אבג abc 界😀", "size": 4, "chunks": ["אבג", "abc", "界😀"]},
+  {"id": "size-two", "body": "a b cdef", "text": "a b cdef", "size": 2, "chunks": ["a", "b", "cd", "ef"]},
+  {"id": "odd-half", "body": "ab cdefgh", "text": "ab cdefgh", "size": 5, "chunks": ["ab", "cdefg", "h"]},
+  {"id": "hard-boundary-space", "body": "abcde fghij", "text": "abcde fghij", "size": 5, "chunks": ["abcde", "fghij"]},
+  {"id": "literal-nul", "body": "ab\u0000cd ef", "text": "ab\u0000cd ef", "size": 4, "chunks": ["ab\u0000c", "d ef"]},
+  {"id": "long", "body": "xxxxxxxxxxxxxxxxx yz", "text": "xxxxxxxxxxxxxxxxx yz", "size": 4, "chunks": ["xxxx", "xxxx", "xxxx", "xxxx", "x yz"]}
+]

@@ -4,11 +4,13 @@ The existing systemd service manager owns one bounded job per immutable call.
 It survives gateway restarts; no model/tool turn or phone action is replayed.
 """
 import audioop
+from functools import lru_cache
 import io
 import json
 import math
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import time
@@ -17,6 +19,7 @@ import uuid
 import wave
 from universal_userio.mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_task
 from universal_userio.limits import Limits, limits_from_sources
+from universal_userio.rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
 
 CHUNK_SECONDS=60
 JOB_SECONDS=1100
@@ -196,14 +199,71 @@ def recognized_segments(value, offset, duration):
     return result
 
 
-def timeline_rows(tracks):
-    speech={role:[s for s in tracks.get(role,{}).get('segments',[])
-                  if s.get('timingSource')=='provider_segment'] for role in ('caller','assistant')}
+@lru_cache(maxsize=1)
+def _timeline_read_evaluator():
+    return configured_read_evaluator()
+
+
+# REMOVE_AFTER 2027-02-14: drop this Python rollback after native timeline parity.
+def _python_timeline_rows(speech):
     points=sorted({v for items in speech.values() for s in items for v in (s['start'],s['end'])})
     rows=[]
     for begin,end in zip(points,points[1:]):
         active={role:[s for s in items if s['start']<end and s['end']>begin] for role,items in speech.items()}
         if any(active.values()):rows.append(dict(start=begin,end=end,overlap=bool(active['caller'] and active['assistant']),**active))
+    return rows
+
+
+def timeline_rows(tracks):
+    speech={role:[s for s in tracks.get(role,{}).get('segments',[])
+                  if s.get('timingSource')=='provider_segment'] for role in ('caller','assistant')}
+    try:
+        evaluate = _timeline_read_evaluator()
+    except (RuntimeError, ValueError):
+        raise CoreBindingError() from None
+    if evaluate is None:
+        return _python_timeline_rows(speech)
+    # Send exact IEEE-754 bit patterns, not decimal timestamps that may be
+    # rounded differently by a JSON parser. The original segment dictionaries
+    # (including text and timing evidence) never leave this adapter.
+    def bits(value):
+        return struct.unpack('>Q', struct.pack('>d', 0.0 if value == 0 else value))[0]
+    payload = {role:[[bits(s['start']),bits(s['end'])] for s in items] for role,items in speech.items()}
+    result = evaluate_result(evaluate, "archive.timeline_rows", payload)
+    if type(result) is not dict or set(result) != {"rows"} or type(result["rows"]) is not list:
+        raise CoreBindingError()
+    points=sorted({v for items in speech.values() for s in items for v in (s['start'],s['end'])})
+    point_values={bits(v):v for v in points}
+    successors=dict(zip(points,points[1:]))
+    # Check each segment is represented without a gap or duplicate. This is
+    # linear in the returned references and does not repeat the interval sweep.
+    covered={role:[s['start'] for s in items] for role,items in speech.items()}
+    rows=[]
+    for row in result['rows']:
+        if type(row) is not dict or set(row) != {"start","end","caller","assistant"}:
+            raise CoreBindingError()
+        begin_bits,end_bits=row['start'],row['end']
+        if any(type(v) is not int or v not in point_values for v in (begin_bits,end_bits)):
+            raise CoreBindingError()
+        begin,end=point_values[begin_bits],point_values[end_bits]
+        if successors.get(begin) != end or (rows and begin < rows[-1]['end']):
+            raise CoreBindingError()
+        active={}
+        for role,items in speech.items():
+            indices=row[role]
+            if (type(indices) is not list or any(type(i) is not int or not 0<=i<len(items) for i in indices)
+                    or indices != sorted(set(indices))):
+                raise CoreBindingError()
+            active[role]=[items[i] for i in indices]
+            for i in indices:
+                if covered[role][i] != begin or end > items[i]['end']:
+                    raise CoreBindingError()
+                covered[role][i] = end
+        if not any(active.values()):
+            raise CoreBindingError()
+        rows.append(dict(start=begin,end=end,overlap=bool(active['caller'] and active['assistant']),**active))
+    if any(covered[role] != [s['end'] for s in items] for role,items in speech.items()):
+        raise CoreBindingError()
     return rows
 
 

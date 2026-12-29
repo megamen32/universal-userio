@@ -4,6 +4,7 @@ import math
 
 from .adapters import inbox_message_from_envelope
 from .connector_contract import ConnectorError
+from .rust_core_binding import store_read_evaluator, valid_read
 from .source_projection import routing_for
 
 
@@ -38,6 +39,29 @@ def _passive_history_media(api, conv, item, existing):
     if not inserted:
         result.append(attachment)
     return result
+
+
+def unique_live_history_ids(identities, *, evaluator=None):
+    """One native source per page, even when persisted aliases differ."""
+    if evaluator is not None:
+        return valid_read(evaluator, 'history.validate_refresh_identities', {'identities': identities})
+    # REMOVE_AFTER 2027-03-31: remove duplicate Python reference after compiled
+    # live history identity parity; retain caller scope and passive transaction.
+    if type(identities) is not list:
+        return False
+    local, native = set(), set()
+    for pair in identities:
+        if (type(pair) is not list or len(pair) != 2 or not isinstance(pair[0], str)
+                or not 0 < len(pair[0]) <= 512 or not isinstance(pair[1], str)
+                or not 0 < len(pair[1]) <= 256 or pair[0] in local or pair[1] in native):
+            return False
+        local.add(pair[0]); native.add(pair[1])
+    return True
+
+
+def _identity_pair(item):
+    source = item.get('source') if isinstance(item, dict) else None
+    return [source.get('message_id'), source.get('provider_message_id')] if isinstance(source, dict) else None
 
 
 def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connector=None):
@@ -77,8 +101,10 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
                 or page['exhausted'] and (not page['projection_complete'] or page['partial'])
                 or page['exhausted'] != (page['coverage']=='accessible_provider_history'))):
         raise ValueError('invalid_provider_history')
+    if not unique_live_history_ids([_identity_pair(item) for item in messages],
+                                   evaluator=store_read_evaluator(api.store)):
+        raise ValueError('invalid_provider_history')
     prepared = []
-    seen = set()
     for item in messages:
         if not isinstance(item, dict) or not isinstance(item.get('source'), dict) or not isinstance(item.get('author'), dict):
             raise ValueError('invalid_provider_history')
@@ -86,7 +112,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
         mid, provider_id = source.get('message_id'), source.get('provider_message_id')
         if ((source.get('account_ref'), source.get('conversation_id'), source.get('peer_id'), source.get('channel'))
                 != (account_ref, conv['id'], conv['peer_id'], conv['source'])
-                or not isinstance(mid, str) or not mid or len(mid) > 512 or mid in seen
+                or not isinstance(mid, str) or not mid or len(mid) > 512
                 or not isinstance(provider_id, str) or not provider_id or len(provider_id) > 256
                 or not isinstance(author.get('id'), str) or not author['id'] or len(author['id']) > 512
                 or not isinstance(item.get('text'), str) or len(item['text']) > 1000000
@@ -108,7 +134,6 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'provider_reply_to':source.get('reply_to_provider_message_id') or ''})
         if normalized['source']['provider_message_id'] != provider_id:
             raise ValueError('invalid_provider_history')
-        seen.add(mid)
         prepared.append(connector.prepare_projection(item, conv) if relay else inbox_message_from_envelope({'schema':'universal.inbox.message.v1',
             'source':conv['source'], 'message_id':mid, 'sender':author['id'],
             'sender_name':author.get('name') or '', 'body':item['text'], 'received_at':item['at'],
