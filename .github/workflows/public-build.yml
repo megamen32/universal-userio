@@ -53,7 +53,7 @@ jobs:
           trap 'rm -rf "$native_dir"' EXIT
           cp rust/userio-core-python/target/debug/lib_userio_core.so "$native_dir/_userio_core.abi3.so"
           test -s "$native_dir/_userio_core.abi3.so"
-          PYTHONPATH="$native_dir:src" USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py tests/test_rust_core_message_cutover.py
+          PYTHONPATH="$native_dir:src" USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py tests/test_rust_core_message_cutover.py tests/test_context_budget_native.py
       - run: python -m pytest -q -n auto
 
   web:

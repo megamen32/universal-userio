@@ -78,6 +78,7 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'src/universal_userio/rust_core_binding.py',
     'rust/userio-core/Cargo.toml', 'rust/userio-core/Cargo.lock',
     'rust/userio-core/src/bin/userio-core.rs', 'rust/userio-core/src/command.rs',
+    'rust/userio-core/src/context_budget.rs',
     'rust/userio-core/src/delivery_command.rs', 'rust/userio-core/src/delivery_state.rs',
     'rust/userio-core/src/lib.rs', 'rust/userio-core/src/peer_identity.rs',
     'rust/userio-core/src/read_contract.rs', 'rust/userio-core/src/source_projection.rs',

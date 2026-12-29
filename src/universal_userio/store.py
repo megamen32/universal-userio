@@ -19,6 +19,7 @@ from urllib.parse import quote, urlsplit
 
 from .contact_keys import peer_conversation_id, peer_conversation_key
 from .limits import decode_saved_limits
+from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 from .contracts import ConversationPolicy, InboxMessage, ReplyDraft, UserPrincipal
 
 
@@ -131,16 +132,36 @@ SQLITE_JOURNAL_SIZE_LIMIT_BYTES = _sqlite_env_int(
 SQLITE_SCHEMA_VERSION = 1
 
 
-def _estimated_tokens(value: str) -> int:
+def _estimated_tokens(value: str, *, evaluator=None) -> int:
     """Conservative model-neutral estimate for mixed Cyrillic/ASCII text."""
+    if evaluator is not None:
+        result = evaluate_result(evaluator, "context.estimate_tokens", {"text": value})
+        if (type(result) is not dict or set(result) != {"tokens"}
+                or type(result["tokens"]) is not int or not 0 <= result["tokens"] <= len(value)):
+            raise CoreBindingError()
+        return result["tokens"]
+    # REMOVE_AFTER 2027-03-31: retire duplicate Python token estimate after
+    # compiled native context/summary parity and the existing core cutover.
     ascii_chars = sum(1 for char in value if ord(char) < 128)
     return (ascii_chars + 2) // 3 + (len(value) - ascii_chars)
 
 
-def _prefix_for_tokens(value: object, token_limit: int) -> str:
+def _prefix_for_tokens(value: object, token_limit: int, *, evaluator=None) -> str:
     text = str(value or "").strip()
     if token_limit <= 0 or not text:
         return ""
+    if evaluator is not None:
+        # Keep the exact Python object coercion and Unicode strip semantics.
+        # Since each code point costs at most one token, larger limits are
+        # semantically identical to len(text); the wire integer stays bounded.
+        result = evaluate_result(evaluator, "context.prefix_tokens",
+                                 {"text": text, "limit": min(int(token_limit), len(text))})
+        if (type(result) is not dict or set(result) != {"prefix"}
+                or type(result["prefix"]) is not str or not text.startswith(result["prefix"])):
+            raise CoreBindingError()
+        return result["prefix"]
+    # REMOVE_AFTER 2027-03-31: remove only duplicate Python prefix loop after
+    # compiled native context/summary parity and existing core cutover.
     low, high = 0, len(text)
     while low < high:
         middle = (low + high + 1) // 2
@@ -4753,7 +4774,8 @@ class SQLiteUserIOStore:
         for summary in self._connection.execute(
             "SELECT conversation_id,summary FROM conversation_summaries WHERE user_id=?", (user_id,),
         ).fetchall():
-            bounded = _prefix_for_tokens(str(summary["summary"]), int(settings["summary_token_budget"]))
+            bounded = _prefix_for_tokens(str(summary["summary"]), int(settings["summary_token_budget"]),
+                                         evaluator=store_read_evaluator(self))
             if bounded != summary["summary"]:
                 self._connection.execute(
                     "UPDATE conversation_summaries SET summary=? WHERE user_id=? AND conversation_id=?",
@@ -4904,7 +4926,8 @@ class SQLiteUserIOStore:
         conversation_id = self.resolve_conversation_id(conversation_id, user_id=user_id)
         user = self._user(user_id)
         settings = self.context_settings(user_id=user)
-        text = _prefix_for_tokens(summary, int(settings["summary_token_budget"]))
+        text = _prefix_for_tokens(summary, int(settings["summary_token_budget"]),
+                                  evaluator=store_read_evaluator(self))
         if not text:
             raise ValueError("conversation summary must not be empty")
         if (
@@ -5051,15 +5074,16 @@ class SQLiteUserIOStore:
                 ]
             candidates.append(candidate)
         candidates = candidates[-message_limit:]
+        evaluator = store_read_evaluator(self)
         metadata_tokens = [
             _estimated_tokens(json.dumps(
                 item | {"body": "", "body_truncated": False},
                 ensure_ascii=False, separators=(",", ":"),
-            ))
+            ), evaluator=evaluator)
             for item in candidates
         ]
         def list_tokens() -> int:
-            return _estimated_tokens("[" + "," * max(0, len(candidates) - 1) + "]")
+            return _estimated_tokens("[" + "," * max(0, len(candidates) - 1) + "]", evaluator=evaluator)
 
         while candidates and sum(metadata_tokens) + list_tokens() >= token_limit:
             candidates.pop(0)
@@ -5067,7 +5091,7 @@ class SQLiteUserIOStore:
         if not candidates:
             return []
         available = token_limit - sum(metadata_tokens) - list_tokens()
-        needs = [_estimated_tokens(str(item["body"])) for item in candidates]
+        needs = [_estimated_tokens(str(item["body"]), evaluator=evaluator) for item in candidates]
         allocations = [0] * len(candidates)
         pending = set(range(len(candidates)))
         while pending and available > 0:
@@ -5087,7 +5111,7 @@ class SQLiteUserIOStore:
                 break
         return [
             item | {
-                "body": _prefix_for_tokens(item["body"], allocation),
+                "body": _prefix_for_tokens(item["body"], allocation, evaluator=evaluator),
                 "body_truncated": allocation < need,
             }
             for item, allocation, need in zip(candidates, allocations, needs)

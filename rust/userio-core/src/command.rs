@@ -2,7 +2,7 @@
 //! No connector calls, listeners, credentials, or write authority.
 use serde_json::{json, Value};
 
-use crate::{delivery_command, peer_identity, read_contract, source_projection_command};
+use crate::{context_budget, delivery_command, peer_identity, read_contract, source_projection_command};
 
 fn error(id: &Value, code: &str) -> Value {
     json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}})
@@ -71,6 +71,25 @@ pub fn execute_pure(request: &Value) -> Value {
             Some(value) => value,
             None => return error(id, "invalid_request"),
         },
+        Some("context.estimate_tokens") => {
+            if !keys(input, &["text"]) {
+                return error(id, "invalid_request");
+            }
+            let Some(text) = input["text"].as_str() else {
+                return error(id, "invalid_request");
+            };
+            json!({"tokens":context_budget::estimated_tokens(text)})
+        }
+        Some("context.prefix_tokens") => {
+            if !keys(input, &["text", "limit"]) {
+                return error(id, "invalid_request");
+            }
+            let (Some(text), Some(limit)) = (input["text"].as_str(), input["limit"].as_u64()) else {
+                return error(id, "invalid_request");
+            };
+            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            json!({"prefix":context_budget::prefix_for_tokens(text, limit)})
+        }
         Some("delivery.record_reconciliation") => match delivery_command::evaluate(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),
