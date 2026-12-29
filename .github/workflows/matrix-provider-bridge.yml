@@ -1,6 +1,8 @@
 name: Проверки Matrix-моста MAX и VK
 on:
   push:
+    branches: ['**']
+    tags: ['**', '!archive/**']
     paths:
       - 'deploy/matrix-provider-bridge/**'
       - '.github/workflows/matrix-provider-bridge.yml'

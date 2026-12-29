@@ -1,6 +1,8 @@
 name: Reserve archive push offline
 on:
   push:
+    branches: ['**']
+    tags: ['**', '!archive/**']
     paths:
       - 'src/universal_userio/agentcall_archive_wire.py'
       - 'src/universal_userio/agentcall_archive_bridge.py'
