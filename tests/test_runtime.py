@@ -327,3 +327,51 @@ def test_main_closes_database_warmup_when_startup_configuration_fails(monkeypatc
         runtime.main()
 
     assert warmup.closed
+
+
+def test_main_closes_database_warmup_when_connected_poller_construction_fails(monkeypatch):
+    """A post-listen worker failure must not strand the warmup thread."""
+    import types
+    import universal_userio.account_connections as account_connections
+    import universal_userio.runtime as runtime
+
+    class Warmup:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class FailingPoller:
+        def __init__(self, _service):
+            raise RuntimeError("poller construction failed")
+
+    class Server:
+        RequestHandlerClass = types.SimpleNamespace(
+            max_connections=types.SimpleNamespace(expire=lambda: None, close=lambda: None)
+        )
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def server_close(self):
+            pass
+
+    warmup = Warmup()
+    service = types.SimpleNamespace(
+        _store=types.SimpleNamespace(maintain_conversation_summaries=lambda: 0),
+        _max_owned_lock=threading.Lock(),
+        _max_owned_clients={},
+    )
+    monkeypatch.setattr(runtime, "start_database_warmup", lambda _path: warmup)
+    monkeypatch.setattr(runtime, "build_service", lambda _environment: service)
+    monkeypatch.setattr(runtime, "handler", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(runtime, "ThreadingHTTPServer", Server)
+    monkeypatch.setattr(account_connections, "UserAccountPoller", FailingPoller)
+    monkeypatch.setenv("USERIO_DB_PATH", "/tmp/userio.sqlite3")
+    monkeypatch.setenv("USERIO_API_TOKEN", "test-token")
+
+    with pytest.raises(RuntimeError, match="poller construction failed"):
+        runtime.main()
+
+    assert warmup.closed
