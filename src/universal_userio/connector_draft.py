@@ -90,6 +90,9 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
         if reply_to or len(draft.body) > (1024 if snapshot else 4096):
             raise ValueError('invalid_post_length_or_reply')
     connector = registry.select(user_id, account_ref, operation)
+    # A connector without access to the store of uploads takes the bytes in the request itself.
+    inline = operation == 'reply' or operation == 'media_send' and any(
+        item is connector and 'media_inline' in caps for item, caps in registry.advertised(user_id, account_ref))
 
     def send():
         current = store.draft_attachment_snapshot(draft.id, user_id=user_id)
@@ -97,14 +100,14 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
             raise DeliveryNotSubmittedError('draft attachment changed before submission')
         attachments = [{**{key: metadata[key] for key in ('filename', 'mime_type', 'size', 'sha256')},
                         'data_base64': base64.b64encode(data).decode('ascii')}
-                       for _, metadata, data in current] if operation=='reply' else [m['upload_id'] for _,m,_ in current]
+                       for _, metadata, data in current] if inline else [m['upload_id'] for _,m,_ in current]
         target = {'kind': 'draft', 'conversation_id': draft.conversation_id,
                   'peer_ref': peer, 'text': draft.body, 'reply_to': reply_to,
                   'attachments': attachments}
         if when is not None:
             target['schedule_date'] = when
         from . import draft_formatting
-        spans = draft_formatting.load(store, draft.id, user_id=user_id) if operation == 'reply' else []
+        spans = draft_formatting.load(store, draft.id, user_id=user_id) if inline else []
         if spans:
             # Additive: a connector that cannot show styles sends the same plain text.
             target['entities'] = spans

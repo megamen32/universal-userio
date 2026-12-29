@@ -119,3 +119,28 @@ def test_a_forward_note_carries_valid_spans_only(tmp_path):
             'original': {'peer_ref': GROUP, 'message_ref': '10320'}})
         assert result['ok'], result
         assert connector.sent[0].get('entities') == expected
+
+
+def test_a_file_goes_inline_only_to_a_connector_that_asks_for_it(tmp_path):
+    import base64
+    import hashlib
+    data = b'GIF89a' + b'synthetic'
+    media = [{'filename': 'a.gif', 'mime_type': 'image/gif', 'sha256': hashlib.sha256(data).hexdigest(),
+              'data_base64': base64.b64encode(data).decode()}]
+    for name, extra in (('inline', ['media_inline']), ('stored', [])):
+        (tmp_path / name).mkdir()
+        surface, connector, chat = world(tmp_path / name, [
+            'history_page', 'reply', 'reconcile', 'formatting', 'media_send', *extra])
+        draft = surface.dispatch('userio.messages.prepare', {
+            'conversation_id': chat, 'text': TEXT, 'request_id': 'f' * 32, 'media': media, 'entities': SPANS})
+        assert draft['ok'], draft
+        sent = surface.dispatch('userio.messages.send', {
+            'draft_id': draft['draft_id'], 'confirm': True, 'expected_text': TEXT,
+            'expected_chat_id': chat, 'expected_attachments': draft['expected_attachments']})
+        assert sent['ok'] and sent['delivery_status'] == 'delivered', sent
+        [request] = connector.sent
+        [attachment] = request['attachments']
+        if extra:
+            assert base64.b64decode(attachment['data_base64']) == data and request['entities'] == SPANS
+        else:
+            assert isinstance(attachment, str) and 'entities' not in request
