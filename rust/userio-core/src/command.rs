@@ -2,7 +2,7 @@
 //! No connector calls, listeners, credentials, or write authority.
 use serde_json::{json, Value};
 
-use crate::{context_budget, delivery_command, peer_identity, read_contract, source_projection_command};
+use crate::{context_budget, delivery_command, peer_identity, read_contract, search_distance, source_projection_command};
 
 fn error(id: &Value, code: &str) -> Value {
     json!({"version":1,"request_id":id,"ok":false,"error":{"code":code}})
@@ -71,6 +71,18 @@ pub fn execute_pure(request: &Value) -> Value {
             Some(value) => value,
             None => return error(id, "invalid_request"),
         },
+        Some("search.edit_distance") => {
+            if !keys(input, &["a", "b", "maximum"]) {
+                return error(id, "invalid_request");
+            }
+            let (Some(a), Some(b), Some(maximum)) =
+                (input["a"].as_str(), input["b"].as_str(), input["maximum"].as_u64())
+            else {
+                return error(id, "invalid_request");
+            };
+            let maximum = usize::try_from(maximum).unwrap_or(usize::MAX);
+            json!({"distance":search_distance::distance(a, b, maximum)})
+        }
         Some("context.estimate_tokens") => {
             if !keys(input, &["text"]) {
                 return error(id, "invalid_request");

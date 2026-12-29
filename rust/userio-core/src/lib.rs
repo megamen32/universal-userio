@@ -8,5 +8,6 @@ mod context_budget;
 mod delivery_command;
 pub mod delivery_state;
 pub mod peer_identity;
+mod search_distance;
 pub mod source_projection;
 mod source_projection_command;
