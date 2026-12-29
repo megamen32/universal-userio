@@ -340,47 +340,54 @@ def main() -> None:
     except BaseException:
         database_warmup.close()
         raise
-    # New interactive connections are user-scoped and do not share systemd
-    # Matrix/IMAP environment secrets. Legacy sidecars remain unaffected.
-    from .account_connections import UserAccountPoller
-    connected_poller = UserAccountPoller(service)
-    connected_poller.start()
-    # The connected-account lifecycle also owns the inbound Matrix call intake:
-    # an incoming call for an allowed account is answered on the voice host.
+    connected_poller = None
     inbound_calls = None
-    allowed_accounts = tuple(
-        item.strip() for item in
-        (environment.get("USERIO_MATRIX_INBOUND_ACCOUNTS", "") or "").split(",") if item.strip())
-    if allowed_accounts:
-        from .matrix_inbound_calls import MatrixInboundCallWorker
-        inbound_calls = MatrixInboundCallWorker(
+    telegram_delivery_reconciliation = None
+    webhook_delivery = None
+    try:
+        # New interactive connections are user-scoped and do not share systemd
+        # Matrix/IMAP environment secrets. Legacy sidecars remain unaffected.
+        from .account_connections import UserAccountPoller
+        connected_poller = UserAccountPoller(service)
+        connected_poller.start()
+        # The connected-account lifecycle also owns the inbound Matrix call intake:
+        # an incoming call for an allowed account is answered on the voice host.
+        inbound_calls = None
+        allowed_accounts = tuple(
+            item.strip() for item in
+            (environment.get("USERIO_MATRIX_INBOUND_ACCOUNTS", "") or "").split(",") if item.strip())
+        if allowed_accounts:
+            from .matrix_inbound_calls import MatrixInboundCallWorker
+            inbound_calls = MatrixInboundCallWorker(
+                service,
+                allowed_accounts=allowed_accounts,
+                rtc_auth_url=environment.get("USERIO_MATRIX_RTC_AUTH_URL", ""),
+                call_root=environment.get("USERIO_MATRIX_INBOUND_CALL_ROOT", "/var/lib/universal-userio/matrix-calls"),
+            )
+            inbound_calls.start()
+        telegram_delivery_reconciliation = TelegramDeliveryReconciliationWorker(
             service,
-            allowed_accounts=allowed_accounts,
-            rtc_auth_url=environment.get("USERIO_MATRIX_RTC_AUTH_URL", ""),
-            call_root=environment.get("USERIO_MATRIX_INBOUND_CALL_ROOT", "/var/lib/universal-userio/matrix-calls"),
+            interval_seconds=float(environment.get("USERIO_TELEGRAM_DELIVERY_RECONCILE_POLL_SECONDS", "5") or "5"),
         )
-        inbound_calls.start()
-    telegram_delivery_reconciliation = TelegramDeliveryReconciliationWorker(
-        service,
-        interval_seconds=float(environment.get("USERIO_TELEGRAM_DELIVERY_RECONCILE_POLL_SECONDS", "5") or "5"),
-    )
-    telegram_delivery_reconciliation.start()
-    from .webhooks import WebhookDeliveryWorker
-    webhook_delivery = WebhookDeliveryWorker(service._store)
-    webhook_delivery.start()
-    # A backend restart must not abandon a recording the worker is still making.
-    try:
-        from .telemost.meetings import meetings_for
-        meetings_for(service).resume()
-    except Exception:
-        pass
-    try:
+        telegram_delivery_reconciliation.start()
+        from .webhooks import WebhookDeliveryWorker
+        webhook_delivery = WebhookDeliveryWorker(service._store)
+        webhook_delivery.start()
+        # A backend restart must not abandon a recording the worker is still making.
+        try:
+            from .telemost.meetings import meetings_for
+            meetings_for(service).resume()
+        except Exception:
+            pass
         server.serve_forever()
     finally:
         database_warmup.close()
-        webhook_delivery.close()
-        telegram_delivery_reconciliation.close()
-        connected_poller.stop.set()
+        if webhook_delivery is not None:
+            webhook_delivery.close()
+        if telegram_delivery_reconciliation is not None:
+            telegram_delivery_reconciliation.close()
+        if connected_poller is not None:
+            connected_poller.stop.set()
         if inbound_calls is not None:
             inbound_calls.stop.set()
         server.RequestHandlerClass.max_connections.close()
