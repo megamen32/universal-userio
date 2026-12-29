@@ -19,30 +19,59 @@ def require(ok, status=400):
         raise Denied(status)
 
 
-def linked_principal(store, principal, operation, args):
-    if operation == 'propose' and args.get('action') != 'reply':
-        return principal
-    if (not getattr(principal, "token_id", None) or principal.messenger_accounts is None or principal.messenger_grants is not None
-            or operation not in {'capabilities','history','events','resolve','media','propose','get','approve','has_contacted'}):
-        return principal
+LINK_OPERATIONS = {
+    'capabilities', 'history', 'events', 'resolve', 'media', 'propose', 'get', 'approve',
+    'has_contacted', 'upload', 'upload_status', 'account_read', 'account_write',
+    'userio.draft.status', 'userio.contacts.resolve', 'userio.messages.prepare', 'userio.messages.send',
+}
+
+
+LINK_TOOLS = {op if op.startswith('userio.') else 'userio.messenger.' + op for op in LINK_OPERATIONS}
+
+
+def connected(store, principal):
+    token = getattr(principal, 'token_id', None)
+    if not token or principal.messenger_accounts is None or principal.read_only:
+        return []
     with store._lock:
-        sql = "SELECT id,account FROM account_links WHERE token=? AND state='connected'"
-        if operation in {'get','approve'}:
-            sql += " AND EXISTS (SELECT 1 FROM messenger_actions m WHERE m.user_id='link_'||account_links.id AND m.id=?)"
-            value = args.get('action_id')
-        else:
-            sql += ' AND account=?'
-            value = args.get('account_ref')
-        if not isinstance(value, str):
-            return principal
-        if operation in {'get','approve'} and not store._connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='messenger_actions'").fetchone():
-            return principal
-        row = store._connection.execute(sql, (principal.token_id, value)).fetchone()
-    if not row:
+        return store._connection.execute(
+            "SELECT id,account FROM account_links WHERE token=? AND state='connected'", (token,)).fetchall()
+
+
+def linked_principal(store, principal, operation, args):
+    if operation not in LINK_OPERATIONS or args.get('operation') == 'set_profile':
         return principal
-    profile = 'link_' + row['id']
-    return replace(principal, user_id=profile, username=profile, role='user', messenger_accounts=(row['account'],))
+    if operation == 'propose' and args.get('action') not in ('reply', 'file'):
+        return principal
+    table, value = None, args.get('account_ref')
+    if operation in ('get', 'approve'):
+        table, value = 'messenger_actions', args.get('action_id')
+    elif operation == 'userio.messages.send':
+        table, value = 'drafts', args.get('draft_id')
+    elif operation == 'userio.draft.status' or (operation == 'userio.messages.prepare' and not value):
+        table, value = 'conversations', args.get('conversation_id')
+    if not isinstance(value, str):
+        return principal
+    for row in connected(store, principal):
+        profile, ref = 'link_' + row['id'], row['account']
+        if table:
+            with store._lock:
+                if not store._table_exists(table) or not store._connection.execute(
+                        f'SELECT 1 FROM {table} WHERE user_id=? AND id=?', (profile, value)).fetchone():
+                    continue
+        elif value != ref:
+            continue
+        grant = dict(account_ref=ref, access='read_write', chats=None, linked=True)
+        return replace(principal, user_id=profile, username=profile, role='user',
+                       messenger_accounts=(ref,), messenger_grants=(grant,))
+    return principal
+
+
+def scoped_accounts(store, principal):
+    accounts = [a for a in store.accounts(user_id=principal.user_id) if a['id'] in principal.messenger_accounts]
+    for row in connected(store, principal):
+        accounts.extend(a for a in store.accounts(user_id='link_' + row['id']) if a['id'] == row['account'])
+    return {'ok': True, 'accounts': [{k: v for k, v in a.items() if k != 'credential_ref'} for a in accounts]}
 
 
 class Links:
@@ -53,7 +82,7 @@ class Links:
     def _key(self, token):
         key = self.keys.get(token)
         require(key and self.db.execute("""SELECT 1 FROM api_tokens WHERE id=? AND kind='personal'
-            AND scope='messenger_actions' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)""",
+            AND scope IN ('messenger_actions','scoped_messenger') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)""",
             (token, time.time())).fetchone(), 403)
         return key
 

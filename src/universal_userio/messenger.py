@@ -1343,8 +1343,6 @@ class Messenger:
 
 
 def dispatch(store, service, principal, name, arguments):
-    from .account_links import linked_principal
-    principal = linked_principal(store, principal, name.removeprefix('userio.messenger.'), arguments)
     api = Messenger(store,service,principal)
     op = name.removeprefix('userio.messenger.')
     try:
