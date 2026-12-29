@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { invokeTelegramAdminOnce } from "./telegram-admin.mjs";
 // Resolve a Telegram username or phone number into a peer entity; never sends.
 export async function resolveTelegramContact(client, identifier, Api) {
   const value = String(identifier || "").trim().replace(/^@/, "");
@@ -37,25 +39,36 @@ function identityReadError(error) {
     observed_at:Date.now()/1000}));
 }
 
-// A phone number has to be known to the account before Telegram can resolve it.
+// Register only a confirmed unresolved phone. Exact ResolvePhone is the
+// authoritative counter-read; never trust an arbitrary user in ImportContacts.
 async function resolvePhone(client, phone, Api) {
-  const contacts = Api && Api.contacts;
-  if (!contacts || !contacts.ImportContacts || !contacts.ResolvePhone) return null;
-  try {
-    await client.invoke(new contacts.ImportContacts({
-      contacts: [{ phone, firstName: "UserIO" }],
+  const contacts=Api?.contacts;
+  if(!contacts?.ResolvePhone)return null;
+  async function read(){
+    try{
+      const data=await client.invoke(new contacts.ResolvePhone({phone}));
+      const id=String(data?.peer?.userId||"");
+      if(!/^[1-9][0-9]*$/.test(id))return {status:"unknown"};
+      const user=(data.users||[]).find(row=>String(row.id)===id);
+      return user?{status:"found",user}:{status:"unknown"};
+    }catch(error){
+      return {status:String(error?.errorMessage||"")==="PHONE_NOT_OCCUPIED"?"absent":"unknown"};
+    }
+  }
+  const before=await read();
+  if(before.status==="found")return before.user;
+  if(before.status!=="absent"||!contacts.ImportContacts)return null;
+  // Stable client identity for this exact canonical phone; no random duplicate
+  // request, no shared client's reconnect or RPC mutation retry.
+  const key=createHash("sha256").update(phone).digest("hex").slice(0,16);
+  const fields={clientId:BigInt("0x"+key)&((1n<<63n)-1n),phone,firstName:"UserIO",lastName:""};
+  try{
+    await invokeTelegramAdminOnce(client,new contacts.ImportContacts({
+      contacts:[Api.InputPhoneContact?new Api.InputPhoneContact(fields):fields],
     }));
-  } catch {
-    // The number may already be known, or the account may not allow the import.
-  }
-  try {
-    const resolved = await client.invoke(new contacts.ResolvePhone({ phone }));
-    const found = resolved && resolved.contacts && resolved.contacts.found;
-    const user = found && found[0] && found[0].users && found[0].users[0];
-    return user || null;
-  } catch {
-    return null;
-  }
+  }catch{/* An uncertain import still gets an exact provider read, never blind replay. */}
+  const after=await read();
+  return after.status==="found"?after.user:null;
 }
 
 function phoneNumber(value) {

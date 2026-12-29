@@ -9,6 +9,8 @@ Capabilities: ``read``, ``send``, ``media``; everything else raises
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 import re
 import shlex
@@ -22,7 +24,7 @@ from pathlib import Path as _Path
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from email import message_from_bytes
+from email import message_from_bytes, policy
 from email.message import EmailMessage
 from email.utils import formatdate, getaddresses, make_msgid, parseaddr, parsedate_to_datetime
 from typing import Any
@@ -169,6 +171,42 @@ def _quote_mailbox(mailbox: str) -> str:
     return f'"{escaped}"'
 
 
+def _valid_receipt_message_id(value: Any) -> bool:
+    if not isinstance(value, str) or not 3 <= len(value) <= 512:
+        return False
+    if not (value.startswith("<") and value.endswith(">")):
+        return False
+    identity = value[1:-1]
+    return "@" in identity and not any(
+        c.isspace() or ord(c) < 32 or ord(c) == 127 or c in '<>"\\'
+        for c in identity
+    )
+
+
+def _sent_mailbox_argument(rows: list) -> bytes | None:
+    # IMAP LIST returns special-use attributes and the original quoted mailbox
+    # name. Never infer Sent from a user folder's name alone.
+    candidates = []
+    for row in rows:
+        if not isinstance(row, bytes) or len(row) > 1024:
+            continue
+        match = re.fullmatch(rb'\(([^)]*)\) +(?:"[^"]*"|NIL) +(.+)', row)
+        if not match or b"\\sent" not in match.group(1).lower().split():
+            continue
+        mailbox = match.group(2)
+        if not mailbox or len(mailbox) > 512 or any(c < 32 or c == 127 for c in mailbox):
+            continue
+        if mailbox.startswith(b'"'):
+            if not re.fullmatch(rb'"(?:[^"\\]|\\["\\])*"', mailbox):
+                continue
+        elif any(c in b' (){}"\\' for c in mailbox):
+            continue
+        candidates.append(mailbox)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+# REMOVE_AFTER 2027-02-28: replace the Python SMTP/IMAP transport with the Rust mail adapter;
+# preserve accepted DATA evidence, native Sent UID readback and attachment limits.
 class SmtpImapTransport:
     """Blocking stdlib SMTP/IMAP transport; :class:`EmailChannel` runs it in a thread."""
 
@@ -207,14 +245,17 @@ class SmtpImapTransport:
         client.login(self.config.imap_user, self.config.imap_password)
         return client
 
-    def send(self, *, recipient: str, body: str, subject: str, in_reply_to: str | None = None) -> str:
+    def send(self, *, recipient: str, body: str, subject: str, in_reply_to: str | None = None,
+             message_id: str | None = None) -> str:
         """Send one plain-text email and return its Message-ID header."""
 
+        if message_id is not None and not _valid_receipt_message_id(message_id):
+            raise ValueError("Invalid explicit email Message-ID")
         message = EmailMessage()
         message["From"] = self.config.sender
         message["To"] = recipient
         message["Subject"] = subject
-        message["Message-ID"] = make_msgid()
+        message["Message-ID"] = message_id if message_id is not None else make_msgid()
         message["Date"] = formatdate(localtime=False)
         if in_reply_to:
             message["In-Reply-To"] = in_reply_to
@@ -224,8 +265,77 @@ class SmtpImapTransport:
         try:
             server.send_message(message)
         finally:
-            server.quit()
+            try:
+                server.quit()
+            except Exception:
+                # A cleanup failure cannot erase an accepted DATA result, nor
+                # override the actual submission exception if DATA failed.
+                try:
+                    server.close()
+                except Exception:
+                    pass
         return str(message["Message-ID"])
+
+    def read_sent_by_message_id(self, message_id: str, *, allow_self_inbox: bool = False) -> dict[str, Any] | None:
+        """Positive evidence only: native Sent or explicitly self-addressed Inbox, read-only."""
+        if not _valid_receipt_message_id(message_id):
+            raise ValueError("Invalid email Message-ID")
+        client = self._imap()
+        try:
+            status, folders = client.list()
+            if status != "OK" or not isinstance(folders, list):
+                raise RuntimeError("IMAP Sent inventory unavailable")
+            mailbox = _sent_mailbox_argument(folders)
+            if mailbox is None:
+                if not allow_self_inbox:
+                    return None
+                # A provider without native Sent can still expose a self-send
+                # in Inbox. Selection, search and fetch are all read-only.
+                mailbox = b"INBOX"
+            status, _ = client.select(mailbox, readonly=True)
+            if status != "OK":
+                raise RuntimeError("IMAP Sent mailbox unavailable")
+            status, data = client.uid("search", None, f'(HEADER Message-ID "{message_id}")')
+            if status != "OK":
+                raise RuntimeError("IMAP Sent lookup unavailable")
+            if not data or not isinstance(data[0], bytes):
+                return None
+            uids = data[0].split()
+            if len(uids) != 1 or not re.fullmatch(rb'[1-9][0-9]{0,19}', uids[0]):
+                return None
+            uid = uids[0]
+            status, parts = client.uid("fetch", uid, "(UID BODY.PEEK[])")
+            if status != "OK":
+                raise RuntimeError("IMAP Sent read unavailable")
+            payloads = [item for item in parts or [] if isinstance(item, tuple)
+                        and len(item) == 2 and all(isinstance(part, bytes) for part in item)]
+            if len(payloads) != 1:
+                return None
+            metadata = b" ".join(p[0] if isinstance(p, tuple) and p and isinstance(p[0], bytes)
+                                else p for p in parts or []
+                                if isinstance(p, bytes) or isinstance(p, tuple) and p and isinstance(p[0], bytes))
+            if set(re.findall(rb'\bUID +([0-9]+)\b', metadata)) != {uid}:
+                return None
+            raw = payloads[0][1]
+            if len(raw) > 512 * 1024:
+                return None
+            mail = message_from_bytes(raw, policy=policy.default)
+            if (mail.is_multipart() or mail.get_content_type() != "text/plain"
+                    or any(mail.get_all(header) for header in
+                           ("Cc", "Bcc", "Resent-To", "In-Reply-To", "References"))
+                    or any(len(mail.get_all(header, [])) != 1 for header in
+                           ("From", "To", "Message-ID", "Subject"))
+                    or len(getaddresses(mail.get_all("From", []))) != 1
+                    or str(mail["Message-ID"]).strip() != message_id):
+                return None
+            row = _parse_email_message(int(uid), raw)
+            row["subject"] = str(mail["Subject"])
+            return row
+        finally:
+            try:
+                client.logout()
+            except Exception:
+                pass
 
     def fetch(self, *, mailbox: str = "INBOX", limit: int = 20) -> list[dict[str, Any]]:
         """Return the newest ``limit`` messages as parsed rows (newest first)."""
@@ -298,6 +408,8 @@ class EmailOperatorReceipt:
     out: bool = True
 
 
+# REMOVE_AFTER 2027-02-28: retire the Python direct email channel/account config path after
+# registered Rust mail capabilities preserve stable operator IDs, native readback and media parity.
 class EmailChannel:
     """Universal email channel over an injected SMTP/IMAP transport."""
 
@@ -457,29 +569,55 @@ class EmailChannel:
         # Outgoing emails get no IMAP UID here; 0 marks a locally originated copy.
         return ChatMessage(chat_id=recipient, id=0, text=text, sender_id=None, out=True)
 
+    def operator_message_id(self, chat: ChatRef, idempotency_key: str) -> str:
+        """Recover the exact operator wire identity before or after a lost ACK; not a replay grant."""
+        if not isinstance(idempotency_key, str) or not 0 < len(idempotency_key) <= 512:
+            raise ValueError("Email operator idempotency key is required")
+        cfg = self._transport.config
+        sender = parseaddr(cfg.sender)[1]
+        recipient = _peer(chat)
+        if (not sender or "@" not in sender or parseaddr(recipient)[1] != recipient
+                or not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+', recipient)):
+            raise ValueError("Exact email operator sender and recipient are required")
+        scope = [getattr(cfg, "smtp_host", ""), getattr(cfg, "smtp_user", ""),
+                 sender, recipient, idempotency_key]
+        digest = hashlib.sha256(json.dumps(scope, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        return f"<{digest}@userio.local>"
+
     async def send_operator_message(
         self, chat: ChatRef, text: str, *, idempotency_key: str,
     ) -> EmailOperatorReceipt:
         """Return the accepted SMTP identity; SMTP does not promise idempotent replay."""
         recipient = _peer(chat)
+        identity = self.operator_message_id(chat, idempotency_key)
         receipt = await asyncio.to_thread(
             self._transport.send, recipient=recipient, body=text,
-            subject=_subject_for(text), in_reply_to=None,
+            subject=_subject_for(text), in_reply_to=None, message_id=identity,
         )
-        if not isinstance(receipt, str) or not receipt.startswith("<") or not receipt.endswith(">"):
-            raise ValueError("SMTP accepted outcome has no valid Message-ID; reconcile without replay")
+        if receipt != identity:
+            raise ValueError("SMTP returned a different Message-ID; reconcile without replay")
         return EmailOperatorReceipt(id=receipt, chat_id=recipient, text=text)
 
     async def confirm_operator_receipt(
         self, chat: ChatRef, text: str, receipt_id: str,
     ) -> EmailOperatorReceipt:
-        """Read one already delivered message and require the full sender/recipient/body binding."""
-        if (not receipt_id.startswith("<") or not receipt_id.endswith(">")
-                or any(char in receipt_id for char in '\r\n"')):
+        """Positive native Sent evidence of SMTP acceptance, never recipient delivery."""
+        if not _valid_receipt_message_id(receipt_id):
             raise ValueError("Invalid email Message-ID")
         recipient = _peer(chat)
-        uid = await asyncio.to_thread(self._transport.search_uid_by_message_id, receipt_id)
-        row = await asyncio.to_thread(self._transport.fetch_raw, uid=uid) if uid is not None else None
+        read_sent = getattr(self._transport, "read_sent_by_message_id", None)
+        if callable(read_sent):
+            self_addressed = recipient == parseaddr(self._transport.config.sender)[1]
+            row = await asyncio.to_thread(read_sent, receipt_id, allow_self_inbox=True) if self_addressed else await asyncio.to_thread(read_sent, receipt_id)
+            if row is not None and row.get("subject") != _subject_for(text):
+                row = None
+        elif recipient.casefold() == parseaddr(self._transport.config.sender)[1].casefold():
+            # Legacy injected/self-send transports may observe the actual self
+            # copy. Production SMTP transport always uses native read-only Sent.
+            uid = await asyncio.to_thread(self._transport.search_uid_by_message_id, receipt_id)
+            row = await asyncio.to_thread(self._transport.fetch_raw, uid=uid) if uid is not None else None
+        else:
+            row = None
         expected_body = text.replace("\r\n", "\n").replace("\r", "\n")
         if not expected_body.endswith("\n"):
             expected_body += "\n"
@@ -487,7 +625,7 @@ class EmailChannel:
                 or row.get("sender", "").casefold() != parseaddr(self._transport.config.sender)[1].casefold()
                 or [value.casefold() for value in row.get("recipients", [])] != [recipient.casefold()]
                 or row.get("body", "").replace("\r\n", "\n").replace("\r", "\n") != expected_body):
-            raise ValueError("Delivered email does not match sender, recipient, text and Message-ID")
+            raise ValueError("Email evidence does not match sender, recipient, text and Message-ID")
         return EmailOperatorReceipt(id=receipt_id, chat_id=recipient, text=text)
 
     async def acknowledge_chat(self, chat: ChatRef) -> None:

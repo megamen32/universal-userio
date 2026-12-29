@@ -2,6 +2,8 @@
 from .contracts import DeliveryNotSubmittedError
 
 
+# REMOVE_AFTER 2027-01-31: retire the separate Python draft reply adapter after the registered
+# mail connector owns approved generation, account/peer/reply-header binding and delivery evidence.
 class GmailReplyConnector:
     def __init__(self, store, service, user_id, account_ref):
         self.store, self.service, self.user_id, self.account_ref = store, service, user_id, account_ref

@@ -45,8 +45,8 @@ def test_unknown_submission_is_not_replayed(tmp_path,monkeypatch):
     monkeypatch.setattr(meetings,'_remote',fail)
     arguments=dict(user_id='test-user',url='https://telemost.yandex.ru/j/12345678901234',request_id='test-request-0001',confirm=True,max_seconds=120)
     with pytest.raises(RuntimeError):meetings.start(**arguments)
-    assert meetings.start(**arguments)['status']=='unknown'
-    assert len(calls)==1
+    with pytest.raises(RuntimeError):meetings.start(**arguments)
+    assert [p['op'] for p in calls].count('start')==1
 
 def test_remote_audio_belongs_to_owner(tmp_path):
     from universal_userio.telemost.meetings import Meetings

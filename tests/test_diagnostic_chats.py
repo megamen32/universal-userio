@@ -71,3 +71,12 @@ def test_history_is_latest_bounded_tail(tmp_path):
     assert history['truncated'] and len(history['messages']) == 200
     assert history['messages'][0]['body']=='Вопрос 2' and history['messages'][-1]['body']=='Вопрос 201'
     assert 'messages' not in history['conversation']
+
+def test_diagnostic_message_receipt_cannot_claim_missing_effect(tmp_path, monkeypatch):
+    store = SQLiteUserIOStore(tmp_path/'db.sqlite')
+    chats = DiagnosticChats(store); uid = store.owner().user_id
+    cid = chats.create(user_id=uid, request_id='diagnostic-chat-test-0001')['conversation']['id']
+    monkeypatch.setattr(store, 'ingest', lambda *a, **kw: False)
+    with pytest.raises(RuntimeError, match='diagnostic_message_not_persisted'):
+        chats.message(user_id=uid, conversation_id=cid,
+                      request_id='diagnostic-input-test-0001', body='Synthetic')

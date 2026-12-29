@@ -312,6 +312,8 @@ class UserIOService:
             message, conversation_id=conversation_id, policy=policy, user_id=user_id,
             conversation_key=conversation_key, account_ref=account_ref, passive=passive,
         )
+        # REMOVE_AFTER 2027-03-31: retire process-local post-ingress listener dispatch;
+        # enqueue a durable post-commit effect with the same accepted/nonpassive/provenance/account gates.
         if (not passive and accepted and message.direction == "incoming" and not message.reconciliation
                 and not self._store.account_ai_disabled(account_ref, user_id=user_id)):
             for listener in tuple(self._inbound_listeners):
@@ -1317,7 +1319,8 @@ class UserIOService:
         upload_factory = self.draft_upload_factories.get(conv['source'])
         if upload_id and not upload_factory:
             raise ValueError('Канал не поддерживает вложения в черновиках')
-        draft_id = "draft_web_" + hashlib.sha256(f"{user}:{request_id}".encode()).hexdigest()
+        from .draft_status import manual_draft_id
+        draft_id = manual_draft_id(user,request_id)
         media_ids = []
         if media is not None:
             if upload_id or reply_to or not isinstance(media,list) or not 1<=len(media)<=10:

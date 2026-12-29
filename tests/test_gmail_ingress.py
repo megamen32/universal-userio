@@ -255,17 +255,106 @@ def test_ingress_uses_stable_account_ref_when_exact_address_is_unavailable() -> 
     assert sent[0]['account_id']=='gmail-owner'
 
 
-def test_one_broken_account_does_not_block_other_accounts() -> None:
+def test_one_broken_account_does_not_block_other_accounts(caplog) -> None:
     class BrokenReader:
         def poll(self, *_args, **_kwargs):
-            raise RuntimeError("broken account")
+            raise RuntimeError("mock-secret owner@example.test")
 
     sink = Sink()
-    with pytest.raises(RuntimeError, match="careviolan"):
-        poll_once(sink, {"careviolan": BrokenReader(), "gmail": Reader()}, limit=10)
+    sink.cursors["gmail:private-alias"] = "untouched"
+    with caplog.at_level("INFO"), pytest.raises(RuntimeError) as caught:
+        poll_once(sink, {"private-alias": BrokenReader(), "gmail": Reader()}, limit=10)
 
     assert sink.items == [("gmail", "m2")]
     assert sink.cursors["gmail"] == "m2"
+    assert sink.cursors["gmail:private-alias"] == "untouched"
+    assert "accounts_ok=1 accounts_failed=1 delivered=1" in caplog.text
+    for secret in ("mock-secret", "owner@example.test", "private-alias"):
+        assert secret not in caplog.text
+        assert secret not in str(caught.value)
+
+
+def test_empty_successful_mail_cycle_is_observable(caplog) -> None:
+    class EmptyReader:
+        def poll(self, cursor, **_kwargs):
+            return [], cursor
+
+    with caplog.at_level("INFO"):
+        assert poll_once(Sink(), {"gmail": EmptyReader()}, limit=10) == 0
+    assert "accounts_ok=1 accounts_failed=0 delivered=0" in caplog.text
+
+
+def test_himalaya_nonzero_exit_is_safe_and_diagnostic(monkeypatch, caplog) -> None:
+    import subprocess
+    from universal_userio.channels import gmail
+
+    monkeypatch.setattr(gmail.subprocess, "run", lambda *_args, **_kwargs:
+        subprocess.CompletedProcess(args=["mock-command"], returncode=7,
+                                    stdout=b"mock-stdout-secret", stderr=b"mock-stderr-secret owner@example.test"))
+    reader = HimalayaReader("himalaya", "private-alias")
+    with pytest.raises(RuntimeError) as caught:
+        reader._run("--json", "imap", "search", "-m", "private-mailbox")
+    assert "operation=search" in str(caught.value)
+    assert "exit_code=7" in str(caught.value)
+    with caplog.at_level("INFO"), pytest.raises(RuntimeError):
+        poll_once(Sink(), {"private-alias": reader}, limit=10)
+    assert "operation=search" in caplog.text and "exit_code=7" in caplog.text
+    for secret in ("mock-stdout-secret", "mock-stderr-secret", "owner@example.test",
+                   "private-alias", "private-mailbox", "mock-command"):
+        assert secret not in caplog.text
+        assert secret not in str(caught.value)
+
+
+def test_himalaya_timeout_is_safe_diagnostic(monkeypatch) -> None:
+    import subprocess
+    from universal_userio.channels import gmail
+
+    def timeout(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd=["mock-secret private-alias"], timeout=30)
+
+    monkeypatch.setattr(gmail.subprocess, "run", timeout)
+    reader = HimalayaReader("himalaya", "private-alias")
+    with pytest.raises(RuntimeError) as caught:
+        reader._run("--json", "imap", "fetch")
+    assert "operation=fetch" in str(caught.value)
+    assert "timeout" in str(caught.value)
+    assert "mock-secret" not in str(caught.value)
+    assert "private-alias" not in str(caught.value)
+
+
+def test_poll_main_keeps_retry_schedule_and_redacts_unexpected_errors(monkeypatch, tmp_path, caplog) -> None:
+    import universal_userio.gmail_ingress as module
+
+    accounts = tmp_path / "accounts.txt"
+    accounts.write_text("private-alias\n")
+    monkeypatch.setenv("USERIO_API_TOKEN", "test-only")
+    monkeypatch.setenv("USERIO_GMAIL_ACCOUNTS_FILE", str(accounts))
+    monkeypatch.setenv("USERIO_GMAIL_POLL_INTERVAL_SECONDS", "60")
+    monkeypatch.setenv("USERIO_GMAIL_MAX_BACKOFF_SECONDS", "60")
+    monkeypatch.setattr(module, "himalaya_mailbox_addresses", lambda *_: {"private-alias": "owner@example.test"})
+    monkeypatch.setattr(module.signal, "signal", lambda *_args: None)
+    waits = []
+
+    class Event:
+        def is_set(self):
+            return len(waits) == 5
+        def wait(self, delay):
+            waits.append(delay)
+        def set(self):
+            pass
+
+    monkeypatch.setattr(module.threading, "Event", Event)
+    outcomes = iter([False, False, False, True, False])
+    def poll(*_args, **_kwargs):
+        if not next(outcomes):
+            raise RuntimeError("mock-secret owner@example.test private-alias")
+        return 0
+    monkeypatch.setattr(module, "poll_once", poll)
+    with caplog.at_level("INFO"):
+        assert module.main([]) == 0
+    assert waits == [2.0, 4.0, 8.0, 60.0, 2.0]
+    for secret in ("mock-secret", "owner@example.test", "private-alias"):
+        assert secret not in caplog.text
 
 
 def test_noticeplace_notification_is_human_readable_and_idempotent() -> None:

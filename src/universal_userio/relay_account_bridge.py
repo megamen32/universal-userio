@@ -186,6 +186,12 @@ class RelayAccountBridge:
     def react(self, **kwargs):
         return self.fallback.react(**kwargs)
 
+    def supports_reaction_readback(self):
+        return callable(getattr(self.fallback, 'read_reaction', None))
+
+    def read_reaction(self, **kwargs):
+        return self.fallback.read_reaction(**kwargs)
+
     def upload_limit(self, *, account_ref: str) -> int:
         """Expose the connected account's native limit through this decorator."""
         method = getattr(self.fallback, "upload_limit", None)
@@ -209,12 +215,13 @@ class RelayAccountBridge:
             raise DeliveryNotSubmittedError("Telegram send attempt lookup is unavailable")
         return method(attempt_id)
 
-    def reconcile_history(self, *, account_ref, peer_id, limit=200):
+    def reconcile_history(self, *, account_ref, peer_id, limit=200, before_id=0):
         """Read the provider's authoritative history for one peer."""
         method = getattr(self.fallback, "reconcile_history", None)
         if not callable(method):
             raise DeliveryNotSubmittedError("Telegram history reconciliation is unavailable")
-        return method(account_ref=account_ref, peer_id=peer_id, limit=limit)
+        return method(account_ref=account_ref, peer_id=peer_id, limit=limit,
+                      **({"before_id": before_id} if before_id else {}))
 
     def supports_reply(self, account_ref: str, chat_id: str | None = None) -> bool:
         if not callable(getattr(self.fallback, "reply_message", None)):
@@ -254,6 +261,17 @@ class RelayAccountBridge:
         if not callable(execute):
             raise DeliveryNotSubmittedError("Telegram admin execution is unavailable")
         return execute(account_ref=account_ref, operation=operation, payload=payload, request_id=request_id)
+
+    def supports_telegram_admin_status(self) -> bool:
+        return callable(getattr(self.fallback, "telegram_admin_status", None))
+
+    def telegram_admin_status(self, *, account_ref: str, request_id: str):
+        if not re.fullmatch(r"telegram:[1-9][0-9]*", account_ref) or not re.fullmatch(r"action_[0-9a-f]{64}", request_id):
+            raise DeliveryNotSubmittedError("Telegram admin status scope is invalid")
+        status=getattr(self.fallback,"telegram_admin_status",None)
+        if not callable(status):
+            raise DeliveryNotSubmittedError("Telegram admin status is unavailable")
+        return status(account_ref=account_ref,request_id=request_id)
 
     def supports_edit(self, account_ref: str, chat_id: str) -> bool:
         # The source-bound relay pair has a separate approval/dispatch owner;

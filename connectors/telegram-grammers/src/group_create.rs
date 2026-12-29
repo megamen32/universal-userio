@@ -317,15 +317,13 @@ async fn read_back<I: Invoker>(
     else {
         return Ok(result);
     };
-    let response = match invoker
-        .invoke(&f::messages::GetChats { id: vec![id] })
+    let Ok(e::messages::ChatFull::Full(response)) = invoker
+        .invoke(&f::messages::GetFullChat { chat_id: id })
         .await
-    {
-        Ok(e::messages::Chats::Chats(value)) => value.chats,
-        Ok(e::messages::Chats::Slice(value)) => value.chats,
-        Err(_) => return Ok(result),
+    else {
+        return Ok(result);
     };
-    let Some(chat) = response.into_iter().find_map(|row| match row {
+    let Some(chat) = response.chats.into_iter().find_map(|row| match row {
         e::Chat::Chat(chat) if chat.id == id && chat.creator && !chat.left && !chat.deactivated => {
             Some(chat)
         }
@@ -333,15 +331,59 @@ async fn read_back<I: Invoker>(
     }) else {
         return Ok(result);
     };
-    result["title"] = json!(chat.title);
-    result["status"] = json!(if result["missing_invitees"]
-        .as_array()
-        .is_some_and(Vec::is_empty)
-    {
-        "complete"
-    } else {
-        "partial"
-    });
+    // A group existence check alone does not establish the requested title
+    // or membership. The full unfiltered participant list is authoritative.
+    if result["title"].as_str() != Some(chat.title.as_str()) {
+        return Ok(result);
+    }
+    let e::ChatFull::Full(full) = response.full_chat else {
+        return Ok(result);
+    };
+    let e::ChatParticipants::Participants(participants) = full.participants else {
+        return Ok(result);
+    };
+    if full.id != id || participants.chat_id != id {
+        return Ok(result);
+    }
+    let mut members = HashSet::new();
+    for participant in participants.participants {
+        let user_id = match participant {
+            e::ChatParticipant::Participant(row) => row.user_id,
+            e::ChatParticipant::Creator(row) => row.user_id,
+            e::ChatParticipant::Admin(row) => row.user_id,
+        };
+        if user_id <= 0 || !members.insert(user_id) {
+            return Ok(result);
+        }
+    }
+    let Some(actor) = result["actor_id"].as_str().and_then(numeric) else {
+        return Ok(result);
+    };
+    if !members.contains(&actor) {
+        return Ok(result);
+    }
+    let Some(expected) = result["participant_ids"].as_array() else {
+        return Ok(result);
+    };
+    let Some(ack_missing) = result["missing_invitees"].as_array() else {
+        return Ok(result);
+    };
+    let mut missing = Vec::new();
+    for participant in expected {
+        let Some(user_id) = participant.as_str().and_then(numeric) else {
+            return Ok(result);
+        };
+        if !members.contains(&user_id) {
+            if !ack_missing.contains(participant) {
+                // Unexpectedly absent is not a successful invite receipt.
+                return Ok(result);
+            }
+            missing.push(participant.clone());
+        }
+    }
+    result["status"] = json!(if missing.is_empty() { "complete" } else { "partial" });
+    result["missing_invitees"] = json!(missing);
+    result["readback_verified"] = json!(true);
     result.as_object_mut().unwrap().remove("error");
     journal.save(&result)?;
     Ok(result)
@@ -447,7 +489,7 @@ pub(crate) async fn execute<I: Invoker, S: Session>(
         return Err("invalid_request".into());
     }
     let result = json!({"ok":true,"account_id":config.account,"operation":"group_create",
-        "status":"unknown","peer_id":"","conversation_kind":"group",
+        "status":"unknown","peer_id":"","conversation_kind":"group","title":request.title,"actor_id":actor.to_string(),
         "participant_ids":resolved["participants"].as_array().unwrap().iter().map(|row| &row["id"]).collect::<Vec<_>>(),
         "receipt":format!("telegram-admin:{id}"),"error":"provider_outcome_unknown"});
     if let Some(prior) = journal.claim(&intent, &result)? {

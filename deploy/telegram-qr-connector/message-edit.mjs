@@ -20,7 +20,7 @@ export async function editOwnedTelegramText({ client, api, peer, messageId, expe
   }
 
   const before = (await client.getMessages(peer, { ids: [messageId] }))?.[0];
-  if (!before) throw new TelegramEditRefused("message_not_found", "Telegram message was not found");
+  if (!before || Number(before.id) !== messageId) throw new TelegramEditRefused("message_not_found", "Telegram message was not found");
   if (before.out !== true) throw new TelegramEditRefused("not_own_message", "Only your own Telegram message can be edited");
   if (String(before.message || "") !== expectedText) {
     throw new TelegramEditRefused("source_changed", "Telegram message changed; refresh the conversation before editing");
@@ -36,13 +36,16 @@ export async function editOwnedTelegramText({ client, api, peer, messageId, expe
   if (!formatted.text.trim() || [...formatted.text].length > 4096) {
     throw new TelegramEditRefused('invalid_text', 'Rendered Telegram text is invalid');
   }
-  await client.invoke(new api.messages.EditMessage({
+  let submissionError;
+  try { await client.invoke(new api.messages.EditMessage({
     peer, id: messageId, message: formatted.text, noWebpage: false,
     ...(format ? {entities: formatted.entities} : {}),
-  }));
+  })); } catch (error) { submissionError = error; }
+  // Even a dropped ACK can follow a committed edit. Read once; never resend.
   const after = (await client.getMessages(peer, { ids: [messageId] }))?.[0];
-  if (!after || after.out !== true || String(after.message || "") !== formatted.text
+  if (!after || Number(after.id) !== messageId || after.out !== true || String(after.message || "") !== formatted.text
       || format && !sameTelegramEntities(formatted.entities, after.entities)) {
+    if (submissionError) throw submissionError;
     throw new Error("Telegram edit outcome is unknown; readback did not confirm the replacement");
   }
   return {

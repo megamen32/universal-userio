@@ -4,9 +4,9 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from telethon import types
+from telethon import types, errors
 
-from userio_adapter_sdk import Contact
+from userio_adapter_sdk import Contact, ChatOperationError
 
 from universal_userio.channels.telegram import (
     TelegramAPI,
@@ -25,18 +25,19 @@ class _RichStubClient:
         self.requests = []
         self.uploads = []
         self.kicks = []
+        self.contact = types.User(id=42,first_name="Ada",last_name="Lovelace",username="ada",
+                                  phone="15550001",contact=True)
+        self.joined = False
+        self.banned = False
+        self.drop_after = set()
+        self.drop_before = set()
+        self.uncertain_reads = False
 
     async def get_entity(self, target):
         if target == "engineers":
-            return SimpleNamespace(id=900, title="Engineers")
-        return SimpleNamespace(
-            id=int(target) if isinstance(target, int) else 42,
-            first_name="Ada",
-            last_name="Lovelace",
-            username="ada",
-            phone="15550001",
-            contact=True,
-        )
+            return SimpleNamespace(id=900, title="Engineers",megagroup=True)
+        return self.contact or types.User(id=42,first_name="Ada",last_name="Lovelace",
+                                          username="ada",phone="15550001",contact=False)
 
     async def send_file(self, target, file, **kwargs):
         self.uploads.append((target, file.read(), file.name, kwargs))
@@ -50,13 +51,38 @@ class _RichStubClient:
 
     async def __call__(self, request):
         self.requests.append(request)
-        if request.__class__.__name__ == "ImportContactsRequest":
-            imported = request.contacts[0]
-            return SimpleNamespace(users=[SimpleNamespace(
-                id=42, first_name=imported.first_name, last_name=imported.last_name,
-                username="ada", phone=imported.phone, contact=True,
-            )])
-        return SimpleNamespace()
+        name=request.__class__.__name__
+        if name=="GetContactsRequest":
+            if self.uncertain_reads:return SimpleNamespace()
+            return SimpleNamespace(contacts=[SimpleNamespace(user_id=42)] if self.contact else [],
+                                   users=[self.contact] if self.contact else [])
+        if name=="GetParticipantRequest":
+            if self.banned:
+                row=type("ChannelParticipantBanned",(),{})()
+                row.peer=SimpleNamespace(user_id=42);row.left=True
+                row.banned_rights=SimpleNamespace(view_messages=True)
+                return SimpleNamespace(participant=row)
+            if self.joined:
+                row=type("ChannelParticipant",(),{})();row.user_id=42
+                return SimpleNamespace(participant=row)
+            raise errors.UserNotParticipantError(request)
+        if name in self.drop_before:
+            self.drop_before.remove(name);raise TimeoutError("synthetic before-effect")
+        result=SimpleNamespace()
+        if name=="ImportContactsRequest":
+            imported=request.contacts[0]
+            self.contact=types.User(id=42,first_name=imported.first_name,last_name=imported.last_name,
+                                    username="ada",phone=imported.phone,contact=True)
+            result=SimpleNamespace(imported=[SimpleNamespace(client_id=imported.client_id,user_id=42)],
+                                   users=[self.contact])
+        elif name=="DeleteContactsRequest":self.contact=None
+        elif name=="InviteToChannelRequest":self.joined=True
+        elif name=="EditBannedRequest":
+            self.banned=bool(request.banned_rights.view_messages)
+            self.joined=False
+        if name in self.drop_after:
+            self.drop_after.remove(name);raise TimeoutError("synthetic lost ACK")
+        return result
 
 
 def test_parse_msg_url_public_and_private() -> None:
@@ -154,11 +180,89 @@ def test_file_contact_and_group_operations_are_provider_neutral() -> None:
     )
     assert (added.display_name, edited.display_name) == ("Ada Byron", "Ada King")
     assert (removed, joined, left) == (True, True, True)
-    assert [item.__class__.__name__ for item in client.requests] == [
-        "ImportContactsRequest", "ImportContactsRequest", "DeleteContactsRequest",
-        "InviteToChannelRequest",
-    ]
-    assert len(client.kicks) == 1
+    reads={"GetContactsRequest","GetParticipantRequest"}
+    writes=[item.__class__.__name__ for item in client.requests if item.__class__.__name__ not in reads]
+    assert writes==["ImportContactsRequest","ImportContactsRequest","DeleteContactsRequest",
+                    "InviteToChannelRequest","EditBannedRequest","EditBannedRequest"]
+    assert sum(item.__class__.__name__ in reads for item in client.requests)>=10
+    assert not client.kicks and not client.joined and not client.banned
+
+
+def test_direct_contact_reconciles_lost_ack_and_same_phone_id():
+    client=_RichStubClient()
+    client.drop_after={"ImportContactsRequest","DeleteContactsRequest"}
+    adapter=TelegramAPI(client)
+    async def run():
+        added=await adapter.add_contact(Contact(display_name="Fixture Contact",phone="+15550001"))
+        assert added.id==42 and added.display_name=="Fixture Contact"
+        assert await adapter.remove_contact(42)
+    asyncio.run(run())
+    names=[type(request).__name__ for request in client.requests]
+    assert names.count("ImportContactsRequest")==1 and names.count("DeleteContactsRequest")==1
+    assert not client.contact
+
+
+def test_direct_invite_reapplies_only_after_exact_absence_and_kick_unbans_after_lost_ack():
+    client=_RichStubClient()
+    client.drop_before={"InviteToChannelRequest"}
+    client.drop_after={"EditBannedRequest"}
+    adapter=TelegramAPI(client)
+    async def run():
+        assert await adapter.add_contact_to_group(42,"engineers")
+        assert client.joined
+        assert await adapter.remove_contact_from_group(42,"engineers")
+    asyncio.run(run())
+    names=[type(request).__name__ for request in client.requests]
+    assert names.count("InviteToChannelRequest")==2
+    assert names.count("EditBannedRequest")==2
+    assert not client.joined and not client.banned
+
+
+def test_direct_kick_crash_between_ban_and_unban_has_bounded_expiry():
+    from datetime import datetime, timezone
+    class CrashClient(_RichStubClient):
+        async def __call__(self,request):
+            result=await super().__call__(request)
+            if type(request).__name__=="EditBannedRequest" and request.banned_rights.view_messages:
+                self.expiration=request.banned_rights.until_date
+                raise SystemExit("synthetic process failure after confirmed provider ban")
+            return result
+    client=CrashClient();client.joined=True
+    with pytest.raises(SystemExit):
+        asyncio.run(TelegramAPI(client).remove_contact_from_group(42,"engineers"))
+    assert not client.joined and client.banned
+    seconds=(client.expiration-datetime.now(timezone.utc)).total_seconds()
+    assert 30 < seconds <= 300
+
+
+def test_direct_contact_unknown_counterread_does_not_repeat_import():
+    client=_RichStubClient();client.uncertain_reads=True
+    adapter=TelegramAPI(client)
+    with pytest.raises(ChatOperationError,match="readback"):
+        asyncio.run(adapter.add_contact(Contact(display_name="Fixture",phone="+15550001")))
+    assert sum(type(request).__name__=="ImportContactsRequest" for request in client.requests)==1
+
+
+def test_direct_self_join_lost_ack_and_unknown_precheck():
+    class Client:
+        joined=False
+        uncertain=False
+        writes=0
+        async def get_entity(self,target):return SimpleNamespace(id=900)
+        async def get_me(self):return SimpleNamespace(id=42)
+        async def __call__(self,request):
+            if type(request).__name__=="JoinChannelRequest":
+                self.writes+=1;self.joined=True;raise TimeoutError("synthetic dropped ACK")
+            if self.uncertain:raise TimeoutError("synthetic read outage")
+            if not self.joined:raise errors.UserNotParticipantError(request)
+            row=type("ChannelParticipantSelf",(),{})();row.user_id=42
+            return SimpleNamespace(participant=row)
+    client=Client(); adapter=TelegramAPI(client)
+    assert asyncio.run(adapter.join_channel("https://t.me/fixture_team"))
+    assert client.writes==1
+    client=Client();client.uncertain=True
+    assert not asyncio.run(TelegramAPI(client).join_channel("https://t.me/fixture_team"))
+    assert client.writes==0
 
 
 def test_env_config_resolution_and_fallbacks() -> None:

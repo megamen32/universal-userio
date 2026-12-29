@@ -2384,6 +2384,8 @@ class PreparedCall:
     matrix_inbound_transport: bool = False
 
 
+# REMOVE_AFTER 2027-03-28: retire the legacy Python call lifecycle controller implementation behind the Rust call owner;
+# preserve its prepare/answer/stop contracts, cold/warm readiness, quiet-call limits and no-silence safety.
 class CallController:
     """Prepare incident audio before asking Asterisk to place the call."""
 
@@ -4972,6 +4974,8 @@ async def keep_tempo_warm(speed: float, *, every: float = 60) -> None:
         await asyncio.sleep(every)
 
 
+# REMOVE_AFTER 2027-03-31: retire Python gateway orchestration/listener ownership after the native supervisor owns every migrated call lane;
+# keep compatibility entrypoints and bounded protocol/model adapters; do not remove policy or live transport on this date blindly.
 async def run(host: str, port: int, socket_path: Path, control_socket_path: Path,
               *, cleanup_stale_calls: bool = True) -> None:
     config = BackendConfig.from_environment()

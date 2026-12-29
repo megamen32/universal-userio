@@ -1,6 +1,8 @@
 """Registry adapter for an already validated local send."""
 
 
+# REMOVE_AFTER 2027-01-17: delete PreparedReplyConnector and prepare_local's unregistered outbox
+# dispatch; replace with an owned, declared connector binding that receives the original draft intent.
 class PreparedReplyConnector:
     def __init__(self, send):
         self.send = send

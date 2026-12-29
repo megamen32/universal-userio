@@ -2,6 +2,28 @@
 
 This is an internal, language-neutral JSON/HTTP contract; it does not change the public UserIO API or MCP. A connector is trusted application configuration, never a URL supplied by an MCP client. Multiple connectors may be registered per `(user_id, account_ref)` for disjoint capabilities; the core selects exactly one advertising the requested operation. Overlap and indeterminate discovery fail closed. Accounts remain owned and authorized by UserIO. Discovery is not authorization and does not allow multiple clients to own one provider session.
 
+## MCP facade target
+
+The owner-approved [architecture](COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target)
+requires one reusable MCP facade over this contract, configurable for one
+provider or multiple providers. This section describes the intended facade,
+not a second connector protocol or a claim that it is installed.
+
+The facade reads `GET /v1/capabilities` and maps generic semantic MCP
+operations to `POST /v1/execute` using the same capability and request/result
+DTOs defined below. It forwards the authorized exact account and request
+identity, propagates structured effect/receipt/readback evidence, and does
+not implement native provider operations or invent alternative methods.
+Providers may support different operation subsets. Unsupported is explicit,
+not a reason to select another account or connector. Capability advertisement
+does not authorize access: validate the principal, account, peer/chat and
+operation permission before effectful dispatch, preserving approvals and
+one-owner-per-session fencing. The same implementation is used by
+single-provider and multi-provider configurations; no per-provider MCP
+implementation, duplicated delivery journal or provider-name branch is
+permitted in the gateway. Keep the currently published UserIO HTTP/MCP
+schema stable until versioned replacement parity has been demonstrated.
+
 ## Discovery
 
 Both endpoints require `Authorization: Bearer <token>` from trusted configuration. The token must never appear in JSON, the endpoint URL, logs or MCP input. Redirects are rejected. `GET /v1/capabilities` returns JSON:

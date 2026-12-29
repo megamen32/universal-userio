@@ -9,6 +9,13 @@ flowchart LR
   A["Connected accounts"] --> B["UserIO search"] --> C["Source message"]
 ```
 
+**Architecture direction:** a single reusable MCP facade over the common
+HTTP/JSON connector interface, configured for one or multiple providers.
+Their supported operations may differ; access remains per authorized
+account and the original request/readback identity remains unchanged.
+See the [target architecture](docs/COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target);
+this is not a claim that every standalone provider configuration is installed.
+
 ## Install
 
 ```sh

@@ -27,19 +27,23 @@ class DionCalls:
         self.service = service
         self.root = Path(root or ROOT)
         self.helper_path = str(helper_path or HELPER)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.active: dict[str, dict] = {}
 
     def _save(self, record):
-        folder = self.root / record["call_id"]
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temporary = folder / (".call-" + uuid.uuid4().hex)
-        with temporary.open("x") as output:
-            os.chmod(temporary, 0o600)
-            json.dump(record, output, ensure_ascii=False)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, folder / "call.json")
+        with self.lock:
+            folder = self.root / record["call_id"]
+            previous = folder / "call.json"
+            if previous.exists() and json.loads(previous.read_text()).get("stop_requested") is True:
+                record["stop_requested"] = True
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            temporary = folder / (".call-" + uuid.uuid4().hex)
+            with temporary.open("x") as output:
+                os.chmod(temporary, 0o600)
+                json.dump(record, output, ensure_ascii=False)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, folder / "call.json")
 
     def get(self, call_id, user_id):
         call_id = str(uuid.UUID(str(call_id)))
@@ -123,12 +127,14 @@ class DionCalls:
             return record.copy()
 
     def stop(self, call_id, user_id):
-        record = self.get(call_id, user_id)
         with self.lock:
+            record = self.get(call_id, user_id)
             slot = self.active.get(record["call_id"])
             if slot:
+                record["stop_requested"] = True
+                self._save(record)
                 slot["stop"].set()
-        return record
+            return self.get(call_id, user_id)
 
     def _write_read(self, process, payload, *, io_lock):
         if process.stdin is None or process.stdout is None:
@@ -144,6 +150,8 @@ class DionCalls:
             raise RuntimeError("DION helper receipt mismatch")
         return result
 
+    # REMOVE_AFTER 2027-02-21: replace the Python per-call helper supervisor with the common Rust call lifecycle owner;
+    # keep the existing Go VP8 isolated-tunnel helper and its restricted private token pipe.
     def _run(self, record, slot):
         process = None
         try:

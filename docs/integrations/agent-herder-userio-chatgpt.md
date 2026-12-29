@@ -4,6 +4,17 @@ Agent Herder owns ChatGPT through Universal UserIO Agent, one extension instance
 per Chrome/Edge profile. Z.AI remains a separate judge transport. Vibe is not
 permitted as the ChatGPT owner transport.
 
+Architecture direction, 2026-12-29: most ChatGPT execution now belongs to
+Agent Herder. Retain this document as the existing integration/ownership
+contract for consumers that still use it. Before retiring any old CDP/Web
+runtime, inventory active consumers and verify migration and rollback.
+Where a connector is still needed, prefer a thin Herder-backed implementation
+of the [shared HTTP/JSON contract](../connector-contract-v1.md) behind the
+[one reusable MCP facade](../COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target),
+not a newly duplicated ChatGPT MCP gateway. Current installed schemas and
+account ownership determine available operations; the target does not
+authorize live changes or a new provider session.
+
 ## Minimal owner configuration
 
 Each profile uses its own protected configuration and identity:

@@ -479,6 +479,8 @@ class MatrixInboundCallWorker:
         from .account_connections import ConnectorSecrets
         return ConnectorSecrets()
 
+    # REMOVE_AFTER 2027-03-07: replace the Python inbound poll/answer dispatcher with the registered Matrix call-event consumer;
+    # retain reader cursor, durable answer claims, authorized owner pair and strict terminal receipt.
     def run(self) -> None:
         while not self.stop.is_set():
             try:

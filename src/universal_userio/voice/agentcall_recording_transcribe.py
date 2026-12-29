@@ -92,6 +92,8 @@ def _write_json_locked(path, data):
         temporary.unlink(missing_ok=True)
 
 
+# REMOVE_AFTER 2027-02-14: replace the Python transcription-job owner/spawn path with the Rust durable job runner;
+# keep exact manifest UUID/track hashes, atomic job claim, external STT adapter and current retry rules.
 def submit_transcription(value):
     path,data=validate_manifest(value)
     from agentcall_recording import archive_guard
@@ -233,6 +235,8 @@ def finish_job(claim, result):
     write_json(claim,job)
 
 
+# REMOVE_AFTER 2027-02-14: retire Python transcription/timeline orchestration after native output and interruption parity;
+# do not replace GigaAM/Whisper inference or disclose transcripts to a new route.
 def transcribe_manifest(value, *, transcribe=None, timeline_revision=False):
     path,data=validate_manifest(value)
     revision=2 if timeline_revision is True else timeline_revision

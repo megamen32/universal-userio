@@ -43,6 +43,8 @@ class Meetings:
                 'roomhacker@'+host,'env','PYTHONPATH='+REMOTE+'/source',REMOTE+'/venv/bin/python',
                 '-m','universal_userio.telemost.client']
 
+    # REMOVE_AFTER 2027-03-14: retire the direct Python local/SSH meeting command selection in favor of a registered recorder adapter;
+    # preserve exact owner/meeting/request binding, bounded transfers and same-ID lookup.
     def _remote(self,payload,output=None):
         if output is not None:
             result=subprocess.run(self._command(),input=json.dumps(payload).encode(),stdout=output,
@@ -74,6 +76,43 @@ class Meetings:
             if record['owner']==owner:records.append(record)
         return sorted(records,key=lambda r:r['started_at'],reverse=True)[:50]
 
+    @staticmethod
+    def _match(record, expected):
+        keys = ('id', 'owner', 'request_id', 'url', 'max_seconds')
+        if not isinstance(record,dict) or any(record.get(k)!=expected.get(k) for k in keys):
+            raise ValueError('meeting receipt binding mismatch')
+        return record
+
+    def _lookup(self, record):
+        reply=self._remote({'op':'lookup','id':record['id'],'owner':record['owner']})
+        if (not isinstance(reply,dict) or reply.get('id')!=record['id']
+                or reply.get('owner')!=record['owner']):
+            raise RuntimeError('meeting lookup binding mismatch')
+        if reply.get('found') is True:
+            return self._match(reply.get('meeting'),record)
+        if reply.get('found') is False and 'meeting' not in reply:
+            return None
+        raise RuntimeError('invalid meeting lookup receipt')
+
+    def _submit(self, record):
+        # Only a typed absence from the authoritative worker permits a
+        # second submission. The worker's deterministic id fences duplicates.
+        for attempt in range(2):
+            try:
+                submitted=self._remote(dict(record,op='start',confirm=True))
+            except Exception:
+                recovered=self._lookup(record)
+                if recovered is not None:return recovered
+                if attempt==0:continue
+                raise
+            self._match(submitted,record)
+            try:
+                current=self._remote({'op':'get','id':record['id'],'owner':record['owner']})
+            except Exception:
+                current=self._lookup(record)
+            return self._match(current,record)
+        raise RuntimeError('meeting submission not reconciled')
+
     def start(self,*,user_id,url,request_id,max_seconds=3600,confirm=None):
         # Ignore the former flag from cached HTTP clients; the explicit call authorizes entry.
         url=meeting_url(url)
@@ -84,27 +123,57 @@ class Meetings:
         identity=str(uuid.uuid5(uuid.NAMESPACE_URL,'userio:telemost:'+user_id+':'+request_id))
         with self.lock:
             if (self.root/identity/'meeting.json').exists():
-                previous=self.get(identity,user_id)
-                if (previous['url'],previous['max_seconds'])!=(url,max_seconds):raise ValueError('request ID already used')
-                return previous
-            record={'id':identity,'owner':user_id,'url':url,'request_id':request_id,'max_seconds':max_seconds,
-                    'status':'submitting','started_at':time.time(),'tracks':[], 'mic_enabled':False,'camera_enabled':False,
-                    'chat_supported':False}
-            # Persist before remote submission. A lost response is not safe to rejoin.
+                record=self.get(identity,user_id)
+                if (record['url'],record['max_seconds'])!=(url,max_seconds):raise ValueError('request ID already used')
+                if record['status'] not in {'submitting','unknown'}:return record
+                # Resume reconciliation by the original ID, not a fresh join.
+                recovered=self._lookup(record)
+                if recovered is not None:
+                    record=recovered
+                elif record.get('status')=='submitting' or record.get('submission_pending') is True:
+                    record=self._submit(record)
+                else:
+                    raise RuntimeError('previous meeting receipt not found')
+            else:
+                record={'id':identity,'owner':user_id,'url':url,'request_id':request_id,'max_seconds':max_seconds,
+                        'status':'submitting','started_at':time.time(),'tracks':[], 'mic_enabled':False,'camera_enabled':False,
+                        'chat_supported':False,'submission_pending':True}
+                self._save(record)
+                try:record=self._submit(record)
+                except Exception:
+                    record['status']='unknown';self._save(record);raise
             self._save(record)
-            # Legacy worker transport field, supplied by the explicit authorized start call.
-            try:record=self._remote(dict(record,op='start',confirm=True))
-            except Exception:
-                record['status']='unknown';self._save(record);raise
-            self._save(record)
-            self.active.add(identity)
-            threading.Thread(target=self._watch,args=(identity,user_id),daemon=True,name='telemost-status').start()
+            if identity not in self.active:
+                self.active.add(identity)
+                threading.Thread(target=self._watch,args=(identity,user_id),daemon=True,name='telemost-status').start()
             return record
 
     def stop(self,identity,owner):
         record=self.get(identity,owner)
-        self._remote({'op':'stop','id':record['id'],'owner':owner})
-        return record
+        payload={'op':'stop','id':record['id'],'owner':owner}
+        # A stop is accepted only after reading the durable worker record.
+        for attempt in range(2):
+            acknowledged=False
+            try:
+                self._remote(payload)
+                acknowledged=True
+            except Exception:pass
+            current=self._remote(dict(payload,op='get'))
+            if current.get('id')!=record['id'] or current.get('owner')!=owner:
+                raise ValueError('meeting stop receipt binding mismatch')
+            if current.get('stop_requested') is True or current.get('status') in TERMINAL-{'unknown'}:
+                return current
+            if acknowledged and 'stop_requested' not in current:
+                # Legacy worker: its successful RPC accepted the stop, but
+                # GET has no durable marker. Return its actual status without
+                # inventing the marker or repeating the request.
+                return current
+            # A read showing the explicit stop marker is absent can only
+            # authorize a repeat for the same active meeting.
+            if not (current.get('stop_requested') is False and
+                    current.get('status') in {'accepted','waiting','recording','finalizing'}):
+                break
+        raise RuntimeError('meeting stop not verified')
 
     def _emit(self,record,body,suffix):
         self.service._store.register_account(account_id='telemost',provider='telemost',display_name='Яндекс Телемост',
@@ -149,6 +218,8 @@ class Meetings:
         if result.returncode:raise RuntimeError('Telemost worker unavailable')
         return result.stdout
 
+    # REMOVE_AFTER 2027-03-14: replace the Python live transcription scheduling loop with the shared native transcription-job runner;
+    # retain current offsets, segment ordering, final archive and explicit meeting consent.
     def _transcribe_live(self,record):
         """Transcribe the meeting while it runs, so the chat is never silent.
 

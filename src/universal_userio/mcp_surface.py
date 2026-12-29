@@ -198,6 +198,12 @@ TOOL_SPECS = (
         "confirm": {"type": "boolean"},
         "request_id": {"type":"string","minLength":16,"maxLength":128},
     }, ["conversation_id", "message_id", "emoji"])),
+    ToolSpec("userio.draft.status",
+        "Read the exact local draft, including current attachment upload IDs, after prepare, update or delete. "
+        "Use the original request_id after a lost prepare response, or draft_id otherwise. Never sends.",
+        _schema({"conversation_id":{"type":"string"},"draft_id":{"type":"string"},
+                "request_id":{"type":"string","minLength":16,"maxLength":80}},["conversation_id"])
+        | {"oneOf":[{"required":["draft_id"]},{"required":["request_id"]}]}),
     ToolSpec("userio.draft.update", "Edit a proposed user-owned draft.", _schema({
         "draft_id": {"type": "string"}, "body": {"type": "string"},
     }, ["draft_id", "body"])),
@@ -267,6 +273,7 @@ TOOL_CAPABILITIES = {
     'userio.messenger.telegram_admin.create': 'send',
     'userio.messenger.telegram_admin.propose': 'send',
     'userio.messenger.upload': 'send',
+    'userio.messenger.upload_status': 'send',
     'userio.messenger.approve': 'send',
     "userio.channels.list": "read",
     "userio.channels.search": "read",
@@ -297,6 +304,7 @@ TOOL_CAPABILITIES = {
     "userio.message.mark_seen": "read",
     "userio.messages.react": "send",
     "userio.draft.update": "send",
+    "userio.draft.status": "send",
     "userio.draft.delete": "send",
     "userio.messages.send": "send",
     **{spec.name:'send' for spec in MESSAGE_SEND_SPECS[1:]},
@@ -347,7 +355,7 @@ class UserIOMcpSurface:
                     'search','fetch',
                     'userio.accounts.list','userio.channels.list','userio.channels.search',
                     'userio.channels.export','userio.channels.read','userio.channels.download',
-                    'userio.contacts.resolve','userio.messages.prepare',*(s.name for s in MESSAGE_SEND_SPECS)}
+                    'userio.contacts.resolve','userio.messages.prepare','userio.draft.status',*(s.name for s in MESSAGE_SEND_SPECS)}
                  or principal.messenger_grants is None and spec.name.startswith('userio.calls.telegram.')
                  and any(a.startswith('telegram:') for a in principal.messenger_accounts)
                  or principal.messenger_grants is None and spec.name.startswith('userio.calls.dion.')
@@ -580,6 +588,8 @@ class UserIOMcpSurface:
             }]
         }
 
+    # REMOVE_AFTER 2027-01-31: retire the duplicate stdio operation-dispatch body, not its auth gate;
+    # all transports must call one typed command dispatcher with unchanged principal/scope and errors.
     def dispatch(
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
@@ -616,6 +626,9 @@ class UserIOMcpSurface:
             from .mcp_company_search import dispatch
             return dispatch(name, arguments, store=self._store, principal=principal,
                             call=lambda child, args: self.dispatch(child, args, principal=principal))
+        if name == 'userio.draft.status':
+            from .draft_status import read_draft_status
+            return read_draft_status(self._store,principal,arguments)
         if name.startswith("userio.messenger.question."):
             if (principal.read_only or principal.meeting_recorder
                     or (principal.messenger_grants is not None

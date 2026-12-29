@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse, hashlib, json, logging, os, signal, threading, time, urllib.request
 from pathlib import Path
 from typing import Any, Mapping
-from .channels.gmail import GmailMessage, HimalayaReader, _source, himalaya_mailbox_addresses, mailbox_identity, readable_message_body
+from .channels.gmail import GmailMessage, HimalayaCommandError, HimalayaReader, _source, himalaya_mailbox_addresses, mailbox_identity, readable_message_body
 
 log = logging.getLogger("userio.gmail_ingress")
 
@@ -63,6 +63,8 @@ class NoticePlaceEmailNotifier:
                 raise RuntimeError(f"NoticePlace returned HTTP {response.status}")
 
 
+# REMOVE_AFTER 2027-03-14: retire the Python Gmail ingress worker and HTTP sink after Rust
+# owns account enrollment, durable cursor writes, notification dedup and partial poll counters.
 class UserIOIngressClient:
     def __init__(self, base_url: str, token: str, *, notifier: object | None = None) -> None:
         self.base_url, self.token = base_url.rstrip("/"), token
@@ -162,8 +164,15 @@ def accounts_from_file(path: str | Path) -> tuple[str, ...]:
     return tuple(line.strip() for line in Path(path).read_text().splitlines() if line.strip() and not line.lstrip().startswith("#"))
 
 
+class MailPollError(RuntimeError):
+    """A cycle failed after attempting every account; never include private inputs."""
+
+    def __init__(self, *, failed: int) -> None:
+        super().__init__(f"mail poll failed for {failed} account(s)")
+
+
 def poll_once(sink: UserIOIngressClient, readers: Mapping[str, HimalayaReader], *, limit: int) -> int:
-    delivered, errors = 0, []
+    delivered = failed = succeeded = 0
     for account, reader in readers.items():
         try:
             source = _source(account)
@@ -177,11 +186,17 @@ def poll_once(sink: UserIOIngressClient, readers: Mapping[str, HimalayaReader], 
                 delivered += 1
             if next_cursor is not None:
                 sink.set_cursor(source, next_cursor)
+            succeeded += 1
         except Exception as error:
-            errors.append(f"{account}: {error}")
-            log.warning("gmail account %s poll failed: %s", account, error)
-    if errors:
-        raise RuntimeError("; ".join(errors))
+            failed += 1
+            if isinstance(error, HimalayaCommandError):
+                log.warning("gmail account poll failed: %s", error)
+            else:
+                log.warning("gmail account poll failed: reason=unexpected_error")
+    log.info("gmail poll cycle: accounts_ok=%d accounts_failed=%d delivered=%d",
+             succeeded, failed, delivered)
+    if failed:
+        raise MailPollError(failed=failed)
     return delivered
 
 
@@ -233,7 +248,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise
             failures += 1
             delay = min(max_backoff, max(2.0, 2 ** min(failures, 6)))
-            log.warning("gmail poll failed; retrying in %.1fs: %s", delay, error)
+            # Provider and sink errors may contain private arguments, addresses or
+            # response bodies; the cycle and account diagnostics above are safe.
+            log.warning("gmail poll failed; retrying in %.1fs: %s", delay,
+                        error if isinstance(error, MailPollError) else "reason=unexpected_error")
             stop.wait(delay)
     return 0
 

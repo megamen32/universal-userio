@@ -52,6 +52,7 @@ import { acknowledgeRead } from './read-receipt.mjs';
 import { readDialogFolders } from './dialog-folders.mjs';
 import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
+import { scopedReactionTarget, resolveReactionPeer, readOwnReaction, setOwnReaction } from './message-reaction.mjs';
 import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
 import { acquireSessionLock } from "./session-lock.mjs";
 import { acquireUnknownAdmission, acquireAccountLock } from "./ownership-lock.mjs";
@@ -62,7 +63,7 @@ import { telegramTransportOptions } from './transport-options.mjs';
 import { logoutTelegramClient } from './account-disconnect.mjs';
 import { chooseLoginSlot } from './login-slot.mjs';
 import { entityLabel, entityName, resolveDialogLabel } from "./dialog-label.mjs";
-import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin } from "./telegram-admin.mjs";
+import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin, readTelegramAdminStatus } from "./telegram-admin.mjs";
 import { assertDeclaredMediaWithinLimit, boundedMediaLimit } from "./media-download-limit.mjs";
 import { SendAttemptLedger, attemptState } from "./send-attempts.mjs";
 import { captureTelegramState, confirmTelegramUpdate, confirmTelegramReplyUpdate,
@@ -2298,6 +2299,7 @@ http.createServer(respondSafely(async (req, res) => {
         code:String(error.providerCode||"")}));
     }
   }
+  // REMOVE_AFTER 2027-02-14: retire QR history reconciliation after Rust fresh scoped page/cursor parity.
   if (url.pathname === "/reconcile" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2343,7 +2345,8 @@ http.createServer(respondSafely(async (req, res) => {
         code:String(error.providerCode||"")}));
     }
   }
-  if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute") && req.method === "POST") {
+  // REMOVE_AFTER 2027-03-21: retire QR admin routes only after Rust group/channel mutation readback parity.
+  if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute" || url.pathname === "/admin/status") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
       res.writeHead(401, { "content-type": "application/json" });
@@ -2356,7 +2359,9 @@ http.createServer(respondSafely(async (req, res) => {
       if (!item) throw new Error("telegram_account_not_connected");
       const operation = String(payload.operation || "");
       let result;
-      if (url.pathname === "/admin/prepare") {
+      if(url.pathname==="/admin/status"){
+        result=await readTelegramAdminStatus(item.client,Api,telegramAdminJournal,{accountId,requestId:payload.request_id});
+      }else if (url.pathname === "/admin/prepare") {
         const resolved = await prepareTelegramAdmin(item.client, Api, operation, payload.payload);
         result = { ok: true, account_id: accountId, operation, resolved };
       } else {
@@ -2394,6 +2399,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({ error: (error && error.message) || "download failed" }));
     }
   }
+  // REMOVE_AFTER 2027-02-14: retire QR contact resolver after native username/phone parity.
   if (url.pathname === "/resolve" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2443,6 +2449,7 @@ http.createServer(respondSafely(async (req, res) => {
     });
     return;
   }
+  // REMOVE_AFTER 2027-03-14: retire QR send/reply and attempt ledger after Rust anchored, formatted, correlated readback parity.
   if (url.pathname === "/send" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2648,6 +2655,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({error:"account_upload_limits_unavailable"}));
     }
   }
+  // REMOVE_AFTER 2027-03-31: retire QR upload/send after Rust media byte/digest and receipt recovery parity.
   if (url.pathname === "/send-file" && req.method === "POST") {
     const expected=`Bearer ${process.env.USERIO_API_TOKEN||""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization!==expected) {
@@ -2823,7 +2831,7 @@ http.createServer(respondSafely(async (req, res) => {
         message_id: entry.message_id ? String(entry.message_id) : "",
         date: entry.date || 0, code: entry.code || "", kind: entry.kind || "send",
         ...(entry.kind === "reply" ? {reply_to_id:entry.reply_to_id || "",
-          thread_id:entry.thread_id || ""} : {}),
+          thread_id:entry.thread_id || "", body_sha256:entry.body_sha256 || ""} : {}),
         recorded_at: entry.updated_at || 0,
       }));
     } catch (error) {
@@ -2831,6 +2839,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({ error: String(error.message || error) }));
     }
   }
+  // REMOVE_AFTER 2027-03-14: retire QR edit after Rust exact owned message and entity readback parity.
   if (url.pathname === "/edit" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2889,6 +2898,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({ error: "Telegram edit outcome is unknown", submitted: "unknown" }));
     }
   }
+  // REMOVE_AFTER 2027-03-31: retire QR typing after native scoped ephemeral acceptance parity.
   if (url.pathname === "/typing" && req.method === "POST") {
     if (!loginAuthorized(req.headers, process.env.USERIO_API_TOKEN)) {
       res.writeHead(401, {"content-type":"application/json"});
@@ -2930,72 +2940,46 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({error:"typing_outcome_unknown",submitted:"unknown"}));
     }
   }
-  if (url.pathname === "/react" && req.method === "POST") {
+  // REMOVE_AFTER 2027-03-14: retire QR reaction routes after production Rust own reaction/remove readback.
+  if ((url.pathname === "/react" || url.pathname === "/react/readback") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
-      res.writeHead(401, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ error: "unauthorized" }));
+      res.writeHead(401, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:"unauthorized"}));
     }
-    let raw = "";
-    req.on("data", (chunk) => { raw += chunk; });
-    req.on("end", async () => {
-      try {
-        const payload = JSON.parse(raw || "{}");
-        const chat = String(payload.chat || "").trim();
-        const chatId = String(payload.chat_id || "").trim();
-        const wantAccount = String(payload.account_id || "").trim();
-        // Stored UserIO telegram ids look like "account|chatKey:msgId" or
-        // "chatKey:msgId"; a bare numeric id is accepted beside chat/chat_id.
-        const scoped = String(payload.message_id || "").includes("|")
-          ? String(payload.message_id).slice(String(payload.message_id).indexOf("|") + 1)
-          : String(payload.message_id || "");
-        let targetChatId = chatId;
-        let messageId = scoped.trim();
-        if (messageId.includes(":")) {
-          const cut = messageId.lastIndexOf(":");
-          targetChatId = messageId.slice(0, cut) || targetChatId;
-          messageId = messageId.slice(cut + 1);
-        }
-        const emoji = typeof payload.emoji === "string" ? payload.emoji.trim() : null;
-        const msgId = Number(messageId);
-        if ((!chat && !targetChatId) || !Number.isSafeInteger(msgId) || msgId <= 0 || emoji === null || emoji.length > 16) {
-          res.writeHead(400, { "content-type": "application/json" });
-          return res.end(JSON.stringify({ error: "chat (or chat_id), valid message_id and emoji are required" }));
-        }
-        // Account-bound reactions never fall back to another slot, matching /send.
-        const tryReact = async (slot, item) => {
-          const peers = item.labelPeers;
-          const peer = (chat && peers.labelPeers.get(chat)) || (targetChatId && peers.idPeers.get(targetChatId)) || null;
-          if (!peer || !item.client) return false;
-          await item.client.invoke(
-            new Api.messages.SendReaction({ peer, msgId, reaction: emoji ? [new Api.ReactionEmoji({ emoticon: emoji })] : [] }),
-          );
-          console.log(`react ${slot}: "${chat || targetChatId}" msg ${msgId} ${emoji}`);
-          res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ ok: true, slot, account_id: item.accountId, peer_id:targetChatId, message_id:String(msgId), reacted: true, removed:emoji === "" }));
-          return true;
-        };
-        if (wantAccount) {
-          const chosen = [...liveSlots].find(([, item]) => item.accountId === wantAccount);
-          if (chosen && await tryReact(chosen[0], chosen[1])) return;
-          res.writeHead(404, { "content-type": "application/json" });
-          return res.end(JSON.stringify({
-            error: `account ${wantAccount} does not know chat "${chat || targetChatId}"`,
-          }));
-        }
-        for (const [slot, item] of [...liveSlots]) {
-          if (await tryReact(slot, item)) return;
-        }
-        res.writeHead(404, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: `no connected account knows chat "${chat || targetChatId}"` }));
-      } catch (error) {
-        console.error("react error:", (error && error.message) || error);
-        res.writeHead(502, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: (error && error.message) || "react failed" }));
+    const readOnly=url.pathname === "/react/readback";
+    let target;
+    try {
+      target=scopedReactionTarget(await readJsonBody(req));
+    } catch {
+      res.writeHead(400, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:"exact_reaction_target_required",submitted:false}));
+    }
+    const {accountId,peerId,messageId,emoji}=target;
+    const selected=[...liveSlots].find(([,item])=>item.accountId===accountId);
+    const item=selected?.[1];
+    // Exact native peer only. Display labels are non-unique and must never
+    // override this binding or redirect an account-scoped mutation.
+    try {
+      const peer=await resolveReactionPeer(item,peerId);
+      if (!peer) {
+        res.writeHead(404, {"content-type":"application/json"});
+        return res.end(JSON.stringify({error:"exact_reaction_target_unavailable",submitted:false}));
       }
-    });
-    return;
+      const args={client:item.client,api:Api,peer,messageId,emoji};
+      const chosen=readOnly ? await readOwnReaction(args) : await setOwnReaction(args);
+      if (chosen===null) throw Error("own reaction readback unavailable");
+      res.writeHead(200, {"content-type":"application/json"});
+      return res.end(JSON.stringify({ok:true,slot:selected[0],account_id:accountId,
+        peer_id:peerId,message_id:String(messageId),own_reactions:chosen,
+        provider_readback_verified:true,...(!readOnly?{reacted:true,removed:emoji===""}:{})}));
+    } catch(error) {
+      res.writeHead(error?.submitted===false?400:502, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:"native_reaction_readback_unavailable",
+        submitted:readOnly||error?.submitted===false?false:"unknown"}));
+    }
   }
+  // REMOVE_AFTER 2027-03-31: retire QR button routes after native exact callback and receipt parity.
   if ((url.pathname === "/button/prepare" || url.pathname === "/button") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {

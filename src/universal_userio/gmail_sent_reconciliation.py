@@ -13,6 +13,8 @@ from email.utils import getaddresses, parseaddr
 from typing import Any
 
 
+# REMOVE_AFTER 2027-02-28: retire the Python/Himalaya Sent verifier after the Rust mail
+# adapter performs a bounded exact same-account native lookup without replaying sends.
 def _cmd(outbox: Any, argv: list[str], *, timeout: int = 15) -> bytes:
     result = outbox._runner(argv, capture_output=True, timeout=timeout,
                             check=False)
@@ -73,7 +75,8 @@ def resolve_native_sent_mailbox(outbox: Any, account: str) -> str | None:
 
 
 def _matches(raw: bytes, *, message_id: str, sender: str,
-             recipient: str, body: str) -> bool:
+             recipient: str, body: str, expected_subject: str | None = None,
+             expected_reply_to: str | None = None) -> bool:
     try:
         mail = BytesParser(policy=policy.default).parsebytes(raw)
         from_headers = mail.get_all('From', [])
@@ -92,14 +95,28 @@ def _matches(raw: bytes, *, message_id: str, sender: str,
                 or mail.get_all('Cc') or mail.get_all('Bcc')
                 or mail.get_all('Resent-To')):
             return False
-        return mail.get_content().replace('\r\n','\n') == body + '\n'
+        if expected_subject is not None:
+            subjects = mail.get_all('Subject', [])
+            if len(subjects) != 1 or str(subjects[0]) != expected_subject:
+                return False
+        if expected_reply_to is not None:
+            reply_headers = ['<'+expected_reply_to+'>'] if expected_reply_to else []
+            if [str(h).strip() for h in mail.get_all('In-Reply-To', [])] != reply_headers:
+                return False
+            if [str(h).strip() for h in mail.get_all('References', [])] != reply_headers:
+                return False
+        expected_body = body.replace('\r\n','\n').replace('\r','\n')
+        if not expected_body.endswith('\n'):
+            expected_body += '\n'
+        return mail.get_content().replace('\r\n','\n').replace('\r','\n') == expected_body
     except (UnicodeError, ValueError, TypeError, KeyError, LookupError):
         return False
 
 
 def reconcile_original_gmail_sent(outbox: Any, *, account: str, sender: str,
-                                   recipient: str, draft_id: str,
-                                   body: str) -> str | None:
+                                   recipient: str, draft_id: str, body: str,
+                                   expected_subject: str | None = None,
+                                   expected_reply_to: str | None = None) -> str | None:
     """Return canonical SMTP accepted/verified-copy receipt or keep UNKNOWN."""
     if not all(isinstance(x, str) and x for x in
                (account, sender, recipient, draft_id, body)):
@@ -147,7 +164,8 @@ def reconcile_original_gmail_sent(outbox: Any, *, account: str, sender: str,
         candidate = _cmd(outbox, cmd + ['message', 'read', '--mailbox',
                                        mailbox, '--raw', uid])
         if _matches(candidate, message_id=message_id, sender=from_email,
-                    recipient=to_email, body=body):
+                    recipient=to_email, body=body, expected_subject=expected_subject,
+                    expected_reply_to=expected_reply_to):
             matches += 1
             if matches > 1:
                 return None

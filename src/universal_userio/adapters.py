@@ -804,6 +804,20 @@ class TelegramQrHttpOutbox:
         except (OSError, urllib.error.URLError) as error:
             raise RuntimeError("telegram-qr connector is unreachable") from error
 
+    def read_reaction(self, *, account_ref: str, peer_id: str, message_id: str,
+                      emoji: str) -> dict[str, object]:
+        """Read only one exact native message's own chosen reactions."""
+        if (not account_ref or not re.fullmatch(r'-?[1-9][0-9]*', peer_id)
+                or not message_id.isdigit() or not 0 < int(message_id) <= 0x7fffffff):
+            raise ValueError('exact Telegram reaction account/peer/message required')
+        payload = {'account_id': account_ref, 'peer_id': peer_id,
+                   'message_id': message_id, 'emoji': emoji}
+        request = urllib.request.Request(f'{self._base_url}/react/readback',
+            data=json.dumps(payload).encode(), method='POST',
+            headers={'Content-Type':'application/json','Authorization':f'Bearer {self._token}'})
+        with self._runner(request, timeout=self._timeout) as response:
+            return json.loads(response.read())
+
     def typing(self, *, account_ref: str, peer_id: str, active: bool, thread_id: str = '') -> dict[str, object]:
         if not account_ref or not peer_id or type(active) is not bool:
             raise DeliveryNotSubmittedError('exact Telegram typing account/peer/active required')
@@ -857,6 +871,8 @@ class TelegramQrHttpOutbox:
 _GMAIL_PREFIX = "himalaya:"
 
 
+# REMOVE_AFTER 2027-02-28: retire the Python Himalaya SMTP outbox and separate Sent append
+# wrapper after the Rust mail adapter preserves stable IDs and truthful submission evidence.
 class HimalayaGmailOutbox:
     """Send one explicitly approved Gmail reply through the configured Himalaya SMTP account.
 
@@ -2394,6 +2410,9 @@ _chatgpt_chat_accounts: dict[tuple[str, str], str] = {}
 GmailChannelAdapter = MailChannelAdapter
 
 
+# REMOVE_AFTER 2027-01-24: retire UnifiedChannels provider-name dispatch (including _types and download);
+# route HTTP/stdio/scoped channel tools through the account Capability/ConnectorRegistry contract.
+# Keep provider adapters as registered implementations; do not remove stored history or media projection.
 class UnifiedChannels(StoredChannelAdapter):
     """Resolve all current provider wrappers behind one four-method interface."""
 

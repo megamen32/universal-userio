@@ -20,6 +20,10 @@ class Worker:
 
     def save(self,record):
         folder=self.root/record['id'];folder.mkdir(mode=0o700,exist_ok=True)
+        # A stale receiver snapshot must never erase a durable stop marker.
+        previous=folder/'meeting.json'
+        if previous.exists() and json.loads(previous.read_text()).get('stop_requested') is True:
+            record['stop_requested']=True
         temp=folder/('.'+uuid.uuid4().hex)
         with temp.open('x') as f:
             os.chmod(temp,0o600);json.dump(record,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
@@ -31,7 +35,15 @@ class Worker:
         if record['owner']!=owner:raise KeyError('meeting not found')
         if record['status'] in {'accepted','waiting','recording','finalizing'} and identity not in self.active:
             record['status']='unknown'
+        record.setdefault('stop_requested',False)
         return record
+
+    def lookup(self,identity,owner):
+        identity=str(uuid.UUID(identity))
+        if not (self.root/identity).exists():
+            return {'id':identity,'owner':owner,'found':False}
+        # A partially created directory is not proof of absence.
+        return {'id':identity,'owner':owner,'found':True,'meeting':self.get(identity,owner)}
 
     def start(self,payload):
         owner=payload.get('owner');request_id=payload.get('request_id')
@@ -72,7 +84,10 @@ class Worker:
 
     def stop(self,identity,owner):
         record=self.get(identity,owner)
-        if identity in self.active:self.active[identity][0].set()
+        if identity in self.active:
+            record['stop_requested']=True
+            self.save(record)
+            self.active[identity][0].set()
         return record
 
 
@@ -84,7 +99,7 @@ async def main():
         try:
             payload=await request.json();op=payload.get('op')
             if op=='start':record=worker.start(payload)
-            elif op in {'get','stop'}:record=getattr(worker,op)(payload['id'],payload['owner'])
+            elif op in {'get','stop','lookup'}:record=getattr(worker,op)(payload['id'],payload['owner'])
             else:raise ValueError('invalid operation')
             return web.json_response(record)
         except (ValueError,KeyError,RuntimeError,FileNotFoundError) as error:

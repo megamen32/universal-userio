@@ -89,89 +89,198 @@ export function invokeTelegramAdminOnce(client, request) {
   return view.invoke(request);
 }
 
-export async function executeTelegramAdmin(client, Api, journal, { accountId, operation, payload, requestId }) {
-  if (typeof requestId !== "string" || !/^action_[0-9a-f]{64}$/.test(requestId)) throw new Error("valid_request_id_required");
-  const fingerprint = hash({ accountId, operation, payload });
-  const prior = journal.rows.get(requestId);
-  if (prior) {
-    if (prior.fingerprint !== fingerprint) throw new Error("telegram_admin_idempotency_conflict");
-    if (prior.status === "complete" || prior.status === "partial") return prior.result;
-    return { ok: true, status: "unknown", account_id: accountId, operation,
-      peer_id: prior.peer_id || "", receipt: prior.receipt, error: "no_replay_after_uncertain_outcome" };
+
+const membership=operation=>operation==="group_invite"||operation==="group_remove";
+const exactPeer=(peer,kind)=>kind==="group"&&peer?.className==="Chat"? "-"+String(peer.id):
+  kind==="channel"&&peer?.className==="Channel"?"-100"+String(peer.id):"";
+const exactActor=async(client,claimed)=>String((await client.getMe())?.id||"")===claimed.prepared.actor_id;
+
+async function fullBasic(client,Api,peerId){
+  const peer=await client.getEntity(peerId);
+  if(exactPeer(peer,"group")!==peerId)return null;
+  const response=await client.invoke(new Api.messages.GetFullChat({chatId:peer.id}));
+  const full=response?.fullChat, descriptor=(response?.chats||[]).find(row=>exactPeer(row,"group")===peerId);
+  const list=full?.participants;
+  if(!descriptor||descriptor.left===true||descriptor.deactivated===true||String(full?.id)!==String(peer.id)||
+     list?.className!=="ChatParticipants"||String(list.chatId)!==String(peer.id)||!Array.isArray(list.participants))return null;
+  const ids=list.participants.map(row=>String(row.userId||""));
+  if(ids.some(id=>!/^[1-9][0-9]*$/.test(id))||new Set(ids).size!==ids.length||
+     (descriptor.participantsCount!=null&&Number(descriptor.participantsCount)!==ids.length))return null;
+  return {descriptor,members:new Set(ids)};
+}
+
+async function memberState(client,Api,claimed){
+  const p=claimed.prepared;
+  if(p.conversation_kind==="group"){
+    const state=await fullBasic(client,Api,p.peer_id);
+    return state?{present:state.members.has(p.participant.id),banned:false}:null;
   }
-  if (journal.inFlight.has(requestId)) {
-    if (journal.inFlight.get(requestId)!==fingerprint) throw new Error("telegram_admin_idempotency_conflict");
-    return { ok: true, status: "unknown", account_id: accountId,
-      operation, peer_id: String(payload.peer_id || ""), receipt: `telegram-admin:${requestId}`,
-      error: "duplicate_request_in_flight" };
+  const peer=await client.getEntity(p.peer_id);
+  if(exactPeer(peer,"channel")!==p.peer_id||peer.megagroup!==true)return null;
+  const user=await client.getInputEntity(p.participant.id);
+  if(String(user?.userId)!==p.participant.id)return null;
+  try{
+    const response=await client.invoke(new Api.channels.GetParticipant({channel:peer,participant:user}));
+    const row=response?.participant;
+    if(String(row?.userId??row?.peer?.userId??"")!==p.participant.id)return null;
+    if(row.className==="ChannelParticipantBanned")return {present:row.left!==true&&row.bannedRights?.viewMessages!==true,banned:row.bannedRights?.viewMessages===true};
+    if(row.className==="ChannelParticipantLeft")return {present:false,banned:false};
+    if(["ChannelParticipant","ChannelParticipantSelf","ChannelParticipantAdmin","ChannelParticipantCreator"].includes(row.className))
+      return {present:true,banned:false};
+    return null;
+  }catch(error){
+    if(String(error?.errorMessage||error?.message||"")==="USER_NOT_PARTICIPANT")return {present:false,banned:false};
+    throw error;
+  }
+}
+function desiredMembership(claimed,state){
+  if(!state)return null;
+  if(claimed.operation==="group_invite")return state.present;
+  return claimed.prepared.effect==="ban"?state.banned:!state.present;
+}
+
+function knownReceipt(claimed,title=""){
+  const p=claimed.prepared;
+  return {ok:true,status:"complete",account_id:claimed.account_id,operation:claimed.operation,
+    peer_id:claimed.peer_id,conversation_kind:p.conversation_kind,receipt:claimed.receipt,
+    ...(p.participant?{participant_id:p.participant.id}:{}),...(p.effect?{effect:p.effect}:{}),
+    ...(title?{title}:{}),readback_verified:true};
+}
+function unknownReceipt(row){
+  return {ok:true,status:"unknown",account_id:row.account_id,operation:row.operation,
+    peer_id:row.peer_id||"",receipt:row.receipt,error:"provider_outcome_unknown"};
+}
+function commitReadback(journal,row,result){
+  journal.put({...row,status:result.status,result,updated_at:Date.now()});return result;
+}
+
+// Exact counter-reads. Never search by title, never send a mutation during status.
+async function reconcile(client,Api,journal,row){
+  if(row.status==="complete"||row.status==="partial")return {result:row.result,condition:null};
+  if(!row.prepared||!row.peer_id)return {result:unknownReceipt(row),condition:null};
+  let condition=null;
+  try{
+    if(!await exactActor(client,row))return {result:unknownReceipt(row),condition:null};
+    if(membership(row.operation)){
+      const observation=await memberState(client,Api,row);
+      condition=desiredMembership(row,observation);
+      if(condition===true)return {result:commitReadback(journal,row,knownReceipt(row)),condition};
+    }else if(row.operation==="group_create"&&row.candidate){
+      const read=await fullBasic(client,Api,row.peer_id);
+      if(read&&read.descriptor.creator===true&&read.descriptor.title===row.title&&read.members.has(row.prepared.actor_id)){
+        const missing=row.prepared.participants.map(x=>x.id).filter(id=>!read.members.has(id));
+        if(missing.every(id=>row.candidate.missing_invitees.includes(id))){
+          const result={...knownReceipt(row,row.title),status:missing.length?"partial":"complete",missing_invitees:missing};
+          return {result:commitReadback(journal,row,result),condition:true};
+        }
+      }
+    }else if(row.operation==="channel_create"&&row.candidate){
+      const peer=await client.getEntity(row.peer_id);
+      if(exactPeer(peer,"channel")===row.peer_id){
+        const response=await client.invoke(new Api.channels.GetFullChannel({channel:peer}));
+        const descriptor=(response?.chats||[]).find(item=>exactPeer(item,"channel")===row.peer_id);
+        if(descriptor?.creator===true&&descriptor.broadcast===true&&descriptor.megagroup!==true&&
+           !descriptor.username&&!(descriptor.usernames||[]).some(item=>item.active===true)&&descriptor.title===row.title&&
+           String(response?.fullChat?.id)===String(peer.id)&&String(response?.fullChat?.about||"")===row.about)
+          return {result:commitReadback(journal,row,knownReceipt(row,row.title)),condition:true};
+      }
+    }
+  }catch{/* No conclusive remote read. The durable claim/candidate survives. */}
+  return {result:unknownReceipt(row),condition};
+}
+
+export async function readTelegramAdminStatus(client,Api,journal,{accountId,requestId}){
+  if(typeof requestId!=="string"||!/^action_[0-9a-f]{64}$/.test(requestId))throw Error("valid_request_id_required");
+  const row=journal.rows.get(requestId);
+  if(!row||row.account_id!==accountId)throw Error("telegram_admin_request_not_found");
+  if(journal.inFlight.has(requestId))return unknownReceipt(row);
+  return (await reconcile(client,Api,journal,row)).result;
+}
+
+async function invokeMembership(client,Api,claimed){
+  if(!await exactActor(client,claimed))throw Error("telegram_admin_actor_changed");
+  const p=claimed.prepared,peer=await client.getEntity(p.peer_id),user=await client.getInputEntity(p.participant.id);
+  if(exactPeer(peer,p.conversation_kind)!==p.peer_id||String(user?.userId)!==p.participant.id)throw Error("telegram_admin_target_changed");
+  if(claimed.operation==="group_invite"){
+    if(p.conversation_kind==="group")await invokeTelegramAdminOnce(client,new Api.messages.AddChatUser({chatId:peer.id,userId:user,fwdLimit:0}));
+    else await invokeTelegramAdminOnce(client,new Api.channels.InviteToChannel({channel:peer,users:[user]}));
+  }else if(p.conversation_kind==="group"){
+    await invokeTelegramAdminOnce(client,new Api.messages.DeleteChatUser({chatId:peer.id,userId:user,revokeHistory:false}));
+  }else{
+    await invokeTelegramAdminOnce(client,new Api.channels.EditBanned({channel:peer,participant:user,
+      bannedRights:new Api.ChatBannedRights({viewMessages:true,untilDate:0})}));
+  }
+}
+async function runMembership(client,Api,journal,row,allowFirst){
+  // Absolute target membership/ban state can be checked before a write, and
+  // a lost ACK can be resolved without a second mutation. On a confirmed
+  // opposite state only, reapply the same desired state once.
+  let checked=await reconcile(client,Api,journal,row);
+  if(checked.result.status==="complete")return checked.result;
+  while((!row.attempts&&allowFirst||checked.condition===false&&!row.candidate)&&(row.attempts||0)<2){
+    row={...row,attempts:(row.attempts||0)+1,status:"sending",updated_at:Date.now()};
+    journal.put(row);
+    try{
+      await invokeMembership(client,Api,row);
+      row={...row,candidate:{acknowledged:true},updated_at:Date.now()};
+      journal.put(row);
+    }catch{/* Query actual exact state before considering any reapply. */}
+    checked=await reconcile(client,Api,journal,row);
+    if(checked.result.status==="complete")return checked.result;
+  }
+  journal.put({...row,status:"unknown",updated_at:Date.now()});return unknownReceipt(row);
+}
+
+export async function executeTelegramAdmin(client, Api, journal, { accountId, operation, payload, requestId }) {
+  if(typeof requestId!=="string"||!/^action_[0-9a-f]{64}$/.test(requestId))throw Error("valid_request_id_required");
+  const fingerprint=hash({accountId,operation,payload}),prior=journal.rows.get(requestId);
+  if(prior&&prior.fingerprint!==fingerprint)throw Error("telegram_admin_idempotency_conflict");
+  if(journal.inFlight.has(requestId)){
+    if(journal.inFlight.get(requestId)!==fingerprint)throw Error("telegram_admin_idempotency_conflict");
+    return unknownReceipt(prior||{account_id:accountId,operation,peer_id:String(payload.peer_id||""),receipt:"telegram-admin:"+requestId});
   }
   journal.inFlight.set(requestId,fingerprint);
-  let prepared;
-  try { prepared = await preflight(client, Api, operation, payload); }
-  catch (error) { journal.inFlight.delete(requestId); throw error; }
-  if (payload.prepared && hash(payload.prepared) !== hash(prepared)) {
-    journal.inFlight.delete(requestId);
-    throw new Error("telegram_admin_target_changed");
-  }
-  const receipt = `telegram-admin:${requestId}`;
-  const claimed = { request_id: requestId, fingerprint, status: "sending", account_id: accountId,
-    operation, peer_id: prepared.peer_id || "", receipt, updated_at: Date.now() };
-  try { journal.put(claimed); } catch (error) { journal.inFlight.delete(requestId); throw error; }
-  try {
-    let result;
-    if (operation === "group_create") {
-      const users = [];
-      for (const participant of prepared.participants) users.push(await client.getInputEntity(participant.id));
-      const updates = await invokeTelegramAdminOnce(client,new Api.messages.CreateChat({ users, title: String(payload.title).trim() }));
-      const chat = (updates.chats || []).find((item) => item.className === "Chat");
-      if (!chat) throw new Error("group_creation_result_unverifiable");
-      const missing = (updates.missingInvitees || []).map((user) => String(user.userId || user.id || ""));
-      result = { ok: true, status: missing.length ? "partial" : "complete", account_id: accountId,
-        operation, peer_id: String(-chat.id), conversation_kind: "group", title: String(payload.title).trim(),
-        missing_invitees: missing, receipt };
-    } else if (operation === "channel_create") {
-      const updates = await invokeTelegramAdminOnce(client,new Api.channels.CreateChannel({ broadcast: true, megagroup: false,
-        title: prepared.title, about: String(payload.about || "") }));
-      const channel = (updates.chats || []).find((item) => item.className === "Channel" && item.broadcast === true);
-      if (!channel) throw new Error("channel_creation_result_unverifiable");
-      result = { ok: true, status: "complete", account_id: accountId, operation,
-        peer_id: `-100${channel.id}`, conversation_kind: "channel", title: channel.title || prepared.title, receipt };
-    } else if (operation === "group_invite") {
-      const peer = await client.getEntity(prepared.peer_id);
-      const user = await client.getInputEntity(prepared.participant.id);
-      let response;
-      if (prepared.conversation_kind === "group") response = await invokeTelegramAdminOnce(client,new Api.messages.AddChatUser({
-        chatId: peer.id, userId: user, fwdLimit: 0 }));
-      else response = await invokeTelegramAdminOnce(client,new Api.channels.InviteToChannel({ channel: peer, users: [user] }));
-      result = { ok: true, status: "complete", account_id: accountId, operation,
-        peer_id: prepared.peer_id, participant_id: prepared.participant.id, conversation_kind: prepared.conversation_kind,
-        updates: response.className, receipt };
-    } else if (operation === "group_remove") {
-      const peer = await client.getEntity(prepared.peer_id);
-      const user = await client.getInputEntity(prepared.participant.id);
-      if (prepared.conversation_kind === "group") await invokeTelegramAdminOnce(client,new Api.messages.DeleteChatUser({
-        chatId: peer.id, userId: user, revokeHistory: false }));
-      else await invokeTelegramAdminOnce(client,new Api.channels.EditBanned({ channel: peer, participant: user,
-        bannedRights: new Api.ChatBannedRights({ viewMessages: true, untilDate: 0 }) }));
-      result = { ok: true, status: "complete", account_id: accountId, operation,
-        peer_id: prepared.peer_id, participant_id: prepared.participant.id,
-        conversation_kind: prepared.conversation_kind, ...(prepared.effect ? { effect: prepared.effect } : {}), receipt };
-    } else {
-      const peer = await client.getEntity(prepared.peer_id);
-      if (peer.className !== "Channel" || peer.broadcast !== true || peer.megagroup === true || peer.creator !== true) throw new Error("channel_ownership_changed");
-      await invokeTelegramAdminOnce(client,new Api.channels.DeleteChannel({ channel: peer }));
-      result = { ok: true, status: "complete", account_id: accountId, operation,
-        peer_id: prepared.peer_id, conversation_kind: "channel", title: prepared.title, receipt };
+  try{
+    if(prior){
+      if(prior.status==="complete"||prior.status==="partial")return prior.result;
+      if(prior.prepared&&membership(operation))return await runMembership(client,Api,journal,prior,false);
+      return (await reconcile(client,Api,journal,prior)).result;
     }
-    journal.put({ ...claimed, status: result.status, result, updated_at: Date.now() });
-    journal.inFlight.delete(requestId);
-    return result;
-  } catch (error) {
-    try {
-      journal.put({ ...claimed, status: "unknown", error: String((error && (error.errorMessage || error.message)) || "provider_error").slice(0, 100), updated_at: Date.now() });
-    } catch { /* the already-fsynced sending claim still prevents a replay */ }
-    journal.inFlight.delete(requestId);
-    return { ok: true, status: "unknown", account_id: accountId, operation,
-      peer_id: claimed.peer_id, receipt, error: "provider_outcome_unknown" };
-  }
+    const prepared=await preflight(client,Api,operation,payload);
+    if(accountId!=="telegram:"+prepared.actor_id)throw Error("telegram_admin_actor_changed");
+    if(payload.prepared&&hash(payload.prepared)!==hash(prepared))throw Error("telegram_admin_target_changed");
+    let row={request_id:requestId,fingerprint,status:"sending",account_id:accountId,operation,
+      peer_id:prepared.peer_id||"",receipt:"telegram-admin:"+requestId,prepared,
+      title:String(payload.title||prepared.title||"").trim(),about:String(payload.about||""),attempts:0,updated_at:Date.now()};
+    journal.put(row);
+    if(membership(operation))return await runMembership(client,Api,journal,row,true);
+    try{
+      if(operation==="group_create"){
+        const users=[];
+        for(const participant of prepared.participants)users.push(await client.getInputEntity(participant.id));
+        const updates=await invokeTelegramAdminOnce(client,new Api.messages.CreateChat({users,title:row.title}));
+        const matches=(updates.chats||[]).filter(item=>item.className==="Chat");
+        if(matches.length!==1||!/^[1-9][0-9]*$/.test(String(matches[0].id)))throw Error("group_creation_result_unverifiable");
+        row={...row,peer_id:"-"+String(matches[0].id),candidate:{missing_invitees:(updates.missingInvitees||[]).map(user=>String(user.userId||user.id||""))}};
+      }else if(operation==="channel_create"){
+        const updates=await invokeTelegramAdminOnce(client,new Api.channels.CreateChannel({broadcast:true,megagroup:false,title:row.title,about:row.about}));
+        const matches=(updates.chats||[]).filter(item=>item.className==="Channel"&&item.broadcast===true);
+        if(matches.length!==1||!/^[1-9][0-9]*$/.test(String(matches[0].id)))throw Error("channel_creation_result_unverifiable");
+        row={...row,peer_id:"-100"+String(matches[0].id),candidate:{acknowledged:true}};
+      }else{
+        const peer=await client.getEntity(prepared.peer_id);
+        if(exactPeer(peer,"channel")!==prepared.peer_id||peer.broadcast!==true||peer.megagroup===true||peer.creator!==true)throw Error("channel_ownership_changed");
+        await invokeTelegramAdminOnce(client,new Api.channels.DeleteChannel({channel:peer}));
+        // An ACK is retained for legacy deletion. The API does not expose
+        // authoritative tombstones: subsequent unavailable access is not proof.
+        return commitReadback(journal,row,{...knownReceipt(row,prepared.title),readback_verified:false});
+      }
+      // Persist the provider's exact assigned ID before a potentially failed read.
+      journal.put({...row,status:"unknown",updated_at:Date.now()});
+      return (await reconcile(client,Api,journal,row)).result;
+    }catch{
+      journal.put({...row,status:"unknown",updated_at:Date.now()});
+      return unknownReceipt(row);
+    }
+  }finally{journal.inFlight.delete(requestId);}
 }

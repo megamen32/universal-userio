@@ -20,6 +20,9 @@ MAX_RESULT_BYTES = 1_000_000
 _LOCK = threading.Lock()
 
 
+# REMOVE_AFTER 2027-01-31: retire the Python file-backed collection task/result adapter
+# after the Rust boundary preserves the authenticated JSON/JSONL contract and byte limits.
+# Keep existing operator task/result files; this marker is for the implementation, not data.
 def load_tasks() -> list[dict]:
     try:
         raw = TASKS_FILE.read_text(encoding="utf-8")

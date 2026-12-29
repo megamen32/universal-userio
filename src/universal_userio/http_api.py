@@ -132,6 +132,7 @@ def _disconnect_telegram_qr(*, token: str, user_id: str, account_id: str,
         raise RuntimeError("Telegram did not confirm logout")
 
 
+# REMOVE_AFTER 2027-03-21: remove Python HTTP server handler after Rust route/auth/streaming parity and deployment rollback proof.
 def handler(
     service: UserIOService, *, token: str, vkid_app_id: str = "",
     trusted_proxy_token: str = "", runtime_identity: Mapping[str, object] | None = None,
@@ -1575,6 +1576,8 @@ def handler(
                             raise ValueError("invalid contact peer")
                     from .search import save_profile
                     updated = 0
+                    # REMOVE_AFTER 2027-02-21: remove HTTP handler's direct profile SQL/projection loop;
+                    # call one owned bulk-profile repository command preserving the authenticated account fence.
                     with service._store._lock, service._store._connection:
                         for profile in profiles:
                             rows = service._store._connection.execute(
@@ -1716,6 +1719,7 @@ def handler(
                         self._reply(201,result);return
                     if int(self.headers.get('Content-Length','0'))>3*1024*1024:
                         self._reply(413,{'error':'Вложение должно быть не больше 2 МБ'});return
+                    # REMOVE_AFTER 2027-01-24: remove source-keyed draft upload fallback; stage via the owned account's file capability.
                     factory = service.connector_registry.draft_upload_factories.get(conv['source'])
                     if factory:
                         self._reply(201, factory(service, user_id).stage(cid, self._json())); return
@@ -2660,6 +2664,45 @@ def handler(
                     return
                 self._reply(200, search_coverage(service._store, user_id=user_id))
                 return
+            if path.startswith('/v1/conversations/') and path.endswith('/uploads'):
+                if principal.service_account or principal.read_only or not service._store.capability_enabled('send',user_id=user_id):
+                    self._reply(403,{'error':'send_capability_disabled'});return
+                cid=unquote(path.removeprefix('/v1/conversations/').removesuffix('/uploads').strip('/'))
+                conv=service._store.conversation(cid,user_id=user_id)
+                if not conv:
+                    self._reply(404,{'error':'conversation_not_found'});return
+                if set(query)-{'request_id','source_message_id'} or any(len(v)!=1 for v in query.values()):
+                    self._reply(400,{'error':'invalid_upload_status_query'});return
+                req=query.get('request_id',[''])[0]
+                source=query.get('source_message_id',[''])[0]
+                try:
+                    if source:
+                        from .messenger import Messenger
+                        result=Messenger(service._store,service,principal).upload_status(
+                            str(conv['account_ref']),cid,source,request_id=req)
+                    else:
+                        # REMOVE_AFTER 2027-01-24: replace source-keyed legacy upload-status lookup with account-bound staging identity.
+                        # Old MAX/VK UI uploads use the conversation binding, not
+                        # a source message. Read persisted metadata without a client.
+                        if conv['source'] not in service.connector_registry.draft_upload_factories:
+                            raise ValueError('source_message_id_required')
+                        from .messenger_uploads import MessengerUploads
+                        result=MessengerUploads.status_for(service._store,user_id,
+                            {k:conv[k] for k in ('id','account_ref','peer_id')},req)
+                    self._reply(200,result,{'Cache-Control':'no-store'})
+                except PermissionError as error:
+                    self._reply(403,{'error':str(error)})
+                except (ValueError,KeyError) as error:
+                    self._reply(409,{'error':str(error).strip("'")})
+                return
+            if path == '/v1/drafts/status':
+                if any(len(v)!=1 for v in query.values()):
+                    self._reply(400,{'error':'invalid_draft_status_query'});return
+                from .draft_status import read_draft_status
+                result=read_draft_status(service._store,principal,{k:v[0] for k,v in query.items()})
+                self._reply(200 if result['ok'] else 409,
+                    result.get('draft',result),{'Cache-Control':'no-store'})
+                return
             if path == "/v1/drafts/pending":
                 if not service._store.capability_enabled("read", user_id=user_id):
                     self._reply(403, {"error": "read_capability_disabled"}); return
@@ -2877,6 +2920,7 @@ def handler(
                     except (KeyError, ValueError, RuntimeError, OSError):
                         self._reply(503, {'error': 'Не удалось скачать вложение. Допустимый размер — до 2 МБ. Попробуйте позже.'}); return
                     self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
+                # REMOVE_AFTER 2027-01-24: remove local/provider-name raw download fallback after registered download parity.
                 local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
                                              source_hint, 'http.media.download') if registry else None
                 if local is not None:
@@ -2973,6 +3017,7 @@ def handler(
                             connector=metadata_claims[0]) if metadata_claims else None)
                     except (PermissionError, KeyError, ValueError):
                         self._reply(403, {'error': 'attachment access denied'}); return
+                    # REMOVE_AFTER 2027-01-24: remove registered presentation's provider-name metadata fallback; declare metadata capability.
                     local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
                                                         source_hint, 'http.media.metadata', presentation=True) if metadata is None else None
                     if local is not None:
@@ -2990,6 +3035,7 @@ def handler(
                         payload.update({key: metadata[key] for key in ('filename', 'content_type', 'size')})
                     payload['reason'] = ''
                     self._reply(200, payload); return
+                # REMOVE_AFTER 2027-01-24: remove unregistered local and direct-provider metadata fallback; use owned registered capability.
                 local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
                                              source_hint, 'http.media.metadata') if registry else None
                 if local is not None and (attachments or getattr(local, 'metadata_without_attachments', False)):
@@ -3132,6 +3178,7 @@ def handler(
     return UserIOHandler
 
 
+# REMOVE_AFTER 2027-01-24: remove source-dispatched attachment adapter helper after all owned downloads are account-registered.
 def _adapter_for_message(service, message: dict[str, object], user_id: str):
     """Pick the StoredChannelAdapter that owns this message's source."""
     from .adapters import (

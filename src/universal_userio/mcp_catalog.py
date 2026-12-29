@@ -318,6 +318,12 @@ TOOL_SPECS = (
             ["source", "message_id"],
         ),
     ),
+    ToolSpec("userio.draft.status",
+        "Read the exact local draft, including current attachment upload IDs, after prepare, update or delete. "
+        "Use the original request_id after a lost prepare response, or draft_id otherwise. Never sends.",
+        schema({"conversation_id":{"type":"string"},"draft_id":{"type":"string"},
+                "request_id":{"type":"string","minLength":16,"maxLength":80}},["conversation_id"])
+        | {"oneOf":[{"required":["draft_id"]},{"required":["request_id"]}]}),
     ToolSpec(
         "userio.draft.update",
         "Edit a proposed user-owned draft.",
@@ -430,6 +436,12 @@ MESSENGER_SPECS = (
                 'data_base64':{'type':'string'},'sha256':{'type':'string','pattern':'^[0-9a-f]{64}$'},
                 'request_id':{'type':'string','minLength':16,'maxLength':128}},
                ['account_ref','conversation_id','source_message_id','filename','mime_type','data_base64','sha256','request_id'])),
+    ToolSpec('userio.messenger.upload_status',
+        'Read the original private staged file by exact account, conversation, source and request_id. '
+        'Returns absent, staged, bound, expired, consumed or expired_or_consumed and matching metadata; never uploads or sends.',
+        schema({'account_ref':{'type':'string'},'conversation_id':{'type':'string'},
+                'source_message_id':{'type':'string'},'request_id':{'type':'string','minLength':16,'maxLength':128}},
+               ['account_ref','conversation_id','source_message_id','request_id'])),
     ToolSpec('userio.messenger.events',
         'Poll account-scoped live incoming sources without read ACK. Omit after to initialize at current head without historical dispatch. Persist next_cursor; history/recovery is excluded.',
         schema({'account_ref':{'type':'string'},'after':{'type':'integer','minimum':0},
@@ -675,6 +687,7 @@ TOOL_CAPABILITIES = {
     'userio.calls.telegram.start':'send', 'userio.calls.telegram.get':'read', 'userio.calls.telegram.stop':'send',
     'userio.calls.matrix.start':'send', 'userio.calls.matrix.get':'read', 'userio.calls.matrix.stop':'send',
     'userio.messenger.upload': 'send',
+    'userio.messenger.upload_status': 'send',
     'userio.messenger.account_read': 'read',
     'userio.messenger.account_write': 'send',
     'userio.messenger.events': 'read',
@@ -718,6 +731,7 @@ TOOL_CAPABILITIES = {
     "userio.conversation.get": "read",
     "userio.message.mark_seen": "read",
     "userio.draft.update": "send",
+    "userio.draft.status": "send",
     "userio.draft.delete": "send",
     "userio.messages.send": "send",
     **{spec.name:'send' for spec in MESSAGE_SEND_SPECS[1:]},
