@@ -199,6 +199,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/owner_accounts_projection.rs',
     'rust/userio-read-store/src/owner_ai_preference.rs',
     'rust/userio-read-store/src/owner_capability_preferences.rs',
+    'rust/userio-read-store/src/ordinary_message_base_schema.rs',
+    'rust/userio-read-store/src/ordinary_message_base_schema_tests.rs',
     'rust/userio-read-store/src/ordinary_schema_prefix.rs',
     'rust/userio-read-store/src/ordinary_schema_prefix_tests.rs',
     'rust/userio-read-store/src/owner_context_preference.rs',
