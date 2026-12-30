@@ -160,16 +160,18 @@ class WhatsAppChannel:
     platform = "whatsapp"
     capabilities = frozenset({"read", "send", "edit", "typing"})
 
-    def __init__(self, client: WhatsAppBridgeClient) -> None:
+    def __init__(self, client: WhatsAppBridgeClient, *, projection_evaluator=None) -> None:
         self._client = client
+        self._projection_evaluator = projection_evaluator
         self._inbox: list[ChatMessage] = []
         self._message_ids: dict[int, str] = {}
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> "WhatsAppChannel":
+    def from_env(cls, env: Mapping[str, str] | None = None, *, projection_evaluator=None) -> "WhatsAppChannel":
         source = os.environ if env is None else env
         base_url = str(source.get("USERIO_WHATSAPP_BRIDGE_URL") or DEFAULT_BRIDGE_URL)
-        return cls(WhatsAppBridgeClient(base_url))
+        kwargs = {} if projection_evaluator is None else {"projection_evaluator": projection_evaluator}
+        return cls(WhatsAppBridgeClient(base_url), **kwargs)
 
     def _remember_id(self, int_id: int, bridge_id: str) -> None:
         self._message_ids[int_id] = bridge_id
@@ -180,6 +182,11 @@ class WhatsAppChannel:
         chat_jid = str(key.get("remoteJid") or "")
         int_id = _ref_id(bridge_id)
         self._remember_id(int_id, bridge_id)
+        evaluate = getattr(self, "_projection_evaluator", None)
+        if evaluate is not None:
+            from ..telegram_whatsapp_projection import whatsapp_project_message
+            return whatsapp_project_message(evaluate, item=item, bridge_id=bridge_id,
+                stable_ref_id=int_id, chat_id=chat_jid, out=bool(key.get("fromMe")))
         return ChatMessage(
             chat_id=chat_jid,
             id=int_id,
@@ -202,10 +209,15 @@ class WhatsAppChannel:
         chats: dict[str, ChatSummary] = {}
         for message in self._inbox:
             if message.chat_id and message.chat_id not in chats:
-                chats[message.chat_id] = ChatSummary(
-                    id=message.chat_id, title=message.chat_id, username=None,
-                    kind="dm", unread_count=0,
-                )
+                evaluate = getattr(self, "_projection_evaluator", None)
+                if evaluate is None:
+                    chats[message.chat_id] = ChatSummary(
+                        id=message.chat_id, title=message.chat_id, username=None,
+                        kind="dm", unread_count=0,
+                    )
+                else:
+                    from ..telegram_whatsapp_projection import whatsapp_project_summary
+                    chats[message.chat_id] = whatsapp_project_summary(evaluate, message.chat_id)
         return list(chats.values())
 
     async def read_chat(self, chat: ChatRef, limit: int | None = 100) -> list[ChatMessage]:

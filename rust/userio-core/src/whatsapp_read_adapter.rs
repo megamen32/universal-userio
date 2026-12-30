@@ -141,7 +141,7 @@ fn extract_text(item: &Value) -> Result<String, ProjectionError> {
 /// The injected pure reference resolver must implement the existing shared
 /// SDK stable_ref_id contract. This lane neither changes the hash nor guesses
 /// a reference when that resolver has not yet been ported.
-fn project_message<F>(item: &Value, stable_ref_id: &F) -> Result<ChatMessage, ProjectionError>
+pub(crate) fn project_message<F>(item: &Value, stable_ref_id: &F) -> Result<ChatMessage, ProjectionError>
 where
     F: Fn(&str) -> Option<u64>,
 {

@@ -85,6 +85,8 @@ mod telegram_sdk_read;
 #[allow(dead_code)]
 mod telegram_whatsapp_sdk;
 #[allow(dead_code)]
+mod telegram_whatsapp_projection_commands;
+#[allow(dead_code)]
 mod dion_history_adapter;
 #[allow(dead_code)]
 mod dion_history_connector_v1;

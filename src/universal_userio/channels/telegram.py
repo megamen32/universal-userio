@@ -95,11 +95,12 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
         }
     )
 
-    def __init__(self, client: TelegramClient) -> None:
+    def __init__(self, client: TelegramClient, *, projection_evaluator=None) -> None:
         self.client = client
+        self._projection_evaluator = projection_evaluator
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> "TelegramAPI":
+    def from_env(cls, env: Mapping[str, str] | None = None, *, projection_evaluator=None) -> "TelegramAPI":
         """Build an adapter from ``USERIO_TELEGRAM_*``/``TG_*`` environment settings."""
 
         config = telegram_env_config(env)
@@ -109,7 +110,8 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
                 config.api_id,
                 config.api_hash,
                 proxy=config.proxy,
-            )
+            ),
+            **({} if projection_evaluator is None else {"projection_evaluator": projection_evaluator})
         )
 
     @staticmethod
@@ -178,6 +180,20 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
             reply_to_msg_id=getattr(raw, "reply_to_msg_id", None),
         )
 
+    def _read_chat_summary(self, dialog: Any) -> ChatSummary:
+        evaluate = getattr(self, "_projection_evaluator", None)
+        if evaluate is None:
+            return self._chat_summary(dialog)
+        from ..telegram_whatsapp_projection import telegram_project_dialog
+        return telegram_project_dialog(evaluate, dialog)
+
+    def _read_chat_message(self, chat_id: Any, raw: Any) -> ChatMessage:
+        evaluate = getattr(self, "_projection_evaluator", None)
+        if evaluate is None or isinstance(raw, ChatMessage):
+            return self._chat_message(chat_id, raw)
+        from ..telegram_whatsapp_projection import telegram_project_message
+        return telegram_project_message(evaluate, chat_id=chat_id, raw=raw)
+
     async def list_chats(self) -> list[ChatSummary]:
         """List dialogs as provider-neutral chat summaries."""
 
@@ -189,7 +205,7 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
         else:
             result = await self.client.get_dialogs()
             dialogs.extend(result or [])
-        return [self._chat_summary(dialog) for dialog in dialogs]
+        return [self._read_chat_summary(dialog) for dialog in dialogs]
 
     async def read_chat(
         self, chat: ChatRef, limit: int | None = 100
@@ -201,7 +217,7 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
         if result is None:
             return []
         values = result if isinstance(result, (list, tuple)) else [result]
-        return [self._chat_message(self._chat_id(chat), value) for value in values if value]
+        return [self._read_chat_message(self._chat_id(chat), value) for value in values if value]
 
     async def acknowledge_chat(self, chat: ChatRef) -> None:
         """Acknowledge all currently visible messages in a chat."""
@@ -216,7 +232,7 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
             raw = raw[0] if raw else None
         if raw is None:
             return None
-        return self._chat_message(self._chat_id(chat), raw)
+        return self._read_chat_message(self._chat_id(chat), raw)
 
     async def forward_message(
         self, source_chat: ChatRef, message: Any, target_chat: ChatRef

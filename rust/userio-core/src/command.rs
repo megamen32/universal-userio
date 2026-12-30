@@ -42,6 +42,22 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("whatsapp.project_message") => match crate::telegram_whatsapp_projection_commands::whatsapp_project_message(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("whatsapp.project_summary") => match crate::telegram_whatsapp_projection_commands::whatsapp_project_summary(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("telegram.project_dialog") => match crate::telegram_whatsapp_projection_commands::telegram_project_dialog(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("telegram.project_message") => match crate::telegram_whatsapp_projection_commands::telegram_project_message(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("read.normalize_error") => {
             if !keys(input, &["code", "effect"]) {
                 return error(id, "invalid_request");

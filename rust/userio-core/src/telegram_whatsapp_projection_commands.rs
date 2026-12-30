@@ -1,0 +1,155 @@
+//! Local pure command DTOs for the existing ordinary SDK read callsites.
+//! These are not provider requests or authority grants: the Python callers
+//! supply already-observed display fields and the existing stable reference.
+
+use crate::{telegram_sdk_read as telegram, whatsapp_read_adapter as whatsapp};
+use serde_json::Value;
+
+const INVALID: &str = "invalid_request";
+
+fn exact(value: &Value, fields: &[&str]) -> Result<(), &'static str> {
+    if value.as_object().is_some_and(|object| {
+        object.len() == fields.len() && fields.iter().all(|field| object.contains_key(*field))
+    }) {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
+}
+
+fn chat_id(value: &Value) -> Result<telegram::ChatId, &'static str> {
+    if let Some(text) = value.as_str() {
+        Ok(telegram::ChatId::Text(text.to_owned()))
+    } else {
+        value.as_i64().map(telegram::ChatId::Number).ok_or(INVALID)
+    }
+}
+
+fn optional_text(value: &Value) -> Result<Option<String>, &'static str> {
+    if value.is_null() {
+        Ok(None)
+    } else {
+        value
+            .as_str()
+            .map(|text| Some(text.to_owned()))
+            .ok_or(INVALID)
+    }
+}
+
+fn flag(value: &Value) -> Result<bool, &'static str> {
+    value.as_bool().ok_or(INVALID)
+}
+
+pub(crate) fn whatsapp_project_message(input: &Value) -> Result<Value, &'static str> {
+    exact(input, &["item", "bridge_id", "stable_ref_id"])?;
+    let bridge = input["bridge_id"].as_str().ok_or(INVALID)?;
+    let stable = input["stable_ref_id"].as_u64().ok_or(INVALID)?;
+    // The existing caller computed the stable SDK ID before entering this
+    // display command. An unrelated raw key cannot acquire that reference.
+    let resolve = |observed: &str| (observed == bridge).then_some(stable);
+    whatsapp::project_message(&input["item"], &resolve)
+        .map(|message| message.to_sdk_value())
+        .map_err(|_| INVALID)
+}
+
+pub(crate) fn whatsapp_project_summary(input: &Value) -> Result<Value, &'static str> {
+    exact(input, &["chat_id"])?;
+    let id = input["chat_id"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or(INVALID)?;
+    Ok(whatsapp::ChatSummary { id: id.to_owned() }.to_sdk_value())
+}
+
+pub(crate) fn telegram_project_dialog(input: &Value) -> Result<Value, &'static str> {
+    exact(
+        input,
+        &[
+            "id",
+            "dialog_title",
+            "entity_title",
+            "first_name",
+            "username",
+            "broadcast",
+            "megagroup",
+            "group",
+            "unread_count",
+        ],
+    )?;
+    let facts = telegram::DialogFacts {
+        id: chat_id(&input["id"])?,
+        dialog_title: optional_text(&input["dialog_title"])?,
+        entity_title: optional_text(&input["entity_title"])?,
+        first_name: optional_text(&input["first_name"])?,
+        username: optional_text(&input["username"])?,
+        broadcast: flag(&input["broadcast"])?,
+        megagroup: flag(&input["megagroup"])?,
+        group: flag(&input["group"])?,
+        unread_count: input["unread_count"].as_i64().ok_or(INVALID)?,
+    };
+    Ok(telegram::project_dialog(&facts))
+}
+
+pub(crate) fn telegram_project_message(input: &Value) -> Result<Value, &'static str> {
+    exact(
+        input,
+        &[
+            "chat_id",
+            "id",
+            "message",
+            "text",
+            "sender_id",
+            "document_mime",
+            "file_mime",
+            "has_photo",
+            "filename",
+            "caption",
+            "prepared_button_labels",
+            "out",
+            "reply_to_msg_id",
+        ],
+    )?;
+    let sender_id = if input["sender_id"].is_null() {
+        None
+    } else {
+        Some(chat_id(&input["sender_id"])?)
+    };
+    let reply_to_msg_id = if input["reply_to_msg_id"].is_null() {
+        None
+    } else {
+        Some(input["reply_to_msg_id"].as_i64().ok_or(INVALID)?)
+    };
+    let prepared_button_labels = input["prepared_button_labels"]
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .ok_or(INVALID)?
+                .iter()
+                .map(|label| label.as_str().map(str::to_owned).ok_or(INVALID))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let facts = telegram::MessageFacts {
+        id: input["id"].as_i64().ok_or(INVALID)?,
+        message: optional_text(&input["message"])?,
+        text: optional_text(&input["text"])?,
+        sender_id,
+        // Existing Python datetime remains outside this serializer.
+        prepared_date: Value::Null,
+        document_mime: optional_text(&input["document_mime"])?,
+        file_mime: optional_text(&input["file_mime"])?,
+        has_photo: flag(&input["has_photo"])?,
+        filename: optional_text(&input["filename"])?,
+        caption: optional_text(&input["caption"])?,
+        prepared_button_labels,
+        out: flag(&input["out"])?,
+        reply_to_msg_id,
+    };
+    Ok(telegram::project_message(
+        &chat_id(&input["chat_id"])?,
+        &facts,
+        "",
+    ))
+}
