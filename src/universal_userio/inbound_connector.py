@@ -1,4 +1,5 @@
 """Account-bound passive ingress using a separately configured local secret."""
+import base64
 import hmac
 import json
 import re
@@ -138,6 +139,51 @@ def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
             'account_id': account, 'message_id': message.message_id}
 
 
+
+def enrich_voice_message(message, *, download, transcribe):
+    """Enrich a session-host voice message without changing its identity.
+
+    Download/transcription failures are deliberately represented on the same
+    attachment.  The caller can safely retry the event; no second message is
+    produced and the original voice remains visible meanwhile.
+    """
+    if not isinstance(message, dict):
+        return message
+    media = message.get("media")
+    if not isinstance(media, dict) or media.get("kind") != "voice":
+        return message
+    handle = media.get("media_handle")
+    if not isinstance(handle, str) or not handle:
+        raise ValueError("voice media handle is missing")
+    mime = str(media.get("mime_type") or media.get("content_type") or "audio/ogg")
+    attachment = {
+        "kind": "voice", "content_type": mime,
+        "provider_ref": handle, "transcription_status": "retryable",
+    }
+    try:
+        file = download(handle)
+        if not isinstance(file, dict):
+            raise ValueError("voice download returned no file")
+        encoded = file.get("dataBase64") or file.get("data_base64")
+        if not isinstance(encoded, str):
+            raise ValueError("voice download returned no bytes")
+        data = base64.b64decode(encoded, validate=True)
+        mime = str(file.get("mimeType") or file.get("mime_type") or mime)
+        attachment["content_type"] = mime
+        if file.get("filename"):
+            attachment["filename"] = str(file["filename"])
+        transcript = str(transcribe(data, mime) or "").strip()
+        if not transcript:
+            raise ValueError("voice transcription returned no text")
+        attachment.update(transcript=transcript[:32000], transcription_status="completed")
+        body = "[Voice message]\n" + transcript
+    except Exception:
+        body = "[Voice message]"
+    result = dict(message)
+    result["body"] = body
+    result["attachments"] = [attachment]
+    return result
+
 def _event(service, entry, payload, now):
     from datetime import datetime
     store = service._store
@@ -161,15 +207,40 @@ def _event(service, entry, payload, now):
         msg = event['message']
         if not isinstance(msg, dict) or type(msg['outgoing']) is not bool:
             raise ValueError('invalid event')
+        if not msg['outgoing'] and isinstance(msg.get('media'), dict) and msg['media'].get('kind') == 'voice':
+            registry = getattr(service, 'connector_registry', None)
+            if registry is not None:
+                connector = registry.select(user, account, 'download')
+                def download(handle):
+                    response = registry.execute(user, account, 'download',
+                                                {'media_handle': handle}, connector=connector)
+                    return response.get('content', response)
+                from .messenger_max_media import transcribe
+                msg = enrich_voice_message(msg, download=download, transcribe=transcribe)
         peer = str(msg['peer_id'])
         direction = 'outgoing' if msg['outgoing'] else 'incoming'
         sender = peer if msg['outgoing'] else str(msg.get('sender_id') or peer)
         envelope = dict(schema='universal.inbox.message.v1', source='telegram', sender=sender, peer_id=peer,
-                        message_id=f"{account}|{peer}:{msg['id']}", body=msg['message'], direction=direction,
+                        message_id=f"{account}|{peer}:{msg['id']}", body=msg.get('body', msg['message']), direction=direction,
                         received_at=datetime.fromisoformat(msg['date']).timestamp(),
-                        provider_reply_to=msg.get('reply_to_msg_id'), reconciliation=msg['outgoing'])
-        result.update(_ingest_locked(service, entry, dict(route_id='telegram', account_id=account,
-                                     message=envelope), now, direction=direction))
+                        provider_reply_to=msg.get('reply_to_msg_id'), reconciliation=msg['outgoing'],
+                        attachments=msg.get('attachments', []))
+        if not msg['outgoing'] and isinstance(msg.get('media'), dict) and msg['media'].get('kind') == 'voice':
+            existing = store.message(envelope['message_id'], source='telegram', user_id=user)
+            if existing is not None and msg.get('body') != '[Voice message]':
+                with db:
+                    db.execute('UPDATE messages SET body=? WHERE user_id=? AND source=? AND message_id=?',
+                               (msg['body'], user, 'telegram', envelope['message_id']))
+                    db.execute('UPDATE message_attachments SET transcript=?, transcription_status=? '
+                               'WHERE user_id=? AND source=? AND message_id=? AND idx=0',
+                               (msg['attachments'][0].get('transcript'), 'completed', user, 'telegram', envelope['message_id']))
+                result.update(message_id=envelope['message_id'], conversation_id=existing['conversation_id'], accepted=False)
+            else:
+                result.update(_ingest_locked(service, entry, dict(route_id='telegram', account_id=account,
+                                             message=envelope), now, direction=direction))
+        else:
+            result.update(_ingest_locked(service, entry, dict(route_id='telegram', account_id=account,
+                                         message=envelope), now, direction=direction))
         if not msg['outgoing']:
             return result
         origin = event['origin']
