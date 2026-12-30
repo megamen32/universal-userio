@@ -29,17 +29,51 @@ def sms_address(value: str) -> str:
         return '+7' + digits[1:]
     return value
 
+_CONFIGURED_INBOUND_PROJECTION = object()
+
+
+def _native_inbound_rows(messages, evaluator):
+    from universal_userio.rust_core_binding import CoreBindingError, evaluate_result
+
+    # Only the four ordinary decoded fields enter the pure local plan.
+    # Device filtering and Python's existing ISO/timezone semantics stay below.
+    fields = ("id", "from", "body", "receivedAt")
+    facts = [{key: item.get(key) if isinstance(item, Mapping)
+              and isinstance(item.get(key), str) else None for key in fields}
+             for item in messages]
+    result = evaluate_result(evaluator, "adapter.sms.decode_inbound", {"messages": facts})
+    if type(result) is not dict or set(result) != {"indices"} or type(result["indices"]) is not list:
+        raise CoreBindingError()
+    last = -1
+    for index in result["indices"]:
+        if (type(index) is not int or not last < index < len(messages)
+                or any(facts[index][key] is None for key in fields)):
+            raise CoreBindingError()
+        last = index
+        yield messages[index]
+
+
 class AndroidSmsGatewayClient:
-    def __init__(self, url: str, token: str, *, runner: Any = urllib.request.urlopen) -> None:
+    def __init__(self, url: str, token: str, *, runner: Any = urllib.request.urlopen,
+                 projection_evaluator=_CONFIGURED_INBOUND_PROJECTION) -> None:
         self._url, self._token, self._runner = url.rstrip('/'), token, runner
+        self._projection_evaluator = projection_evaluator
     def inbound(self, *, device_id: str = '') -> list[SmsInboundMessage]:
         result=self._request('GET','/v1/inbound'+('?device_id='+urllib.parse.quote(device_id,safe='') if device_id else '')); messages=result.get('messages')
         if not isinstance(messages,list): raise RuntimeError('Android SMS Gateway returned invalid inbound messages')
+        if self._projection_evaluator is _CONFIGURED_INBOUND_PROJECTION:
+            from universal_userio.rust_core_binding import configured_read_evaluator
+            self._projection_evaluator = configured_read_evaluator()
+        if self._projection_evaluator is not None:
+            rows = _native_inbound_rows(messages, self._projection_evaluator)
+        else:
+            # REMOVE_AFTER 2027-03-31: explicit Python rollback for inbound row selection.
+            rows = (item for item in messages if isinstance(item, Mapping)
+                    and all(isinstance(item.get(k), str) and item[k].strip()
+                            for k in ('id', 'from', 'body', 'receivedAt')))
         out=[]
-        for item in messages:
-            if not isinstance(item,Mapping): continue
+        for item in rows:
             mid,sender,body,received=item.get('id'),item.get('from'),item.get('body'),item.get('receivedAt')
-            if not all(isinstance(v,str) and v.strip() for v in (mid,sender,body,received)): continue
             try: ts=datetime.fromisoformat(received.replace('Z','+00:00')).timestamp()
             except ValueError: continue
             row_device=str(item.get('device_id') or '')

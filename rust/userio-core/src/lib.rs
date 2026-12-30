@@ -74,6 +74,7 @@ mod whatsapp_read_adapter;
 #[allow(dead_code)]
 mod adapter_read_sdk;
 pub mod sms_message_projection;
+pub mod sms_gateway_inbound;
 pub use adapter_read_sdk::{project_sms_sender_summaries, SmsChatSummary};
 #[allow(dead_code)]
 mod gmail_poll_adapter;
