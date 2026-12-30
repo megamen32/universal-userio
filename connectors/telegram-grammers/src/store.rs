@@ -10,7 +10,7 @@ mod scoped_lookup_tests {
     async fn stored_channel_resolves_only_with_matching_cached_authority() {
         use grammers_session::{Session,storages::MemorySession,types::{PeerId,PeerInfo,PeerAuth}};
         let session=MemorySession::default();
-        let reference=ScopedMessage { conversation_id:"room".into(),peer_id:"-1000000000042".into(),message_id:"77".into() };
+        let reference=ScopedMessage { conversation_id:"room".into(),peer_id:"-1000000000042".into(),message_id:"77".into(),provider_reply_to:None,provider_thread_id:None };
         assert!(resolve_channel(&session,&reference).await.is_err());
         session.cache_peer(PeerInfo::Channel { id:42,auth:None,kind:None }).await.unwrap();
         assert!(resolve_channel(&session,&reference).await.is_err());
@@ -27,7 +27,7 @@ mod scoped_lookup_tests {
         let dir=tempfile::tempdir().unwrap();
         let path=dir.path().join("store.sqlite");
         let db=Connection::open(&path).unwrap();
-        db.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,enabled INTEGER); CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT,conversation_kind TEXT); CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT); INSERT INTO provider_accounts VALUES('u','a','telegram',1,1),('u','b','telegram',1,1); INSERT INTO conversations VALUES('u','room','a','telegram','-10042','channel'),('other','foreign','a','telegram','-10099','channel'); INSERT INTO messages VALUES('u','room','telegram','77',NULL),('u','foreign','telegram','88',NULL),('u','room','telegram','99','deleted');").unwrap();
+        db.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,enabled INTEGER); CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT,conversation_kind TEXT); CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT,provider_reply_to TEXT,provider_thread_id TEXT); INSERT INTO provider_accounts VALUES('u','a','telegram',1,1),('u','b','telegram',1,1); INSERT INTO conversations VALUES('u','room','a','telegram','-10042','channel'),('other','foreign','a','telegram','-10099','channel'); INSERT INTO messages VALUES('u','room','telegram','77',NULL,NULL,NULL),('u','foreign','telegram','88',NULL,NULL,NULL),('u','room','telegram','99','deleted',NULL,NULL);").unwrap();
         let config=Config { user:"u".into(),account:"a".into(),db:path.to_string_lossy().into(),token_file:String::new() };
         let reference=config.scoped_message("77").unwrap().unwrap();
         assert_eq!((reference.conversation_id.as_str(),reference.peer_id.as_str(),reference.message_id.as_str()),("room","-10042","77"));
@@ -47,7 +47,7 @@ pub struct Config {
 }
 
 #[derive(Debug,PartialEq,Eq)]
-pub(crate) struct ScopedMessage { pub conversation_id:String, pub peer_id:String, pub message_id:String }
+pub(crate) struct ScopedMessage { pub conversation_id:String, pub peer_id:String, pub message_id:String, pub provider_reply_to:Option<String>, pub provider_thread_id:Option<String> }
 
 /// Resolves a channel peer by its Bot API id, warming the session cache with
 /// `channels.getChannels` (official TL: `channels.getChannels#a7f6bbb`,
@@ -62,7 +62,7 @@ pub async fn warm_channel<S:grammers_session::Session,I:opentele2_grammers::clie
 )->Result<grammers_session::types::PeerRef,()> {
     use grammers_session::types::{PeerAuth,PeerInfo};
     let id=peer_id.parse::<i64>().ok().and_then(PeerId::from_bot_api_dialog_id).ok_or(())?;
-    let reference=ScopedMessage { conversation_id:String::new(),peer_id:peer_id.to_string(),message_id:String::new() };
+    let reference=ScopedMessage { conversation_id:String::new(),peer_id:peer_id.to_string(),message_id:String::new(),provider_reply_to:None,provider_thread_id:None };
     if let Ok(peer)=resolve_channel(session,&reference).await { return Ok(peer); }
     let bare=id.bare_id().ok_or(())?;
     let response=invoker.invoke(&grammers_tl_types::functions::channels::GetChannels {
@@ -89,12 +89,12 @@ pub(crate) async fn resolve_channel<S:grammers_session::Session>(session:&S,refe
 impl Config {
     pub(crate) fn scoped_conversation(&self,id:&str)->rusqlite::Result<Option<ScopedMessage>> {
         let conn=Connection::open_with_flags(&self.db,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.query_row("SELECT c.id,c.peer_id FROM conversations c JOIN provider_accounts a ON a.user_id=c.user_id AND a.id=c.account_ref WHERE c.user_id=?1 AND c.account_ref=?2 AND c.id=?3 AND c.source='telegram' AND a.provider='telegram' AND a.can_read=1 AND a.enabled=1 AND c.peer_id IS NOT NULL AND c.peer_id<>''",params![self.user,self.account,id],|r| Ok(ScopedMessage { conversation_id:r.get(0)?,peer_id:r.get(1)?,message_id:String::new() })).optional()
+        conn.query_row("SELECT c.id,c.peer_id FROM conversations c JOIN provider_accounts a ON a.user_id=c.user_id AND a.id=c.account_ref WHERE c.user_id=?1 AND c.account_ref=?2 AND c.id=?3 AND c.source='telegram' AND a.provider='telegram' AND a.can_read=1 AND a.enabled=1 AND c.peer_id IS NOT NULL AND c.peer_id<>''",params![self.user,self.account,id],|r| Ok(ScopedMessage { conversation_id:r.get(0)?,peer_id:r.get(1)?,message_id:String::new(),provider_reply_to:None,provider_thread_id:None })).optional()
     }
     pub(crate) fn scoped_message(&self,id:&str)->rusqlite::Result<Option<ScopedMessage>> {
         let conn=Connection::open_with_flags(&self.db,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut stmt=conn.prepare("SELECT c.id,c.peer_id,m.message_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id JOIN provider_accounts a ON a.user_id=c.user_id AND a.id=c.account_ref WHERE m.user_id=?1 AND c.account_ref=?2 AND a.provider='telegram' AND a.can_read=1 AND a.enabled=1 AND c.source='telegram' AND m.source='telegram' AND m.message_id=?3 AND m.deleted_at IS NULL AND c.peer_id IS NOT NULL AND c.peer_id<>'' LIMIT 2")?;
-        let found=stmt.query_map(params![self.user,self.account,id],|r| Ok(ScopedMessage { conversation_id:r.get(0)?,peer_id:r.get(1)?,message_id:r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt=conn.prepare("SELECT c.id,c.peer_id,m.message_id,m.provider_reply_to,m.provider_thread_id FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id JOIN provider_accounts a ON a.user_id=c.user_id AND a.id=c.account_ref WHERE m.user_id=?1 AND c.account_ref=?2 AND a.provider='telegram' AND a.can_read=1 AND a.enabled=1 AND c.source='telegram' AND m.source='telegram' AND m.message_id=?3 AND m.deleted_at IS NULL AND c.peer_id IS NOT NULL AND c.peer_id<>'' LIMIT 2")?;
+        let found=stmt.query_map(params![self.user,self.account,id],|r| Ok(ScopedMessage { conversation_id:r.get(0)?,peer_id:r.get(1)?,message_id:r.get(2)?,provider_reply_to:r.get(3)?,provider_thread_id:r.get(4)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(if found.len()==1 { found.into_iter().next() } else { None })
     }
     pub fn from_environment() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
