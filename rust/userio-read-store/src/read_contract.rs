@@ -60,7 +60,7 @@ const DECIMAL_ZEROES: &[u32] = &[
     0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e950, 0x1fbf0,
 ];
 
-fn decimal(c: char) -> Option<u16> {
+pub(crate) fn decimal(c: char) -> Option<u16> {
     let cp = c as u32;
     DECIMAL_ZEROES.iter().find_map(|zero| cp.checked_sub(*zero)
         .filter(|digit| *digit < 10).map(|digit| digit as u16))
