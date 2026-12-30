@@ -80,3 +80,5 @@ missing, incompatible or unavailable metadata keeps it missing.
 Admission and same-store effects remain independently unverified even
 if the schema is complete. Readiness is always Unverified. No owner,
 route, readiness or authority is constructed.
+
+The selected-path low-level opener accepts only the private custody-checked configuration/path witness minted by the uncalled trusted composition after identity revalidation. The original raw-path entry is compiled only for disposable tests. No sibling runtime module can substitute an unrelated database or release path through that opener. This still does not establish a production custody issuer, owner trust or readiness.

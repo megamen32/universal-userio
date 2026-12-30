@@ -69,7 +69,7 @@ fn select_startup(
 #[cfg(unix)]
 #[allow(dead_code)]
 #[path = "read_trusted_startup_composition.rs"]
-mod trusted_composition;
+pub(super) mod trusted_composition;
 
 #[cfg(test)]
 mod tests {

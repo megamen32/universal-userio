@@ -140,3 +140,25 @@ def test_selected_core_schema_metadata_on_same_owned_queryonly_connection(tmp_pa
             else:
                 raise AssertionError("query-only fixture accepted a temporary write")
         assert path.read_bytes() == before
+
+
+def test_only_custody_checked_selection_reaches_production_path_open():
+    base = ROOT / "rust/userio-read-store/src"
+    dependencies = (base / "read_startup_dependencies.rs").read_text()
+    composition = (base / "read_trusted_startup_composition.rs").read_text()
+    # Existing direct fixture entry point cannot be called by runtime siblings.
+    assert "#[cfg(test)]\npub(crate) fn open_read_dependencies" in dependencies
+    header = dependencies.split("fn open_selected_read_dependencies", 1)[1].split("{", 1)[0]
+    assert "paths: &ValidatedSelectedStartup" in header
+    assert "path: &Path" not in header and "release: Option<&Path>" not in header
+    assert "\nfn open_paths(" in dependencies
+    selected = composition.split("struct ValidatedSelectedStartup", 1)[1].split("}", 1)[0]
+    assert "pub " not in selected and "pub(" not in selected
+    body = composition.split("fn compose_startup(", 1)[1].split("#[cfg(test)]", 1)[0]
+    assert body.index("std::ptr::eq(selection, proof.selection)") < body.index("revalidate(config.database_path()")
+    assert body.index("revalidate(config.database_path()") < body.index("ValidatedSelectedStartup {")
+    assert body.index("ValidatedSelectedStartup {") < body.index("open_selected_read_dependencies(&paths)")
+    assert body.index("open_selected_read_dependencies(&paths)") < body.index("PRAGMA query_only=ON")
+    assert body.index("PRAGMA query_only=ON") < body.index("observe_selected_core_schema(&dependencies)")
+    assert "store_and_schema: matches!(&schema, Ok(facts) if facts.issues().is_empty())" in body
+    assert "admission_boundary: false" in body and "same_store_read_effects: false" in body

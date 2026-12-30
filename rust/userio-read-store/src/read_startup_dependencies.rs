@@ -6,6 +6,8 @@
 //! Normal SQLite read-only behavior can involve WAL shared-memory sidecars;
 //! never change journal mode or force immutable mode that might ignore WAL.
 
+#[cfg(unix)]
+use crate::read_process_startup::trusted_composition::ValidatedSelectedStartup;
 use crate::{
     context_model_labels::{ModelLabelSnapshotUnavailable, PublicContextModelLabels},
     read_startup_config::{ReadDependencyState, ReadStartupConfig},
@@ -54,17 +56,26 @@ impl OpenedReadDependencies {
     }
 }
 
+// Existing disposable tests exercise the lower-level effect only.
+#[cfg(test)]
 pub(crate) fn open_read_dependencies(
     config: &ReadStartupConfig,
 ) -> Result<OpenedReadDependencies, ReadDependencyError> {
-    open_selected_read_dependencies(config, config.database_path(), config.release_file())
+    open_paths(config, config.database_path(), config.release_file())
 }
 
-/// Reuse the same read-only open with already selected deployment paths.
-/// This lower-level effect is not path provenance or an admission decision.
-/// A separate startup composition supplies verified absolute path resolution
-/// and omits optional release metadata when its path is not verified.
+/// The production selected-path entry accepts only the opaque custody-checked
+/// selection from startup composition. No sibling can substitute raw paths.
+#[cfg(unix)]
 pub(super) fn open_selected_read_dependencies(
+    paths: &ValidatedSelectedStartup<'_>,
+) -> Result<OpenedReadDependencies, ReadDependencyError> {
+    open_paths(paths.config(), paths.database(), paths.release())
+}
+
+/// Shared low-level effect, accessible only through verified selection or
+/// the disposable cfg(test) direct entry above. No owner/readiness is inferred.
+fn open_paths(
     config: &ReadStartupConfig,
     path: &Path,
     release: Option<&Path>,
@@ -167,7 +178,8 @@ mod tests {
                 text: Some(" fixture-text "),
                 image: None,
             },
-        ).unwrap();
+        )
+        .unwrap();
         let opened = open_read_dependencies(&configured).unwrap();
         drop(configured);
         let labels = opened.context_model_labels().unwrap();
@@ -177,7 +189,10 @@ mod tests {
 
         let absent = ReadStartupConfig::parse(db.to_str(), Some("")).unwrap();
         let opened = open_read_dependencies(&absent).unwrap();
-        assert_eq!(opened.context_model_labels(), Err(ModelLabelSnapshotUnavailable));
+        assert_eq!(
+            opened.context_model_labels(),
+            Err(ModelLabelSnapshotUnavailable)
+        );
         assert_eq!(opened.dependency_state(), ReadDependencyState::Unverified);
     }
 
