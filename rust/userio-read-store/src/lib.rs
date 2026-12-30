@@ -120,6 +120,9 @@ mod workspace_chat_policy;
 // Existing owner-wide workspace cursor page; no route or claim.
 #[allow(dead_code)]
 mod workspace_events_read;
+// Typed request normalization, no independent admission or active route.
+#[allow(dead_code)]
+mod workspace_draft_request;
 // Private scoped workspace policy reader, no AI or listener authority.
 #[allow(dead_code)]
 mod workspace_chat_policy_reader;

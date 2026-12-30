@@ -1,0 +1,27 @@
+{
+  "workspace": [
+    {"target":"/v1/workspace/events","status":200,"after":0,"limit":50},
+    {"target":"/v1/workspace/events?after=&limit=","status":200,"after":0,"limit":50},
+    {"target":"/v1/workspace/events?after=0&after=&limit=1_0","status":200,"after":0,"limit":10},
+    {"target":"/v1/workspace/events?after=%2B01&limit=%D9%A2","status":200,"after":1,"limit":2},
+    {"target":"/v1/workspace/events?after=-0&limit=1","status":200,"after":0,"limit":1},
+    {"target":"/v1/workspace/events?after=9223372036854775807&limit=100","status":200,"after":9223372036854775807,"limit":100},
+    {"target":"/v1/workspace/events?after=0&after=1","status":400,"error":"invalid workspace event query"},
+    {"target":"/v1/workspace/events?owner=fictional","status":400,"error":"invalid workspace event query"},
+    {"target":"/v1/workspace/events?after=-1","status":400,"error":"invalid workspace event cursor or limit"},
+    {"target":"/v1/workspace/events?after=9223372036854775808","status":400,"error":"invalid workspace event cursor or limit"},
+    {"target":"/v1/workspace/events?limit=101","status":400,"error":"invalid workspace event cursor or limit"},
+    {"target":"/v1/workspace/events?limit=1__0","status":400,"error":"invalid workspace event cursor or limit"}
+  ],
+  "draft": [
+    {"payload":{"draft_ids":[" same ","seen","same","pending-receipt"]},"ids":[" same ","seen","same","pending-receipt"]},
+    {"payload":{},"ids":[]},
+    {"payload":{"draft_ids":null},"ids":[]},
+    {"payload":{"draft_ids":false},"ids":[]},
+    {"payload":{"draft_ids":0},"ids":[]},
+    {"payload":{"draft_ids":{}},"ids":[]},
+    {"payload":{"draft_ids":"same"},"error":"draft_ids must be an array"},
+    {"payload":{"draft_ids":[null,true,7]},"ids":["None","True","7"]},
+    {"payload":{"draft_ids":[{"fixture":true}]},"legacy_unsupported":true}
+  ]
+}

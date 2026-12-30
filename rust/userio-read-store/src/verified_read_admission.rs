@@ -78,6 +78,10 @@ pub(crate) enum VerifiedOwnerTarget<'r> {
     Conversations {
         query: &'r [(&'r str, &'r str)],
     },
+    WorkspaceEvents {
+        raw_target: &'r str,
+        query: &'r [(&'r str, &'r str)],
+    },
     AnalysisPolicy {
         raw_path: &'r str,
         decoded_conversation: Option<&'r str>,
@@ -134,6 +138,21 @@ impl<'a, 'r> VerifiedReadAdmission<'a, 'r> {
                 target,
             }),
         }
+    }
+
+    /// Reuse the existing verified direct-owner/read-capability decision.
+    /// No workspace admission can be inferred from path/query alone.
+    pub(crate) fn admit_workspace_events(
+        &self,
+        raw_target: &str,
+    ) -> Result<(&'a AdmittedOwner<'a>, &'r [(&'r str, &'r str)]), OwnerReadError> {
+        let VerifiedOwnerTarget::WorkspaceEvents { raw_target: bound, query } = &self.target else {
+            return Err(OwnerReadError::Denied);
+        };
+        if *bound != raw_target {
+            return Err(OwnerReadError::Denied);
+        }
+        Ok((self.require_read()?, *query))
     }
 
     fn require_read(&self) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {

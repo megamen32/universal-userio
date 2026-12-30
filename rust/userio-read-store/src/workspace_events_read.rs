@@ -120,6 +120,67 @@ impl ReadStore {
     }
 }
 
+/// Standalone private dispatch for the existing verified direct-owner GET.
+/// The shared public listener/router is not activated here. The exact raw
+/// target and decoded query are bound by the existing admission adapter.
+pub(crate) fn serve_workspace_events(
+    store: &ReadStore,
+    method: &str,
+    raw_target: &str,
+    admission: Option<&crate::verified_read_admission::VerifiedReadAdmission<'_, '_>>,
+) -> crate::owner_read_router::OwnerGetReply {
+    use crate::{
+        owner_read_router::OwnerGetReply,
+        owner_read_service::OwnerReadError,
+        private_read_target::parse_read_target,
+        workspace_draft_request::{reply_error, workspace_query},
+    };
+    use serde_json::json;
+    if method != "GET" {
+        return reply_error(405, "method not allowed");
+    }
+    let Some(admission) = admission else {
+        return reply_error(503, "read service unavailable");
+    };
+    let (owner, bound_query) = match admission.admit_workspace_events(raw_target) {
+        Ok(facts) => facts,
+        Err(OwnerReadError::ReadCapabilityDisabled) => {
+            return reply_error(403, "read_capability_disabled");
+        }
+        Err(_) => return reply_error(403, "forbidden"),
+    };
+    let parsed = match parse_read_target(raw_target) {
+        Ok(target) => target,
+        Err(_) => return reply_error(400, "invalid request target"),
+    };
+    if parsed.path != "/v1/workspace/events" {
+        return reply_error(404, "not found");
+    }
+    let pairs = parsed.query_pairs();
+    if pairs != bound_query {
+        return reply_error(403, "forbidden");
+    }
+    let query = match workspace_query(&pairs) {
+        Ok(query) => query,
+        Err(reply) => return reply,
+    };
+    let fact = AdmittedWorkspaceEvents {
+        owner,
+        store,
+        read: ReadCapabilityFact::Enabled,
+        after: query.after,
+        limit: query.limit,
+    };
+    match store.workspace_events(&fact) {
+        Ok(page) => OwnerGetReply::Handled {
+            status: 200,
+            body: json!({"schema":"universal.workspace-events.v1",
+                        "events":page.events,"cursor":page.cursor,"head":page.head}),
+        },
+        Err(_) => reply_error(503, "read service unavailable"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +281,48 @@ mod tests {
             store.workspace_events(&fact),
             Err(WorkspaceEventsError::Storage(_))
         ));
+    }
+    #[test]
+    fn faithful_private_get_dispatch_and_bound_query() {
+        use crate::{
+            owner_read_router::OwnerGetReply,
+            verified_read_admission::{
+                VerifiedCapabilityMask, VerifiedOwnerTarget, VerifiedReadAdmission,
+                VerifiedReadDecision,
+            },
+        };
+        let store = fixture();
+        let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+        let target = "/v1/workspace/events?limit=1";
+        let pairs = [("limit", "1")];
+        let admission = VerifiedReadAdmission::from_verified(VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: VerifiedCapabilityMask {
+                read: true,
+                send: false,
+                download: false,
+            },
+            target: VerifiedOwnerTarget::WorkspaceEvents {
+                raw_target: target,
+                query: &pairs,
+            },
+        })
+        .unwrap();
+        assert!(matches!(
+            serve_workspace_events(&store, "GET", target, None),
+            OwnerGetReply::Handled { status: 503, .. }
+        ));
+        assert!(matches!(
+            serve_workspace_events(
+                &store,
+                "GET",
+                "/v1/workspace/events?limit=2",
+                Some(&admission)
+            ),
+            OwnerGetReply::Handled { status: 403, .. }
+        ));
+        let reply = serve_workspace_events(&store, "GET", target, Some(&admission));
+        assert!(matches!(reply,OwnerGetReply::Handled {status:200,body}
+            if body["schema"]=="universal.workspace-events.v1" && body["cursor"]==1 && body["head"]==9));
     }
 }
