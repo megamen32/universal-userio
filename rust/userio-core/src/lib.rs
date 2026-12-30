@@ -3,6 +3,9 @@
 
 pub mod command;
 pub mod read_contract;
+// Private restricted route gates only; no principal construction or admission.
+#[allow(dead_code)]
+mod restricted_route_policy;
 // Internal live-page identity planning; no dispatcher or store effect.
 #[allow(dead_code)]
 mod live_history_identity_plan;
