@@ -9,7 +9,7 @@ import threading
 import pytest
 
 from universal_userio.question_call_core import Config, Conflict, Refused, PROTOCOL
-from universal_userio.question_phone_route import QuestionCallRoute
+from universal_userio.question_phone_route import QuestionCallRoute, route_for
 
 CONFIG = Config(enabled=True, account_ref='phone:fixture-gateway', target_ref='agentcall.configured_owner',
                 actor='fixture-owner', store_generation='gen-1')

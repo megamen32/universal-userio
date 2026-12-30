@@ -137,6 +137,8 @@ def format_tool_error(error: Exception, arguments: Mapping[str, Any] | None = No
         if error.got is None:
             return f"field {error.field}: expected {error.expected}{allowed}"
         got_text = str(got)
+        if "secret" in got_text.casefold() or "password" in got_text.casefold() or "token" in got_text.casefold():
+            got_text = "<redacted>"
         if len(got_text) > 40:
             got_text = got_text[:37] + "..."
         return f"field {error.field}: expected {error.expected}, got {got_text}{allowed}"

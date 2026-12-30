@@ -123,6 +123,7 @@ class GmailReader:
 class FakeMax:
     def __init__(self, stop=None):
         self.stop = stop
+        self.dispatch_calls = 0
         self.profile = {
             "profile": {
                 "contact": {
@@ -145,6 +146,7 @@ class FakeMax:
         return []
 
     def dispatch(self, timeout=1):
+        self.dispatch_calls += 1
         payload = {
             "message": {
                 "chatId": "chat",
@@ -298,8 +300,11 @@ def test_sms_restart_after_signal_between_delivery_and_cursor_write(
     core = RealCore(tmp_path, monkeypatch)
     try:
         before = UserIOIngressClient(core.url, core.token).cursor("sms-native-history:sms")
+        owner_id = core.service._store.owner().user_id
+        original_cursor = core.service._store.user_preference("source_cursor:sms", user_id=owner_id)
         child = _run_sms_signal_child(core.url, signum)
         assert child.returncode == returncode
+        assert core.service._store.user_preference("source_cursor:sms", user_id=owner_id) == original_cursor
 
         retry = UserIOIngressClient(core.url, core.token)
         # The child stopped between delivery and the cursor write: the cursor
@@ -388,8 +393,11 @@ def test_gmail_restart_after_signal_between_delivery_and_cursor_write(
     core = RealCore(tmp_path, monkeypatch)
     try:
         before = UserIOIngressClient(core.url, core.token).cursor("gmail:test")
+        owner_id = core.service._store.owner().user_id
+        original_cursor = core.service._store.user_preference("source_cursor:gmail", user_id=owner_id)
         child = _run_gmail_signal_child(core.url, signum)
         assert child.returncode == returncode
+        assert core.service._store.user_preference("source_cursor:gmail", user_id=owner_id) == original_cursor
 
         retry = UserIOIngressClient(core.url, core.token)
         retry._mail_account_bindings = {"gmail:test": "gmail-test"}
@@ -516,15 +524,17 @@ def test_max_real_poll_restart_deduplicates_after_delivery(tmp_path, monkeypatch
             return answer
 
         retry.send_max_message = recorded
+        retry_max = FakeMax(stop)
         run_loop(
             retry,
-            FakeMax(stop),
+            retry_max,
             depth=0,
             stop=stop,
         )
         # run_loop swallows a failed send, so a count alone cannot show that
         # the repeated request was answered and deduplicated.
         assert len(answers) == 1
+        assert retry_max.dispatch_calls >= 1
         assert core.count_messages() == 1
         envelope = message_envelope(
             {
