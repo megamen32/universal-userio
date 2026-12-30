@@ -7,14 +7,15 @@ import os
 import subprocess
 from pathlib import Path
 
-ALL = ("backend", "voice", "frontend", "portable-voice")
+LEGACY_IMAGES = ("backend", "voice", "frontend", "portable-voice")
+ALL = LEGACY_IMAGES + ("native-server",)
 BACKEND = ("backend", "voice")  # Dockerfile: FROM backend AS voice
 PORTABLE = ("portable-voice",)
 FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "1c16665a7e1265589ccb6a98bfd40da6f3226198688548bab7a76e543f1d6fe6",
+    "Dockerfile": "832763d41d674cdf5f8d427d61b3f1b7aa8ecc9f00d32fbe246261c788da636b",
     ".dockerignore": "30a0f1c41a6b9b8fc143a68899d9bb1cc5df2677455071f0bbca669b1ef2d036",
 }
 
@@ -29,7 +30,7 @@ def affected(path: str) -> tuple[str, ...]:
         return ALL
     if path.startswith("src/universal_userio/static/"):
         # Static is contained in all three Python images too (COPY src).
-        return ALL
+        return LEGACY_IMAGES
     if path.startswith("src/") or path in {"pyproject.toml", "setup.cfg", "MANIFEST.in"}:
         return BACKEND + PORTABLE
     if path.startswith("web/") or path == "deploy/containers/frontend.conf":
@@ -55,7 +56,7 @@ def affected(path: str) -> tuple[str, ...]:
     if path.startswith("rust/userio-native-server/"):
         relative = path.removeprefix("rust/userio-native-server/")
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
-            return BACKEND
+            return BACKEND + ("native-server",)
         if relative.startswith("tests/") or relative == "README.md":
             return ()
         return ALL

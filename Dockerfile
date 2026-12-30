@@ -46,6 +46,19 @@ COPY rust/userio-native-server/Cargo.toml rust/userio-native-server/Cargo.lock /
 COPY rust/userio-native-server/src /build/src
 RUN cargo build --release --locked --bin userio-native-server
 
+# Explicit fixture-only native runtime image. Neither the Python backend nor
+# the default final image is changed. The native CLI requires its own port.
+FROM debian:trixie-slim AS native-server
+COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
+COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
+RUN test -x /usr/local/bin/userio-native-server \
+    && sha256sum /usr/local/bin/userio-native-server > /opt/universal-userio/native-core-source/native-server.sha256 \
+    && find /opt/universal-userio/native-core-source/rust/userio-native-server -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
+    && test -s /opt/universal-userio/native-core-source/native-server-sources.sha256
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/userio-native-server"]
+
 FROM rust:1.95-trixie AS himalaya-build
 RUN cargo install himalaya --version 2.0.0 --locked --root /out
 

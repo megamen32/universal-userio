@@ -1,6 +1,7 @@
 """Inactive standalone image artifact and pinned provenance; no image build."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -56,18 +57,85 @@ def test_native_server_inactive_image_artifact_and_selector():
     assert "COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src" in backend
     assert "RUN python -I /opt/universal-userio/native-core-source/check_userio_native_server.py" in backend
     assert 'CMD ["python", "-m", "universal_userio.container_runtime"]' in backend
-    assert not any("userio-native-server" in line for line in docker.splitlines()
+    # Only the explicit native target may select the binary as its process.
+    legacy = docker.split("FROM rust:1.95-trixie AS himalaya-build", 1)[1]
+    assert not any("userio-native-server" in line for line in legacy.splitlines()
                    if line.startswith(("CMD ", "ENTRYPOINT ", "EXPOSE ")))
     assert "native-server-build" not in docker.split("AS portable-voice", 1)[1]
     for path in (*SOURCES, MARKER):
         assert runtime_release.native_server_source(path)
         assert not runtime_release.native_core_source(path)  # portable voice's inputs
-        assert select_image_targets.select([path]) == ("backend", "voice")
+        expected = ("backend", "voice") if path == MARKER else ("backend", "voice", "native-server")
+        assert select_image_targets.select([path]) == expected
     for path in NOT_COPIED:
         assert not runtime_release.native_server_source(path)
     assert "rust/userio-native-server/target" in (ROOT / ".dockerignore").read_text().splitlines()
     for path, digest in select_image_targets.REVIEWED.items():
         assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest
+
+
+def test_explicit_native_runtime_image_has_no_python_or_implicit_listen():
+    docker = (ROOT / "Dockerfile").read_text()
+    marker = "FROM debian:trixie-slim AS native-server\n"
+    assert marker in docker, "standalone binary must have its own runtime image"
+    stage = docker.split(marker, 1)[1].split("\nFROM ", 1)[0]
+    assert "COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server" in stage
+    assert 'ENTRYPOINT ["/usr/local/bin/userio-native-server"]' in stage
+    assert "USER 65532:65532" in stage
+    assert "sha256sum" in stage
+    assert not any(line.startswith(("CMD ", "EXPOSE ", "ENV ")) for line in stage.splitlines())
+    assert "python" not in "\n".join(line for line in stage.splitlines() if not line.startswith("#"))
+    assert docker.splitlines()[-1] == 'CMD ["serve"]'  # historical default image unchanged
+    smoke = (ROOT / "tests/public_image_smoke.sh").read_text()
+    assert "native-server)" in smoke and "--network none --read-only" in smoke
+    assert "readlink /proc/1/exe" in smoke and "sha256sum -c" in smoke
+    assert "native_request 200 /healthz" in smoke
+    assert "native_request 503 /readyz" in smoke
+    assert "native_request 404 /v1/accounts" in smoke
+    for path in SOURCES:
+        assert select_image_targets.select([path]) == ("backend", "voice", "native-server")
+    assert select_image_targets.select([MARKER]) == ("backend", "voice")
+    assert select_image_targets.select(["src/universal_userio/static/index.html"]) == ("backend", "voice", "frontend", "portable-voice")
+
+
+def test_native_image_smoke_controller_accepts_only_the_bootstrap_contract(tmp_path):
+    # No Docker daemon or sockets: a synthetic CLI fixture returns only
+    # the process probes expected from the future hosted image smoke.
+    fake = tmp_path / "docker"
+    fake.write_text("""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+if args[:2] == ['run','--rm']:
+    assert '--network' in args and args[args.index('--network')+1] == 'none'
+    sys.exit(2)
+if args[:2] == ['run','-d']:
+    assert '--read-only' in args and '--network' in args and args[args.index('--network')+1] == 'none'
+    assert args[-2:] == ['--port','0']
+    print('fixture-container'); sys.exit(0)
+if args[0] == 'logs':
+    print('USERIO_NATIVE_LISTEN=127.0.0.1:12345'); sys.exit(0)
+if args[0] == 'rm': sys.exit(0)
+assert args[0] == 'exec'
+if '/bin/sh' in args:
+    assert 'readlink /proc/1/exe' in args[-1] and 'sha256sum -c' in args[-1]
+    sys.exit(0)
+assert '/bin/bash' in args and args[-2] == '12345'
+path = args[-1]
+code, body = {'/healthz':(200,{'status':'ok','service':'userio-native-server'}),
+              '/readyz':(503,{'status':'unavailable','error':'dependencies_unavailable'}),
+              '/v1/accounts':(404,{'error':'route_not_available'})}[path]
+if path == '/readyz' and os.environ.get('FIXTURE_WRONG_READY'):
+    code = 200
+raw = json.dumps(body).encode()
+header = 'HTTP/1.1 %d fixture\\r\\nContent-Type: application/json\\r\\nCache-Control: no-store\\r\\nContent-Length: %d\\r\\nConnection: close\\r\\n\\r\\n' % (code,len(raw))
+sys.stdout.buffer.write(header.encode()+raw)
+""")
+    fake.chmod(0o755)
+    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
+    cmd = ["sh", str(ROOT / "tests/public_image_smoke.sh"), "native-server", "fictional-image"]
+    subprocess.run(cmd, check=True, env=env, capture_output=True, timeout=15)
+    failed = subprocess.run(cmd, env=dict(env, FIXTURE_WRONG_READY="1"), capture_output=True, timeout=15)
+    assert failed.returncode != 0
 
 
 def test_marker_gates_historical_manifest_context_and_source_hash_order(tmp_path):

@@ -28,3 +28,24 @@ The backend image build packages this candidate as an inactive executable at
 non-executing artifact digest check. The Python supervisor remains the only
 selected backend entrypoint. Packaging does not grant permission to start
 this binary or imply service readiness.
+
+## Isolated native runtime image
+
+The explicit `native-server` Dockerfile target contains the locked Rust binary,
+its exact build source and SHA-256 receipts, not Python, the Python supervisor,
+provider connectors, configuration or data. It runs as a non-root principal.
+The existing backend and default final image remain unchanged. For the
+bootstrap only, in a disposable local environment:
+
+```sh
+docker build --target native-server -t userio-native-server-fixture .
+docker run --rm --network none --read-only userio-native-server-fixture --port 0
+```
+
+The CLI still requires an explicit port. No port is published or exposed; the
+listener is loopback-only inside the isolated container. The hosted image smoke
+checks the actual PID 1 executable, source and binary receipts, liveness,
+refused data route, and **503 readiness**. This is executable bootstrap
+acceptance, not full native UserIO parity, service readiness, an authorized
+production deployment, or a replacement for Python yet. No runtime fallback is
+selected by the image target.
