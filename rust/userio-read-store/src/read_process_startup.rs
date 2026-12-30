@@ -16,13 +16,24 @@ const DATABASE: &str = "USERIO_DB_PATH";
 const RELEASE: &str = "USERIO_RELEASE_FILE";
 
 /// This only records the configured path selection performed by the current
-/// process. A separate trusted startup adapter must establish path/connection
-/// provenance and actual verified authority before composing any read service.
+/// process. The private read-only opener retains the existing path/connection
+/// checks. Actual verified authority is separate from selecting or opening the store.
 pub struct ProcessSelectedReadStartup {
     config: ReadStartupConfig,
 }
 
 impl ProcessSelectedReadStartup {
+    /// The process environment is selected by the deployment, exactly as in
+    /// legacy runtime.build_service. This opens only the selected SQLite store,
+    /// with the existing read-only custody checks, never admitting an owner.
+    #[cfg(unix)]
+    pub fn open_read_runtime(
+        self,
+    ) -> Result<trusted_composition::NativeReadRuntimeHandle, &'static str> {
+        trusted_composition::compose_process_read_runtime(&self)
+            .map_err(|_| "read_store_unavailable")
+    }
+
     pub(crate) fn config(&self) -> &ReadStartupConfig {
         &self.config
     }

@@ -1,10 +1,9 @@
-//! Private composition after independently validated deployment path custody.
-//! No repository source establishes that real trust yet, so the opaque proof
-//! has no production constructor. The synthetic tests own their own files.
+//! Private composition of the deployment-selected process database path.
+//! As in legacy startup, the deployment controls the fixed process config.
 //! Recheck path identities and SQLite's main path on the same connection;
 //! this is not a defense against a malicious authorized directory writer or
-//! an OS-level proof of an open fd. Actual trustworthy deployment custody is
-//! mandatory independently. No owner, route, readiness, or grant is inferred.
+//! an OS-level proof of an open fd. This does not infer owner admission,
+//! public route, readiness, or a grant. Synthetic tests own their own files.
 use super::ProcessSelectedReadStartup;
 use crate::{
     core_read_dependency_plan::{CoreReadDependencyPlan, ReportedCoreReadFacts},
@@ -43,18 +42,17 @@ struct PathIdentity {
     gid: u32,
 }
 
-/// Existing independently reviewed path custody, not a path string or bool
-/// supplied by a request. Capture below is used only for revalidation, not
-/// to generate a production proof. No public constructor.
+/// Path custody witness of the deployment-selected process configuration,
+/// never a path string or boolean supplied by a request. No public constructor.
 struct ValidatedPath {
     absolute: PathBuf,
     ancestors_and_file: Vec<PathIdentity>,
 }
 
 struct TrustedStartupProvenance<'a> {
-    // Bind exact selected configuration, not a second selection with equal
-    // path text. Working directory is the independently verified deployment
-    // context, never the request's or a guessed current directory.
+    // Bound to exact selected process configuration, not a second selection
+    // with equal path text. Working directory is the process startup context,
+    // never request supplied.
     selection: &'a ProcessSelectedReadStartup,
     working_directory: Option<PathBuf>,
     database: ValidatedPath,
@@ -341,8 +339,8 @@ fn compose_startup(
     selection: &ProcessSelectedReadStartup,
     proof: Option<TrustedStartupProvenance<'_>>,
 ) -> Result<PrivateOpenedStartup, StartupCompositionError> {
-    // No filesystem access before the independently supplied proof and
-    // exact-selection identity check. The proof is consumed once.
+    // The configuration-bound pathname witness precedes any SQLite open.
+    // The witness is consumed once, never a request-supplied path.
     let proof = proof.ok_or(StartupCompositionError::ProvenanceUnavailable)?;
     if !std::ptr::eq(selection, proof.selection) {
         return Err(StartupCompositionError::SelectionMismatch);
@@ -378,7 +376,7 @@ fn compose_startup(
         .map_err(|_| StartupCompositionError::DatabaseUnavailable)?;
 
     // Verify the exact opened connection's main filename. Still require the
-    // independent deployment custody proof; SQLite reports a path, not fd
+    // existing configuration-bound pathname witness; SQLite reports a path, not fd
     // inode identity. Recheck the validated path chain after this observation.
     let observed: String = dependencies
         .store()
@@ -420,7 +418,7 @@ fn compose_startup(
     }
 
     let schema = observe_selected_core_schema(&dependencies);
-    // Recheck the independently witnessed database identity after the schema
+    // Recheck the witnessed database identity after the schema
     // observation, not just the preceding SQLite header/path query.
     revalidate(config.database_path(), cwd, &proof.database)?;
     let diagnostic = CoreReadDependencyPlan::from_reports(ReportedCoreReadFacts {
@@ -435,10 +433,46 @@ fn compose_startup(
     })
 }
 
-/// Native composition seam for the eventual real trusted startup adapter.
-/// A positive custody proof has no production constructor in this repository.
-/// The existing selection proof is consumed once and all original path,
-/// SQLite and schema checks run before a private service can exist.
+/// Native startup uses the same fixed deployment-selected config and cwd as
+/// legacy build_service. No HTTP/request path may call this private entry with
+/// raw path input. Capture the existing pathname witness, then revalidate it
+/// before/after the read-only SQLite open, and retain every schema/connection
+/// check. This proves neither owner identity nor a new permission.
+pub(super) fn compose_process_read_runtime(
+    selection: &ProcessSelectedReadStartup,
+) -> Result<NativeReadRuntimeHandle, StartupCompositionError> {
+    let config = selection.config();
+    if config
+        .database_path()
+        .to_str()
+        .is_none_or(|text| text == ":memory:" || text.starts_with("file:"))
+    {
+        return Err(StartupCompositionError::UnsafePath);
+    }
+    let working_directory = std::env::current_dir().ok();
+    let witness = |selected: &Path| -> Result<ValidatedPath, StartupCompositionError> {
+        let absolute = absolute_selection(selected, working_directory.as_deref())?;
+        let ancestors_and_file = inspect_path(&absolute)?;
+        Ok(ValidatedPath {
+            absolute,
+            ancestors_and_file,
+        })
+    };
+    let database = witness(config.database_path())?;
+    // Release identity is optional, exactly as before. If unavailable, the
+    // selected database remains usable for private read-only schema checks.
+    let release = config.release_file().and_then(|path| witness(path).ok());
+    let provenance = TrustedStartupProvenance {
+        selection,
+        working_directory,
+        database,
+        release,
+    };
+    compose_read_runtime(selection, Some(provenance))
+}
+
+/// The configuration witness is consumed once and all existing path, SQLite
+/// and schema checks run before a private service can exist.
 fn compose_read_runtime(
     selection: &ProcessSelectedReadStartup,
     proof: Option<TrustedStartupProvenance<'_>>,

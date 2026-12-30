@@ -302,9 +302,7 @@ fn missing_or_incompatible_required_schema_keeps_store_requirement_missing() {
 
 #[test]
 fn same_proof_opened_schema_snapshot_enters_private_service_without_authority_or_ready() {
-    use crate::{
-        owner_read_router::OwnerGetReply, workspace_chat_policy::ReadCapabilityFact,
-    };
+    use crate::{owner_read_router::OwnerGetReply, workspace_chat_policy::ReadCapabilityFact};
     let dir = Fixture::new();
     for (name, change, expected_issue) in [
         ("service-core.sqlite", "", None),
@@ -375,7 +373,6 @@ fn same_proof_opened_schema_snapshot_enters_private_service_without_authority_or
     }
 }
 
-
 #[test]
 fn runtime_composition_requires_existing_exact_proof_and_rejects_lost_query_only() {
     let dir = Fixture::new();
@@ -384,30 +381,54 @@ fn runtime_composition_requires_existing_exact_proof_and_rejects_lost_query_only
     let original = fs::read(&db).unwrap();
     let config = selected(db.to_str().unwrap(), Some(Path::new("")));
     let separate = selected(db.to_str().unwrap(), Some(Path::new("")));
-    assert!(matches!(compose_read_runtime(&config,None),
-        Err(StartupCompositionError::ProvenanceUnavailable)));
-    assert!(matches!(compose_read_runtime(&config,Some(proof(&separate,&db,None,None))),
-        Err(StartupCompositionError::SelectionMismatch)));
-    assert!(matches!(compose_read_runtime(&config,Some(proof(&config,&other,None,None))),
-        Err(StartupCompositionError::SelectionMismatch)));
-    let runtime = compose_read_runtime(&config,Some(proof(&config,&db,None,None))).unwrap();
-    assert_eq!(runtime.dependency_state(),ReadDependencyState::Unverified);
+    assert!(matches!(
+        compose_read_runtime(&config, None),
+        Err(StartupCompositionError::ProvenanceUnavailable)
+    ));
+    assert!(matches!(
+        compose_read_runtime(&config, Some(proof(&separate, &db, None, None))),
+        Err(StartupCompositionError::SelectionMismatch)
+    ));
+    assert!(matches!(
+        compose_read_runtime(&config, Some(proof(&config, &other, None, None))),
+        Err(StartupCompositionError::SelectionMismatch)
+    ));
+    let runtime = compose_read_runtime(&config, Some(proof(&config, &db, None, None))).unwrap();
+    assert_eq!(runtime.dependency_state(), ReadDependencyState::Unverified);
     let conn = &runtime.service().store().connection;
     assert!(conn.is_readonly("main").unwrap());
-    assert!(conn.query_row("PRAGMA query_only",[],|row| row.get::<_,bool>(0)).unwrap());
-    assert!(conn.execute_batch("CREATE TEMP TABLE must_not_write (v TEXT);").is_err());
+    assert!(conn
+        .query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))
+        .unwrap());
+    assert!(conn
+        .execute_batch("CREATE TEMP TABLE must_not_write (v TEXT);")
+        .is_err());
     drop(runtime);
-    let startup = compose_startup(&config,Some(proof(&config,&db,None,None))).unwrap();
-    startup.dependencies().store().connection.execute_batch("PRAGMA query_only=OFF;").unwrap();
-    assert!(matches!(startup.into_read_runtime(),Err(StartupCompositionError::QueryOnlyUnavailable)));
-    let startup = compose_startup(&config,Some(proof(&config,&db,None,None))).unwrap();
+    let startup = compose_startup(&config, Some(proof(&config, &db, None, None))).unwrap();
+    startup
+        .dependencies()
+        .store()
+        .connection
+        .execute_batch("PRAGMA query_only=OFF;")
+        .unwrap();
+    assert!(matches!(
+        startup.into_read_runtime(),
+        Err(StartupCompositionError::QueryOnlyUnavailable)
+    ));
+    let startup = compose_startup(&config, Some(proof(&config, &db, None, None))).unwrap();
     // Only an in-memory synthetic attachment; the selected disk file is never
     // written. Handoff must not carry a second unexpected database.
-    startup.dependencies().store().connection.execute_batch(
-        "ATTACH DATABASE ':memory:' AS fixture_attachment;"
-    ).unwrap();
-    assert!(matches!(startup.into_read_runtime(),Err(StartupCompositionError::OpenedPathMismatch)));
-    assert_eq!(fs::read(&db).unwrap(),original);
+    startup
+        .dependencies()
+        .store()
+        .connection
+        .execute_batch("ATTACH DATABASE ':memory:' AS fixture_attachment;")
+        .unwrap();
+    assert!(matches!(
+        startup.into_read_runtime(),
+        Err(StartupCompositionError::OpenedPathMismatch)
+    ));
+    assert_eq!(fs::read(&db).unwrap(), original);
 }
 
 #[test]
@@ -424,51 +445,120 @@ fn opaque_read_ticket_preserves_verified_request_and_exact_runtime() {
     let before = fs::read(&db).unwrap();
     let config = selected(db.to_str().unwrap(), Some(Path::new("")));
     let other = selected(other_db.to_str().unwrap(), Some(Path::new("")));
-    let runtime = compose_read_runtime(&config, Some(proof(&config,&db,None,None))).unwrap();
+    let runtime = compose_read_runtime(&config, Some(proof(&config, &db, None, None))).unwrap();
     // Even another valid custody-opened handle to the same file is distinct.
-    let same_file = compose_read_runtime(&config, Some(proof(&config,&db,None,None))).unwrap();
-    let foreign = compose_read_runtime(&other, Some(proof(&other,&other_db,None,None))).unwrap();
+    let same_file = compose_read_runtime(&config, Some(proof(&config, &db, None, None))).unwrap();
+    let foreign = compose_read_runtime(&other, Some(proof(&other, &other_db, None, None))).unwrap();
     let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();
-    let fact = || VerifiedRawReadFact::from_existing_authority(
-        "GET", "/v1/runtime", VerifiedReadDecision::DirectOwner {
-            owner: &owner,
-            capabilities: VerifiedCapabilityMask { read:false,send:false,download:false },
-            target:VerifiedOwnerTarget::Runtime,
+    let fact = || {
+        VerifiedRawReadFact::from_existing_authority(
+            "GET",
+            "/v1/runtime",
+            VerifiedReadDecision::DirectOwner {
+                owner: &owner,
+                capabilities: VerifiedCapabilityMask {
+                    read: false,
+                    send: false,
+                    download: false,
+                },
+                target: VerifiedOwnerTarget::Runtime,
+            },
+        )
+    };
+
+    assert_eq!(
+        runtime.serve_verified(None),
+        NativeReadReply {
+            status: 503,
+            body: json!({"error":"read service unavailable"}),
         }
     );
-
-    assert_eq!(runtime.serve_verified(None), NativeReadReply {
-        status:503,body:json!({"error":"read service unavailable"}),
-    });
     let ticket = runtime.bind_verified_request(fact());
-    assert_eq!(same_file.serve_verified(Some(ticket)), NativeReadReply {
-        status:403,body:json!({"error":"forbidden"}),
-    });
+    assert_eq!(
+        same_file.serve_verified(Some(ticket)),
+        NativeReadReply {
+            status: 403,
+            body: json!({"error":"forbidden"}),
+        }
+    );
     let ticket = runtime.bind_verified_request(fact());
-    assert_eq!(foreign.serve_verified(Some(ticket)), NativeReadReply {
-        status:403,body:json!({"error":"forbidden"}),
-    });
+    assert_eq!(
+        foreign.serve_verified(Some(ticket)),
+        NativeReadReply {
+            status: 403,
+            body: json!({"error":"forbidden"}),
+        }
+    );
     let ticket = runtime.bind_verified_request(fact());
-    assert_eq!(runtime.serve_verified(Some(ticket)), NativeReadReply {
-        status:200,body:json!({"schema_version":1,"commit":null,"manifest_sha256":null,"verified":false}),
-    });
+    assert_eq!(
+        runtime.serve_verified(Some(ticket)),
+        NativeReadReply {
+            status: 200,
+            body: json!({"schema_version":1,"commit":null,"manifest_sha256":null,"verified":false}),
+        }
+    );
     // The existing verified refusal is passed intact; a ticket itself is not
     // an owner grant. Duplicate consumption is rejected by the compile-fail
     // doctest on NativeVerifiedReadRequest (neither Clone nor Copy).
     let refused = VerifiedRawReadFact::from_existing_authority(
-        "GET","/v1/runtime",VerifiedReadDecision::Refused(VerifiedOuterRefusal::Unauthorized),
+        "GET",
+        "/v1/runtime",
+        VerifiedReadDecision::Refused(VerifiedOuterRefusal::Unauthorized),
     );
-    assert_eq!(runtime.serve_verified(Some(runtime.bind_verified_request(refused))), NativeReadReply {
-        status:401,body:json!({"error":"unauthorized"}),
-    });
-    let wrong = VerifiedRawReadFact::from_existing_authority(
-        "GET","/v1/accounts",VerifiedReadDecision::DirectOwner {
-            owner:&owner,
-            capabilities:VerifiedCapabilityMask {read:true,send:false,download:false},
-            target:VerifiedOwnerTarget::Runtime,
+    assert_eq!(
+        runtime.serve_verified(Some(runtime.bind_verified_request(refused))),
+        NativeReadReply {
+            status: 401,
+            body: json!({"error":"unauthorized"}),
         }
     );
-    assert_eq!(runtime.serve_verified(Some(runtime.bind_verified_request(wrong))).status,403);
-    assert_eq!(runtime.dependency_state(),ReadDependencyState::Unverified);
-    assert_eq!(fs::read(&db).unwrap(),before);
+    let wrong = VerifiedRawReadFact::from_existing_authority(
+        "GET",
+        "/v1/accounts",
+        VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: VerifiedCapabilityMask {
+                read: true,
+                send: false,
+                download: false,
+            },
+            target: VerifiedOwnerTarget::Runtime,
+        },
+    );
+    assert_eq!(
+        runtime
+            .serve_verified(Some(runtime.bind_verified_request(wrong)))
+            .status,
+        403
+    );
+    assert_eq!(runtime.dependency_state(), ReadDependencyState::Unverified);
+    assert_eq!(fs::read(&db).unwrap(), before);
+}
+
+#[test]
+fn deployment_selected_process_open_uses_same_readonly_fixture_without_owner() {
+    let fixture = Fixture::new();
+    let db = fixture.schema_database("process.sqlite", "");
+    let before = fs::read(&db).unwrap();
+    let selection = selected(db.to_str().unwrap(), None);
+    let runtime = selection.open_read_runtime().unwrap();
+    assert!(runtime
+        .service()
+        .store()
+        .connection
+        .is_readonly("main")
+        .unwrap());
+    assert_eq!(runtime.serve_verified(None).status, 503);
+    drop(runtime);
+    assert_eq!(fs::read(&db).unwrap(), before);
+    let missing = fixture.0.join("missing.sqlite");
+    assert!(selected(missing.to_str().unwrap(), None)
+        .open_read_runtime()
+        .is_err());
+    assert!(!missing.exists());
+    let alias = fixture.0.join("substituted.sqlite");
+    symlink(&db, &alias).unwrap();
+    assert!(selected(alias.to_str().unwrap(), None)
+        .open_read_runtime()
+        .is_err());
 }
