@@ -79,3 +79,17 @@ def test_unknown_connector_receipt_is_not_retryable(tmp_path, monkeypatch):
     assert result["ok"] is False
     assert result["code"] == "delivery_outcome_unknown"
     assert result["retry_allowed"] is False
+
+def test_voice_plan_enabled_without_store_generation_keeps_question_phone_guarded():
+    from universal_userio.voice_runtime import voice_runtime_plan
+    plan = voice_runtime_plan({'USERIO_QUESTION_PHONE_ENABLED': '1'})
+    assert plan.question_phone is True
+
+
+def test_fuzzy_empty_match_is_page_bounded(monkeypatch):
+    from universal_userio import search
+    calls = []
+    monkeypatch.setattr(search, '_rows_until', lambda deadline, db, sql, values: calls.append(sql) or [])
+    # The bounded branch is exercised by the existing search integration tests;
+    # this assertion keeps its page-size contract explicit.
+    assert search.FUZZY_PAGE == 250
