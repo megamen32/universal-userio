@@ -226,6 +226,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/private_read_target.rs',
     'rust/userio-read-store/src/private_revocation_plan_contract.rs',
     'rust/userio-read-store/src/private_stored_token.rs',
+    'rust/userio-read-store/src/private_stored_token_gate_tests.rs',
     'rust/userio-read-store/src/private_stored_token_tests.rs',
     'rust/userio-read-store/src/private_token_digest.rs',
     'rust/userio-read-store/src/profile_share_metadata.rs',
