@@ -105,6 +105,52 @@ fn preference_parts(key: &'static str, reply: OwnerGetReply) -> ReadResponseProj
     }
 }
 
+/// Runtime metadata has a separately proven four-field shape. A false
+/// verification report preserves nulls; a true report must carry the
+/// already projected fixed lowercase hex fields. No release file is read,
+/// validated, or guessed here.
+fn runtime_parts(reply: OwnerGetReply) -> ReadResponseProjection {
+    let OwnerGetReply::Handled { status: 200, body } = reply else {
+        return ReadResponseProjection::Unavailable;
+    };
+    let Some(object) = body.as_object() else {
+        return ReadResponseProjection::Unavailable;
+    };
+    if object.len() != 4 || object.get("schema_version").and_then(|v| v.as_u64()) != Some(1) {
+        return ReadResponseProjection::Unavailable;
+    }
+    let Some(verified) = object.get("verified").and_then(|v| v.as_bool()) else {
+        return ReadResponseProjection::Unavailable;
+    };
+    let (Some(commit), Some(hash)) = (object.get("commit"), object.get("manifest_sha256")) else {
+        return ReadResponseProjection::Unavailable;
+    };
+    let lower_hex = |s: &str, len: usize| {
+        s.len() == len
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let (commit, hash) = if verified {
+        let (Some(commit), Some(hash)) = (commit.as_str(), hash.as_str()) else {
+            return ReadResponseProjection::Unavailable;
+        };
+        if !lower_hex(commit, 40) || !lower_hex(hash, 64) {
+            return ReadResponseProjection::Unavailable;
+        }
+        (format!("\"{commit}\""), format!("\"{hash}\""))
+    } else {
+        if !commit.is_null() || !hash.is_null() {
+            return ReadResponseProjection::Unavailable;
+        }
+        ("null".to_owned(), "null".to_owned())
+    };
+    ReadResponseProjection::Response(json_parts(
+        200,
+        format!("{{\"schema_version\": 1, \"commit\": {commit}, \"manifest_sha256\": {hash}, \"verified\": {verified}}}").into_bytes(),
+        None,
+    ))
+}
+
 /// Consume the same verified raw fact and store dependencies as the existing
 /// service. The opaque request observations are from that very request;
 /// unknown/pending cookie or route effects refuse projection before reads.
@@ -151,19 +197,25 @@ where
             if !observations.complete_without_refusal(raw_target) {
                 return ReadResponseProjection::Unavailable;
             }
-            let Some(key) = preference_key(raw_target) else {
+            let runtime = raw_target.split('?').next() == Some("/v1/runtime");
+            let preference = preference_key(raw_target);
+            if !runtime && preference.is_none() {
                 return ReadResponseProjection::NoResponseProjected;
-            };
-            preference_parts(
-                key,
-                serve_verified_raw_read(
-                    method,
-                    raw_target,
-                    Some(fact),
-                    owner_dependencies,
-                    identity,
-                ),
-            )
+            }
+            let reply = serve_verified_raw_read(
+                method,
+                raw_target,
+                Some(fact),
+                owner_dependencies,
+                identity,
+            );
+            if runtime {
+                runtime_parts(reply)
+            } else if let Some(key) = preference {
+                preference_parts(key, reply)
+            } else {
+                ReadResponseProjection::NoResponseProjected
+            }
         }
         _ => ReadResponseProjection::Unavailable,
     }
@@ -239,6 +291,22 @@ mod tests {
         ] {
             assert_eq!(
                 preference_parts("capabilities", reply(bad)),
+                ReadResponseProjection::Unavailable
+            );
+        }
+    }
+    #[test]
+    fn runtime_metadata_known_shape_only() {
+        let reply = |body| OwnerGetReply::Handled { status: 200, body };
+        for bad in [
+            json!({"schema_version":1,"commit":null,"manifest_sha256":null,"verified":true}),
+            json!({"schema_version":1,"commit":"a".repeat(40),"manifest_sha256":"b".repeat(64),"verified":false}),
+            json!({"schema_version":1,"commit":"A".repeat(40),"manifest_sha256":"b".repeat(64),"verified":true}),
+            json!({"schema_version":true,"commit":null,"manifest_sha256":null,"verified":false}),
+            json!({"schema_version":1,"commit":null,"manifest_sha256":null,"verified":false,"extra":"fictional"}),
+        ] {
+            assert_eq!(
+                runtime_parts(reply(bad)),
                 ReadResponseProjection::Unavailable
             );
         }
