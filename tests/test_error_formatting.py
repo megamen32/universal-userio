@@ -30,6 +30,7 @@ def test_json_rpc_error_matrix_has_plain_text_next_step(tmp_path):
         {"extra": "unknown"},
         {"conversation_id": "missing"},
         {"channel": "Telegram", "conversation_ids": ["missing"]},
+        {"channel": "super-secret", "conversation_ids": ["missing"]},
     ]
     for arguments in cases:
         response = McpHttpEndpoint(surface).post({
@@ -38,6 +39,10 @@ def test_json_rpc_error_matrix_has_plain_text_next_step(tmp_path):
         }, principal=store.owner())
         result = response["result"]
         text = json.dumps(result, ensure_ascii=False)
+        should_error = "scope" in arguments or arguments.get("channel") == "super-secret"
+        if should_error:
+            assert result["isError"] is True
+            assert any(block.get("type") == "text" and block.get("text") for block in result["content"])
         assert "Traceback" not in text
         assert "super-secret" not in text
     store.close()
