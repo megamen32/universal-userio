@@ -131,3 +131,21 @@ def test_json_rpc_compaction_stays_in_mcp_envelope():
     result = response["result"]["structuredContent"]
     assert result["events"][0]["peer_id"] == "peer-1"
     assert result["events"][0]["sender_is_bot"] == 0
+
+
+def test_common_fields_do_not_cross_contaminate_independent_row_lists():
+    payload = {
+        "events": [
+            {"source": "telegram", "body": "one"},
+            {"source": "telegram", "body": "two"},
+        ],
+        "claims": [
+            {"source": "sms", "body": "three"},
+            {"source": "sms", "body": "four"},
+        ],
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload)
+    assert "common" not in compact
+    assert [row["source"] for row in compact["events"]] == ["telegram", "telegram"]
+    assert [row["source"] for row in compact["claims"]] == ["sms", "sms"]
