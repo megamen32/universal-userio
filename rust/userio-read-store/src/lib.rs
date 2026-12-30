@@ -216,6 +216,9 @@ mod draft_rejection_store;
 // Existing first-write draft context snapshot persistence.
 #[allow(dead_code)]
 mod draft_context_bind;
+// Existing ordinary text-only proposed draft INSERT.
+#[allow(dead_code)]
+mod draft_add_text;
 // Private pending list projection after separate verified owner-wide expiry.
 #[allow(dead_code)]
 mod pending_draft_list;
