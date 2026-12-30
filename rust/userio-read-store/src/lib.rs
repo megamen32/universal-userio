@@ -66,6 +66,9 @@ mod password_verification;
 // Actual lookup on disposable fictional SQLite only; never runtime auth.
 #[cfg(test)]
 mod password_lookup;
+// Private consent-binding checks only, no action/route activation.
+#[allow(dead_code)]
+mod question_consent_binding;
 // Private raw request composition; no public listener or credential admission.
 #[allow(dead_code)]
 mod verified_raw_read;
