@@ -12,6 +12,12 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+#[path = "owner_accounts_projection.rs"]
+pub(crate) mod owner_accounts_projection;
+use owner_accounts_projection::{
+    AccountProjectionError, AccountRouteAdmission, PublicAccountMetadata, PublicAccountRow,
+};
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum OwnerGetReply {
     Handled { status: u16, body: Value },
@@ -22,6 +28,16 @@ pub(crate) enum OwnerGetReply {
 /// Same owner-only adapter as phone, not a second authority; delegated grants
 /// may not use this route since list output includes source-wide freshness.
 pub(crate) trait OwnerGetAdmission<'a>: OwnerReadAdmission<'a> {
+    /// Existing verified owner session and account visibility mask. The
+    /// legacy read-disabled owner can still see the list; this is not a read
+    /// capability grant. Unimplemented adapters deny by default.
+    fn admit_accounts_route(
+        &self,
+        _decoded_query: &[(&str, &str)],
+    ) -> Result<AccountRouteAdmission<'a>, OwnerReadError> {
+        Err(OwnerReadError::Denied)
+    }
+
     fn admit_conversation_list(
         &self,
         decoded_query: &[(&str, &str)],
@@ -63,6 +79,17 @@ impl<'a, A: OwnerGetAdmission<'a>> OwnerReadAdmission<'a> for PhoneBoundAdmissio
 /// Required future runtime adapter performs these effects, for this same owner
 /// and exact immutable rows only. A no-op/unavailable effect is not parity.
 pub(crate) trait ConversationListEffects {
+    /// The actual public-only metadata classifier must preserve the existing
+    /// account-source/disconnect/transport policy and never return credentials.
+    /// No default success when it is unavailable.
+    fn complete_accounts(
+        &self,
+        _owner: &AdmittedOwner<'_>,
+        _rows: &[PublicAccountRow],
+    ) -> Result<Vec<PublicAccountMetadata>, AccountProjectionError> {
+        Err(AccountProjectionError)
+    }
+
     fn complete_list(
         &self,
         owner: &AdmittedOwner<'_>,
@@ -228,7 +255,7 @@ fn project_list(
 }
 
 /// `path` is the parsed, not yet percent-decoded path (like urlparse.path), and
-/// `decoded_query` contains all decoded pairs including empty values. Only two
+/// `decoded_query` contains all decoded pairs including empty values. Only the listed
 /// actual paths are supported. The complete legacy URL parser and full Unicode
 /// database-version parity still require integrated runtime acceptance.
 pub(crate) fn route_owner_get<'a>(
@@ -242,6 +269,19 @@ pub(crate) fn route_owner_get<'a>(
 ) -> OwnerGetReply {
     if method != "GET" {
         return OwnerGetReply::Unhandled;
+    }
+    if path == "/v1/accounts" {
+        let access = match admission.admit_accounts_route(decoded_query) {
+            Ok(access) => access,
+            Err(OwnerReadError::Denied) => return error(403, "forbidden"),
+            Err(OwnerReadError::ReadCapabilityDisabled) => {
+                return error(403, "read_capability_disabled")
+            }
+            Err(_) => return owner_accounts_projection::unavailable(),
+        };
+        return owner_accounts_projection::account_projection(store, access, |owner, rows| {
+            list_effects.complete_accounts(owner, rows)
+        });
     }
     if path == "/v1/conversations" {
         let owner = match admission.admit_conversation_list(decoded_query) {
