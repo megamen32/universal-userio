@@ -1,6 +1,9 @@
 //! Pure bootstrap policy. No data route, principal, connection or write effect.
 
 use serde_json::{json, Value};
+use userio_core::read_startup_paths::{
+    select_current_process_read_paths, ReadStartupPathError, ReadStartupPaths,
+};
 
 #[derive(Debug, PartialEq)]
 pub struct Reply {
@@ -17,13 +20,52 @@ pub fn parse_port(args: &[&str]) -> Result<u16, &'static str> {
     }
 }
 
+/// Actual process bootstrap selection. These data are deliberately incapable
+/// of proving an opened store, trusted origin, owner admission or readiness.
+pub struct BootstrapRuntime {
+    selection: Result<ReadStartupPaths, ReadStartupPathError>,
+}
+
+impl BootstrapRuntime {
+    pub fn from_process() -> Self {
+        Self {
+            selection: select_current_process_read_paths(),
+        }
+    }
+
+    /// Safe fixed diagnostic; never serialize the configured paths.
+    pub fn startup_status(&self) -> &'static str {
+        match &self.selection {
+            Ok(_) => "selected_unverified",
+            Err(ReadStartupPathError::DatabasePathRequired) => "database_config_missing",
+            Err(ReadStartupPathError::InvalidDatabasePath) => "database_config_invalid",
+        }
+    }
+
+    pub fn route(&self, method: &str, path: &str) -> Reply {
+        if (method, path) == ("GET", "/readyz") {
+            // Neither successful path selection nor any configuration failure
+            // can produce a readiness proof. A later trusted composition must
+            // add the actual verified dependency/authority state explicitly.
+            return match &self.selection {
+                Ok(_) | Err(_) => unavailable_readiness(),
+            };
+        }
+        route(method, path)
+    }
+}
+
+fn unavailable_readiness() -> Reply {
+    Reply {
+        status: 503,
+        body: json!({"status":"unavailable","error":"dependencies_unavailable"}),
+    }
+}
+
 pub fn route(method: &str, path: &str) -> Reply {
     let (status, body) = match (method, path) {
         ("GET", "/healthz") => (200, json!({"status":"ok","service":"userio-native-server"})),
-        ("GET", "/readyz") => (
-            503,
-            json!({"status":"unavailable","error":"dependencies_unavailable"}),
-        ),
+        ("GET", "/readyz") => return unavailable_readiness(),
         ("GET", _) => (404, json!({"error":"route_not_available"})),
         _ => (405, json!({"error":"method_not_allowed"})),
     };
@@ -36,7 +78,33 @@ pub fn local_host(hosts: &[&str], expected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::local_host;
+    use super::{local_host, BootstrapRuntime};
+    use userio_core::read_startup_paths::{ReadStartupPathError, ReadStartupPaths};
+
+    #[test]
+    fn selected_missing_and_invalid_startup_never_open_readiness_or_data() {
+        for (selection, expected_status) in [
+            (
+                ReadStartupPaths::parse(Some("fictional/missing.sqlite"), None),
+                "selected_unverified",
+            ),
+            (
+                ReadStartupPaths::parse(None, None),
+                "database_config_missing",
+            ),
+            (
+                Err(ReadStartupPathError::InvalidDatabasePath),
+                "database_config_invalid",
+            ),
+        ] {
+            let runtime = BootstrapRuntime { selection };
+            assert_eq!(runtime.startup_status(), expected_status);
+            assert_eq!(runtime.route("GET", "/healthz").status, 200);
+            assert_eq!(runtime.route("GET", "/readyz").status, 503);
+            assert_eq!(runtime.route("GET", "/v1/accounts").status, 404);
+            assert_eq!(runtime.route("POST", "/mcp").status, 405);
+        }
+    }
 
     #[test]
     fn exact_single_host_required() {

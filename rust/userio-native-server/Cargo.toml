@@ -9,3 +9,4 @@ publish = false
 [dependencies]
 serde_json = "=1.0.157"
 tiny_http = "=0.12.2"
+userio-core = { path = "../userio-core" }

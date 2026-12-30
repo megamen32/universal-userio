@@ -61,15 +61,25 @@ def test_process_selection_uses_actual_legacy_nonsecret_source_only():
 
     # Actual legacy expressions over synthetic dictionaries, never os.environ.
     test_native_read_startup_config_reference()
-    source = (ROOT / "rust/userio-read-store/src/read_process_startup.rs").read_text()
+    # The exact path-selection implementation moved to the shared core.
+    # Retain all original non-secret/absence guards, and verify that both
+    # actual wrappers use that implementation without minting authority.
+    source = (ROOT / "rust/userio-core/src/read_startup_paths.rs").read_text()
     production = source.split("#[cfg(test)]", 1)[0]
     assert 'const DATABASE: &str = "USERIO_DB_PATH";' in production
     assert 'const RELEASE: &str = "USERIO_RELEASE_FILE";' in production
     assert "std::env::var_os(name)" in production
     assert "std::env::vars" not in production
     assert "select(DATABASE)" in production and "select(RELEASE)" in production
-    assert "ReadDependencyState::Unverified" in production
-    assert "AdmittedOwner::" not in production and "ReadStore::" not in production
+    store = (ROOT / "rust/userio-read-store/src/read_process_startup.rs").read_text()
+    store = store.split("#[cfg(test)]\nmod tests", 1)[0]
+    assert "select_read_startup_paths(select)" in store
+    assert "ReadDependencyState::Unverified" in store
+    server = (ROOT / "rust/userio-native-server/src/lib.rs").read_text()
+    server = server.split("#[cfg(test)]", 1)[0]
+    assert "select_current_process_read_paths()" in server
+    assert all("AdmittedOwner::" not in s and "ReadStore::" not in s
+               for s in (production, store, server))
 
 
 def test_actual_selection_and_owned_readonly_path_metadata(tmp_path):

@@ -8,8 +8,11 @@
 
 use crate::read_startup_config::{ReadDependencyState, ReadStartupConfig, ReadStartupError};
 use std::ffi::OsString;
+use userio_core::read_startup_paths::select_read_startup_paths;
 
+#[cfg(test)]
 const DATABASE: &str = "USERIO_DB_PATH";
+#[cfg(test)]
 const RELEASE: &str = "USERIO_RELEASE_FILE";
 
 /// This only records the configured path selection performed by the current
@@ -39,29 +42,12 @@ pub(crate) fn read_current_process_startup() -> Result<ProcessSelectedReadStartu
 /// Private seam also allows a synthetic fixture without mutating or reading
 /// the real deployment environment during tests.
 fn select_startup(
-    mut select: impl FnMut(&str) -> Option<OsString>,
+    select: impl FnMut(&str) -> Option<OsString>,
 ) -> Result<ProcessSelectedReadStartup, ReadStartupError> {
-    let database = select(DATABASE)
-        .map(|value| {
-            value
-                .into_string()
-                .map_err(|_| ReadStartupError::InvalidDatabasePath)
-        })
-        .transpose()?;
-    // The existing _required database check precedes the optional release
-    // selection. Validate the path before looking up that second key.
-    let first = ReadStartupConfig::parse(database.as_deref(), None)?;
-    let release = select(RELEASE);
-    let config = match release {
-        None => first,
-        Some(value) => {
-            // Non-UTF-8 explicit optional metadata is unavailable, not
-            // silently replaced by the absent-only default release path.
-            let release = value.into_string().unwrap_or_default();
-            ReadStartupConfig::parse(database.as_deref(), Some(&release))?
-        }
-    };
-    Ok(ProcessSelectedReadStartup { config })
+    let paths = select_read_startup_paths(select)?;
+    Ok(ProcessSelectedReadStartup {
+        config: ReadStartupConfig::from_selected_paths(paths),
+    })
 }
 
 // Private Unix composition only. No constructor for real deployment trust

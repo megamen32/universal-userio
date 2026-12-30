@@ -3,6 +3,7 @@
 
 pub mod command;
 pub mod read_contract;
+pub mod read_startup_paths;
 // Pure compact display of an already selected JSON result, no route.
 pub mod mcp_compaction;
 // Private restricted route gates only; no principal construction or admission.

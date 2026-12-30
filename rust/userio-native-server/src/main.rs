@@ -5,7 +5,9 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4},
 };
 use tiny_http::{Header, Response, Server};
-use userio_native_server::{local_host, parse_port, route, Reply};
+#[cfg(test)]
+use userio_native_server::route;
+use userio_native_server::{local_host, parse_port, BootstrapRuntime, Reply};
 
 fn header(name: &'static [u8], value: &'static [u8]) -> Header {
     Header::from_bytes(name, value).expect("constant valid header")
@@ -34,6 +36,11 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let port = parse_port(&args).map_err(io::Error::other)?;
+    let runtime = BootstrapRuntime::from_process();
+    eprintln!(
+        "userio-native-server: read_startup={}",
+        runtime.startup_status()
+    );
     let server = Server::http(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
     let bound = server
         .server_addr()
@@ -66,7 +73,7 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 body: serde_json::json!({"error":"local_request_required"}),
             }
         } else {
-            route(request.method().as_str(), request.url())
+            runtime.route(request.method().as_str(), request.url())
         };
         let response = response_for(reply, request.url());
         // A disconnected local health probe is not a service state transition.
