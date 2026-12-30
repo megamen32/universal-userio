@@ -53,6 +53,7 @@ mod live_history_header;
 mod archive_wav;
 mod archive_timeline;
 mod connector_capabilities;
+pub mod configured_auth_match;
 pub mod contact_projection;
 mod context_budget;
 mod draft_formatting;
