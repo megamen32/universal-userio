@@ -15,8 +15,8 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "883efd5fc6d9a2a51a85973458624292207b3d912f53b1aff587cad70249723b",
-    ".dockerignore": "2177eca43e4a8dae88e48439f2aefa155b6046932768c339420b47bed580c7a4",
+    "Dockerfile": "cbc91b614b7f44f97b2aaa6c9fbf6d3b6018a55b7d86b190ab25f4dfa73cf5c3",
+    ".dockerignore": "a7d23d22112bcdf243047f2781c8e54763f52cee0646929cd6485d6d44bb5713",
 }
 
 
@@ -45,9 +45,10 @@ def affected(path: str) -> tuple[str, ...]:
     if path in {"deploy/containers/check_userio_core.py", "deploy/containers/check_userio_native_server.py", "deploy/containers/release.json",
                 "deploy/universal-userio-gmail-password", "deploy/matrix-provider-bridge/bridge.py"}:
         return BACKEND
+    if path.startswith("connectors/telegram-grammers/"):
+        return BACKEND + ("native-server",)
     if path.startswith(("deploy/whatsapp-qr-connector/", "tools/dion-call-helper/",
-                        "tools/userio-ocr/", "tools/userio-archive-intake/",
-                        "connectors/telegram-grammers/")):
+                        "tools/userio-ocr/", "tools/userio-archive-intake/")):
         return BACKEND
     # The locked native wheel copies this Unicode dataset into its build
     # context and backend provenance; native standalone also links this crate.

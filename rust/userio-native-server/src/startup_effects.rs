@@ -40,6 +40,29 @@ fn numeric(value: &Value) -> Result<u32, &'static str> {
 }
 
 impl TelegramProcessSpec {
+    /// Select the existing Telegram row from the already-admitted aggregate
+    /// release process configuration. No alternate file or supplied argv is
+    /// accepted. Other already-configured workers belong to their own lanes.
+    pub(crate) fn from_existing_configuration(
+        config: &Value,
+    ) -> Result<Option<Self>, &'static str> {
+        let processes = config
+            .get("processes")
+            .and_then(Value::as_array)
+            .filter(|rows| !rows.is_empty())
+            .ok_or("invalid worker process configuration")?;
+        let mut telegram = processes
+            .iter()
+            .filter(|row| row.get("name").and_then(Value::as_str) == Some(ID));
+        let Some(row) = telegram.next() else {
+            return Ok(None);
+        };
+        if telegram.next().is_some() {
+            return Err("duplicate configured Telegram worker");
+        }
+        Self::from_existing_process(row).map(Some)
+    }
+
     /// Translate the already-admitted release spec. The release generator
     /// emits string-valued environment entries and numeric credentials.
     /// No file is loaded or inferred, and errors never echo configuration.
@@ -151,6 +174,7 @@ fn launch_telegram(
 /// A failed spawn has no child; an attachment/adoption failure retains the
 /// actual returned handle and pending reservation until the caller reaps it.
 pub(crate) enum StartError<H, U> {
+    Config(&'static str),
     Registration(RegistrationError),
     Spawn(io::Error),
     Resolution {
@@ -168,11 +192,28 @@ pub(crate) enum StartError<H, U> {
     },
 }
 
+/// The trusted startup composition invokes this only after the existing
+/// primary readiness/identity boundary succeeded. The returned spec is kept
+/// for generation restarts; no configuration is re-read or supplied by HTTP.
 pub(crate) fn start_telegram<C: StopClock>(
     supervisor: &mut WorkerSupervisor<OwnedChild, C>,
-    spec: &TelegramProcessSpec,
-) -> Result<(), StartError<OwnedChild, ChildAttachError>> {
-    start_with(supervisor, spec, None, launch_telegram)
+    existing_config: &Value,
+) -> Result<Option<TelegramProcessSpec>, StartError<OwnedChild, ChildAttachError>> {
+    start_configured_with(supervisor, existing_config, launch_telegram)
+}
+
+fn start_configured_with<H: OwnedWorkerHandle, C: StopClock, U>(
+    supervisor: &mut WorkerSupervisor<H, C>,
+    existing_config: &Value,
+    launch: impl FnOnce(&TelegramProcessSpec) -> Result<H, LaunchError<U>>,
+) -> Result<Option<TelegramProcessSpec>, StartError<H, U>> {
+    let Some(spec) = TelegramProcessSpec::from_existing_configuration(existing_config)
+        .map_err(StartError::Config)?
+    else {
+        return Ok(None);
+    };
+    start_with(supervisor, &spec, None, launch)?;
+    Ok(Some(spec))
 }
 
 pub(crate) fn restart_telegram<C: StopClock>(
@@ -336,6 +377,49 @@ mod tests {
             "name": "unknown", "command": [EXECUTABLE]
         }))
         .is_err());
+    }
+
+    #[test]
+    fn aggregate_config_starts_only_the_one_existing_fixed_telegram_row() {
+        let (mut supervisor, _) = supervisor();
+        let launch_count = Cell::new(0);
+        let fake = Rc::new(State::default());
+        let release_row: Value = serde_json::from_str(include_str!(
+            "../../../deploy/containers/telegram-rust.process.example.json"
+        ))
+        .unwrap();
+        let without = json!({"processes": [{"name": "core", "command": ["fixture"]}]});
+        let skipped = start_configured_with(
+            &mut supervisor,
+            &without,
+            |_| -> Result<Fake, LaunchError<()>> { panic!("no configured Telegram") },
+        );
+        assert!(matches!(skipped, Ok(None)));
+        let duplicate = json!({"processes": [release_row.clone(), release_row.clone()]});
+        let refused = start_configured_with(
+            &mut supervisor,
+            &duplicate,
+            |_| -> Result<Fake, LaunchError<()>> { panic!("duplicate config") },
+        );
+        assert!(matches!(refused, Err(StartError::Config(_))));
+        let wrong = json!({"processes": [{"name": ID, "command": ["not-telegram"]}]});
+        let refused = start_configured_with(
+            &mut supervisor,
+            &wrong,
+            |_| -> Result<Fake, LaunchError<()>> { panic!("wrong fixed command") },
+        );
+        assert!(matches!(refused, Err(StartError::Config(_))));
+        let config = json!({"primary": "core", "processes": [
+            {"name": "core", "command": ["fixture"]}, release_row
+        ]});
+        let chosen = start_configured_with(&mut supervisor, &config, |spec| {
+            assert_eq!(spec.environment.get("PATH").unwrap(), DEFAULT_PATH);
+            launch_count.set(launch_count.get() + 1);
+            Ok::<_, LaunchError<()>>(Fake(fake.clone()))
+        });
+        assert!(matches!(chosen, Ok(Some(_))));
+        assert_eq!(launch_count.get(), 1);
+        assert_eq!(generation(&supervisor).number(), 1);
     }
 
     #[test]

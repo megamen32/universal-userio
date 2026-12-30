@@ -38,7 +38,7 @@ class ImageTargetSelector(unittest.TestCase):
             ("deploy/containers/requirements-voice.txt", ("voice",)),
             ("deploy/containers/requirements-portable-voice.txt", ("portable-voice",)),
             ("deploy/containers/requirements.txt", ("backend", "voice", "portable-voice")),
-            ("connectors/telegram-grammers/src/main.rs", ("backend", "voice")),
+            ("connectors/telegram-grammers/src/main.rs", ("backend", "voice", "native-server")),
             ("scripts/voice_container.py", ("portable-voice",)),
             ("tests/test_nothing.py", ()),
             ("tests/public_image_smoke.sh", ALL),

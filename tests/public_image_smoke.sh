@@ -73,9 +73,13 @@ serves_native_bootstrap() {
     docker exec "$name" /bin/sh -euc '
         test "$(readlink /proc/1/exe)" = /usr/local/bin/userio-native-server
         test "$(id -u)" = 65532
+        test -x /usr/local/bin/userio-telegram-grammers
         if command -v python || command -v python3; then exit 1; fi
         sha256sum -c /opt/universal-userio/native-core-source/native-server.sha256
         sha256sum -c /opt/universal-userio/native-core-source/native-server-sources.sha256
+        grep -Fq " /usr/local/bin/userio-telegram-grammers" /opt/universal-userio/native-core-source/native-server.sha256
+        grep -Fq " /opt/userio-telegram-grammers/Cargo.toml" /opt/universal-userio/native-core-source/native-server-sources.sha256
+        grep -Fq " /opt/userio-telegram-grammers/src/main.rs" /opt/universal-userio/native-core-source/native-server-sources.sha256
         grep -Fq " /opt/universal-userio/native-core-source/rust/userio-core/Cargo.toml" /opt/universal-userio/native-core-source/native-server-sources.sha256
         grep -Fq " /opt/universal-userio/native-core-source/rust/userio-core/src/lib.rs" /opt/universal-userio/native-core-source/native-server-sources.sha256
     '

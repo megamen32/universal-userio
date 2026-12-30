@@ -56,7 +56,12 @@ RUN cargo build --release --locked --bin userio-native-server
 # Explicit fixture-only native runtime image. Neither the Python backend nor
 # the default final image is changed. The native CLI requires its own port.
 FROM debian:trixie-slim AS native-server
-RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 libatomic1 libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/*
+# Retain the same locked connector built for the existing backend. Presence
+# is not launch authority: no connector configuration/data is bundled.
+COPY --from=telegram-rust-build --chmod=0755 /build/target/release/userio-telegram-grammers /usr/local/bin/userio-telegram-grammers
+COPY --from=telegram-rust-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/
+COPY --from=telegram-rust-build --chmod=u=rwX,go=rX /build/src /opt/userio-telegram-grammers/src
 COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
 COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
@@ -66,8 +71,12 @@ COPY --from=native-server-build --chmod=0644 /userio-core/Cargo.toml /userio-cor
 COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/src /opt/universal-userio/native-core-source/rust/userio-core/src
 COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/tests/fixtures/unicode-15.0.0 /opt/universal-userio/native-core-source/rust/userio-core/tests/fixtures/unicode-15.0.0
 RUN test -x /usr/local/bin/userio-native-server \
-    && sha256sum /usr/local/bin/userio-native-server > /opt/universal-userio/native-core-source/native-server.sha256 \
-    && find /opt/universal-userio/native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
+    && test -x /usr/local/bin/userio-telegram-grammers \
+    && ldd /usr/local/bin/userio-telegram-grammers > /tmp/telegram-connector-libs \
+    && ! grep -F 'not found' /tmp/telegram-connector-libs \
+    && rm /tmp/telegram-connector-libs \
+    && sha256sum /usr/local/bin/userio-native-server /usr/local/bin/userio-telegram-grammers > /opt/universal-userio/native-core-source/native-server.sha256 \
+    && find /opt/universal-userio/native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/userio-telegram-grammers -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
     && test -s /opt/universal-userio/native-core-source/native-server-sources.sha256
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/userio-native-server"]

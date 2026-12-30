@@ -115,7 +115,7 @@ def test_native_core_path_dependency_and_receipt_closure():
         assert f"COPY rust/userio-core/{source} /userio-core/{dest}" in build
     for path in ("Cargo.toml", "Cargo.lock", "src", "tests/fixtures/unicode-15.0.0"):
         assert f"/userio-core/{path}" in target
-    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store -type f" in target
+    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/userio-telegram-grammers -type f" in target
     assert "COPY rust/userio-read-store/src /userio-read-store/src" in build
     assert "libsqlite3-dev pkg-config" in build and "libsqlite3-0" in target
     for relative in ("Cargo.toml", "Cargo.lock", "src/lib.rs",
@@ -124,6 +124,31 @@ def test_native_core_path_dependency_and_receipt_closure():
         assert select_image_targets.select([path]) == ("backend", "voice", "portable-voice", "native-server")
         assert runtime_release.native_core_source(path)
         assert path in container_release.BACKEND_NATIVE_CORE_HASH_PATHS
+
+
+def test_native_image_contains_same_locked_telegram_artifact_without_activation():
+    docker = (ROOT / "Dockerfile").read_text()
+    build = docker.split("AS telegram-rust-build", 1)[1].split("FROM ", 1)[0]
+    target = docker.split("AS native-server\n", 1)[1].split("FROM ", 1)[0]
+    assert "cargo build --release --locked --bin userio-telegram-grammers" in build
+    assert "COPY --from=telegram-rust-build --chmod=0755 /build/target/release/userio-telegram-grammers /usr/local/bin/userio-telegram-grammers" in target
+    assert "COPY --from=telegram-rust-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/" in target
+    assert "COPY --from=telegram-rust-build --chmod=u=rwX,go=rX /build/src /opt/userio-telegram-grammers/src" in target
+    assert "sha256sum /usr/local/bin/userio-native-server /usr/local/bin/userio-telegram-grammers" in target
+    assert "/opt/userio-telegram-grammers -type f" in target
+    assert "ldd /usr/local/bin/userio-telegram-grammers" in target
+    assert "libsqlite3-0 libatomic1 libstdc++6" in target
+    assert "USER 65532:65532" in target
+    assert 'ENTRYPOINT ["/usr/local/bin/userio-native-server"]' in target
+    assert not any(line.startswith(("ENV ", "CMD ", "EXPOSE ")) for line in target.splitlines())
+    assert "telegram-rust.process.example.json" not in target
+    assert "connectors/telegram-grammers/target" in (ROOT / ".dockerignore").read_text().splitlines()
+    for path in ("Cargo.toml", "Cargo.lock", "src/main.rs", "src/native_http.rs"):
+        assert select_image_targets.select(["connectors/telegram-grammers/" + path]) == ("backend", "voice", "native-server")
+    smoke = (ROOT / "tests/public_image_smoke.sh").read_text()
+    assert "test -x /usr/local/bin/userio-telegram-grammers" in smoke
+    assert "/opt/userio-telegram-grammers/Cargo.toml" in smoke
+    assert "/opt/userio-telegram-grammers/src/main.rs" in smoke
 
 
 def test_native_image_smoke_controller_accepts_only_the_bootstrap_contract(tmp_path):
@@ -151,6 +176,8 @@ if args[0] == 'rm': sys.exit(0)
 assert args[0] == 'exec'
 if '/bin/sh' in args:
     assert 'readlink /proc/1/exe' in args[-1] and 'sha256sum -c' in args[-1]
+    assert 'test -x /usr/local/bin/userio-telegram-grammers' in args[-1]
+    assert '/opt/userio-telegram-grammers/Cargo.toml' in args[-1]
     sys.exit(0)
 assert '/bin/bash' in args and args[-2] == '12345'
 path = args[-1]
