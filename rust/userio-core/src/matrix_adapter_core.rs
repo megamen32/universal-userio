@@ -19,6 +19,7 @@ pub(crate) enum MessageBody<'a> {
         body: Option<&'a str>,
     },
     Other,
+    Invalid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,12 +63,14 @@ pub(crate) struct Message<'a> {
 pub(crate) struct PollProjection<'a> {
     pub(crate) messages: Vec<Message<'a>>,
     pub(crate) next_batch: &'a str,
+    pub(crate) consumed: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectionError {
     BatchLimit,
     InvalidTimestamp,
+    InvalidContent,
 }
 
 /// Mirrors the reader's ordering after the caller has selected room timelines.
@@ -88,6 +91,7 @@ pub(crate) fn project_poll<'a>(
         return Ok(PollProjection {
             messages,
             next_batch,
+            consumed: 0,
         });
     }
     let mut count = 0;
@@ -118,6 +122,7 @@ pub(crate) fn project_poll<'a>(
                     original: Some(original),
                     body: Some(body),
                 } if !original.is_empty() && !body.is_empty() => (original, body),
+                MessageBody::Invalid => return Err(ProjectionError::InvalidContent),
                 _ => continue,
             };
             if count >= limit {
@@ -145,6 +150,7 @@ pub(crate) fn project_poll<'a>(
     Ok(PollProjection {
         messages,
         next_batch,
+        consumed: count,
     })
 }
 

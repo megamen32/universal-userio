@@ -59,8 +59,9 @@ class MatrixMessage:
     direction: str = "incoming"
 
 class MatrixReader:
-    def __init__(self, homeserver:str, token:str, room_ids:tuple[str,...], own_user_id:str, runner:Any=_matrix_open, *, include_own:bool=False)->None:
+    def __init__(self, homeserver:str, token:str, room_ids:tuple[str,...], own_user_id:str, runner:Any=_matrix_open, *, include_own:bool=False, projection_evaluator=None)->None:
         self.homeserver=homeserver.rstrip('/'); self.token=token; self.room_ids=frozenset(room_ids); self.own_user_id=own_user_id; self.runner=runner; self.include_own=include_own
+        self.projection_evaluator=projection_evaluator
         if not self.homeserver or not self.token or not self.room_ids or not self.own_user_id: raise ValueError('matrix config incomplete')
     def _gap(self, room_id, start, stop, limit, budget):
         if not isinstance(start,str) or not start:
@@ -95,7 +96,7 @@ class MatrixReader:
         nxt=data.get('next_batch'); rooms=data.get('rooms',{}).get('join',{})
         if not isinstance(nxt,str) or not isinstance(rooms,dict): raise RuntimeError('invalid Matrix sync response')
         if cursor is None: return [],nxt
-        out=[];budget={'calls':0,'deadline':time.monotonic()+45}
+        out=[];native_consumed=0;budget={'calls':0,'deadline':time.monotonic()+45}
         for room_id,room in rooms.items():
             if (room_id not in self.room_ids and '*' not in self.room_ids) or not isinstance(room,dict): continue
             timeline=room.get('timeline',{})
@@ -103,7 +104,15 @@ class MatrixReader:
             # is fine for a new connection. Never silently skip later gaps.
             events=timeline.get('events',[])
             if timeline.get('limited') is True and cursor:
-                events=self._gap(room_id,timeline.get('prev_batch'),cursor,limit-len(out),budget)+events
+                used=native_consumed if self.projection_evaluator is not None else len(out)
+                events=self._gap(room_id,timeline.get('prev_batch'),cursor,limit-used,budget)+events
+            if self.projection_evaluator is not None:
+                from ..matrix_yandex_projection import matrix_project_room
+                rows,consumed=matrix_project_room(self.projection_evaluator,room_id=room_id,events=events,
+                    own_sender=self.own_user_id,include_own=self.include_own,limit=limit-native_consumed)
+                native_consumed += consumed
+                out.extend(MatrixMessage(**row) for row in rows)
+                continue
             seen=set()
             for ev in events:
                 if not isinstance(ev,dict):continue

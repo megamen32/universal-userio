@@ -77,7 +77,8 @@ fn first_sync_observes_cursor_without_messages_or_malformed_timestamp() {
         project_poll("", true, &rooms, SELF, true, 0).unwrap(),
         PollProjection {
             messages: vec![],
-            next_batch: ""
+            next_batch: "",
+            consumed: 0
         }
     );
     assert_eq!(
