@@ -1,6 +1,6 @@
 //! Private transport-independent projection after the existing verified raw
 //! boundary. No listener, cookie, principal, credential or route admission.
-//! Only known ordinary boolean preference envelopes have a proven byte shape;
+//! Only known ordinary preference envelopes have a proven byte shape;
 //! arbitrary Value maps lose the legacy Python dictionary insertion order.
 
 use super::*;
@@ -43,13 +43,44 @@ fn preference_key(raw_target: &str) -> Option<&'static str> {
         "/v1/preferences/ai" => Some("paused"),
         "/v1/preferences/reading" => Some("auto_read"),
         "/v1/preferences/send" => Some("send_enabled"),
+        "/v1/preferences/capabilities" => Some("capabilities"),
         _ => None,
     }
+}
+
+/// Exact display-only capability preference order from SQLiteUserIOStore's
+/// USER_CAPABILITIES tuple. The serde Value map's iteration order is not the
+/// Python insertion order. Do not use any output boolean as permission.
+fn capability_parts(body: &serde_json::Value) -> ReadResponseProjection {
+    let Some(object) = body.as_object() else {
+        return ReadResponseProjection::Unavailable;
+    };
+    let Some(capabilities) = object.get("capabilities").and_then(|v| v.as_object()) else {
+        return ReadResponseProjection::Unavailable;
+    };
+    if object.len() != 1 || capabilities.len() != 4 {
+        return ReadResponseProjection::Unavailable;
+    }
+    let mut fields = Vec::with_capacity(4);
+    for key in ["read", "subscribe", "download", "send"] {
+        let Some(value) = capabilities.get(key).and_then(|v| v.as_bool()) else {
+            return ReadResponseProjection::Unavailable;
+        };
+        fields.push(format!("\"{key}\": {value}"));
+    }
+    ReadResponseProjection::Response(json_parts(
+        200,
+        format!("{{\"capabilities\": {{{}}}}}", fields.join(", ")).into_bytes(),
+        None,
+    ))
 }
 
 fn preference_parts(key: &'static str, reply: OwnerGetReply) -> ReadResponseProjection {
     match reply {
         OwnerGetReply::Handled { status: 200, body } => {
+            if key == "capabilities" {
+                return capability_parts(&body);
+            }
             let Some(object) = body.as_object() else {
                 return ReadResponseProjection::Unavailable;
             };
@@ -185,5 +216,31 @@ mod tests {
             ),
             ReadResponseProjection::Unavailable
         );
+    }
+    #[test]
+    fn capability_status_exact_order_and_shape_only() {
+        let reply = |body| OwnerGetReply::Handled { status: 200, body };
+        let good =
+            json!({"capabilities":{"send":false,"download":true,"read":false,"subscribe":true}});
+        let expected = b"{\"capabilities\": {\"read\": false, \"subscribe\": true, \"download\": true, \"send\": false}}".to_vec();
+        assert_eq!(
+            preference_key("/v1/preferences/capabilities?ignored=x"),
+            Some("capabilities")
+        );
+        assert_eq!(
+            preference_parts("capabilities", reply(good.clone())),
+            ReadResponseProjection::Response(json_parts(200, expected, None))
+        );
+        for bad in [
+            json!({"capabilities": {"read":true,"subscribe":true,"download":true}}),
+            json!({"capabilities": {"read":true,"subscribe":true,"download":true,"send":"false"}}),
+            json!({"capabilities": {"read":true,"subscribe":true,"download":true,"send":true,"extra":false}}),
+            json!({"capabilities":good["capabilities"],"extra":false}),
+        ] {
+            assert_eq!(
+                preference_parts("capabilities", reply(bad)),
+                ReadResponseProjection::Unavailable
+            );
+        }
     }
 }

@@ -90,6 +90,71 @@ fn legacy_capability_display_with_mismatched_verified_mask_only_reads_preference
                 body: serde_json::json!({"capabilities":case["capabilities"]}),
             }
         );
+        use super::private_read_response_parts::{
+            serve_verified_read_response_parts, ReadResponseProjection, ResponseParts,
+        };
+        use crate::verified_read_admission::outer_refusal_envelope::OrdinaryGetObservations;
+        let fact = VerifiedRawReadFact::from_existing_authority(
+            "GET",
+            &raw,
+            VerifiedReadDecision::DirectOwner {
+                owner: &owner,
+                capabilities: mask,
+                target: VerifiedOwnerTarget::CapabilityPreferences { query: &pairs },
+            },
+        );
+        let expected = &case["capabilities"];
+        let body = format!(
+            "{{\"capabilities\": {{\"read\": {}, \"subscribe\": {}, \"download\": {}, \"send\": {}}}}}",
+            expected["read"].as_bool().unwrap(), expected["subscribe"].as_bool().unwrap(),
+            expected["download"].as_bool().unwrap(), expected["send"].as_bool().unwrap(),
+        ).into_bytes();
+        assert_eq!(
+            serve_verified_read_response_parts(
+                "GET",
+                &raw,
+                Some(fact),
+                &OrdinaryGetObservations::fictional_complete(&raw),
+                Some(OwnerRouteDependencies {
+                    store: &store,
+                    list: &effects,
+                    phone: &effects
+                }),
+                None,
+            ),
+            ReadResponseProjection::Response(ResponseParts {
+                status: 200,
+                headers: vec![
+                    ("Content-Type", "application/json; charset=utf-8".into()),
+                    ("Content-Length", body.len().to_string())
+                ],
+                body,
+            })
+        );
+        let wrong = VerifiedRawReadFact::from_existing_authority(
+            "GET",
+            &raw,
+            VerifiedReadDecision::DirectOwner {
+                owner: &owner,
+                capabilities: mask,
+                target: VerifiedOwnerTarget::SendPreference { query: &pairs },
+            },
+        );
+        assert_eq!(
+            serve_verified_read_response_parts(
+                "GET",
+                &raw,
+                Some(wrong),
+                &OrdinaryGetObservations::fictional_complete(&raw),
+                Some(OwnerRouteDependencies {
+                    store: &store,
+                    list: &effects,
+                    phone: &effects
+                }),
+                None,
+            ),
+            ReadResponseProjection::Unavailable
+        );
     }
 }
 
