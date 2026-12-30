@@ -171,6 +171,30 @@ def _attachment_kind(attachment: Mapping[str, Any]) -> str:
     return str(attachment.get("kind") or "").lower()
 
 
+def _attachment_caption(evaluate: Any, kind: str, attachment: Mapping[str, Any]) -> str:
+    """Format already selected display metadata; links remain in the caller."""
+    from .rust_core_binding import CoreBindingError, evaluate_result
+
+    filename = str(attachment.get("filename") or "")
+    content_type = str(attachment.get("content_type") or "")
+    size = attachment.get("size")
+    size_decimal = str(int(size)) if size else None
+    if evaluate is not None:
+        result = evaluate_result(evaluate, "chat_export.attachment_caption", {
+            "kind": kind, "filename": filename, "content_type": content_type,
+            "size_decimal": size_decimal,
+        })
+        if type(result) is not dict or set(result) != {"caption"} or type(result["caption"]) is not str:
+            raise CoreBindingError()
+        return result["caption"]
+    # REMOVE_AFTER 2027-02-28: temporary explicit Python rollback until native export parity.
+    label = MEDIA_LABELS.get(kind, kind)
+    details = [part for part in (filename, content_type) if part]
+    if size_decimal is not None:
+        details.append(f"{size_decimal} Б")
+    return f"[{label}" + (": " + ", ".join(details) if details else "") + "]"
+
+
 def _render_message(row: Mapping[str, Any], attachments: Sequence[Mapping[str, Any]],
                     names: Mapping[str, str], conversation_id: str, *,
                     include_images: bool) -> list[str]:
@@ -234,6 +258,9 @@ def _render_message(row: Mapping[str, Any], attachments: Sequence[Mapping[str, A
     elif body:
         lines.append(body)
 
+    # Select once, lazily, after the existing attachment visibility filters.
+    caption_evaluator_selected = False
+    caption_evaluator = None
     for attachment in attachments:
         kind = _attachment_kind(attachment)
         if not kind or kind in HIDDEN_ATTACHMENT_KINDS:
@@ -243,14 +270,11 @@ def _render_message(row: Mapping[str, Any], attachments: Sequence[Mapping[str, A
         optional = kind in OPTIONAL_MEDIA_KINDS
         if optional and not include_images:
             continue
-        label = MEDIA_LABELS.get(kind, kind)
-        filename = str(attachment.get("filename") or "")
-        content_type = str(attachment.get("content_type") or "")
-        size = attachment.get("size")
-        details = [part for part in (filename, content_type) if part]
-        if size:
-            details.append(f"{int(size)} Б")
-        text = f"[{label}" + (": " + ", ".join(details) if details else "") + "]"
+        if not caption_evaluator_selected:
+            from .rust_core_binding import configured_read_evaluator
+            caption_evaluator = configured_read_evaluator()
+            caption_evaluator_selected = True
+        text = _attachment_caption(caption_evaluator, kind, attachment)
         if include_images or kind in ALWAYS_MEDIA_KINDS:
             index = int(attachment.get("idx") or 0)
             text += f" → {_media_url(conversation_id, str(row['message_id']), index)}"

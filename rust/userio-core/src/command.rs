@@ -334,6 +334,27 @@ pub fn execute_pure(request: &Value) -> Value {
             Some(value) => value,
             None => return error(id, "invalid_request"),
         },
+        Some("chat_export.attachment_caption") => {
+            if !keys(input, &["kind", "filename", "content_type", "size_decimal"]) {
+                return error(id, "invalid_request");
+            }
+            let (Some(kind), Some(filename), Some(content_type)) = (
+                input["kind"].as_str(), input["filename"].as_str(), input["content_type"].as_str(),
+            ) else { return error(id, "invalid_request"); };
+            let size_decimal = if input["size_decimal"].is_null() {
+                None
+            } else {
+                let Some(size) = input["size_decimal"].as_str() else {
+                    return error(id, "invalid_request");
+                };
+                let digits = size.strip_prefix('-').unwrap_or(size);
+                if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return error(id, "invalid_request");
+                }
+                Some(size)
+            };
+            json!({"caption": crate::chat_export_caption::render(kind, filename, content_type, size_decimal)})
+        },
         Some("attachment.project_metadata") => match attachment_presentation::project_metadata(input) {
             Some(value) => value,
             None => return error(id, "invalid_request"),

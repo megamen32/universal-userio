@@ -133,6 +133,7 @@ pub mod source_projection;
 mod source_projection_command;
 mod question_acquire;
 mod attachment_presentation;
+mod chat_export_caption;
 mod telegram_member_readback;
 pub mod poll_contract;
 
