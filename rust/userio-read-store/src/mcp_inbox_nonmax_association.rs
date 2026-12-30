@@ -2,7 +2,7 @@
 //! UserIOStoreTaskReplyReaders.read_operation_receipts returns empty BEFORE
 //! receipt SQL for provider != max. This does not imply absent task scope:
 //! read the exact legacy scope query, and only then project its two actual
-//! no-exact-receipt outcomes. MAX receipt proof remains unavailable.
+//! no-exact-receipt outcomes. MAX delegates to a separate strict receipt proof.
 use super::{strip, AssociationUnavailable, CurrentRow, InboxRow};
 use crate::AdmittedOwner;
 use rusqlite::{params, Connection};
@@ -30,12 +30,25 @@ const TASK_SCOPES_SQL: &str =
 /// The legacy resolver converts every scope row before deciding. Bound the
 /// read and check the same fields; malformed/missing/overbound proof is
 /// unavailable, never interpreted as an empty scope set.
-fn read_task_scopes(
+pub(super) struct TaskScope {
+    pub(super) task_id: String,
+    pub(super) actor_id: String,
+    pub(super) account_ref: String,
+    pub(super) provider: String,
+    pub(super) version: i64,
+    pub(super) conversation_id: String,
+    pub(super) project_id: String,
+    pub(super) contact_id: String,
+    pub(super) source_namespace: String,
+    pub(super) source_id: String,
+}
+
+pub(super) fn read_task_scopes(
     db: &Connection,
     owner: &AdmittedOwner<'_>,
     row: &InboxRow,
     provider: &str,
-) -> Result<bool, AssociationUnavailable> {
+) -> Result<Vec<TaskScope>, AssociationUnavailable> {
     use AssociationUnavailable::ScopeEvidenceUnavailable;
     let mut statement = db
         .prepare(TASK_SCOPES_SQL)
@@ -48,19 +61,30 @@ fn read_task_scopes(
             provider
         ])
         .map_err(|_| ScopeEvidenceUnavailable)?;
-    let mut count = 0;
+    let mut scopes = Vec::new();
     while let Some(scope) = rows.next().map_err(|_| ScopeEvidenceUnavailable)? {
-        count += 1;
-        if count > 100 {
+        if scopes.len() >= 100 {
             return Err(ScopeEvidenceUnavailable);
         }
-        // Never skip an invalid row to create an apparently valid non-link.
-        for index in [0, 1, 2, 3, 6, 7, 8, 9, 10] {
-            let _: String = scope.get(index).map_err(|_| ScopeEvidenceUnavailable)?;
-        }
-        let _: i64 = scope.get(5).map_err(|_| ScopeEvidenceUnavailable)?;
+        let text = |index| {
+            scope
+                .get::<_, String>(index)
+                .map_err(|_| ScopeEvidenceUnavailable)
+        };
+        scopes.push(TaskScope {
+            task_id: text(0)?,
+            actor_id: text(1)?,
+            account_ref: text(2)?,
+            provider: text(3)?.to_ascii_lowercase(),
+            version: scope.get(5).map_err(|_| ScopeEvidenceUnavailable)?,
+            conversation_id: text(6)?,
+            project_id: text(7)?,
+            contact_id: text(8)?,
+            source_namespace: text(9)?,
+            source_id: text(10)?,
+        });
     }
-    Ok(count != 0)
+    Ok(scopes)
 }
 
 pub(super) fn resolve(
@@ -69,9 +93,7 @@ pub(super) fn resolve(
     row: &InboxRow,
     current: &CurrentRow,
 ) -> Result<Value, AssociationUnavailable> {
-    use AssociationUnavailable::{
-        AliasOrInvalidIdentity, AmbiguousOrNoncanonical, ExactReplyNeedsResolver,
-    };
+    use AssociationUnavailable::{AliasOrInvalidIdentity, AmbiguousOrNoncanonical};
     if row.has_alias
         || !row.conversation_source.is_ascii()
         || !row.source.is_ascii()
@@ -100,9 +122,9 @@ pub(super) fn resolve(
     }
     // Never use the non-MAX early return for an unresolved MAX receipt.
     if provider == "max" {
-        return Err(ExactReplyNeedsResolver);
+        return super::max_association::resolve(db, owner, row, current);
     }
-    let has_scopes = read_task_scopes(db, owner, row, &provider)?;
+    let has_scopes = !read_task_scopes(db, owner, row, &provider)?.is_empty();
     // Actual legacy rule given the proven non-MAX empty receipt branch.
     Ok(if has_scopes {
         json!({"status":"unresolved","reason":"no_exact_replied_to_operation"})

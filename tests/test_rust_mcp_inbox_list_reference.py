@@ -16,7 +16,7 @@ FIXTURES=ROOT/"rust/userio-read-store/tests/fixtures"
 SOURCE=ROOT/"rust/userio-read-store/src/mcp_inbox_list.rs"
 
 
-def fixture(*, scope_fixture=False):
+def fixture(*, scope_fixture=False, max_fixture=False, mutation=None):
     store=SQLiteUserIOStore.__new__(SQLiteUserIOStore)
     store._lock=RLock()
     store._in_memory=True
@@ -27,12 +27,24 @@ def fixture(*, scope_fixture=False):
         store._connection.executescript((FIXTURES/name).read_text())
     if scope_fixture:
         store._connection.executescript((FIXTURES/"mcp_inbox_nonmax_association.sql").read_text())
+    if max_fixture:
+        store._connection.executescript((FIXTURES/"mcp_inbox_max_association.sql").read_text())
+    if mutation:
+        changes = {
+            "hash": "UPDATE task_mandate_operations SET operation_json='{}' WHERE user_id='a'",
+            "mirror": "UPDATE messages SET body='changed' WHERE user_id='a' AND message_id='max:fixture|200:92001'",
+            "version": "UPDATE task_mandates SET version=3 WHERE user_id='a' AND id='m-max'",
+            "binding": "UPDATE task_contact_qualifications SET binding_hash='wrong' WHERE user_id='a' AND id='q-max'",
+            "duplicate": "INSERT INTO task_mandate_operations SELECT * FROM task_mandate_operations WHERE user_id='a' AND mandate_id='m-max'",
+            "operation": (FIXTURES/"mcp_inbox_max_operation_mismatch.sql").read_text(),
+        }
+        store._connection.executescript("PRAGMA query_only=OFF; "+changes[mutation]+"; PRAGMA query_only=ON;")
     store.capability_enabled=lambda capability, **kw: capability=="read" and kw.get("user_id")=="a"
     return store
 
 
-def reference(arguments, *, scope_fixture=False):
-    store=fixture(scope_fixture=scope_fixture)
+def reference(arguments, *, scope_fixture=False, max_fixture=False, mutation=None):
+    store=fixture(scope_fixture=scope_fixture,max_fixture=max_fixture,mutation=mutation)
     service=UserIOService.__new__(UserIOService)
     service._store=store
     surface=UserIOMcpSurface(store,service,principal=UserPrincipal("a","fixture","owner",read_only=True))
@@ -143,6 +155,45 @@ def test_actual_native_task_scope_sql_reads_only_exact_owner_binding():
         assert db.execute(sql,("b","saved","telegram:10","telegram")).fetchall()==[]
     finally:
         store._connection.close()
+
+def test_actual_max_exact_stored_receipt_and_negative_decoys():
+    cases=json.loads((FIXTURES/"mcp_inbox_max_association.json").read_text())
+    for case in cases:
+        assert reference(case["arguments"],max_fixture=True,mutation=case["mutation"])==case["legacy"]
+        assert observed_selection(case["legacy"]["normalized"])==case["selection"]
+    linked=cases[0]["legacy"]["body"]["messages"][0]["task_reply_association"]
+    assert linked=={"status":"linked","reason":"exact_replied_to_operation","task_id":"task-max",
+        "operation_id":"fixture-operation-0001","contact_id":"contact-max","source_namespace":"namespace-max",
+        "source_id":"source-max","provider_message_id":"92001"}
+    source=(SOURCE.parent/"mcp_inbox_max_association.rs").read_text()
+    assert "RECEIPTS_SQL" in source and "Sha256" in source
+    assert "delivery_state='delivered'" in source and "LIMIT 2" in source
+
+
+def test_actual_max_receipt_sql_owner_version_hash_and_mirror_evidence():
+    import re
+    import hashlib
+    source=(SOURCE.parent/"mcp_inbox_max_association.rs").read_text()
+    sql=re.search(r'const RECEIPTS_SQL:\s*&str\s*=\s*\"(.*?)\";',source,re.S).group(1)
+    for mutation, count in [(None,1),("hash",1),("mirror",1),("version",0),("binding",0),("duplicate",2),("operation",1)]:
+        store=fixture(max_fixture=True,mutation=mutation)
+        try:
+            rows=store._connection.execute(sql,("a","max-chat","92001","max:fixture")).fetchall()
+            assert len(rows)==count
+            assert store._connection.execute(sql,("a","max-chat","92001","max:other")).fetchall()==[]
+            assert store._connection.execute(sql,("a","max-chat","wrong","max:fixture")).fetchall()==[]
+            if mutation is None:
+                row=rows[0]
+                canonical=json.dumps(json.loads(row["operation_json"]),ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+                assert canonical==row["operation_json"]
+                assert hashlib.sha256(canonical.encode()).hexdigest()==row["operation_hash"]
+                assert row["claim_hash"]==row["operation_hash"]
+                assert row["claim_binding_hash"]==row["binding_hash"]
+                assert row["task_id"]=="task-max" and row["actor_id"]=="actor-max"
+                mirror=store.message("max:fixture|200:92001",source="max",user_id="a")
+                assert mirror["direction"]=="outgoing" and mirror["body"]==row["body"]
+        finally:
+            store._connection.close()
 
 def test_inbox_requires_actual_readonly_or_test_only_query_only_before_rows():
     store = fixture()
