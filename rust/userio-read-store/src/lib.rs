@@ -8,6 +8,7 @@ use std::{path::Path, time::Duration};
 
 mod accounts;
 mod conversation_identity;
+mod conversations;
 mod message_history;
 mod read_contract;
 pub use conversation_identity::ConversationIdentity;

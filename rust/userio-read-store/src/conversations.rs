@@ -327,4 +327,15 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+    #[test]
+    fn missing_schema_is_storage_error_not_empty_owned_list() {
+        let store = ReadStore {
+            connection: rusqlite::Connection::open_in_memory().unwrap(),
+        };
+        let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
+        assert!(matches!(
+            store.conversations(&owner, None, false, 10, None, None),
+            Err(ConversationListError::Storage(_))
+        ));
+    }
 }
