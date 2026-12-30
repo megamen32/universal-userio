@@ -219,6 +219,9 @@ mod draft_edit_store;
 // Disposable test-only distinct DELETE, never a production writer.
 #[cfg(test)]
 mod draft_delete_contract;
+// Direct existing local conditional draft removal; no route activation.
+#[allow(dead_code)]
+mod draft_delete_store;
 // Existing local status-only rejection, no route activation.
 #[allow(dead_code)]
 mod draft_rejection_store;

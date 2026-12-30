@@ -1,14 +1,15 @@
 //! Test-only contract of existing DELETE /v1/drafts/<raw-id> (not rejection).
-//! This legacy operation physically removes eligible rows; the only writable
-//! implementation below owns a fresh disposable fictional in-memory fixture.
+//! This test wrapper executes the translated store operation only on a fresh
+//! disposable fictional in-memory fixture.
 //! No production constructor, arbitrary connection, public route, expiry,
 //! send, provider, credential, or admission construction.
 use crate::{
+    draft_delete_store::{delete_draft, DraftDeleteStoreError},
     owner_read_router::OwnerGetReply,
     private_read_target::{parse_read_target, ReadTargetError},
     AdmittedOwner,
 };
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection};
 use serde_json::json;
 
 struct VerifiedDraftDelete<'a, 'r> {
@@ -17,45 +18,12 @@ struct VerifiedDraftDelete<'a, 'r> {
     method: &'r str,
     raw_target: &'r str,
 }
-struct SelectedDraft<'a, 'r> {
-    request: &'a VerifiedDraftDelete<'a, 'r>,
-    owner_id: String,
-    id: String,
-    status: String,
-}
 #[derive(Debug, PartialEq, Eq)]
 enum Refusal {
     ImmutableReceipt,
     Changed,
     ScopeMismatch,
     Unavailable,
-}
-enum Eligibility<'a, 'r> {
-    Missing,
-    DeleteRequired(SelectedDraft<'a, 'r>),
-}
-fn plan_delete<'a, 'r>(
-    request: &'a VerifiedDraftDelete<'a, 'r>,
-    selected: Option<SelectedDraft<'a, 'r>>,
-) -> Result<Eligibility<'a, 'r>, Refusal> {
-    let Some(row) = selected else {
-        return Ok(Eligibility::Missing);
-    };
-    if !std::ptr::eq(row.request, request)
-        || row.owner_id != request.owner.user_id()
-        || row.id != request.selected_id
-    {
-        return Err(Refusal::ScopeMismatch);
-    }
-    // Exact legacy three protected statuses; rejected or unknown legacy
-    // states are not added to the deny-list by this candidate.
-    if matches!(
-        row.status.as_str(),
-        "approved" | "sending" | "delivery_unknown"
-    ) {
-        return Err(Refusal::ImmutableReceipt);
-    }
-    Ok(Eligibility::DeleteRequired(row))
 }
 
 fn error(status: u16, reason: &str) -> OwnerGetReply {
@@ -109,47 +77,16 @@ impl DisposableDeleteFixture {
         if !self.isolated().map_err(|_| Refusal::Unavailable)? {
             return Err(Refusal::Unavailable);
         }
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|_| Refusal::Unavailable)?;
-        // Bind owner and raw selected ID to the actual fixture row, not an
-        // asserted row derived from the request. No expiry and no body read.
-        let selected = tx
-            .query_row(
-                "SELECT user_id,id,status FROM drafts WHERE user_id=?1 AND id=?2",
-                params![request.owner.user_id(), request.selected_id],
-                |r| {
-                    Ok(SelectedDraft {
-                        request,
-                        owner_id: r.get(0)?,
-                        id: r.get(1)?,
-                        status: r.get(2)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|_| Refusal::Unavailable)?;
-        let plan = plan_delete(request, selected)?;
-        match plan {
-            Eligibility::Missing => {
-                tx.commit().map_err(|_| Refusal::Unavailable)?;
-                Ok(false)
+        // Exercise the actual translated store transaction, retaining the
+        // fresh disposable fixture and verified raw-path gate around it.
+        delete_draft(&mut self.connection, request.owner, request.selected_id).map_err(|error| {
+            match error {
+                DraftDeleteStoreError::ImmutableReceipt => Refusal::ImmutableReceipt,
+                DraftDeleteStoreError::Changed => Refusal::Changed,
+                DraftDeleteStoreError::ScopeMismatch => Refusal::ScopeMismatch,
+                DraftDeleteStoreError::Storage(_) => Refusal::Unavailable,
             }
-            Eligibility::DeleteRequired(row) => {
-                // Exact legacy status guard and scope. No other statement
-                // removes a row. A zero/multi-row CAS is not success.
-                let changed=tx.execute(
-                    "DELETE FROM drafts WHERE user_id=?1 AND id=?2 AND status NOT IN ('approved','sending','delivery_unknown')",
-                    params![row.owner_id,row.id],
-                ).map_err(|_|Refusal::Unavailable)?;
-                if changed != 1 {
-                    return Err(Refusal::Changed);
-                }
-                tx.commit().map_err(|_| Refusal::Unavailable)?;
-                Ok(true)
-            }
-        }
+        })
     }
 }
 
