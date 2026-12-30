@@ -181,3 +181,85 @@ fn lookup_does_not_cache_identity_or_turn_unavailable_into_match() {
     assert!(matches!(store.verify("fictional-person", password), Err(LookupUnavailable)));
     // No matched record and no credential effect on a missing store.
 }
+
+// No credential generation or insertion: exercise the existing pure
+// record/commit prerequisite using its fixed fictional projection fixture.
+#[test]
+fn actual_owned_match_reaches_only_private_issuance_prerequisite() {
+    use super::{login_plan, session_plan, status, CommitObservation, Identity,
+                PlanStatus, SessionLifetime, VerifiedFixture, VerifiedFixtureOrigin};
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/private_issuance_plan.json"
+    )).unwrap();
+    let cases: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/password_lookup_contract.json"
+    )).unwrap();
+    for case in cases.as_array().unwrap() {
+        let store = seeded_fixture(
+            case["stored_username"].as_str().unwrap(),
+            case["role"].as_str().unwrap(),
+            case["auth_kind"].as_str().unwrap(),
+        );
+        // A pre-verification role change in this same owned store must be
+        // reflected in both pure projections, rather than a seeded role.
+        if case["name"] == "exact" {
+            store.connection.execute("UPDATE users SET role='user'", []).unwrap();
+        }
+        store.connection.execute_batch("PRAGMA query_only=ON;").unwrap();
+        let matched = store.verify(
+            case["requested_username"].as_str().unwrap(),
+            case["attempt"].as_str().unwrap(),
+        ).unwrap();
+        let observed = matched.as_ref().map(|actual| {
+            assert!(std::ptr::eq(actual.store, &store));
+            // Password lookup has no scoped/service grants. This fixture
+            // has only the independently observed exact users row.
+            VerifiedFixture {
+                origin: VerifiedFixtureOrigin::Password,
+                identity: Identity {
+                    user_id: actual.user_id.clone(),
+                    username: actual.username.clone(),
+                    role: actual.role.clone(),
+                },
+                restricted: false,
+            }
+        });
+        let login = login_plan(observed.as_ref(),
+            fixture["token_id"].as_str().unwrap(),
+            fixture["token"].as_str().unwrap(),
+            fixture["now"].as_f64().unwrap());
+        let session = session_plan(observed.as_ref(),
+            fixture["session"].as_str().unwrap(),
+            fixture["now"].as_f64().unwrap(),
+            SessionLifetime::Dashboard);
+        if case["outcome"] == "match" {
+            let actual = matched.as_ref().unwrap();
+            if case["name"] == "exact" {
+                assert_eq!(actual.role, "user");
+            }
+            let login = login.as_ref().unwrap();
+            let session = session.as_ref().unwrap();
+            assert_eq!(login.identity.user_id, actual.user_id);
+            assert_eq!(login.identity.username, actual.username);
+            assert_eq!(login.identity.role, actual.role);
+            assert_eq!(session.identity, login.identity);
+            assert_eq!(status(Some(login), CommitObservation::NotObserved),
+                       PlanStatus::CommitRequired);
+            assert_eq!(status(Some(session), CommitObservation::NotObserved),
+                       PlanStatus::CommitRequired);
+        } else {
+            assert!(login.is_none() && session.is_none());
+            assert_eq!(status(login.as_ref(), CommitObservation::NotObserved),
+                       PlanStatus::Refused);
+        }
+    }
+    // Existing verifier refusal, including missing user and malformed
+    // stored rounds, must not produce any observed fixture.
+    let missing = FixturePasswordLookup::new();
+    missing.connection.execute_batch("PRAGMA query_only=ON;").unwrap();
+    assert!(missing.verify("missing-fictional-user", "fictional").unwrap().is_none());
+    let malformed = seeded_fixture("Fictional-Person", "user", "password");
+    malformed.connection.execute("UPDATE users SET password_iterations=0", []).unwrap();
+    malformed.connection.execute_batch("PRAGMA query_only=ON;").unwrap();
+    assert!(matches!(malformed.verify("fictional-person", "fictional"), Err(LookupUnavailable)));
+}

@@ -121,3 +121,38 @@ def test_actual_legacy_password_lookup_contract():
         assert store.authenticate_credentials("fictional-person", witness["attempt"]) is None
     finally:
         store.close()
+
+
+def test_password_login_stops_before_effect_with_exact_current_fictional_user():
+    """Observe the genuine legacy effect boundary; never issue a token."""
+    import pytest
+    class StopBeforeIssue(Exception):
+        pass
+    witnesses = json.loads(FIXTURE.read_text())
+    witness = next(case for case in witnesses if case["name"] == "historical_rounds")
+    store = SQLiteUserIOStore(":memory:")
+    try:
+        with store._connection:
+            store._connection.execute(
+                "INSERT INTO users (id,username,password_salt,password_hash,password_iterations,"
+                "role,created_at,updated_at,auth_kind) VALUES (?,?,?,?,?,?,?,?,?)",
+                ("fictional-lookup", "Fictional-Person", bytes(witness["salt"]),
+                 bytes(witness["expected"]), witness["iterations"], "owner", 0, 0, "password"),
+            )
+            store._connection.execute("UPDATE users SET role='user' WHERE id='fictional-lookup'")
+        store._connection.execute("PRAGMA query_only=ON")
+        with patch.object(store, "_issue_token", side_effect=StopBeforeIssue) as effect:
+            assert store.login("missing-fictional-user", witness["attempt"]) is None
+            assert store.login("fictional-person", "fictional-wrong") is None
+            effect.assert_not_called()
+            observed = store.authenticate_credentials("  FICTIONAL-PERSON  ", witness["attempt"])
+            assert (observed.user_id, observed.username, observed.role) == (
+                "fictional-lookup", "Fictional-Person", "user")
+            assert not observed.service_account and not observed.read_only
+            with pytest.raises(StopBeforeIssue):
+                store.login("  FICTIONAL-PERSON  ", witness["attempt"])
+            effect.assert_called_once_with(observed.user_id)
+        assert store._connection.execute("SELECT COUNT(*) FROM api_tokens").fetchone()[0] == 0
+        assert store._connection.execute("SELECT COUNT(*) FROM oauth_sessions").fetchone()[0] == 0
+    finally:
+        store.close()
