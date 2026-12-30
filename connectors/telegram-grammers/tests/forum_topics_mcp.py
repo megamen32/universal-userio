@@ -100,10 +100,10 @@ def offline_test(root):
             # Another user has no access to this account: both tools refuse, nothing reaches Telegram.
             stranger = dataclasses.replace(owner, user_id="stranger", username="stranger")
             refused = call("list", {"account_ref": ACCOUNT, "conversation_id": forum}, stranger)
-            assert refused["ok"] is False, refused
+            assert refused["ok"] is False and refused["error"] == "forum_topics_provider_not_supported", refused
             refused = call("create", {"account_ref": ACCOUNT, "conversation_id": forum,
                                       "title": "Stranger topic", "request_id": "fixture-topic-stranger"}, stranger)
-            assert refused["ok"] is False, refused
+            assert refused["ok"] is False and refused["error"] == "account_not_found", refused
             assert creates() == 0
 
             # A plain member may list but is refused creation before any mutation.
