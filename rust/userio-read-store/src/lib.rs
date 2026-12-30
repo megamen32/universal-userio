@@ -254,3 +254,7 @@ mod draft_approved_replay_fixture;
 // Test-only exact read-only draft counter-read (no expiry effect).
 #[cfg(test)]
 mod draft_status_fixture;
+
+// Test-only private stored reconciliation history fields.
+#[cfg(test)]
+mod draft_delivery_history_fixture;
