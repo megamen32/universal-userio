@@ -1,0 +1,126 @@
+[
+  {
+    "owner": "fixture-a",
+    "conversation": "old",
+    "before": "m3",
+    "limit": 2,
+    "resolved_id": "canonical",
+    "status": 200,
+    "body": {
+      "conversation_id": "canonical",
+      "messages": [
+        {
+          "source": "phone",
+          "sender": "fixture",
+          "message_id": "m1",
+          "body": "строка 😀",
+          "direction": "incoming",
+          "received_at": 2.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": 0
+        },
+        {
+          "source": "phone",
+          "sender": "fixture",
+          "message_id": "m2",
+          "body": "запись",
+          "direction": "outgoing",
+          "received_at": 3.0,
+          "seen_at": 3.25,
+          "edited_at": 3.5,
+          "provider_read": 1,
+          "attachments": [
+            {
+              "idx": 0,
+              "kind": "file",
+              "content_type": "text/plain",
+              "filename": "fixture.txt",
+              "size": null,
+              "src": null,
+              "attachment_id": null,
+              "provider_ref": null,
+              "transcript": null,
+              "transcription_status": null,
+              "transcription_model": null
+            },
+            {
+              "idx": 1,
+              "kind": "audio",
+              "content_type": "audio/wav",
+              "filename": "fixture.wav",
+              "size": 32,
+              "src": null,
+              "attachment_id": "fixture-audio",
+              "provider_ref": null,
+              "transcript": "пример",
+              "transcription_status": null,
+              "transcription_model": null,
+              "provider_media_id": "fixture-media"
+            }
+          ]
+        }
+      ],
+      "oldest_id": "m1",
+      "has_more": true
+    }
+  },
+  {
+    "owner": "fixture-a",
+    "conversation": "canonical",
+    "before": "m0",
+    "limit": 100,
+    "resolved_id": "canonical",
+    "status": 200,
+    "body": {
+      "conversation_id": "canonical",
+      "messages": [],
+      "oldest_id": "",
+      "has_more": false
+    }
+  },
+  {
+    "owner": "fixture-a",
+    "conversation": "foreign-alias",
+    "before": "m3",
+    "limit": 2,
+    "resolved_id": "",
+    "status": 404,
+    "body": {
+      "error": "conversation not found"
+    }
+  },
+  {
+    "owner": "fixture-a",
+    "conversation": "not-phone",
+    "before": "m3",
+    "limit": 2,
+    "resolved_id": "",
+    "status": 400,
+    "body": {
+      "error": "phone history requires a phone conversation"
+    }
+  },
+  {
+    "owner": "fixture-a",
+    "conversation": "canonical",
+    "before": "foreign",
+    "limit": 2,
+    "resolved_id": "",
+    "status": 400,
+    "body": {
+      "error": "phone history cursor is not in this conversation"
+    }
+  },
+  {
+    "owner": "fixture-a",
+    "conversation": "canonical",
+    "before": "m3",
+    "limit": 0,
+    "resolved_id": "",
+    "status": 400,
+    "body": {
+      "error": "invalid phone history cursor"
+    }
+  }
+]
