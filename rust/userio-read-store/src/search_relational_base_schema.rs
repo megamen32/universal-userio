@@ -152,9 +152,16 @@ fn validate(
 pub(crate) fn stage_search_relational_base_schema(
     transaction: &mut Transaction<'_>,
 ) -> Result<(), SearchRelationalBaseError> {
+    stage_relational_tables(transaction, TABLES)
+}
+
+fn stage_relational_tables(
+    transaction: &mut Transaction<'_>,
+    tables: &[(&'static str, &'static str, &[ColumnSpec])],
+) -> Result<(), SearchRelationalBaseError> {
     require_isolated(transaction)?;
     let phase = transaction.savepoint()?;
-    for &(name, ddl, columns) in TABLES {
+    for &(name, ddl, columns) in tables {
         phase.execute_batch(ddl)?;
         validate(&phase, name, ddl, columns)?;
     }
@@ -168,3 +175,6 @@ mod tests;
 
 #[path = "attachment_fts_base_schema.rs"]
 pub(crate) mod attachment_fts_base_schema;
+
+#[path = "search_structure_prefix.rs"]
+pub(crate) mod search_structure_prefix;
