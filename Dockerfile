@@ -38,6 +38,14 @@ RUN python3 -m venv /tmp/userio-wheel-venv \
     && PYO3_BUILD_EXTENSION_MODULE=1 /tmp/userio-wheel-venv/bin/python -m pip wheel --no-deps --wheel-dir /out/userio-wheel .
 
 # Mail client with the exact version and features the running service uses.
+# Build the inactive standalone executable with its existing locked inputs.
+# The Python backend remains the selected entrypoint.
+FROM rust:1.95-trixie AS native-server-build
+WORKDIR /build
+COPY rust/userio-native-server/Cargo.toml rust/userio-native-server/Cargo.lock /build/
+COPY rust/userio-native-server/src /build/src
+RUN cargo build --release --locked --bin userio-native-server
+
 FROM rust:1.95-trixie AS himalaya-build
 RUN cargo install himalaya --version 2.0.0 --locked --root /out
 
@@ -72,6 +80,11 @@ COPY --from=dion-call-build /out/userio-dion-call-helper /opt/userio-dion-call-h
 COPY --from=telegram-rust-build /build/target/release/userio-telegram-grammers /usr/local/bin/userio-telegram-grammers
 COPY --from=telegram-rust-build /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/
 COPY --from=telegram-rust-build /build/src /opt/userio-telegram-grammers/src
+COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
+COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
+COPY --chmod=0644 deploy/containers/check_userio_native_server.py /opt/universal-userio/native-core-source/check_userio_native_server.py
+RUN python -I /opt/universal-userio/native-core-source/check_userio_native_server.py
 COPY deploy/containers/requirements.txt /tmp/userio-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/userio-requirements.txt
 # Release contexts may be extracted under umask 077. Set program modes on

@@ -74,6 +74,14 @@ VOICE = {
 }
 PLATFORM_DROPIN = Path('/etc/systemd/system/agentcall-gatewayd.service.d/userio-container-platform.conf')
 NATIVE_CORE_PACKAGING_MARKER = 'deploy/containers/check_userio_core.py'
+NATIVE_SERVER_PACKAGING_MARKER = 'deploy/containers/check_userio_native_server.py'
+BACKEND_NATIVE_SERVER_HASH_PATHS = (
+    NATIVE_SERVER_PACKAGING_MARKER,
+    'rust/userio-native-server/Cargo.toml',
+    'rust/userio-native-server/Cargo.lock',
+    'rust/userio-native-server/src/lib.rs',
+    'rust/userio-native-server/src/main.rs',
+)
 BACKEND_NATIVE_CORE_HASH_PATHS = (
     NATIVE_CORE_PACKAGING_MARKER,
     'src/universal_userio/rust_core_binding.py',
@@ -152,7 +160,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
         'src/provider.rs', 'src/read_ack.rs', 'src/server.rs', 'src/store.rs', 'src/typing.rs', 'src/verify.rs', 'src/watchdog.rs')) + (
     'deploy/whatsapp-qr-connector/server.mjs',
     'deploy/whatsapp-qr-connector/whatsapp-send-recovery.mjs',
-) + BACKEND_NATIVE_CORE_HASH_PATHS
+) + BACKEND_NATIVE_CORE_HASH_PATHS + BACKEND_NATIVE_SERVER_HASH_PATHS
 
 
 
@@ -265,6 +273,7 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/group_create_receipt.rs',
     'src/universal_userio/telegram_member_readback.py',
     'rust/userio-core/src/telegram_member_readback.rs',
+    *BACKEND_NATIVE_SERVER_HASH_PATHS,
 )
 # These existing sources become mandatory provenance checks only in the
 # immutable revisions that introduce their corresponding native capabilities.
@@ -282,6 +291,8 @@ BACKEND_EXISTING_HASH_GATES = {
     'src/universal_userio/semantic_index.py': 'rust/userio-core/src/semantic_chunk.rs',
     **{p: NATIVE_CORE_PACKAGING_MARKER for p in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES, *BACKEND_RETIRED_VISITOR_PLAN_SOURCES, *BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES) if p != NATIVE_CORE_PACKAGING_MARKER},
     **{p: BACKEND_AUTH_COMPARE_MARKER for p in BACKEND_AUTH_TEST_HASH_ADDITIONS},
+    **{p: NATIVE_SERVER_PACKAGING_MARKER for p in BACKEND_NATIVE_SERVER_HASH_PATHS
+       if p != NATIVE_SERVER_PACKAGING_MARKER},
 }
 
 
@@ -347,7 +358,8 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
     sources = BACKEND_SOURCE_HASH_PATHS
     if '/opt/userio-telegram-qr/server.mjs' in recorded_hashes:
         return tuple(p for p in sources if not p.startswith('connectors/telegram-grammers/')
-                     and p not in BACKEND_EXISTING_HASH_GATES and p != NATIVE_CORE_PACKAGING_MARKER) + tuple(
+                     and p not in BACKEND_EXISTING_HASH_GATES
+                     and p not in (NATIVE_CORE_PACKAGING_MARKER, NATIVE_SERVER_PACKAGING_MARKER)) + tuple(
             'deploy/telegram-qr-connector/' + f for f in ('server.mjs', 'account-card.mjs', 'session-lock.mjs'))
     # Keep historical configured matcher ordering as well as exact membership.
     compare_index = sources.index(BACKEND_AUTH_COMPARE_MARKER)
@@ -390,6 +402,10 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
 def backend_source_target(path: str) -> str:
     if path == NATIVE_CORE_PACKAGING_MARKER:
         return '/opt/universal-userio/native-core-source/check_userio_core.py'
+    if path == NATIVE_SERVER_PACKAGING_MARKER:
+        return '/opt/universal-userio/native-core-source/check_userio_native_server.py'
+    if path in BACKEND_NATIVE_SERVER_HASH_PATHS and path.startswith('rust/'):
+        return '/opt/universal-userio/native-core-source/' + path
     if path in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES, *BACKEND_RETIRED_VISITOR_PLAN_SOURCES, *BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES) and path.startswith('rust/'):
         return '/opt/universal-userio/native-core-source/' + path
     if path.startswith('connectors/telegram-grammers/'):
@@ -853,10 +869,12 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     # Preserve the current published standalone dispatcher as a pinned input.
     payload, dispatcher_commit = _dispatcher_input()
     sys.path.insert(0, str(ROOT / 'scripts'))
-    from runtime_release import build_manifest, native_core_source
+    from runtime_release import build_manifest, native_core_source, native_server_source
     # The manifest describes the very same committed tree the archive carries.
     native_core = bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--',
                                                      NATIVE_CORE_PACKAGING_MARKER)))
+    native_server = native_core and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--',
+                                                           NATIVE_SERVER_PACKAGING_MARKER)))
     manifest = (build_manifest(ROOT, revision=revision, container_native=native_core) if pinned
                 else build_manifest(ROOT, container_native=native_core))
     identity = {key: manifest[key] for key in ('schema_version', 'commit', 'manifest_sha256')}
@@ -867,7 +885,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)):
+            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name)):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
             info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o644
@@ -1161,6 +1179,13 @@ def reconcile_backend(*, revision: str, expected_container: str,
             digest = recorded.get('native_core_abi3_sha256')
             if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest) or json.loads(artifact.stdout) != {'native_core_abi3_sha256': digest}:
                 raise RuntimeError('backend recovery installed native core differs from baseline')
+        if NATIVE_SERVER_PACKAGING_MARKER in sources:
+            artifact = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-I',
+                                       backend_source_target(NATIVE_SERVER_PACKAGING_MARKER)],
+                                      capture_output=True, text=True, timeout=15, check=True)
+            digest = recorded.get('native_server_sha256')
+            if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest) or json.loads(artifact.stdout) != {'native_server_sha256': digest}:
+                raise RuntimeError('backend recovery inactive native executable differs from baseline')
         marker = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-c',
                                  'import pathlib;print(pathlib.Path("/opt/universal-userio/.userio-release.json").read_text())'],
                                 capture_output=True, text=True, timeout=15, check=True)
@@ -2362,12 +2387,16 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
             'pathlib.Path(p).read_bytes()).hexdigest() for p in ' + repr(list(expected_hashes)) + '}}')
     if NATIVE_CORE_PACKAGING_MARKER in paths:
         code += ';import runpy;candidate.update(runpy.run_path(' + repr(backend_source_target(NATIVE_CORE_PACKAGING_MARKER)) + ')["check"]())'
+    if NATIVE_SERVER_PACKAGING_MARKER in paths:
+        code += ';import runpy;candidate.update(runpy.run_path(' + repr(backend_source_target(NATIVE_SERVER_PACKAGING_MARKER)) + ')["check"]())'
     code += ';print(json.dumps(candidate))'
     candidate = json.loads(output(['docker', 'run', '--rm', '--network', 'none', '--entrypoint',
                                   'python', image_id, '-c', code]))
     _verify_telegram_candidate(candidate)
     if NATIVE_CORE_PACKAGING_MARKER in paths and not re.fullmatch(r'[a-f0-9]{64}', str(candidate.get('native_core_abi3_sha256', ''))):
         raise RuntimeError('candidate native core artifact proof missing')
+    if NATIVE_SERVER_PACKAGING_MARKER in paths and not re.fullmatch(r'[a-f0-9]{64}', str(candidate.get('native_server_sha256', ''))):
+        raise RuntimeError('candidate inactive native executable proof missing')
     if candidate['release']['commit'] != full_revision or candidate['hashes'] != expected_hashes:
         raise RuntimeError('candidate provenance differs from pinned published source')
     old = inspect('userio-backend')
