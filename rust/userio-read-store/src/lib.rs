@@ -65,6 +65,9 @@ mod search_exact_page;
 // Private authorized indexed attachment arm; never a public search route.
 #[allow(dead_code)]
 mod search_attachment_exact;
+// Synthetic one-snapshot UNION/paging oracle; excluded from runtime.
+#[cfg(test)]
+mod search_exact_union_contract;
 // Private live scoped display reread; term/timestamp revalidation required.
 #[allow(dead_code)]
 mod search_final_rows;
