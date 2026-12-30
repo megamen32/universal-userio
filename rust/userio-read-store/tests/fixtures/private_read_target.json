@@ -1,0 +1,342 @@
+{
+  "accepted": [
+    {
+      "target": "/v1/conversations",
+      "path": "/v1/conversations",
+      "pairs": []
+    },
+    {
+      "target": "/v1/conversations?",
+      "path": "/v1/conversations",
+      "pairs": []
+    },
+    {
+      "target": "/v1/conversations?source=&source=%20Mail%20&exact_source=YES&account_ref=%20account%20&conversation_ids=a,b,a",
+      "path": "/v1/conversations",
+      "pairs": [
+        [
+          "source",
+          ""
+        ],
+        [
+          "source",
+          " Mail "
+        ],
+        [
+          "exact_source",
+          "YES"
+        ],
+        [
+          "account_ref",
+          " account "
+        ],
+        [
+          "conversation_ids",
+          "a,b,a"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations?conversation_ids=&conversation_ids=a",
+      "path": "/v1/conversations",
+      "pairs": [
+        [
+          "conversation_ids",
+          ""
+        ],
+        [
+          "conversation_ids",
+          "a"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations?blank&empty=&=value&=&x=1=x&&&",
+      "path": "/v1/conversations",
+      "pairs": [
+        [
+          "blank",
+          ""
+        ],
+        [
+          "empty",
+          ""
+        ],
+        [
+          "",
+          "value"
+        ],
+        [
+          "",
+          ""
+        ],
+        [
+          "x",
+          "1=x"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/accounts?x=1;y=2&x=3",
+      "path": "/v1/accounts",
+      "pairs": [
+        [
+          "x",
+          "1;y=2"
+        ],
+        [
+          "x",
+          "3"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/runtime?x=%252F&name=a+b&literal=%2B",
+      "path": "/v1/runtime",
+      "pairs": [
+        [
+          "x",
+          "%2F"
+        ],
+        [
+          "name",
+          "a b"
+        ],
+        [
+          "literal",
+          "+"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations/%252F/phone-history?before=a%252Bb&limit=2",
+      "path": "/v1/conversations/%252F/phone-history",
+      "pairs": [
+        [
+          "before",
+          "a%2Bb"
+        ],
+        [
+          "limit",
+          "2"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations//old%2Fpart+%FF//phone-history?before=a%2Fb%3Fc%23d",
+      "path": "/v1/conversations//old%2Fpart+%FF//phone-history",
+      "pairs": [
+        [
+          "before",
+          "a/b?c#d"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations/%GZ/phone-history?x=%&y=%2&z=%GZ",
+      "path": "/v1/conversations/%GZ/phone-history",
+      "pairs": [
+        [
+          "x",
+          "%"
+        ],
+        [
+          "y",
+          "%2"
+        ],
+        [
+          "z",
+          "%GZ"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations/phone-history",
+      "path": "/v1/conversations/phone-history",
+      "pairs": []
+    },
+    {
+      "target": "/v1/conversations/\u00e9/phone-history?before=caf\u00e9&x=%E2%82%AC&x=%F0%9F%98%80",
+      "path": "/v1/conversations/\u00e9/phone-history",
+      "pairs": [
+        [
+          "before",
+          "caf\u00e9"
+        ],
+        [
+          "x",
+          "\u20ac"
+        ],
+        [
+          "x",
+          "\ud83d\ude00"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations?x=%FF&x=%C3%28&x=%E2%82&x=%ED%A0%80&x=%F0%9F",
+      "path": "/v1/conversations",
+      "pairs": [
+        [
+          "x",
+          "\ufffd"
+        ],
+        [
+          "x",
+          "\ufffd("
+        ],
+        [
+          "x",
+          "\ufffd"
+        ],
+        [
+          "x",
+          "\ufffd\ufffd\ufffd"
+        ],
+        [
+          "x",
+          "\ufffd"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations?x=%00&x=%0A&x=%09&x=%7F",
+      "path": "/v1/conversations",
+      "pairs": [
+        [
+          "x",
+          "\u0000"
+        ],
+        [
+          "x",
+          "\n"
+        ],
+        [
+          "x",
+          "\t"
+        ],
+        [
+          "x",
+          "\u007f"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations?name=a?b&encoded=%3F&hash=%23&semi=%3B",
+      "path": "/v1/conversations",
+      "pairs": [
+        [
+          "name",
+          "a?b"
+        ],
+        [
+          "encoded",
+          "?"
+        ],
+        [
+          "hash",
+          "#"
+        ],
+        [
+          "semi",
+          ";"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations?%73ource=telegram&%63onversation_ids=one%2Ctwo&source=mail",
+      "path": "/v1/conversations",
+      "pairs": [
+        [
+          "source",
+          "telegram"
+        ],
+        [
+          "conversation_ids",
+          "one,two"
+        ],
+        [
+          "source",
+          "mail"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations?x=\u00e9%C3&x=%C3\u00e9&x=%E2%82\u00e9",
+      "path": "/v1/conversations",
+      "pairs": [
+        [
+          "x",
+          "\u00e9\ufffd"
+        ],
+        [
+          "x",
+          "\ufffd\u00e9"
+        ],
+        [
+          "x",
+          "\ufffd\u00e9"
+        ]
+      ]
+    },
+    {
+      "target": "/v1/conversations?&&",
+      "path": "/v1/conversations",
+      "pairs": []
+    }
+  ],
+  "refused": [
+    {
+      "target": "",
+      "reason": "origin-form required"
+    },
+    {
+      "target": "v1/conversations",
+      "reason": "origin-form required"
+    },
+    {
+      "target": "https://fixture.invalid/v1/conversations",
+      "reason": "absolute form not supported"
+    },
+    {
+      "target": "//fixture.invalid/v1/conversations",
+      "reason": "authority form not supported"
+    },
+    {
+      "target": "/v1/conversations#fragment",
+      "reason": "raw fragment not supported"
+    },
+    {
+      "target": "/v1/conversations?source=telegram#fragment",
+      "reason": "raw fragment not supported"
+    },
+    {
+      "target": "/v1/conversations;ignored",
+      "reason": "path parameters ambiguous in legacy urlparse"
+    },
+    {
+      "target": "/v1/conversations/id;params/phone-history",
+      "reason": "path parameters not supported"
+    },
+    {
+      "target": "/v1\\conversations",
+      "reason": "ambiguous path separator"
+    },
+    {
+      "target": "/v1/conversations?source=a b",
+      "reason": "raw space not supported"
+    },
+    {
+      "target": "/v1/conversations?source=a\tb",
+      "reason": "raw control not supported"
+    },
+    {
+      "target": "/v1/conversations?source=a\nb",
+      "reason": "raw control not supported"
+    },
+    {
+      "target": "/v1/conversations\u007f",
+      "reason": "raw control not supported"
+    }
+  ]
+}
