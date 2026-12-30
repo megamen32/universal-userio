@@ -166,11 +166,17 @@ def check_actual_attachment_presentation(tmp_path, monkeypatch, evaluator):
             assert any(block["type"] == "resource" for block in blocks) == (delivery == "embedded_resource")
             assert not any(block["type"] == "image" for block in blocks)
         selected[0] = ChannelFile("invalid.pdf", "text/plain", b"not a pdf")
-        assert call() == {"ok":False, "error":"invalid_pdf_signature"}
+        assert call() == {"ok":False, "error":"invalid_pdf_signature",
+                            "next_step":"Fix the reported argument and call the same tool again.",
+                            "retry_allowed":True}
         selected[0] = ChannelFile("invalid.rtf", "text/plain", b"not an rtf")
-        assert call() == {"ok":False, "error":"invalid_rtf_signature"}
+        assert call() == {"ok":False, "error":"invalid_rtf_signature",
+                            "next_step":"Fix the reported argument and call the same tool again.",
+                            "retry_allowed":True}
         selected[0] = ChannelFile("fixture.bin", "application/octet-stream", b"tiny")
-        assert call() == {"ok":False, "error":"unsupported_mcp_document_type"}
+        assert call() == {"ok":False, "error":"unsupported_mcp_document_type",
+                            "next_step":"Fix the reported argument and call the same tool again.",
+                            "retry_allowed":True}
         assert len(downloads) == 7
         # Both cap reads remain before classification. Invalid signatures still
         # stop before attachment.presentation, despite selecting both commands.

@@ -376,7 +376,7 @@ class ContactStarter:
         from .delivery_receipt import delivery_fields
         from . import draft_formatting
         # Optional styles over the exact body; broken ones are dropped, never refused.
-        if entities and not media:
+        if entities:
             draft_formatting.save(self._store, draft.id,
                                   draft_formatting.for_body(text, draft.body, entities, evaluator=store_read_evaluator(self._store)),
                                   user_id=user_id)

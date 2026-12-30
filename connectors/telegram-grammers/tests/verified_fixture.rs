@@ -151,6 +151,13 @@ impl Invoker for Synthetic {
         } else if id==f::messages::SendMessage::CONSTRUCTOR_ID {
             let request=f::messages::SendMessage::from_bytes(&bytes[4..]).unwrap();
             assert_eq!(request.message,"synthetic reply");
+            // Each send records its own anchor, so one process serves ordinary and anchored sends.
+            if let Some(reply_to)=request.reply_to.as_ref() {
+                let e::InputReplyTo::Message(anchor)=reply_to else { panic!("message reply expected") };
+                let path=std::env::var("USERIO_TEST_REPLY_EFFECTS").unwrap_or_else(|_| panic!("unexpected reply_to: {anchor:?}"));
+                use std::io::Write;
+                writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"{}/{:?}",anchor.reply_to_msg_id,anchor.top_msg_id).unwrap();
+            }
             assert!(matches!(request.peer,e::InputPeer::Channel(t::InputPeerChannel { channel_id:42,access_hash:123 }) | e::InputPeer::User(t::InputPeerUser { user_id:99,access_hash:456 })));
             if std::env::var("USERIO_TEST_DRAFT_EXIT").ok().as_deref()==Some("before") { std::process::exit(73); }
             if let Ok(path)=std::env::var("USERIO_TEST_DRAFT_EFFECTS") { use std::io::Write; writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"effect").unwrap(); }
@@ -194,6 +201,17 @@ impl Invoker for Synthetic {
             } else { None };
             let e::Message::Message(mut message)=(if let Some(id)=poll_read { fixtures::raw_message_id(Some(fixtures::acceptance_poll(id==11)),id) } else if document_id>0 { fixtures::raw_message_id(Some(fixtures::document()),document_id) } else { fixtures::raw_message(Some(fixtures::poll())) }) else { unreachable!() };
             message.peer_id=e::Peer::Channel(t::PeerChannel { channel_id:42 });
+            if std::env::var_os("USERIO_TEST_REPLY_ANCHOR").is_some()
+                && matches!(request.id.as_slice(),[e::InputMessage::Id(t::InputMessageId {id:1})]) {
+                message.id=1;
+                message.message="anchor text".into();
+                message.reply_markup=Some(e::ReplyMarkup::ReplyInlineMarkup(t::ReplyInlineMarkup {
+                    force_reply:false,
+                    rows:vec![e::KeyboardInlineButtonRow::Row(t::KeyboardInlineButtonRow {buttons:vec![e::KeyboardInlineButton::Button(t::KeyboardInlineButton {
+                        style:None,text:"Open".into(),r#type:e::InlineButtonType::Callback(t::InlineButtonTypeCallback {requires_password:false,data:b"open".to_vec()}),
+                    })]})],
+                }));
+            }
             if document_id==0 {
                 let reaction=|emoji:&str,order:i32| e::ReactionCount::Count(t::ReactionCount { chosen_order:Some(order),reaction:e::Reaction::Emoji(t::ReactionEmoji { emoticon:emoji.into() }),count:1 });
                 let mut results=vec![reaction("❤️",0)];
@@ -201,6 +219,12 @@ impl Invoker for Synthetic {
                 message.reactions=Some(e::MessageReactions::Reactions(t::MessageReactions { min:std::env::var("USERIO_TEST_INCOMPLETE").is_ok(),can_see_list:false,reactions_as_tags:false,results,recent_reactions:None,top_reactors:None }));
             }
             e::messages::Messages::Messages(t::messages::Messages { messages:vec![e::Message::Message(message)],topics:vec![],chats:vec![],users:vec![] }).to_bytes()
+        } else if id==f::messages::GetBotCallbackAnswer::CONSTRUCTOR_ID {
+            let request=f::messages::GetBotCallbackAnswer::from_bytes(&bytes[4..]).unwrap();
+            assert_eq!(request.msg_id,1);
+            assert_eq!(request.data.as_deref(),Some(&b"open"[..]));
+            if let Ok(path)=std::env::var("USERIO_TEST_BUTTON_EFFECTS") {use std::io::Write;writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap(),"effect").unwrap();}
+            e::messages::BotCallbackAnswer::Answer(t::messages::BotCallbackAnswer {alert:false,has_url:false,native_ui:false,message:Some("ok".into()),url:None,cache_time:0}).to_bytes()
         } else { panic!("unexpected request: no vote or read mark allowed") };
         R::Return::from_bytes(&result).map_err(Into::into)
     }

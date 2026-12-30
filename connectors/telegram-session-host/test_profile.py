@@ -29,6 +29,7 @@ class Host:
         self.me = dict(id=123, username='shop', first_name='Old', last_name='Name')
         self.about, self.photos, self.uploads = 'before', [900], {}
         self.done, self.calls, self.lose = {}, [], None
+        self.methods, self.capabilities, self.total = METHODS, ['rpc'], 0
 
     def operation(self, method, args):
         self.calls.append(method)
@@ -78,7 +79,7 @@ def serve(host):
             data = self.body()
             handle = self.path.rsplit('/', 1)[1]
             kept = host.uploads[handle]
-            assert self.headers['Content-Range'] == f'bytes {len(kept)}-{len(kept) + len(data) - 1}/{len(JPEG)}'
+            assert self.headers['Content-Range'] == f'bytes {len(kept)}-{len(kept) + len(data) - 1}/{host.total}'
             assert self.headers['X-Chunk-Sha256'] == 'sha256:' + hashlib.sha256(data).hexdigest()
             assert len(data) <= 512 * 1024
             host.uploads[handle] = kept + data
@@ -88,10 +89,10 @@ def serve(host):
             body = json.loads(self.body())
             if self.path.endswith('/grants'):
                 return self.answer(dict(account_handle='g', grant_epoch=1, expires_at='2099-01-01T00:00:00Z',
-                                        methods=METHODS, capabilities=['rpc']))
+                                        methods=host.methods, capabilities=host.capabilities))
             if self.path.endswith('/uploads'):
                 assert set(body) == {'account_handle', 'grant_epoch', 'total_bytes', 'sha256'}
-                host.uploads['h' * 40] = b''
+                host.uploads['h' * 40], host.total = b'', body['total_bytes']
                 return self.answer(dict(upload_handle='h' * 40, chunk_size=512 * 1024), 201)
             if self.path.endswith('/complete'):
                 return self.answer({})
