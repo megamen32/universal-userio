@@ -4,6 +4,16 @@
 
 Provider implementations import only DTOs, protocols, capabilities and adapter errors from this package. They must not import UserIO store, service, HTTP, MCP or UI modules. `universal_userio.channels.core` remains a compatibility re-export for older integrations.
 
+The current library embedding examples below remain valid for existing
+consumers. The target for an exposed connector is one reusable MCP facade
+over the existing [HTTP/JSON connector protocol](connector-contract-v1.md),
+configured for one provider or multiple providers. The adapter library is
+not a reason to implement provider-specific MCP servers: common operation
+semantics, authorization per account, request identity and authoritative
+readback belong to the shared boundary. See the
+[normative architecture](COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target).
+This target does not change which capabilities are currently installed.
+
 Runtime split:
 
 - `userio_adapter_sdk`: stable provider-neutral contracts.

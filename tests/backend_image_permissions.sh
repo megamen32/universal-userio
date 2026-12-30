@@ -34,9 +34,7 @@ test -x /opt/userio-ocr/userio-ocr
 test -x /opt/userio-dion-call-helper
 /usr/sbin/asterisk -V
 /opt/userio-migration-deps/himalaya --version
-cd /opt/userio-telegram-qr
-node --check server.mjs
-node -e 'require("telegram"); require("qrcode")'
+test -x /usr/local/bin/userio-telegram-grammers
 cd /opt/userio-whatsapp-qr
 node --check server.mjs
 node --input-type=module -e 'await import("@whiskeysockets/baileys")'

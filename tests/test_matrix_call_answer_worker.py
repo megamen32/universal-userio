@@ -298,18 +298,6 @@ def test_the_answer_action_imports_in_the_script_layout_of_the_voice_host():
 def test_the_identity_map_comes_from_the_supervised_secret_of_the_host(tmp_path, monkeypatch):
     """The identity map path is the supervised secret, never the request."""
     worker = load("matrix_call_answer_worker", "universal_userio.voice.matrix_call_answer_worker")
-    # The supervised secret contract of the SDK adapter: a private, owned file.
-    adapter = types.ModuleType("agentcall_secretary_voice")
-
-    def private_file(name, settings=None):
-        path = Path((settings or os.environ)[name])
-        meta = path.stat()
-        if meta.st_uid not in {0, os.geteuid()} or stat.S_IMODE(meta.st_mode) & 0o077:
-            raise PermissionError("voice configuration must be private and service-owned")
-        return path.read_text().strip()
-
-    adapter.private_file = private_file
-    monkeypatch.setitem(sys.modules, "agentcall_secretary_voice", adapter)
     identities = tmp_path / "identities.json"
     identities.write_text(json.dumps({"matrix:" + CALLER: OWNER}), encoding="utf-8")
     identities.chmod(0o600)
@@ -324,6 +312,10 @@ def test_the_identity_map_comes_from_the_supervised_secret_of_the_host(tmp_path,
     other.chmod(0o600)
     assert worker.load_identities(
         {"EXMANAGER_VOICE_IDENTITIES_FILE": str(other)}) == {"matrix:" + QA_CALLER: QA_PERSON}
+    # A map that other users can read is refused.
+    other.chmod(0o644)
+    with pytest.raises(PermissionError):
+        worker.load_identities({"EXMANAGER_VOICE_IDENTITIES_FILE": str(other)})
 
 
 def test_early_incoming_audio_cannot_overtake_the_call_id():
@@ -450,17 +442,21 @@ def test_the_transport_receipt_follows_the_broker_contract():
 @pytest.mark.parametrize("variant", ["setup_failure", "exact", "cleanup_put_error",
                                      "cleanup_no_event_id", "disconnect_error", "source_close_error",
     "no_pcm", "silent_pcm", "capture_error", "capture_error_after_pcm", "fatal_event", "stopped_before_frame",
-    "foreign_event", "missing_event_id", "pcm_before_event", "no_ended", "recoverable_stt"])
-def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, variant):
+    "foreign_event", "missing_event_id", "pcm_before_event", "no_ended", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript"])
+def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp_path, variant):
     """A failure after the membership is published must not leave it behind."""
     import types
+
+    fixture_caller = "@matrix-owner:matrix.example"
+    fixture_callee = "@matrix-dot:matrix.example"
+    fixture_owner = "11111111-2222-3333-4444-555555555555"
 
     worker = load("matrix_call_answer_worker", "universal_userio.voice.matrix_call_answer_worker")
     bridge = load("agentcall_realtime_bridge", "universal_userio.voice.agentcall_realtime_bridge")
 
     class Participant:
         async def publish_track(self, track, options):
-            return None
+            return types.SimpleNamespace(wait_for_subscription=lambda: asyncio.sleep(0))
 
     class Room:
         def __init__(self):
@@ -478,6 +474,12 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         def on(self, event):
             return lambda function: function
 
+    monkeypatch.setenv("AGENTCALL_DOTS", "First First 192.0.2.1:9092:9096")
+    monkeypatch.setenv("AGENTCALL_MATRIX_DOT_SWITCH", str(tmp_path / "switch"))
+    if variant in {"dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript"}:
+        (tmp_path / "switch").write_text(" ".join((
+            fixture_caller if variant != "dot_wrong_caller" else "@other-caller:matrix.example",
+            fixture_callee if variant != "dot_wrong_callee" else "@other:matrix.example", "First")) + "\n")
     frames = []
     class Source:
         async def capture_frame(self, frame):
@@ -523,6 +525,7 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         Room=TrackedRoom, AudioSource=AudioSource, AudioFrame=lambda data,*args: data, LocalAudioTrack=LocalAudioTrack,
         TrackPublishOptions=TrackPublishOptions, TrackSource=TrackSource, RoomOptions=RoomOptions)
     monkeypatch.setitem(sys.modules, "livekit", livekit)
+    monkeypatch.setattr(worker, "MEDIA_SETTLES", 0)
 
     class BrokenPipeline:
         def __init__(self, config):
@@ -542,10 +545,13 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
         if path.endswith("/_matrix/client/v3/devices"):
             return {"devices": [{"device_id": "DEV"}]}
         if path.endswith("/state"):
-            return [{"type": "m.room.member", "state_key": "@aiadmin:chat.bezrabotnyi.com",
+            joined = [{"type": "m.room.member", "state_key": fixture_callee,
                      "content": {"membership": "join"}},
-                    {"type": "m.room.member", "state_key": CALLER,
+                    {"type": "m.room.member", "state_key": fixture_caller,
                      "content": {"membership": "join"}}]
+            if variant == "third_member":
+                joined.append({"type": "m.room.member", "state_key": "@third:matrix.example", "content": {"membership": "join"}})
+            return joined
         if path.endswith("/sfu/get"):
             return {"url": "wss://rtc.example", "jwt": "jwt"}
         if method == "PUT" and payload == {}:
@@ -560,6 +566,15 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
             pass
     async def fake_handle(reader, writer, broker, config, prepared):
         call_id = next(iter(prepared))
+        assert prepared[call_id].matrix_inbound_transport is True
+        assert (prepared[call_id].dot is not None) is (variant in {"dot_owner", "dot_pcm_without_transcript"})
+        # A registered caller who is not the owner gets no commands and no incidents.
+        assert prepared[call_id].agent_context["call_mode"] == ("incoming_guest" if variant == "exact" else "incoming")
+        if variant == "dot_pcm_without_transcript":
+            writer.write(bridge.pack_audiosocket_frame(0x16, bytes([1, 2]) * 960))
+            await writer.drain()
+            await broker.emit(bridge.safe_event("ended", call_id))
+            return
         event_id = "foreign" if variant == "foreign_event" else call_id
         event = bridge.safe_event("transcript_final", event_id, speaker="agent", text="Synthetic greeting")
         if variant == "missing_event_id":
@@ -596,27 +611,40 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
     monkeypatch.setattr(worker, "load_wait_prompts", lambda: [])
 
     request = {
-        "call": {"room_id": "!room:chat.bezrabotnyi.com", "caller": CALLER,
+        "call": {"room_id": "!room:matrix.example", "caller": fixture_caller,
                  "focus": {"type": "livekit", "livekit_service_url": "https://rtc.example/sfu/get"},
                  "expires_ms": 240000, "max_seconds": 120},
         "account": {"id": "matrix:1", "homeserver": "https://matrix.example",
-                    "access_token": "t", "matrix_user_id": "@aiadmin:chat.bezrabotnyi.com"},
+                    "access_token": "t", "matrix_user_id": fixture_callee},
         "identity": {"device_id": "DEV"},
         "rtc_auth_url": "https://rtc.example/sfu/get",
     }
 
+    if variant == "exact":
+        # An ordinary control request cannot opt itself into the owner's Dot.
+        request["call"]["dot_eligible"] = True
+
+    identities = {"matrix:" + fixture_caller: fixture_owner}
+    if variant != "exact":
+        identities["phone:line"] = fixture_owner
+
     async def check():
-        if variant == "setup_failure":
+        if variant == "third_member":
+            with pytest.raises(PermissionError):
+                await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
+                                                   broker=Broker(), writer=None,
+                                                   identities=identities)
+        elif variant == "setup_failure":
             with pytest.raises(RuntimeError):
                 await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
                                                    broker=Broker(), writer=None,
-                                                   identities={"matrix:" + CALLER: OWNER})
+                                                   identities=identities)
         else:
             result = await worker.answer_incoming_call(request, bridge.BackendConfig.from_environment(),
                                                       broker=Broker(), writer=None,
-                                                      identities={"matrix:" + CALLER: OWNER})
+                                                      identities=identities)
             cleanup_ok = variant not in {"cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error"}
-            media_ok = variant in {"exact", "cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error", "recoverable_stt"}
+            media_ok = variant in {"exact", "cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee"}
             assert result["cleanup_acknowledged"] is cleanup_ok
             assert result["local_speech_acknowledged"] is media_ok
             assert (result["state"] == "answered") is media_ok
@@ -624,6 +652,10 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, var
                 assert not frames
 
     asyncio.run(check())
+    if variant == "third_member":
+        assert all(method == "GET" for method, _, _ in requests)
+        assert not rooms and not frames
+        return
     # The published membership is cleared and the room is disconnected.
     published = [item for item in requests
                  if item[0] == "PUT" and isinstance(item[2], dict) and item[2]]
@@ -694,3 +726,26 @@ def test_incoming_matrix_active_reaches_existing_gateway_subscriber(tmp_path, mo
             server.close(); await server.wait_closed()
     asyncio.run(check())
 
+
+
+def test_the_call_ends_when_the_caller_is_gone_and_the_runtime_hears_that_it_is_on():
+    worker = load("matrix_call_answer_worker", "universal_userio.voice.matrix_call_answer_worker")
+    caller = types.SimpleNamespace(identity="@who:matrix.example:DEV")
+    room = types.SimpleNamespace(remote_participants={"1": caller})
+    ended, told = [], []
+
+    class Control:
+        def write(self, data): told.append(json.loads(data))
+        async def drain(self): pass
+
+    async def scenario():
+        task = asyncio.create_task(worker.watch_call(
+            room, "@who:matrix.example", lambda: ended.append(1), Control(), every=0.005))
+        while not told:
+            await asyncio.sleep(0.005)
+        assert not ended
+        room.remote_participants = {"2": types.SimpleNamespace(identity="@another:matrix.example:DEV")}
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+    assert ended == [1] and told[0] == {"event": "alive"}

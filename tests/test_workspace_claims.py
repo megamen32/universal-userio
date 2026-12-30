@@ -7,6 +7,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from account_bindings import enroll
 from universal_userio.contracts import InboxMessage
 from universal_userio.http_api import handler
 from universal_userio.mcp_catalog import TOOL_SPECS as MODULAR_TOOL_SPECS
@@ -986,10 +987,12 @@ def test_triage_settings_and_feedback_are_exposed_by_both_mcp_surfaces(tmp_path,
 
 def test_http_triage_contract_is_service_only_and_returns_stable_draft_ids(tmp_path) -> None:
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
+    account_ref = "telegram:fixture"
+    enroll(store, account_ref, "telegram")
     service = UserIOService(store, TriageGenerator(), Outbox())
     service.receive(
         InboxMessage("telegram", "42:1", "anna", "Вопрос", 1.0, conversation_kind="direct"),
-        route_id="telegram",
+        route_id="telegram", account_ref=account_ref,
     )
     with store._lock, store._connection:
         store._connection.execute('UPDATE workspace_events SET queued_at=0')
@@ -1085,3 +1088,23 @@ def test_http_claim_lifecycle_requires_auth_and_exposes_log(tmp_path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_claim_and_transition_read_back_exact_persisted_attempt(tmp_path, monkeypatch):
+    store = SQLiteUserIOStore(tmp_path / 'workspace.sqlite')
+    receive_one(store)
+    calls = []
+    original = store.workspace_claim_log
+    def observed(*args, **kwargs):
+        result = original(*args, **kwargs)
+        calls.append(result['log'][-1]['action'])
+        return result
+    monkeypatch.setattr(store, 'workspace_claim_log', observed)
+    result = store.claim_workspace_event(worker_id='fixture-worker')
+    assert calls == ['claimed']
+    claim = result['claim']
+    args = dict(event_seq=claim['event_seq'], worker_id=claim['worker_id'],
+                lease_token=claim['lease_token'])
+    store.renew_workspace_claim(**args)
+    store.complete_workspace_claim(**args)
+    assert calls == ['claimed', 'renewed', 'completed']

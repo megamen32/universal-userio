@@ -1,19 +1,40 @@
 name: Telegram Rust stored-read connector
 on:
   push:
+    branches: [main]
+    tags: ['**', '!archive/**']
     paths:
       - 'connectors/telegram-grammers/**'
       - '.github/workflows/telegram-rust-connector.yml'
       - 'scripts/container_release.py'
       - 'tests/test_container_release_revision.py'
+      - 'tests/test_registered_telegram_*.py'
+      - 'tests/test_telegram_legacy_source_retirement.py'
+      - 'tests/test_telegram_rust_package.py'
+      - 'deploy/userio-telegram-ingress.service'
+      - 'deploy/telegram-qr-connector/server.mjs'
+      - 'deploy/telegram-qr-connector/typing-route.test.mjs'
+      - 'deploy/telegram-qr-connector/read-receipt*.mjs'
+      - 'deploy/telegram-qr-connector/contact-resolve*.mjs'
   pull_request:
     paths:
       - 'connectors/telegram-grammers/**'
       - '.github/workflows/telegram-rust-connector.yml'
       - 'scripts/container_release.py'
       - 'tests/test_container_release_revision.py'
+      - 'tests/test_registered_telegram_*.py'
+      - 'tests/test_telegram_legacy_source_retirement.py'
+      - 'tests/test_telegram_rust_package.py'
+      - 'deploy/userio-telegram-ingress.service'
+      - 'deploy/telegram-qr-connector/server.mjs'
+      - 'deploy/telegram-qr-connector/typing-route.test.mjs'
+      - 'deploy/telegram-qr-connector/read-receipt*.mjs'
+      - 'deploy/telegram-qr-connector/contact-resolve*.mjs'
 permissions:
   contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:
     runs-on: ubuntu-latest
@@ -27,6 +48,16 @@ jobs:
         run: python -m pip install '.[max]' pytest
       - name: Verify release-bound source hashes
         run: python -m pytest -q tests/test_container_release_revision.py
+      - name: Verify registered Telegram migration and retired installer fixtures
+        run: |
+          python -m pytest -q tests/test_registered_telegram_typing.py tests/test_registered_telegram_contact_history.py tests/test_registered_telegram_read_ack.py tests/test_telegram_legacy_source_retirement.py tests/test_telegram_rust_package.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify unchanged legacy route reference fixtures
+        run: |
+          node --test deploy/telegram-qr-connector/typing-route.test.mjs deploy/telegram-qr-connector/read-receipt.test.mjs
+          node --test --test-name-pattern='username' deploy/telegram-qr-connector/contact-resolve.test.mjs
       - name: Use current Rust stable
         run: |
           rustup update stable
@@ -60,8 +91,20 @@ jobs:
           python tests/provider_watchdog_http.py
           python tests/provider_failure_lifetime_http.py
           python tests/contact_resolve_mcp.py
+          python tests/group_create_mcp.py
+          python tests/forum_topics_mcp.py
           python tests/poll_public_mcp.py
           python tests/combined_download.py
+      - name: Verify guarded handover startup proof
+        working-directory: connectors/telegram-grammers
+        env:
+          USERIO_INCOMING_FIXTURE_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/incoming-fixture
+          USERIO_HANDOVER_FIXTURE: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/handover_fixture
+          USERIO_RUST_LOCK_FIXTURE: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/ownership_process
+          USERIO_CONNECTOR_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/userio-telegram-grammers
+        run: |
+          cargo build --locked --example incoming-fixture --features offline-fixture
+          python -m pytest -q ../../tests/test_inbound_connector_startup.py::test_inbound_credential_is_account_and_room_bound
 
   # The release binary for a layer over the running image, built where the
   # tests ran, so that nobody compiles it on a cluster node.

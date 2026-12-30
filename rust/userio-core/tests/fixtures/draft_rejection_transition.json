@@ -1,0 +1,308 @@
+[
+  {
+    "name": "proposed-reject",
+    "row_status": "proposed",
+    "body": "fixture draft body",
+    "receipt": "fixture receipt",
+    "cas_failure": false,
+    "repeat": 1,
+    "expected": {
+      "responses": [
+        {
+          "ok": true,
+          "draft": {
+            "id": "fixture-draft",
+            "conversation_id": "fixture-chat",
+            "body": "fixture draft body",
+            "status": "rejected",
+            "receipt": "",
+            "replayed": false
+          }
+        }
+      ],
+      "cumulative_status_updates": [
+        1
+      ],
+      "post_owner": {
+        "body": "fixture draft body",
+        "status": "rejected",
+        "outbox_receipt": "fixture receipt"
+      }
+    }
+  },
+  {
+    "name": "repeat-rejection-is-no-op",
+    "row_status": "proposed",
+    "body": "fixture draft body",
+    "receipt": "fixture receipt",
+    "cas_failure": false,
+    "repeat": 2,
+    "expected": {
+      "responses": [
+        {
+          "ok": true,
+          "draft": {
+            "id": "fixture-draft",
+            "conversation_id": "fixture-chat",
+            "body": "fixture draft body",
+            "status": "rejected",
+            "receipt": "",
+            "replayed": false
+          }
+        },
+        {
+          "ok": true,
+          "draft": {
+            "id": "fixture-draft",
+            "conversation_id": "fixture-chat",
+            "body": "fixture draft body",
+            "status": "rejected",
+            "receipt": "",
+            "replayed": false
+          }
+        }
+      ],
+      "cumulative_status_updates": [
+        1,
+        1
+      ],
+      "post_owner": {
+        "body": "fixture draft body",
+        "status": "rejected",
+        "outbox_receipt": "fixture receipt"
+      }
+    }
+  },
+  {
+    "name": "missing-owner-despite-foreign-id",
+    "row_status": null,
+    "body": "fixture draft body",
+    "receipt": "fixture receipt",
+    "cas_failure": false,
+    "repeat": 1,
+    "expected": {
+      "responses": [
+        {
+          "ok": false,
+          "error_type": "KeyError",
+          "error": "draft not found"
+        }
+      ],
+      "cumulative_status_updates": [
+        0
+      ],
+      "post_owner": null
+    }
+  },
+  {
+    "name": "already-rejected-no-effect",
+    "row_status": "rejected",
+    "body": "fixture draft body",
+    "receipt": "fixture receipt",
+    "cas_failure": false,
+    "repeat": 1,
+    "expected": {
+      "responses": [
+        {
+          "ok": true,
+          "draft": {
+            "id": "fixture-draft",
+            "conversation_id": "fixture-chat",
+            "body": "fixture draft body",
+            "status": "rejected",
+            "receipt": "",
+            "replayed": false
+          }
+        }
+      ],
+      "cumulative_status_updates": [
+        0
+      ],
+      "post_owner": {
+        "body": "fixture draft body",
+        "status": "rejected",
+        "outbox_receipt": "fixture receipt"
+      }
+    }
+  },
+  {
+    "name": "approved-no-effect-does-not-project-receipt",
+    "row_status": "approved",
+    "body": "fixture draft body",
+    "receipt": "fixture receipt",
+    "cas_failure": false,
+    "repeat": 1,
+    "expected": {
+      "responses": [
+        {
+          "ok": true,
+          "draft": {
+            "id": "fixture-draft",
+            "conversation_id": "fixture-chat",
+            "body": "fixture draft body",
+            "status": "approved",
+            "receipt": "",
+            "replayed": false
+          }
+        }
+      ],
+      "cumulative_status_updates": [
+        0
+      ],
+      "post_owner": {
+        "body": "fixture draft body",
+        "status": "approved",
+        "outbox_receipt": "fixture receipt"
+      }
+    }
+  },
+  {
+    "name": "sending-no-effect",
+    "row_status": "sending",
+    "body": "fixture draft body",
+    "receipt": "fixture receipt",
+    "cas_failure": false,
+    "repeat": 1,
+    "expected": {
+      "responses": [
+        {
+          "ok": true,
+          "draft": {
+            "id": "fixture-draft",
+            "conversation_id": "fixture-chat",
+            "body": "fixture draft body",
+            "status": "sending",
+            "receipt": "",
+            "replayed": false
+          }
+        }
+      ],
+      "cumulative_status_updates": [
+        0
+      ],
+      "post_owner": {
+        "body": "fixture draft body",
+        "status": "sending",
+        "outbox_receipt": "fixture receipt"
+      }
+    }
+  },
+  {
+    "name": "delivery_unknown-no-effect",
+    "row_status": "delivery_unknown",
+    "body": "fixture draft body",
+    "receipt": "fixture receipt",
+    "cas_failure": false,
+    "repeat": 1,
+    "expected": {
+      "responses": [
+        {
+          "ok": true,
+          "draft": {
+            "id": "fixture-draft",
+            "conversation_id": "fixture-chat",
+            "body": "fixture draft body",
+            "status": "delivery_unknown",
+            "receipt": "",
+            "replayed": false
+          }
+        }
+      ],
+      "cumulative_status_updates": [
+        0
+      ],
+      "post_owner": {
+        "body": "fixture draft body",
+        "status": "delivery_unknown",
+        "outbox_receipt": "fixture receipt"
+      }
+    }
+  },
+  {
+    "name": "legacy-other-state-unchanged",
+    "row_status": "legacy-state",
+    "body": "fixture draft body",
+    "receipt": "fixture receipt",
+    "cas_failure": false,
+    "repeat": 1,
+    "expected": {
+      "responses": [
+        {
+          "ok": true,
+          "draft": {
+            "id": "fixture-draft",
+            "conversation_id": "fixture-chat",
+            "body": "fixture draft body",
+            "status": "legacy-state",
+            "receipt": "",
+            "replayed": false
+          }
+        }
+      ],
+      "cumulative_status_updates": [
+        0
+      ],
+      "post_owner": {
+        "body": "fixture draft body",
+        "status": "legacy-state",
+        "outbox_receipt": "fixture receipt"
+      }
+    }
+  },
+  {
+    "name": "lost-rejection-cas",
+    "row_status": "proposed",
+    "body": "fixture draft body",
+    "receipt": "fixture receipt",
+    "cas_failure": true,
+    "repeat": 1,
+    "expected": {
+      "responses": [
+        {
+          "ok": false,
+          "error_type": "ValueError",
+          "error": "draft changed during rejection"
+        }
+      ],
+      "cumulative_status_updates": [
+        0
+      ],
+      "post_owner": {
+        "body": "fixture draft body",
+        "status": "proposed",
+        "outbox_receipt": "fixture receipt"
+      }
+    }
+  },
+  {
+    "name": "body-not-normalized",
+    "row_status": "proposed",
+    "body": "  多行\n body  ",
+    "receipt": "fixture receipt",
+    "cas_failure": false,
+    "repeat": 1,
+    "expected": {
+      "responses": [
+        {
+          "ok": true,
+          "draft": {
+            "id": "fixture-draft",
+            "conversation_id": "fixture-chat",
+            "body": "  多行\n body  ",
+            "status": "rejected",
+            "receipt": "",
+            "replayed": false
+          }
+        }
+      ],
+      "cumulative_status_updates": [
+        1
+      ],
+      "post_owner": {
+        "body": "  多行\n body  ",
+        "status": "rejected",
+        "outbox_receipt": "fixture receipt"
+      }
+    }
+  }
+]

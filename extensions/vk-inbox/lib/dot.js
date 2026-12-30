@@ -5,6 +5,33 @@ async function pageAction(url, room, text, after, replyTo=null, inputEntities=[]
     const rows = allRows.filter(e=>!e.closest?.('.reply-chain-panel[role="dialog"]'));
     const prefix = room + '~' + room + '~CalpicoMessage~';
     if (!rows.length || rows.some(e => !e.dataset.messageId.startsWith(prefix))) return {ok:false,error:'wrong_or_unloaded_room'};
+    // Assistant quotes can be hidden. Read only the direct native relation
+    // of the exact rendered message; a thread root is not its reply target.
+    const nativeReply=element=>{
+      const id=element.dataset.messageId;
+      const valid=value=>typeof value==='string'&&value.startsWith(prefix)&&value.length>prefix.length&&value!==id;
+      const quote=element.querySelector('[data-action="jump-reply"][data-message-id]')?.dataset?.messageId;
+      const links=new Set();
+      let ambiguous=quote!=null&&!valid(quote),hasRoot=false;
+      if(valid(quote))links.add(quote);
+      const key=Object.getOwnPropertyNames(element).find(name=>name.startsWith('__reactFiber'));
+      for(let fiber=key&&element[key],depth=0;fiber&&depth<8;fiber=fiber.return,depth++){
+        for(const node of [fiber,fiber.alternate]){
+          const props=node?.memoizedProps;
+          for(const record of [props?.message,props?.connectedMessage]){
+            if(record?.id!==id)continue;
+            const reply=record.replyTo;
+            const direct=typeof reply==='string'?reply:reply?.id??reply?.messageId;
+            if(valid(direct))links.add(direct);
+            else if(reply!=null)ambiguous=true;
+            if(record.replyRootMessageId&&record.replyRootMessageId!==id)hasRoot=true;
+          }
+        }
+      }
+      if(ambiguous||links.size>1||(hasRoot&&links.size===0))
+        return {reply_to:valid(quote)?quote:null,reply_ambiguous:true};
+      return {reply_to:links.values().next().value??null};
+    };
     const messages=[];
     for(const e of rows){
       const content=e.querySelector('.message-text');
@@ -78,7 +105,7 @@ async function pageAction(url, room, text, after, replyTo=null, inputEntities=[]
         text,entities:formatIncomplete?[]:mapped,format_incomplete:formatIncomplete,
         attachment_names:[...images.map(i=>i.alt).filter(Boolean),...documents.filter(validName)],
         attachment_count:images.length+documents.length,attachment_fingerprints,attachment_incomplete:attachmentIncomplete,
-        reply_to:e.querySelector('[data-action="jump-reply"][data-message-id]')?.dataset?.messageId||null});
+        ...nativeReply(e)});
     }
     let editors = [...document.querySelectorAll('[contenteditable="true"][data-composer-markdown]')].filter(e => e.getClientRects().length);
     if (text === null) {

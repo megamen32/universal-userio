@@ -42,6 +42,7 @@ import { beginContextSettingsLoad, completeContextSettingsLoad, confirmContextSe
 import { LatestRequest } from "./latest-request"
 import { SecretaryRequests } from "./secretary-requests"
 import { attachmentMediaPath, isImageAttachment, messageAttachments, MAX_UPLOAD_BYTES, supportsFileUpload, uploadValidationError } from './message-attachments'
+import {stageWithCounterRead,type UploadReceipt} from './upload-counter-read.mjs'
 import { outgoingMessageStatus } from './message-status'
 
 const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
@@ -928,20 +929,24 @@ export function App() {
     try {
       const uploadPath=`/v1/conversations/${cid}/uploads`
       const requestId=crypto.randomUUID()
-      let uploaded:{upload_id:string;filename:string}
+      const query=new URLSearchParams({request_id:requestId})
+      if(uploadSourceId) query.set('source_message_id',uploadSourceId)
+      const read=()=>api<UploadReceipt|{state:'absent'}>(uploadPath+'?'+query)
+      const expected={filename:file.name,mime_type:file.type||'application/octet-stream',size:file.size}
+      let uploaded:UploadReceipt
       if(uploadSourceId){
-        uploaded=await api<{upload_id:string;filename:string}>(uploadPath,{method:'POST',headers:{
+        uploaded=await stageWithCounterRead(()=>api<UploadReceipt>(uploadPath,{method:'POST',headers:{
           'Content-Type':'application/octet-stream',
           'X-UserIO-Mime-Type':file.type||'application/octet-stream',
           'X-UserIO-Filename':encodeURIComponent(file.name),
           'X-UserIO-Request-Id':requestId,
           'X-UserIO-Source-Message-Id':encodeURIComponent(uploadSourceId),
-        },body:file})
+        },body:file}),read,expected)
       }else{
         const data=new Uint8Array(await file.arrayBuffer())
         const sha=[...new Uint8Array(await crypto.subtle.digest('SHA-256',data))].map(x=>x.toString(16).padStart(2,'0')).join('')
         let raw='';for(let i=0;i<data.length;i+=8192)raw+=String.fromCharCode(...data.subarray(i,i+8192))
-        uploaded=await api<{upload_id:string;filename:string}>(uploadPath,{method:'POST',body:JSON.stringify({filename:file.name,mime_type:file.type||'application/octet-stream',sha256:sha,data_base64:btoa(raw),request_id:requestId})})
+        uploaded=await stageWithCounterRead(()=>api<UploadReceipt>(uploadPath,{method:'POST',body:JSON.stringify({filename:file.name,mime_type:file.type||'application/octet-stream',sha256:sha,data_base64:btoa(raw),request_id:requestId})}),read,{...expected,sha256:sha})
       }
       if(activeConversation.current===cid)setSelectedUpload({...uploaded,source_message_id:uploadSourceId,size:file.size,...(file.type.startsWith('image/') ? {previewUrl:URL.createObjectURL(file)} : {})})
     } catch(error){

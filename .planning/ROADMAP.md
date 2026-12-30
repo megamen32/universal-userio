@@ -8,6 +8,30 @@
 
 Prior roadmap: [v1.2](milestones/v1.2-ROADMAP.md). No historical action repeats.
 
+## Architecture direction (2026-12-29)
+
+- [ ] **One reusable MCP facade over the common HTTP/JSON connector contract.**
+  Configure a single instance for one or multiple providers, discover shared
+  semantic capability subsets and authorize exact accounts independently.
+  No provider-specific gateway implementation; preserve original request
+  identity and authoritative readback. First verify conformance using a new
+  synthetic provider with both single- and multi-provider configurations.
+  First version: `rust/userio-mcp-facade` (discovery, `read_chat`,
+  `read_history`, `send_text` with `reconcile` readback, `send_status`),
+  tested over MCP stdio with invented connectors. Left: Messenger action
+  envelope operations (react, file, edit, download), `history.refresh`,
+  HTTP MCP transport, per-principal authentication of MCP clients, composed
+  UserIO parity and deployment.
+- [ ] **ChatGPT integration:** verify remaining old CDP/Web consumers; prefer
+  a thin Herder-backed connector or retire proven-unused paths only after
+  compatibility/rollback. Do not duplicate Herder execution.
+
+These are target milestones, not shipped claims. The normative
+[architecture](../docs/COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target),
+[connector protocol](../docs/connector-contract-v1.md), and
+[Rust migration roadmap](rust-migration-roadmap.md) define the contract,
+deadlines and acceptance gates.
+
 ## Phases
 - [x] **Phase 12: Effective channel capabilities** — installed HTTP/MCP discovery and real restricted-credential/native account proof accepted.
 - [x] **Phase 13: Source-bound history and approved replies** — real Telegram source/media/reply receipts and bounded MAX reads accepted.

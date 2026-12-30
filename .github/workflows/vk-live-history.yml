@@ -1,6 +1,8 @@
 name: VK live history offline
 on:
   push:
+    branches: [main]
+    tags: ['**', '!archive/**']
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_vk_history_connector.py'
@@ -10,8 +12,12 @@ on:
       - 'src/universal_userio/**'
       - 'tests/test_vk_history_connector.py'
       - '.github/workflows/vk-live-history.yml'
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:
     runs-on: ubuntu-latest

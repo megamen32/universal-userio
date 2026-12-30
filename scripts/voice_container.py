@@ -42,25 +42,42 @@ NOTICEPLACE_MCP_ENV = '/etc/noticeplace-voice-mcp.env'
 DOCKER_TIMEOUT = 40
 TRANSCRIPTION_PID = Path('/tmp/userio-voice-transcription.pid')
 RUNTIME_DIR = Path('/run/agentcall')
+IMAGE_ROOT = Path('/opt/universal-userio')
+PORTABLE_RELEASE = IMAGE_ROOT/'.userio-portable-release.json'
+SECRETARY_ADAPTER = Path('/usr/local/lib/agentcall/agentcall_secretary_voice.py')
 ADMISSION_SOCKETS = ('control.sock', 'incoming.sock')
 
 
-def asterisk_client_inputs():
-    """Reuse the installed PBX CLI and its library closure in the image."""
-    binary = Path('/usr/sbin/asterisk')
-    external = 'deploy/containers/external/'
-    files = {external+'asterisk': binary.read_bytes()}
-    dependencies = subprocess.check_output(['ldd', str(binary)], text=True)
-    for row in dependencies.splitlines():
-        parts = row.split()
-        if len(parts) > 2 and parts[1] == '=>' and parts[2].startswith('/'):
-            library = Path(parts[2])
-            if library.name.split('.so')[0] not in {'libc', 'libm', 'libpthread', 'librt', 'libdl'}:
-                files[external+'asterisk-libs/'+library.name] = library.read_bytes()
-    return files
+def describe_release(root, revision):
+    """The identity of an image: the voice modules it carries and their digests."""
+    voice = Path(root)/'src/universal_userio/voice'
+    return {'revision': revision,
+            'modules': {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+                        for path in sorted(voice.rglob('*.py'))}}
+
+
+def payload_matches(release, root, adapter):
+    """Compare the image files with its release description.
+
+    The external Secretary adapter is checked only when the release promises it;
+    an image built from a public clone has none.
+    """
+    expected = {Path(root)/name: digest for name, digest in release['modules'].items()}
+    if 'adapter_sha256' in release:
+        expected[Path(adapter)] = release['adapter_sha256']
+    return all(path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+               for path, digest in expected.items())
+
+
+def write_missing_release(target, root, revision):
+    """Describe an image built without a release context; keep a supplied description."""
+    if not target.exists():
+        target.write_text(json.dumps(describe_release(root, revision), sort_keys=True))
 
 
 def build_context(root, revision, archive, destination):
+    from runtime_release import native_core_source
+
     # A worktree has no independent copy of the external project.
     foreign = Path('/home/roomhacker/agents-projects/exmanager')
     payload = subprocess.check_output(['git', '-C', str(foreign), 'show', ADAPTER_REVISION+':'+ADAPTER_PATH])
@@ -68,24 +85,24 @@ def build_context(root, revision, archive, destination):
         raise RuntimeError('published SDK adapter digest differs')
     modules = {}
     dependency_inputs = {}
-    asterisk_client = asterisk_client_inputs()
     with tarfile.open(fileobj=io.BytesIO(archive)) as source, tarfile.open(destination, 'w') as target:
         for member in source:
-            if member.name.startswith(('src/', 'scripts/', 'deploy/containers/')) or member.name in ('Dockerfile', 'pyproject.toml'):
+            native_input = native_core_source(member.name)
+            package_input = member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'LICENSE')
+            if (member.name.startswith(('src/', 'scripts/', 'deploy/containers/'))
+                    or member.name in ('Dockerfile', '.dockerignore') or package_input or native_input):
                 data = source.extractfile(member).read() if member.isfile() else None
                 target.addfile(member, io.BytesIO(data) if data is not None else None)
-                if member.isfile() and member.name in ('deploy/containers/requirements.txt','deploy/containers/requirements-portable-voice.txt'):
-                    dependency_inputs[member.name]=hashlib.sha256(data).hexdigest()
+                if member.isfile() and (package_input or native_input or member.name in (
+                        'deploy/containers/requirements.txt', 'deploy/containers/requirements-portable-voice.txt')):
+                    dependency_inputs[member.name] = hashlib.sha256(data).hexdigest()
                 if member.isfile() and member.name.startswith('src/universal_userio/voice/') and member.name.endswith('.py'):
                     modules[member.name] = hashlib.sha256(data).hexdigest()
         release = {'revision':revision, 'adapter_revision':ADAPTER_REVISION, 'adapter_sha256':ADAPTER_SHA,
                    'modules': modules, 'dependency_inputs': dependency_inputs,
-                   'asterisk_client': {name: hashlib.sha256(data).hexdigest()
-                                       for name, data in asterisk_client.items()},
                    'external_services':['Secretary SDK', 'STT', 'TTS', 'UserIO API/MCP']}
         for name, data in {'deploy/containers/external/agentcall_secretary_voice.py':payload,
-                           'deploy/containers/portable-release.json':json.dumps(release, sort_keys=True).encode(),
-                           **asterisk_client}.items():
+                           'deploy/containers/portable-release.json':json.dumps(release, sort_keys=True).encode()}.items():
             info=tarfile.TarInfo(name);info.size=len(data);info.mode=0o644
             target.addfile(info,io.BytesIO(data))
     print(json.dumps({'context':str(destination),'revision':revision,'adapter_revision':ADAPTER_REVISION,
@@ -305,11 +322,11 @@ def verify_payload():
     # Unix sockets, not audio/TTS/model requests; no accepted call can be created.
     import aiohttp, websockets, pydantic
     from livekit import rtc
-    import agentcall_secretary_voice
-    release=json.loads(Path('/opt/universal-userio/.userio-portable-release.json').read_text())
-    for name,digest in release['modules'].items():
-        if hashlib.sha256((Path('/opt/universal-userio')/name).read_bytes()).hexdigest()!=digest:return 1
-    if hashlib.sha256(Path('/usr/local/lib/agentcall/agentcall_secretary_voice.py').read_bytes()).hexdigest()!=release['adapter_sha256']:return 1
+    release = json.loads(PORTABLE_RELEASE.read_text())
+    if not payload_matches(release, IMAGE_ROOT, SECRETARY_ADAPTER):
+        return 1
+    if 'adapter_sha256' in release:
+        import agentcall_secretary_voice  # noqa: F401 - it must load, not only exist
     return 0
 
 
@@ -422,6 +439,9 @@ def maintenance_request(action, runtime_dir):
 
 
 if __name__=='__main__':
+    if sys.argv[1:] == ['describe']:
+        write_missing_release(PORTABLE_RELEASE, IMAGE_ROOT, os.environ.get('USERIO_REVISION') or 'unknown')
+        sys.exit(0)
     if sys.argv[1:] == ['payload']:sys.exit(verify_payload())
     if sys.argv[1:] == ['health']:sys.exit(health())
     if sys.argv[1:] == ['serve']:sys.exit(serve())

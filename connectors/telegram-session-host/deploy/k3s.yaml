@@ -4,6 +4,8 @@
 # keeps the connector off the node's public addresses.
 #
 # Replace NODE, IMAGE, RELAY_IMAGE, HOST_ACCOUNT_ID and ACCOUNT_REF_VALUE.
+# ConfigMap userio-scripts is part of the UserIO deployment in this namespace;
+# its fwd.py forwards streams, LISTEN=TARGET, each host:port or unix:/path.
 # Secret telegram-session-host: host.token, connector.token, inbound.token.
 # The UserIO installation must provide ConfigMap userio-scripts with fwd.py
 # in this namespace before either relay starts.
@@ -46,7 +48,7 @@ spec:
             - {name: INBOUND_TOKEN_FILE, value: /run/secrets/link/inbound.token}
             - {name: CLAIMS, value: /data/claims.sqlite}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 128Mi}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 256Mi}}
           volumeMounts:
             - {name: data, mountPath: /data}
             - {name: link, mountPath: /run/secrets/link, readOnly: true}

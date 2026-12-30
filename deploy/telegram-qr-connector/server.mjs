@@ -6,6 +6,7 @@ import { DotMirror, mirrorSendOptions, safeReplyContext, sensitiveText } from ".
 import {createExtensionCaller} from "./dot-extension-agent.mjs";
 import {readGroupBinding,groupJournalPath} from "./dot-group-binding.mjs";
 import {createGroupBotSender,createGroupBotMediaSender} from "./dot-group-send.mjs";
+import {groupMemberPeer,installGroupMemberPrivate,privateReplyClarifications} from "./dot-group-private.mjs";
 import {groupDotText,groupDotEntities,groupMediaKind} from "./dot-group-message.mjs";
 import {routeGroupDotEvent} from "./dot-group-receive.mjs";
 import {readGroupSettings,accessGroupSettings,groupTopicId,observeGroupMessage,resolveGroupTopicTitle} from "./dot-group-settings.mjs";
@@ -52,8 +53,10 @@ import { acknowledgeRead } from './read-receipt.mjs';
 import { readDialogFolders } from './dialog-folders.mjs';
 import { editOwnedTelegramText, TelegramEditRefused } from './message-edit.mjs';
 import { sendTelegramReply, TelegramReplyRefused } from './message-reply.mjs';
+import { scopedReactionTarget, resolveReactionPeer, readOwnReaction, setOwnReaction } from './message-reaction.mjs';
 import { authRetryDelaySeconds, classifyAuthError, probeAuthorization } from './session-auth.mjs';
 import { acquireSessionLock } from "./session-lock.mjs";
+import { withTimeout } from "./sync-timeout.mjs";
 import { acquireUnknownAdmission, acquireAccountLock } from "./ownership-lock.mjs";
 import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
 import { httpConnectOptions } from './http-connect-socket.mjs';
@@ -62,7 +65,7 @@ import { telegramTransportOptions } from './transport-options.mjs';
 import { logoutTelegramClient } from './account-disconnect.mjs';
 import { chooseLoginSlot } from './login-slot.mjs';
 import { entityLabel, entityName, resolveDialogLabel } from "./dialog-label.mjs";
-import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin } from "./telegram-admin.mjs";
+import { TelegramAdminJournal, executeTelegramAdmin, prepareTelegramAdmin, readTelegramAdminStatus } from "./telegram-admin.mjs";
 import { assertDeclaredMediaWithinLimit, boundedMediaLimit } from "./media-download-limit.mjs";
 import { SendAttemptLedger, attemptState } from "./send-attempts.mjs";
 import { captureTelegramState, confirmTelegramUpdate, confirmTelegramReplyUpdate,
@@ -92,6 +95,7 @@ const syncDialogs = Number(process.env.TG_SYNC_DIALOGS || 20);
 const syncPerDialog = Number(process.env.TG_SYNC_PER_DIALOG || 5);
 const unreadDialogLimit = Math.min(200, Math.max(20, Number(process.env.TG_UNREAD_DIALOGS || 100)));
 const syncRetrySeconds = Number(process.env.TG_SYNC_RETRY_SECONDS || 30);
+const syncOperationTimeoutMs = Math.max(10_000, Number(process.env.USERIO_TELEGRAM_SYNC_TIMEOUT_SECONDS || 45) * 1000);
 const slots = new Map();
 const syncs = new Map();
 const syncControls = new Map();
@@ -959,6 +963,23 @@ function getDotRelay(accountId,binding) {
     const relay = new DotRelay({
       statePath: `${stateDir}/dot-relay-${accountId.split(":")[1]}.json`,
       botAccountId:accountId,agentId:"existing-mac-mini-mcp",tabId:binding.pageId,
+      questionApproval:async source=>{
+        boundLive();
+        const response=await fetch(new URL('/v1/questions/mirror-answer',userIoUrl),{
+          method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),
+          headers:{'Content-Type':'application/json',Authorization:`Bearer ${process.env.USERIO_API_TOKEN || ''}`},
+          body:JSON.stringify(source),
+        });
+        if(response.status===409){
+          const {error}=await response.json();
+          const reasons=new Map([['mirror_answer_requires_original_approval','pending'],
+            ['source_revision_changed','stale'],['original_question_source_mismatch','stale'],
+            ['not_bound_dot_owner_question','foreign_account'],['stale_holder_or_epoch','stale']]);
+          if(reasons.has(error))return {status:'held',reason:reasons.get(error)};
+        }
+        if(response.status!==200)throw Error('mirror_question_not_confirmed');
+        return response.json();
+      },
       browserCall:createPrivateDotCaller({binding,legacyCall:dotBrowserCall,loadExtension:()=>{
         const path=stateDir+'/dot-private-agent-token.age',info=lstatSync(path);
         if(!info.isFile()||(info.mode&0o777)!==0o600||info.uid!==process.getuid())throw Error('unsafe_private_agent_credential');
@@ -1039,16 +1060,28 @@ async function initializeGroupRelay(binding,identity){
  const providerSendMedia=createGroupBotMediaSender({token:decryptedBot.stdout.trim(),peerId:binding.peerId,botId});
  const send=async(peer,text,replyTo,entities)=>{boundLive();return providerSend(peer,text,replyTo,entities);};
  const sendMedia=async(peer,media,caption,replyTo,origin,entities)=>{boundLive();if(typeof origin?.source_message_id!=='string'||!origin.source_message_id.startsWith(binding.room+'~'+binding.room+'~CalpicoMessage~'))throw Error('wrong_group_media_source');return providerSendMedia(peer,media,caption,replyTo,entities);};
- const edit=async(peer,receipt,text,expectedHash,entities,previousEntities)=>{if(peer!==binding.peerId)throw Error('wrong_group_edit_peer');const live=boundLive();const target=await live.client.getInputEntity(peer);return editDotText({client:live.client,api:Api,peer:target,messageId:Number(receipt),expectedHash,text,entities,previousEntities});};
+ const edit=async(peer,receipt,text,expectedHash,entities,previousEntities)=>{
+  if(peer!==binding.peerId&&(!relay.memberPrivateEnabled||!await relay.checkPrivateMember(peer)))throw Error('wrong_group_edit_peer');
+  const live=boundLive(),target=await live.client.getInputEntity(peer);
+  if(peer!==binding.peerId&&(!(target instanceof Api.InputPeerUser)||String(target.userId)!==peer))throw Error('wrong_private_edit_peer');
+  boundLive();
+  return editDotText({client:live.client,api:Api,peer:target,messageId:Number(receipt),expectedHash,text,entities,previousEntities});
+ };
  const relay=new DotRelay({statePath:groupJournalPath(stateDir,binding),botAccountId:binding.botAccountId,agentId:binding.agentId,tabId:binding.pageId,room:binding.room,peerId:binding.peerId,group:true,browserCall,send,sendMedia,edit});
  relay.groupOptions=()=>readGroupSettings(groupSettingsPath,binding);
  relay.labels={ownerLabel:'Пользователь',assistantLabel:'Dot'};
+ if(binding.privateMembers===true)installGroupMemberPrivate({relay,binding,token:decryptedBot.stdout.trim(),boundLive});
  groupIdentity=identity;groupRelay=relay;groupMirror=new DotMirror(relay);return relay;
 }
 function relayGroupMessage(client,accountId,self,message,chatKey,isEdit,chatEntity){
  let binding;try{binding=readGroupBinding(groupBindingPath)}catch{return false}
  if(!binding||accountId!==binding.botAccountId)return false;
- if(chatKey!==binding.peerId||!self.bot||isEdit)return true;
+ if(!self.bot||isEdit)return true;
+ if(chatKey!==binding.peerId){
+  if(binding.privateMembers===true&&!message.out&&groupMemberPeer(chatKey)&&String(message.peerId?.userId||'')===chatKey)
+   void relayPrivateGroupMember(client,binding,message,chatKey).catch(()=>console.error('group private relay requires review'));
+  return true;
+ }
  void (async()=>{
   const relay=await getGroupRelay(binding);
   const topicId=groupTopicId(message,chatEntity?.forum===true);
@@ -1077,6 +1110,31 @@ function relayGroupMessage(client,accountId,self,message,chatKey,isEdit,chatEnti
   await routeGroupDotEvent({event,message,relay,ingress});
  })().catch(()=>console.error('group dot relay requires review'));
  return true;
+}
+async function relayPrivateGroupMember(client,binding,message,peer){
+ const sender=await message.getSender();
+ if(!sender||sender.className!=='User'||sender.bot===true||String(sender.id)!==peer)return;
+ const relay=await getGroupRelay(binding);
+ const text=String(message.message||''),kind=groupMediaKind(message);
+ if((!text.trim()&&kind==='text')||sensitiveText(text)||!await relay.checkPrivateMember(peer))return;
+ const prefix='[Личное сообщение участника группы. Ответьте на исходное сообщение, чтобы направить ответ только ему.]\\n';
+ const event={accountId:binding.botAccountId,peerId:peer,senderId:peer,senderIsBot:false,private:true,membershipVerified:true,
+  out:false,isEdit:false,messageId:String(message.id),text:prefix+groupDotText(sender,message),
+  entities:groupDotEntities(sender,message).map(entity=>({...entity,offset:entity.offset+prefix.length})),
+  replyTo:message.replyTo?.replyToMsgId?String(message.replyTo.replyToMsgId):null};
+ const key=binding.botAccountId+':private:'+binding.peerId+':'+peer;
+ if(['image','document'].includes(kind)&&!dotMediaIngresses.has(key)){
+  dotMediaIngresses.set(key,new DotMediaIngress({stateDir,botAccountId:binding.botAccountId,
+   journalId:'group-'+binding.peerId.slice(4)+'-private-'+peer,allowDocuments:true,
+   allowEvent:e=>relay.privateMemberEvent(e)&&e.peerId===peer,
+   download:async source=>{
+    if(!await relay.checkPrivateMember(peer))throw Error('private_group_member_required');
+    return client.downloadMedia(source,{progressCallback:(received,total)=>{if(Number(received)>MAX_IMAGE_BYTES||Number(total)>MAX_IMAGE_BYTES)throw Error('image_size_refused');}});
+   },
+   deliver:prepared=>relay.prepareReceive(prepared,async()=> '[Контекст недоступен]'),
+  }));
+ }
+ await routeGroupDotEvent({event,message,relay,ingress:dotMediaIngresses.get(key)||{waitForPending:async()=>{}}});
 }
 let groupMirrorRunning=false,groupMirrorNext=0;
 async function tickGroupMirror(){
@@ -1332,11 +1390,11 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
       if (control.stopped) break;
       resolveReady(true);
       setSync(slot, { status: "connecting" });
-      await client.connect();
+      await withTimeout(() => client.connect(), `${slot}:connect`, syncOperationTimeoutMs, () => client.disconnect());
       // A revoked auth key and a slow network both make the GramJS boolean
       // false. Classify the real provider answer so the owner gets a relogin
       // instruction instead of an endless "not connected" retry loop.
-      const auth = await probeAuthorization(client, Api);
+      const auth = await withTimeout(() => probeAuthorization(client, Api), `${slot}:authorization`, syncOperationTimeoutMs, () => client.disconnect());
       if (!auth.authorized) {
         setSync(slot, { status: auth.terminal ? "relogin-required" : "connecting",
           lastError: `auth ${auth.code}`, authCode: auth.code });
@@ -1346,7 +1404,7 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
         authTerminal = auth.terminal;
         throw failure;
       }
-      const me = await client.getMe();
+      const me = await withTimeout(() => client.getMe(), `${slot}:identity`, syncOperationTimeoutMs, () => client.disconnect());
       if (control.stopped || disconnectedSlots.has(slot)) break;
       const accountId = `telegram:${me.id}`;
       saveSlotProfile(slot, accountId);
@@ -1375,9 +1433,9 @@ async function runSyncAccount(slot, control, resolveReady = () => {}, lease = nu
       let chats = 0;
       // Bots receive push updates but cannot enumerate user dialogs/contacts.
       if (!me.bot) {
-        await syncContactProfiles(client, accountId, postUserIO).catch(error => console.error("contact index failed"));
-        chats = await backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me);
-        await refreshUnreadSnapshot(client, accountId).catch(error => console.error("unread snapshot failed"));
+        await withTimeout(() => syncContactProfiles(client, accountId, postUserIO), `${slot}:contacts`, syncOperationTimeoutMs, () => client.disconnect()).catch(error => console.error("contact index failed"));
+        chats = await withTimeout(() => backfillDialogs(slot, client, accountId, dialogLabels, labelPeers, me), `${slot}:dialogs`, syncOperationTimeoutMs, () => client.disconnect());
+        await withTimeout(() => refreshUnreadSnapshot(client, accountId), `${slot}:unread`, syncOperationTimeoutMs, () => client.disconnect()).catch(error => console.error("unread snapshot failed"));
       }
       if (control.stopped || disconnectedSlots.has(slot)) break;
       setSync(slot, { status: "live", chats, lastError: "", lastSyncAt: Date.now() });
@@ -1609,6 +1667,14 @@ async function loadGroupMirrorSettings(){
     var current=await response.json(),panel=document.createElement('section');panel.className='userio-setup-panel';
     panel.innerHTML='<h2>Зеркало Dot в группе</h2><p class="userio-note">Эти настройки относятся к подключённой группе и применяются к новым сообщениям.</p><form id="dot-group-settings"><p><label><input type="checkbox" name="showTopic"> Показывать название топика в Dot</label></p><p><label><input type="checkbox" name="chainPrevious"> Отвечать на последнее полученное сообщение этого топика, если явного ответа нет</label></p><button class="userio-setup-button" type="submit">Сохранить настройки зеркала</button><p class="userio-note" role="status" aria-live="polite"></p></form>';
     document.getElementById('cards').before(panel);var form=panel.querySelector('form'),status=form.querySelector('[role=status]');
+    var clarifications=document.createElement('ul');
+    clarifications.setAttribute('aria-label','Уточнение получателя');
+    for(var pending of current.private_reply_clarifications||[]){
+      var item=document.createElement('li');
+      item.textContent=pending.question+' (сообщение Dot: '+pending.source_message_id+')';
+      clarifications.append(item);
+    }
+    if(clarifications.childElementCount)panel.append(clarifications);
     form.elements.showTopic.checked=current.showTopic;form.elements.chainPrevious.checked=current.chainPrevious;
     form.addEventListener('submit',async function(event){event.preventDefault();var button=form.querySelector('button');button.disabled=true;status.textContent='Сохраняю…';
       try{var r=await fetch(prefix+'/dot-group/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:current.revision,showTopic:form.elements.showTopic.checked,chainPrevious:form.elements.chainPrevious.checked})});var data=await r.json();if(!r.ok)throw Error(data.error||'Не удалось сохранить');current=data;status.textContent='Настройки сохранены.';}
@@ -1809,7 +1875,17 @@ http.createServer(respondSafely(async (req, res) => {
   if(url.pathname==='/dot-group/settings'&&['GET','POST'].includes(req.method)){
     try{
       const binding=readGroupBinding(groupBindingPath),input=req.method==='POST'?await readJsonBody(req,4096):undefined;
-      const result=accessGroupSettings({path:groupSettingsPath,binding,principal:browserOwner.principal,method:req.method,input});
+      const result=accessGroupSettings({path:groupSettingsPath,binding,principal:browserOwner.principal,method:req.method,input,
+        readPrivateClarifications:binding?.privateMembers!==true?undefined:()=>{
+          const path=groupJournalPath(stateDir,binding);
+          let stat;try{stat=lstatSync(path);}catch(error){if(error.code==='ENOENT')return [];throw error;}
+          if(!stat.isFile()||(stat.mode&0o777)!==0o600||stat.uid!==process.getuid())throw Error('unsafe_group_journal');
+          const state=JSON.parse(readFileSync(path,'utf8'));
+          const expected={botAccountId:binding.botAccountId,agentId:binding.agentId,tabId:binding.pageId,room:binding.room,owner:binding.peerId};
+          if(JSON.stringify(state.binding)!==JSON.stringify(expected))throw Error('group_binding_changed_requires_review');
+          return privateReplyClarifications(state);
+        },
+      });
       res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify(result));
     }catch(error){const reason=String(error?.message||'');const status=reason==='group_settings_forbidden'?403:reason==='group_settings_revision_changed'?409:400;
       res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({error:status===403?'Доступ к настройкам отсутствует':status===409?'Настройки изменились, обновите страницу':'Не удалось сохранить настройки'}));}
@@ -2298,6 +2374,7 @@ http.createServer(respondSafely(async (req, res) => {
         code:String(error.providerCode||"")}));
     }
   }
+  // REMOVE_AFTER 2027-02-14: retire QR history reconciliation after Rust fresh scoped page/cursor parity.
   if (url.pathname === "/reconcile" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2343,7 +2420,8 @@ http.createServer(respondSafely(async (req, res) => {
         code:String(error.providerCode||"")}));
     }
   }
-  if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute") && req.method === "POST") {
+  // REMOVE_AFTER 2027-03-21: retire QR admin routes only after Rust group/channel mutation readback parity.
+  if ((url.pathname === "/admin/prepare" || url.pathname === "/admin/execute" || url.pathname === "/admin/status") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
       res.writeHead(401, { "content-type": "application/json" });
@@ -2356,7 +2434,9 @@ http.createServer(respondSafely(async (req, res) => {
       if (!item) throw new Error("telegram_account_not_connected");
       const operation = String(payload.operation || "");
       let result;
-      if (url.pathname === "/admin/prepare") {
+      if(url.pathname==="/admin/status"){
+        result=await readTelegramAdminStatus(item.client,Api,telegramAdminJournal,{accountId,requestId:payload.request_id});
+      }else if (url.pathname === "/admin/prepare") {
         const resolved = await prepareTelegramAdmin(item.client, Api, operation, payload.payload);
         result = { ok: true, account_id: accountId, operation, resolved };
       } else {
@@ -2394,6 +2474,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({ error: (error && error.message) || "download failed" }));
     }
   }
+  // REMOVE_AFTER 2027-02-14: retire QR contact resolver after native username/phone parity.
   if (url.pathname === "/resolve" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2443,6 +2524,7 @@ http.createServer(respondSafely(async (req, res) => {
     });
     return;
   }
+  // REMOVE_AFTER 2027-03-14: retire QR send/reply and attempt ledger after Rust anchored, formatted, correlated readback parity.
   if (url.pathname === "/send" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2648,6 +2730,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({error:"account_upload_limits_unavailable"}));
     }
   }
+  // REMOVE_AFTER 2027-03-31: retire QR upload/send after Rust media byte/digest and receipt recovery parity.
   if (url.pathname === "/send-file" && req.method === "POST") {
     const expected=`Bearer ${process.env.USERIO_API_TOKEN||""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization!==expected) {
@@ -2823,7 +2906,7 @@ http.createServer(respondSafely(async (req, res) => {
         message_id: entry.message_id ? String(entry.message_id) : "",
         date: entry.date || 0, code: entry.code || "", kind: entry.kind || "send",
         ...(entry.kind === "reply" ? {reply_to_id:entry.reply_to_id || "",
-          thread_id:entry.thread_id || ""} : {}),
+          thread_id:entry.thread_id || "", body_sha256:entry.body_sha256 || ""} : {}),
         recorded_at: entry.updated_at || 0,
       }));
     } catch (error) {
@@ -2831,6 +2914,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({ error: String(error.message || error) }));
     }
   }
+  // REMOVE_AFTER 2027-03-14: retire QR edit after Rust exact owned message and entity readback parity.
   if (url.pathname === "/edit" && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
@@ -2889,6 +2973,7 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({ error: "Telegram edit outcome is unknown", submitted: "unknown" }));
     }
   }
+  // REMOVE_AFTER 2027-03-31: retire QR typing after native scoped ephemeral acceptance parity.
   if (url.pathname === "/typing" && req.method === "POST") {
     if (!loginAuthorized(req.headers, process.env.USERIO_API_TOKEN)) {
       res.writeHead(401, {"content-type":"application/json"});
@@ -2930,72 +3015,46 @@ http.createServer(respondSafely(async (req, res) => {
       return res.end(JSON.stringify({error:"typing_outcome_unknown",submitted:"unknown"}));
     }
   }
-  if (url.pathname === "/react" && req.method === "POST") {
+  // REMOVE_AFTER 2027-03-14: retire QR reaction routes after production Rust own reaction/remove readback.
+  if ((url.pathname === "/react" || url.pathname === "/react/readback") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {
-      res.writeHead(401, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ error: "unauthorized" }));
+      res.writeHead(401, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:"unauthorized"}));
     }
-    let raw = "";
-    req.on("data", (chunk) => { raw += chunk; });
-    req.on("end", async () => {
-      try {
-        const payload = JSON.parse(raw || "{}");
-        const chat = String(payload.chat || "").trim();
-        const chatId = String(payload.chat_id || "").trim();
-        const wantAccount = String(payload.account_id || "").trim();
-        // Stored UserIO telegram ids look like "account|chatKey:msgId" or
-        // "chatKey:msgId"; a bare numeric id is accepted beside chat/chat_id.
-        const scoped = String(payload.message_id || "").includes("|")
-          ? String(payload.message_id).slice(String(payload.message_id).indexOf("|") + 1)
-          : String(payload.message_id || "");
-        let targetChatId = chatId;
-        let messageId = scoped.trim();
-        if (messageId.includes(":")) {
-          const cut = messageId.lastIndexOf(":");
-          targetChatId = messageId.slice(0, cut) || targetChatId;
-          messageId = messageId.slice(cut + 1);
-        }
-        const emoji = typeof payload.emoji === "string" ? payload.emoji.trim() : null;
-        const msgId = Number(messageId);
-        if ((!chat && !targetChatId) || !Number.isSafeInteger(msgId) || msgId <= 0 || emoji === null || emoji.length > 16) {
-          res.writeHead(400, { "content-type": "application/json" });
-          return res.end(JSON.stringify({ error: "chat (or chat_id), valid message_id and emoji are required" }));
-        }
-        // Account-bound reactions never fall back to another slot, matching /send.
-        const tryReact = async (slot, item) => {
-          const peers = item.labelPeers;
-          const peer = (chat && peers.labelPeers.get(chat)) || (targetChatId && peers.idPeers.get(targetChatId)) || null;
-          if (!peer || !item.client) return false;
-          await item.client.invoke(
-            new Api.messages.SendReaction({ peer, msgId, reaction: emoji ? [new Api.ReactionEmoji({ emoticon: emoji })] : [] }),
-          );
-          console.log(`react ${slot}: "${chat || targetChatId}" msg ${msgId} ${emoji}`);
-          res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ ok: true, slot, account_id: item.accountId, peer_id:targetChatId, message_id:String(msgId), reacted: true, removed:emoji === "" }));
-          return true;
-        };
-        if (wantAccount) {
-          const chosen = [...liveSlots].find(([, item]) => item.accountId === wantAccount);
-          if (chosen && await tryReact(chosen[0], chosen[1])) return;
-          res.writeHead(404, { "content-type": "application/json" });
-          return res.end(JSON.stringify({
-            error: `account ${wantAccount} does not know chat "${chat || targetChatId}"`,
-          }));
-        }
-        for (const [slot, item] of [...liveSlots]) {
-          if (await tryReact(slot, item)) return;
-        }
-        res.writeHead(404, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: `no connected account knows chat "${chat || targetChatId}"` }));
-      } catch (error) {
-        console.error("react error:", (error && error.message) || error);
-        res.writeHead(502, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: (error && error.message) || "react failed" }));
+    const readOnly=url.pathname === "/react/readback";
+    let target;
+    try {
+      target=scopedReactionTarget(await readJsonBody(req));
+    } catch {
+      res.writeHead(400, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:"exact_reaction_target_required",submitted:false}));
+    }
+    const {accountId,peerId,messageId,emoji}=target;
+    const selected=[...liveSlots].find(([,item])=>item.accountId===accountId);
+    const item=selected?.[1];
+    // Exact native peer only. Display labels are non-unique and must never
+    // override this binding or redirect an account-scoped mutation.
+    try {
+      const peer=await resolveReactionPeer(item,peerId);
+      if (!peer) {
+        res.writeHead(404, {"content-type":"application/json"});
+        return res.end(JSON.stringify({error:"exact_reaction_target_unavailable",submitted:false}));
       }
-    });
-    return;
+      const args={client:item.client,api:Api,peer,messageId,emoji};
+      const chosen=readOnly ? await readOwnReaction(args) : await setOwnReaction(args);
+      if (chosen===null) throw Error("own reaction readback unavailable");
+      res.writeHead(200, {"content-type":"application/json"});
+      return res.end(JSON.stringify({ok:true,slot:selected[0],account_id:accountId,
+        peer_id:peerId,message_id:String(messageId),own_reactions:chosen,
+        provider_readback_verified:true,...(!readOnly?{reacted:true,removed:emoji===""}:{})}));
+    } catch(error) {
+      res.writeHead(error?.submitted===false?400:502, {"content-type":"application/json"});
+      return res.end(JSON.stringify({error:"native_reaction_readback_unavailable",
+        submitted:readOnly||error?.submitted===false?false:"unknown"}));
+    }
   }
+  // REMOVE_AFTER 2027-03-31: retire QR button routes after native exact callback and receipt parity.
   if ((url.pathname === "/button/prepare" || url.pathname === "/button") && req.method === "POST") {
     const expected = `Bearer ${process.env.USERIO_API_TOKEN || ""}`;
     if (!process.env.USERIO_API_TOKEN || req.headers.authorization !== expected) {

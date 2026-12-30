@@ -1,0 +1,308 @@
+[
+  {
+    "name": "default rate missing complete",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      }
+    },
+    "expected": {
+      "sample_rate": 8000,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "complete exact bool",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": 16000,
+      "complete": true
+    },
+    "expected": {
+      "sample_rate": 16000,
+      "manifest_complete": true
+    }
+  },
+  {
+    "name": "complete numeric not bool",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "complete": 1
+    },
+    "expected": {
+      "sample_rate": 8000,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "complete string not bool",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "complete": "true"
+    },
+    "expected": {
+      "sample_rate": 8000,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "false complete",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "complete": false
+    },
+    "expected": {
+      "sample_rate": 8000,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "unknown additional fields",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "extra": {
+        "fixture": 1
+      }
+    },
+    "expected": {
+      "sample_rate": 8000,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "rate 12000",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": 12000
+    },
+    "expected": {
+      "sample_rate": 12000,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "rate 24000",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": 24000
+    },
+    "expected": {
+      "sample_rate": 24000,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "rate 32000",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": 32000
+    },
+    "expected": {
+      "sample_rate": 32000,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "rate 44100",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": 44100
+    },
+    "expected": {
+      "sample_rate": 44100,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "rate 48000",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": 48000
+    },
+    "expected": {
+      "sample_rate": 48000,
+      "manifest_complete": false
+    }
+  },
+  {
+    "name": "invalid rate None",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": null
+    },
+    "expected": null
+  },
+  {
+    "name": "invalid rate True",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": true
+    },
+    "expected": null
+  },
+  {
+    "name": "invalid rate 8000.0",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": 8000.0
+    },
+    "expected": null
+  },
+  {
+    "name": "invalid rate 8001",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": 8001
+    },
+    "expected": null
+  },
+  {
+    "name": "invalid rate '8000'",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": "8000"
+    },
+    "expected": null
+  },
+  {
+    "name": "invalid rate -8000",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      },
+      "sampleRate": -8000
+    },
+    "expected": null
+  },
+  {
+    "name": "wrong call",
+    "manifest": {
+      "callId": "wrong",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "fixture-peer"
+      }
+    },
+    "expected": null
+  },
+  {
+    "name": "wrong account",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "foreign-account",
+        "peerRef": "fixture-peer"
+      }
+    },
+    "expected": null
+  },
+  {
+    "name": "wrong peer",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": "foreign-peer"
+      }
+    },
+    "expected": null
+  },
+  {
+    "name": "missing peer",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account"
+      }
+    },
+    "expected": null
+  },
+  {
+    "name": "null peer",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": {
+        "accountRef": "fixture-account",
+        "peerRef": null
+      }
+    },
+    "expected": null
+  },
+  {
+    "name": "not dict",
+    "manifest": [],
+    "expected": null
+  },
+  {
+    "name": "peer not dict",
+    "manifest": {
+      "callId": "01234567-89ab-cdef-0123-456789abcdef",
+      "peerFields": []
+    },
+    "expected": null
+  }
+]

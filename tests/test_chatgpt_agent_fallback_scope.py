@@ -5,6 +5,7 @@ browser whenever both registered the same legacy agent id.
 """
 from __future__ import annotations
 
+from account_bindings import enroll
 from universal_userio import adapters, agent_channel
 from universal_userio.adapters import ChatGPTWebOutbox
 from universal_userio.contracts import ReplyDraft
@@ -46,6 +47,7 @@ def test_chatgpt_agent_fallback_targets_the_sending_user_queue(tmp_path, monkeyp
         "chatgpt:work", "chat-ref-alice", user_id=alice.user_id)
     store.bind_channel_route(
         user_id=alice.user_id, source="chatgpt:work", route_id="chatgpt:work")
+    enroll(store, "chatgpt:work", "chatgpt", user_id=alice.user_id)
     store.add_draft(ReplyDraft(
         id="d-fallback-1", conversation_id=conversation["id"],
         body="reply for alice", status="proposed"), user_id=alice.user_id)

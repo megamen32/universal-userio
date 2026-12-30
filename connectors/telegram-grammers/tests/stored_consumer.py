@@ -10,10 +10,16 @@ import urllib.request
 
 from universal_userio.contracts import InboxMessage
 from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+from universal_userio.mcp_compaction import compact_tool_result
 from universal_userio.mcp_surface import UserIOMcpSurface
 from universal_userio.mcp_transport import json_rpc_response
 from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
+
+def shown(key, value):
+    """What an MCP reader gets: tool answers leave out empty fields; the connector itself answers in full."""
+    return compact_tool_result("userio.channels.read", {key: value})[key]
+
 
 with tempfile.TemporaryDirectory() as directory:
     db = Path(directory) / "test.sqlite3"
@@ -72,11 +78,11 @@ with tempfile.TemporaryDirectory() as directory:
         response = json_rpc_response(surface, {"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"userio.channels.read", "arguments":{"channel":"telegram", "chat_id":chat}}})
         actual = response["result"]["structuredContent"]["chat"]
         expected = store.conversation(chat, user_id=owner, text_limit=65536)
-        assert actual == expected, (actual, expected)
+        assert actual == shown("chat", expected), (actual, expected)
         assert len(actual["messages"]) == 1 and len(actual["messages"][0]["attachments"]) == 2
         msgid = actual["messages"][0]["message_id"]
         message_response = json_rpc_response(surface, {"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"userio.channels.read", "arguments":{"channel":"telegram", "message_id":msgid}}})
-        assert message_response["result"]["structuredContent"]["message"] == store.message(msgid, source="telegram", user_id=owner)
+        assert message_response["result"]["structuredContent"]["message"] == shown("message", store.message(msgid, source="telegram", user_id=owner))
         request = {"version":1,"request_id":"test","operation":"channels.read","account_ref":account,"input":{"message_id":msgid}}
         assert connector.execute(request)["result"]["message"] == store.message(msgid, source="telegram", user_id=owner)
         request["input"] = {"chat_id":secret_chat}

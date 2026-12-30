@@ -1,0 +1,366 @@
+//! Local, private ABI3 bindings. The Rust core owns all pure semantics.
+use pyo3::{
+    exceptions::PyValueError,
+    prelude::*,
+    types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple},
+    IntoPyObjectExt,
+};
+use serde_json::{Map, Number, Value};
+mod message_projection;
+use message_projection::evaluate_message_pairs;
+
+// A bounded batch of the existing v1 envelopes, not a new domain command.
+const MAX_BATCH: usize = 4096;
+const MAX_DEPTH: usize = 127;
+
+fn invalid_request() -> PyErr {
+    PyValueError::new_err("invalid_core_request")
+}
+
+// Only plain builtin JSON-compatible values. Never call arbitrary Python
+// conversion hooks, coerce booleans to numbers, or normalize object keys.
+// Depth also bounds cycles without walking an arbitrary object graph.
+fn from_python(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
+    if depth > MAX_DEPTH {
+        return Err(invalid_request());
+    }
+    if value.is_none() {
+        return Ok(Value::Null);
+    }
+    if let Ok(value) = value.cast_exact::<PyString>() {
+        return Ok(Value::String(
+            value.to_str().map_err(|_| invalid_request())?.to_owned(),
+        ));
+    }
+    if let Ok(value) = value.cast_exact::<PyBool>() {
+        return Ok(Value::Bool(value.is_true()));
+    }
+    if let Ok(value) = value.cast_exact::<PyInt>() {
+        if let Ok(n) = value.extract::<i64>() {
+            return Ok(Value::Number(Number::from(n)));
+        }
+        if let Ok(n) = value.extract::<u64>() {
+            return Ok(Value::Number(Number::from(n)));
+        }
+        // serde_json's existing wire parser owns out-of-range numeric semantics.
+        // Exact builtin int formatting does not invoke user hooks.
+        return serde_json::from_str(
+            value
+                .str()
+                .map_err(|_| invalid_request())?
+                .to_str()
+                .map_err(|_| invalid_request())?,
+        )
+        .map_err(|_| invalid_request());
+    }
+    if let Ok(value) = value.cast_exact::<PyFloat>() {
+        if !value.value().is_finite() {
+            return Err(invalid_request());
+        }
+        // Preserve the wire parser's decimal-to-f64 rounding, including
+        // negative zero. Floats are uncommon in the hot projection paths.
+        return serde_json::from_str(
+            value
+                .repr()
+                .map_err(|_| invalid_request())?
+                .to_str()
+                .map_err(|_| invalid_request())?,
+        )
+        .map_err(|_| invalid_request());
+    }
+    if let Ok(value) = value.cast_exact::<PyDict>() {
+        let mut object = Map::new();
+        for (key, item) in value.iter() {
+            let key = key
+                .cast_exact::<PyString>()
+                .map_err(|_| invalid_request())?;
+            let key = key.to_str().map_err(|_| invalid_request())?.to_owned();
+            object.insert(key, from_python(&item, depth + 1)?);
+        }
+        return Ok(Value::Object(object));
+    }
+    if let Ok(value) = value.cast_exact::<PyList>() {
+        return value
+            .iter()
+            .map(|item| from_python(&item, depth + 1))
+            .collect::<PyResult<Vec<_>>>()
+            .map(Value::Array);
+    }
+    if let Ok(value) = value.cast_exact::<PyTuple>() {
+        return value
+            .iter()
+            .map(|item| from_python(&item, depth + 1))
+            .collect::<PyResult<Vec<_>>>()
+            .map(Value::Array);
+    }
+    Err(invalid_request())
+}
+
+fn to_python<'py>(py: Python<'py>, value: Value) -> PyResult<Bound<'py, PyAny>> {
+    match value {
+        Value::Null => Ok(py.None().into_bound(py)),
+        Value::Bool(v) => v.into_bound_py_any(py),
+        Value::String(v) => v.into_bound_py_any(py),
+        Value::Number(v) => {
+            if let Some(n) = v.as_i64() {
+                n.into_bound_py_any(py)
+            } else if let Some(n) = v.as_u64() {
+                n.into_bound_py_any(py)
+            } else {
+                v.as_f64()
+                    .ok_or_else(|| PyValueError::new_err("invalid_core_response"))?
+                    .into_bound_py_any(py)
+            }
+        }
+        Value::Array(values) => {
+            let result = PyList::empty(py);
+            for item in values {
+                result.append(to_python(py, item)?)?;
+            }
+            Ok(result.into_any())
+        }
+        Value::Object(values) => {
+            let result = PyDict::new(py);
+            for (key, item) in values {
+                result.set_item(key, to_python(py, item)?)?;
+            }
+            Ok(result.into_any())
+        }
+    }
+}
+
+#[pyfunction]
+fn evaluate<'py>(py: Python<'py>, raw: &Bound<'py, PyBytes>) -> PyResult<Bound<'py, PyBytes>> {
+    let request = serde_json::from_slice(raw.as_bytes())
+        .map_err(|_| PyValueError::new_err("invalid_core_request"))?;
+    let result = userio_core::command::execute_pure(&request);
+    let response =
+        serde_json::to_vec(&result).map_err(|_| PyValueError::new_err("invalid_core_response"))?;
+    Ok(PyBytes::new(py, &response))
+}
+
+// Borrow only exact, already validated Python strings. Missing/non-string
+// domain fields are handled by the same typed core as the JSON command.
+fn plain_string<'a>(value: Option<&'a Bound<'_, PyAny>>) -> Option<&'a str> {
+    value?.cast_exact::<PyString>().ok()?.to_str().ok()
+}
+
+fn validate_plain_keys(object: &Bound<'_, PyDict>) -> PyResult<()> {
+    for (key, _) in object.iter() {
+        key.cast_exact::<PyString>()
+            .map_err(|_| invalid_request())?
+            .to_str()
+            .map_err(|_| invalid_request())?;
+    }
+    Ok(())
+}
+
+// Fast path for the exact existing contact command only. Shape or type cases
+// outside the common form retain the generic v1 implementation, including its
+// correlated error encoding. No account discovery or effect dispatch is added.
+fn contact_object_response<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let Ok(request) = request.cast_exact::<PyDict>() else {
+        return Ok(None);
+    };
+    if request.len() != 4 {
+        return Ok(None);
+    }
+    // Reject non-plain keys BEFORE lookup: dict lookup must never invoke
+    // equality/hash hooks on an unsupported Python key object.
+    validate_plain_keys(request)?;
+    let (Some(version), Some(id), Some(operation), Some(input)) = (
+        request.get_item("version")?,
+        request.get_item("request_id")?,
+        request.get_item("operation")?,
+        request.get_item("input")?,
+    ) else {
+        return Ok(None);
+    };
+    let Some(id) = plain_string(Some(&id)) else {
+        return Ok(None);
+    };
+    if version
+        .cast_exact::<PyInt>()
+        .ok()
+        .and_then(|v| v.extract::<u64>().ok())
+        != Some(1)
+        || id.is_empty()
+        || id.chars().count() > 512
+        || plain_string(Some(&operation)) != Some("contact.telegram_projection")
+    {
+        return Ok(None);
+    }
+    let Ok(input) = input.cast_exact::<PyDict>() else {
+        return Ok(None);
+    };
+    if input.len() != 3 {
+        return Ok(None);
+    }
+    validate_plain_keys(input)?;
+    let (Some(account), Some(requested), Some(result)) = (
+        input.get_item("account_ref")?,
+        input.get_item("requested_username")?,
+        input.get_item("result")?,
+    ) else {
+        return Ok(None);
+    };
+    let (Some(account), Some(requested)) =
+        (plain_string(Some(&account)), plain_string(Some(&requested)))
+    else {
+        return Ok(None);
+    };
+    let Ok(result) = result.cast_exact::<PyDict>() else {
+        return Ok(None);
+    };
+
+    Ok(Some(contact_response(py, id, account, requested, result)?))
+}
+
+// Shared exact contact object projection. Both ABI entry points retain the
+// same graph validation, core algorithm and correlated result envelope.
+fn contact_response<'py>(
+    py: Python<'py>,
+    id: &str,
+    account: &str,
+    requested: &str,
+    result: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use userio_core::contact_projection::{project, ContactFields};
+
+    // Preserve generic graph validation even for unused provider metadata.
+    // Common exact strings are validated without allocating a serde value;
+    // all other values use the existing recursive validator/converter at
+    // their original envelope depth. No unsupported graph is silently dropped.
+    // Collect only the five domain fields while validating the complete graph.
+    // Avoid a second traversal through Python's hash lookup API. Exact keys
+    // are compared as validated Rust strings, never through Python key hooks.
+    let (mut peer, mut username, mut name, mut account_ref, mut account_id) =
+        (None, None, None, None, None);
+    for (key, value) in result.iter() {
+        let key = key
+            .cast_exact::<PyString>()
+            .map_err(|_| invalid_request())?
+            .to_str()
+            .map_err(|_| invalid_request())?;
+        if let Ok(value) = value.cast_exact::<PyString>() {
+            value.to_str().map_err(|_| invalid_request())?;
+        } else if !value.is_none() && value.cast_exact::<PyBool>().is_err() {
+            from_python(&value, 3)?;
+        }
+        match key {
+            "peer_id" => peer = Some(value),
+            "username" => username = Some(value),
+            "name" => name = Some(value),
+            "account_ref" => account_ref = Some(value),
+            "account_id" => account_id = Some(value),
+            _ => {}
+        }
+    }
+    let name = match name.as_ref() {
+        None => Some(None),
+        Some(value) if value.is_none() => Some(None),
+        Some(value) => plain_string(Some(value)).map(Some),
+    };
+    let account_matches = [account_ref.as_ref(), account_id.as_ref()]
+        .into_iter()
+        .all(|value| value.is_none() || plain_string(value) == Some(account));
+    let fields = ContactFields {
+        peer: plain_string(peer.as_ref()),
+        username: plain_string(username.as_ref()),
+        name,
+        account_matches,
+    };
+    let response = PyDict::new(py);
+    response.set_item("version", 1)?;
+    response.set_item("request_id", id)?;
+    match project(account, requested, Some(fields)) {
+        Err(code) => {
+            response.set_item("ok", false)?;
+            let error = PyDict::new(py);
+            error.set_item("code", code)?;
+            response.set_item("error", error)?;
+        }
+        Ok(value) => {
+            response.set_item("ok", true)?;
+            let result = PyDict::new(py);
+            result.set_item("valid", value.is_some())?;
+            if let Some(value) = value {
+                result.set_item("peer_id", value.peer)?;
+                result.set_item("username", value.username)?;
+                result.set_item("display_name", value.display_name.as_ref())?;
+            }
+            response.set_item("result", result)?;
+        }
+    }
+    Ok(response.into_any())
+}
+
+// The selected single-contact consumer avoids a generic singleton batch.
+// Strict plain types and explicit correlated error handling remain required.
+#[pyfunction]
+fn evaluate_contact<'py>(
+    py: Python<'py>,
+    request_id: &Bound<'py, PyAny>,
+    account: &Bound<'py, PyAny>,
+    requested: &Bound<'py, PyAny>,
+    result: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let id = plain_string(Some(request_id)).ok_or_else(invalid_request)?;
+    if id.is_empty() || id.chars().count() > 512 {
+        return Err(invalid_request());
+    }
+    let account = plain_string(Some(account)).ok_or_else(invalid_request)?;
+    let requested = plain_string(Some(requested)).ok_or_else(invalid_request)?;
+    let result = result.cast_exact::<PyDict>().map_err(|_| invalid_request())?;
+    contact_response(py, id, account, requested, result)
+}
+
+/// Evaluate independent v1 requests in order using the existing pure
+/// allowlist. Logical errors retain their own correlated envelopes; invalid
+/// Python object graphs abort the call with no partial result.
+#[pyfunction]
+fn evaluate_batch<'py>(
+    py: Python<'py>,
+    requests: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyList>> {
+    let requests = requests
+        .cast_exact::<PyList>()
+        .map_err(|_| invalid_request())?;
+    if requests.is_empty() || requests.len() > MAX_BATCH {
+        return Err(invalid_request());
+    }
+    let responses = PyList::empty(py);
+    for request in requests.iter() {
+        // Keep one request/result in Rust memory at a time; effects are never
+        // performed within this command boundary.
+        request
+            .cast_exact::<PyDict>()
+            .map_err(|_| invalid_request())?;
+        // The selected contact consumer makes exactly one independent call.
+        // Leave the generic multi-operation path untouched.
+        if requests.len() == 1 {
+            if let Some(response) = contact_object_response(py, &request)? {
+                responses.append(response)?;
+                continue;
+            }
+        }
+        let request = from_python(&request, 0)?;
+        responses.append(
+            to_python(py, userio_core::command::execute_pure(&request))
+                .map_err(|_| PyValueError::new_err("invalid_core_response"))?,
+        )?;
+    }
+    Ok(responses)
+}
+
+#[pymodule]
+fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(evaluate, module)?)?;
+    module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
+    module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
+    module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;
+    Ok(())
+}

@@ -160,7 +160,7 @@ def test_registered_connector_serves_indexed_media_over_http(tmp_path):
         connector.shutdown(); connector.server_close(); thread.join(); store.close()
 
 
-def test_other_registered_provider_http_metadata_and_raw(tmp_path):
+def check_other_registered_provider_http_metadata_and_raw(tmp_path, evaluator=None):
     from http.server import BaseHTTPRequestHandler
     from universal_userio.contracts import InboxMessage
     from universal_userio.store import SQLiteUserIOStore
@@ -189,9 +189,11 @@ def test_other_registered_provider_http_metadata_and_raw(tmp_path):
                            can_read=True, can_reply=False, credential_ref='fixture')
     service = UserIOService(store, None, None)
     cid, _ = service.receive(InboxMessage('synthetic', 'item-1', 'fixture', 'fixture', 1, peer_id='peer',
-        attachments=({'kind':'file','filename':'sample.txt','content_type':'text/plain','size':20},)),
+        attachments=({'kind':'file','filename':'sample.txt','content_type':'text/plain','size':20,'idx':0},
+                     {'kind':'file','idx':1,'filename':'stored.pdf','content_type':'application/pdf','size':12})),
         route_id='synthetic', account_ref='synthetic:one')
     message = store.conversation(cid, user_id=user)['messages'][0]['message_id']
+    store._core_read_evaluator = evaluator
     connector = ThreadingHTTPServer(('127.0.0.1', 0), Connector)
     ct = threading.Thread(target=connector.serve_forever, daemon=True); ct.start()
     service.connector_registry = ConnectorRegistry({(user, 'synthetic:one'): [
@@ -208,7 +210,16 @@ def test_other_registered_provider_http_metadata_and_raw(tmp_path):
             assert response.read() == b'other synthetic file'
         assert len(calls) == 1 and calls[0]['account_ref'] == 'synthetic:one'
         state['metadata'] = True
-        with get(root) as response: assert json.load(response)['filename'] == 'declared.txt'
+        with get(root + '?attachment_index=1') as response:
+            metadata = json.load(response)
+        assert (metadata['filename'], metadata['content_type'], metadata['size']) == ('declared.txt', 'text/plain', 20)
+        assert (metadata['attachments'][1]['filename'], metadata['attachments'][1]['content_type'],
+                metadata['attachments'][1]['size']) == ('declared.txt', 'text/plain', 20)
+        assert metadata['attachments'][0]['filename'] == 'sample.txt'
+        assert metadata['download_url'].endswith('/raw?attachment_index=1')
+        assert metadata['attachments'][1]['download_url'] == metadata['download_url']
+        assert metadata['attachments'][0]['download_url'].endswith('/raw?attachment_index=0')
+        assert calls[-1]['input']['attachment_index'] == 1
         assert len(calls) == 2 and calls[-1]['operation'] == 'http.media.metadata'
         service.connector_registry.local_media_factories['synthetic'] = lambda *_: pytest.fail('explicit binding fell through')
         existing = service.connector_registry.registrations[(user, 'synthetic:one')][0]
@@ -219,6 +230,51 @@ def test_other_registered_provider_http_metadata_and_raw(tmp_path):
     finally:
         server.shutdown(); server.server_close(); thread.join()
         connector.shutdown(); connector.server_close(); ct.join(); store.close()
+
+
+def test_other_registered_provider_http_metadata_and_raw(tmp_path):
+    check_other_registered_provider_http_metadata_and_raw(tmp_path)
+
+
+def test_selected_metadata_projection_through_actual_registered_http_route(tmp_path):
+    requests = []
+    def evaluator(raw):
+        request = json.loads(raw)
+        assert request['operation'] == 'attachment.project_metadata'
+        requests.append(request['input'])
+        return json.dumps({'version':1,'request_id':request['request_id'],'ok':True,
+                           'result':request['input']}).encode()
+    check_other_registered_provider_http_metadata_and_raw(tmp_path,evaluator)
+    assert requests == [{'filename':'declared.txt','content_type':'text/plain','size_decimal':'20'}]
+
+
+@pytest.mark.parametrize('metadata, expected', [
+    ({'filename':'файл.txt','content_type':'text/plain','size':0,'provider_url':'discard'},
+     {'filename':'файл.txt','content_type':'text/plain','size':0}),
+    ({'filename':'','content_type':'','size':2**100}, {'filename':'','content_type':'','size':2**100}),
+    ({'filename':'file','content_type':'text/plain','size':True}, None),
+    ({'filename':'file','content_type':'text/plain','size':-1}, None),
+    ({'filename':['file'],'content_type':'text/plain','size':1}, None),
+    ({'filename':'file','content_type':None,'size':1}, None),
+])
+def test_metadata_reference_display_contract(metadata,expected):
+    from universal_userio.http_api import _project_attachment_metadata
+    assert _project_attachment_metadata(metadata) == expected
+
+
+@pytest.mark.parametrize('failure',['exception','wrong-id','invented-filename','invented-size','extra'])
+def test_selected_metadata_rejects_invalid_returns_without_fallback(failure):
+    from universal_userio.http_api import _project_attachment_metadata
+    def evaluator(raw):
+        request = json.loads(raw)
+        if failure == 'exception': raise RuntimeError('synthetic failure')
+        result = request['input']
+        if failure == 'wrong-id': request['request_id'] = 'foreign'
+        if failure == 'invented-filename': result['filename'] = 'foreign'
+        if failure == 'invented-size': result['size_decimal'] = '2'
+        if failure == 'extra': result['private'] = 'discard'
+        return json.dumps({'version':1,'request_id':request['request_id'],'ok':True,'result':result}).encode()
+    assert _project_attachment_metadata({'filename':'file','content_type':'text/plain','size':1},evaluator=evaluator) is None
 
 
 def test_local_binding_capabilities_choose_http_handlers(tmp_path):
@@ -277,7 +333,17 @@ def test_max_web_upload_stages_original_bytes_without_provider_send(web,filename
     request,cid,reads,transport=web
     payload={'filename':filename,'mime_type':mime,'data_base64':base64.b64encode(data).decode(),
              'sha256':hashlib.sha256(data).hexdigest(),'request_id':'web-upload-fixture-00001'}
+    status_path=f'/v1/conversations/{cid}/uploads?request_id='+payload['request_id']
+    absent=request(status_path)
+    assert absent[0]==200 and json.loads(absent[2])=={'state':'absent'}
     first=request(f'/v1/conversations/{cid}/uploads',method='POST',payload=payload)
+    recovered=request(status_path)
+    assert recovered[0]==200
+    receipt=json.loads(recovered[2])
+    assert receipt['state']=='staged' and receipt['sha256']==payload['sha256']
+    assert receipt['upload_id']==json.loads(first[2])['upload_id']
+    assert request(status_path,authenticated=False)[0]==401
+
     replay=request(f'/v1/conversations/{cid}/uploads',method='POST',payload=payload)
     assert first[0]==replay[0]==201
     meta=json.loads(first[2]);assert meta['filename']==filename and meta['size']==len(data)

@@ -1,0 +1,252 @@
+[
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/mail",
+    "source": "mail",
+    "status": 200,
+    "body": {
+      "source": "mail",
+      "cursor": "fixture-mail-cursor",
+      "recent_message_ids": [
+        "case-like",
+        "deleted",
+        "conversation-source",
+        "same-id",
+        "same-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/gmail",
+    "source": "gmail",
+    "status": 200,
+    "body": {
+      "source": "gmail",
+      "cursor": "",
+      "recent_message_ids": [
+        "case-like",
+        "deleted",
+        "conversation-source",
+        "same-id",
+        "same-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/email",
+    "source": "email",
+    "status": 200,
+    "body": {
+      "source": "email",
+      "cursor": null,
+      "recent_message_ids": [
+        "case-like",
+        "deleted",
+        "conversation-source",
+        "same-id",
+        "same-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/gmail%3Afixture",
+    "source": "gmail:fixture",
+    "status": 200,
+    "body": {
+      "source": "gmail:fixture",
+      "cursor": null,
+      "recent_message_ids": [
+        "deleted"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/GMAIL",
+    "source": "GMAIL",
+    "status": 200,
+    "body": {
+      "source": "GMAIL",
+      "cursor": null,
+      "recent_message_ids": [
+        "uppercase"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/matrix",
+    "source": "matrix",
+    "status": 200,
+    "body": {
+      "source": "matrix",
+      "cursor": "fixture-matrix-cursor",
+      "recent_message_ids": [
+        "matrix-prefixed",
+        "matrix-exact"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/matrix%3Afixture",
+    "source": "matrix:fixture",
+    "status": 200,
+    "body": {
+      "source": "matrix:fixture",
+      "cursor": null,
+      "recent_message_ids": [
+        "matrix-prefixed"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/%20%1csource+plus%20?ignored=1",
+    "source": "source+plus",
+    "status": 200,
+    "body": {
+      "source": "source+plus",
+      "cursor": "fixture-plus-cursor",
+      "recent_message_ids": [
+        "plus-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/source%2Fwith%2Fslash",
+    "source": "source/with/slash",
+    "status": 200,
+    "body": {
+      "source": "source/with/slash",
+      "cursor": null,
+      "recent_message_ids": [
+        "slash-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/source/with/slash",
+    "source": "source/with/slash",
+    "status": 200,
+    "body": {
+      "source": "source/with/slash",
+      "cursor": null,
+      "recent_message_ids": [
+        "slash-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/%D0%B8%D1%81%D1%82%D0%BE%D1%87%D0%BD%D0%B8%D0%BA",
+    "source": "источник",
+    "status": 200,
+    "body": {
+      "source": "источник",
+      "cursor": null,
+      "recent_message_ids": [
+        "unicode-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/literal%253A",
+    "source": "literal%3A",
+    "status": 200,
+    "body": {
+      "source": "literal%3A",
+      "cursor": "fixture-percent-cursor",
+      "recent_message_ids": [
+        "percent-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/odd%ZZ",
+    "source": "odd%ZZ",
+    "status": 200,
+    "body": {
+      "source": "odd%ZZ",
+      "cursor": null,
+      "recent_message_ids": [
+        "bad-percent-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/%FF",
+    "source": "�",
+    "status": 200,
+    "body": {
+      "source": "�",
+      "cursor": null,
+      "recent_message_ids": [
+        "replacement-id"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/unknown",
+    "source": "unknown",
+    "status": 200,
+    "body": {
+      "source": "unknown",
+      "cursor": null,
+      "recent_message_ids": []
+    }
+  },
+  {
+    "owner": "owner-b",
+    "target": "/v1/source-cursors/mail",
+    "source": "mail",
+    "status": 200,
+    "body": {
+      "source": "mail",
+      "cursor": "foreign-cursor",
+      "recent_message_ids": [
+        "foreign-mail"
+      ]
+    }
+  },
+  {
+    "owner": "owner-b",
+    "target": "/v1/source-cursors/matrix",
+    "source": "matrix",
+    "status": 200,
+    "body": {
+      "source": "matrix",
+      "cursor": null,
+      "recent_message_ids": [
+        "foreign-matrix"
+      ]
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/",
+    "source": "",
+    "status": 400,
+    "body": {
+      "error": "source is required"
+    }
+  },
+  {
+    "owner": "owner-a",
+    "target": "/v1/source-cursors/%20%1C",
+    "source": "",
+    "status": 400,
+    "body": {
+      "error": "source is required"
+    }
+  }
+]

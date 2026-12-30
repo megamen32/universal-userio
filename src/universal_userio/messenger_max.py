@@ -221,6 +221,111 @@ class MaxMessengerProvider:
         else: raise ValueError('MAX operation unsupported')
         return {'account_ref':self.account_ref,'peer_id':e['peer_id'],**result}
 
+    def supports_mutation_readback(self, envelope):
+        # Native GET_MESSAGE carries the original message and edit state.
+        # Attachment bytes, the actual user's reaction and typing lifetime
+        # have no equally reliable read contract in the current adapter.
+        return envelope.get('action') in {'reply','edit'}
+
+    def readback_mutation(self, envelope, receipt=None):
+        """Read only the exact approved message or original stable CID.
+
+        A missing bounded history page is not proof of non-submission.
+        An acknowledged native ID plus its actual payload is positive proof;
+        without the ACK, the stable client ID must match exactly.
+        """
+        e=envelope
+        if (not self.supports_mutation_readback(e) or
+                (e.get('account_ref'),e.get('user_id'))!=(self.account_ref,self.authorized_user)):
+            return None
+        peer,source=str(e.get('peer_id','')),str(e.get('source_provider_message_id',''))
+        if not peer.lstrip('-').isdigit() or not source.isdigit() or int(source)<=0:
+            return None
+        action=e['action']; payload=e['payload']
+        def actual_own():
+            own=_own_id(self.client)
+            expected=str(getattr(self.client,'expected_user_id','') or '')
+            return own if own and (not expected or own==expected) else ''
+        def row_scope(row,mid):
+            return (isinstance(row,dict) and str(row.get('id',''))==mid and
+                    (row.get('chatId') is None or str(row['chatId'])==peer) and
+                    bool(actual_own()) and str(row.get('sender',''))==actual_own())
+        def complete(mid):
+            return {**(receipt or {}),'account_ref':self.account_ref,'peer_id':peer,
+                    'provider_message_id':mid,'receipt':(receipt or {}).get('receipt') or
+                        'max-native-readback:'+e['action_id']}
+        def valid_mid(value):
+            return isinstance(value,str) and value.isdigit() and int(value)>0
+        mid=None
+        if receipt is not None:
+            if (not isinstance(receipt,dict) or
+                    (receipt.get('account_ref'),str(receipt.get('peer_id'))) != (self.account_ref,peer)
+                    or not valid_mid(receipt.get('provider_message_id')) or not receipt.get('receipt')):
+                return None
+            mid=receipt['provider_message_id']
+        if action=='edit':
+            if mid is not None and mid!=source:return None
+            native=self.client.get_message(chat_id=peer,message_id=source)
+            if not row_scope(native,source) or native.get('text')!=payload['text']:
+                return None
+            original=e.get('source_binding') or {}
+            current=self._native_binding(e,native)
+            # Edit changes text and edit timestamp, never account, message,
+            # author, direction, thread or original reply anchor.
+            immutable=('account_ref','peer_id','provider_message_id','author_id','direction',
+                       'thread_id','reply_to_provider_message_id')
+            if (current.get('direction')!='outgoing' or
+                    any(current.get(key)!=original.get(key) for key in immutable) or
+                    current['edited_at']<int(original.get('edited_at') or 0)):
+                return None
+            return complete(source)
+        cid=int(hashlib.sha256(e['action_id'].encode()).hexdigest()[:13],16)
+        def matches(row,mid,*,require_cid):
+            if (not row_scope(row,mid) or mid==source or row.get('text')!=payload['text']
+                    or row.get('updateTime') or row.get('type') not in (None,'USER')):
+                return False
+            if (require_cid or row.get('cid') is not None) and str(row.get('cid'))!=str(cid):
+                return False
+            link=row.get('link')
+            if not isinstance(link,dict) or link.get('type')!='REPLY':return False
+            linked=link.get('message') if isinstance(link.get('message'),dict) else {}
+            targets=[str(value) for value in (link.get('messageId'),linked.get('id')) if value is not None]
+            if not targets or any(value!=source for value in targets):return False
+            # A generated URL preview may accompany the same text; arbitrary
+            # native attachments would prove a different message operation.
+            return all(isinstance(item,dict) and item.get('_type')=='SHARE'
+                       for item in row.get('attaches') or [])
+        if mid is not None:
+            row=self.client.get_message(chat_id=peer,message_id=mid)
+            return complete(mid) if matches(row,mid,require_cid=False) else None
+
+        # Lost ACK: bounded, account/peer-scoped history narrows candidates;
+        # each candidate is re-read by its exact provider ID for native CID.
+        seen=set(); matches_ids=[]; cursor=None
+        for _ in range(2):
+            rows=self.client.history(peer,backward=100,before=cursor)
+            if not isinstance(rows,list) or len(rows)>100:return None
+            timestamps=[]
+            for row in rows:
+                if not isinstance(row,dict):continue
+                stamp=row.get('time')
+                if type(stamp) is int and stamp>0:timestamps.append(stamp)
+                candidate=str(row.get('id') or '')
+                if (not valid_mid(candidate) or candidate in seen or
+                        not row_scope(row,candidate) or row.get('text')!=payload['text']):
+                    continue
+                seen.add(candidate)
+                if len(seen)>8:return None
+                native=self.client.get_message(chat_id=peer,message_id=candidate)
+                if matches(native,candidate,require_cid=True):
+                    matches_ids.append(candidate)
+                    if len(matches_ids)>1:return None
+            if len(rows)<100 or not timestamps:break
+            oldest=min(timestamps)
+            if cursor is not None and oldest>=cursor:break
+            cursor=oldest
+        return complete(matches_ids[0]) if len(matches_ids)==1 else None
+
     def project_receipt(self,e,result):
         if e['action'] not in {'reply','edit','sticker','file'}: return
         row=self.client.get_message(chat_id=e['peer_id'],message_id=result['provider_message_id'])

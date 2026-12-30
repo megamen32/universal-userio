@@ -18,6 +18,7 @@ from .contact_keys import is_email_source, mail_address, peer_conversation_key
 from .contact_start import ContactStartError
 from .contracts import DeliveryNotSubmittedError, DraftGenerator, InboxMessage, OutboxClient, ReplyDraft
 from .store import SQLiteUserIOStore
+from .rust_core_binding import store_read_evaluator
 
 
 _LOG = logging.getLogger(__name__)
@@ -119,6 +120,9 @@ class UserIOService:
         from .auto_replies import AutoReplyRules
         self.auto_reply_rules = AutoReplyRules(self)
         self.add_inbound_listener(self.auto_reply_rules.on_inbound)
+        from .account_binding import bind_existing, follow_enrollment
+        bind_existing(self)
+        follow_enrollment(self)
 
     def qualify_task_contact(
         self, *, issuer, task_id: str, actor_id: str,
@@ -166,6 +170,18 @@ class UserIOService:
             return None
         file_ref = message_id
         try:
+            if key == "telegram":
+                # Registered account media must stay on its existing owner.
+                # The internal AI loader uses the exact owning user, never a
+                # global principal or a provider-specific transport fallback.
+                from .connector_download import configured_download
+                principal = self._store.user(user_id)
+                if principal is None or principal.user_id != user_id:
+                    return None
+                file = configured_download(self._store, self, principal,
+                    "telegram:" + message_id, int(attachment.get("idx") or 0), _AI_IMAGE_MAX_BYTES)
+                if file is not None:
+                    return file
             adapter = adapter_type(self._store, self, user_id)
             bounded = getattr(adapter, "download_for_ai", None)
             if not callable(bounded):
@@ -289,7 +305,8 @@ class UserIOService:
                 else f"phone:{account_ref}:call:{message.sender}")
         else:
             conversation_key = peer_conversation_key(
-                message.source, account_ref, message.peer_id, message.sender, native_sms=native_sms)
+                message.source, account_ref, message.peer_id, message.sender, native_sms=native_sms,
+                evaluator=store_read_evaluator(self._store))
         conversation_id = self._store.conversation_id_for_key(
             conversation_key, user_id=user_id,
             account_ref=account_ref if message.source == 'phone' and account_ref else None,
@@ -312,6 +329,8 @@ class UserIOService:
             message, conversation_id=conversation_id, policy=policy, user_id=user_id,
             conversation_key=conversation_key, account_ref=account_ref, passive=passive,
         )
+        # REMOVE_AFTER 2027-03-31: retire process-local post-ingress listener dispatch;
+        # enqueue a durable post-commit effect with the same accepted/nonpassive/provenance/account gates.
         if (not passive and accepted and message.direction == "incoming" and not message.reconciliation
                 and not self._store.account_ai_disabled(account_ref, user_id=user_id)):
             for listener in tuple(self._inbound_listeners):
@@ -539,16 +558,16 @@ class UserIOService:
         return previous
 
     @staticmethod
-    def _bounded_batch(events: list[dict[str, object]], token_budget: int) -> dict[str, object]:
+    def _bounded_batch(events: list[dict[str, object]], token_budget: int, *, evaluator=None) -> dict[str, object]:
         from .store import _estimated_tokens, _prefix_for_tokens
         remaining = max(64, token_budget // 2)
         messages = []
         for event in events:
             text = str(event["body"])
-            body = _prefix_for_tokens(text, min(4000, remaining))
+            body = _prefix_for_tokens(text, min(4000, remaining), evaluator=evaluator)
             if not body and text:
                 break
-            remaining -= _estimated_tokens(body)
+            remaining -= _estimated_tokens(body, evaluator=evaluator)
             messages.append({key: event[key] for key in ("seq", "source", "message_id", "sender", "received_at")} |
                 {"body": body, "body_truncated": body != text})
             if remaining <= 0:
@@ -716,7 +735,7 @@ class UserIOService:
                 history=history, max_drafts=max_drafts,
                 actor_context={**(self._triage_actor_context(event, resolved_user) or {}),
                     **({"owner_messages_after_current": owner_followups} if owner_followups else {}),
-                    **({"incoming_batch": self._bounded_batch(batch_events, int(context_settings["max_token_budget"]))} if batch_events else {})} or None,
+                    **({"incoming_batch": self._bounded_batch(batch_events, int(context_settings["max_token_budget"]), evaluator=store_read_evaluator(self._store))} if batch_events else {})} or None,
                 history_reader=_older_context,
                 cached_summary=cached_summary,
                 initial_context_messages=int(context_settings["message_count"]),
@@ -897,15 +916,37 @@ class UserIOService:
             accounts = self._store.accounts(user_id=user)
             if not any(a['id']==account and a['enabled'] and 'read' in a['capabilities'] for a in accounts):
                 raise ValueError('read account is unavailable')
-            acknowledge = getattr(self.telegram_outbox,'acknowledge',None)
-            if not account or not peer or not callable(acknowledge): raise ValueError('account-bound read receipt unavailable')
+            if not account or not peer: raise ValueError('account-bound read receipt unavailable')
             raw_id = message_id.removeprefix(account+'|')
             if ':' in raw_id:
                 id_peer,provider_id=raw_id.rsplit(':',1)
                 if id_peer!=peer: raise ValueError('read cursor peer mismatch')
             else: provider_id=raw_id
             if not provider_id.isdigit() or int(provider_id)<=0: raise ValueError('invalid Telegram read cursor')
-            acknowledge(account_ref=account,chat_id=peer,message_id=provider_id)
+            registry = getattr(self, 'connector_registry', None)
+            if registry is not None and registry.has_account(user, account):
+                # Explicit human read acknowledgement is distinct from
+                # passive channels.read/history. Never select the old QR
+                # owner for a registered account or mark local read first.
+                maximum = int(provider_id)
+                if maximum > 2**31-1:
+                    raise ValueError('invalid Telegram read cursor')
+                result = registry.execute(user, account, 'read.ack', {
+                    'conversation_id': conversation['id'], 'peer_ref': peer,
+                    'message_id': message_id, 'max_id': maximum,
+                })
+                watermark = result.get('read_inbox_max_id')
+                if (result.get('account_ref') != account or result.get('peer_ref') != peer
+                        or type(result.get('max_id')) is not int or result['max_id'] != maximum
+                        or type(watermark) is not int or not maximum <= watermark <= 2**31-1
+                        or result.get('provider_read_acknowledged') is not True):
+                    raise RuntimeError('Telegram read acknowledgement identity or watermark conflict')
+            else:
+                # Legacy unregistered QR accounts retain their existing route
+                # until the read.ack native cutover gate is verified.
+                acknowledge = getattr(self.telegram_outbox,'acknowledge',None)
+                if not callable(acknowledge): raise ValueError('account-bound read receipt unavailable')
+                acknowledge(account_ref=account,chat_id=peer,message_id=provider_id)
             self._store.telegram_mirror_state(account_ref=account,peer_id=peer,user_id=user,read_inbox_max_id=int(provider_id))
             acknowledged = True
         changed = self._store.mark_read_through(conversation_id,message_id,user_id=user)
@@ -1227,7 +1268,7 @@ class UserIOService:
 
 
 
-    def threaded_reply_supported(self, conversation: dict) -> bool:
+    def threaded_reply_supported(self, conversation: dict, *, user_id: str | None = None) -> bool:
         """Whether this route can deliver a real provider-threaded reply.
 
         Only a route that can carry the approved source anchor qualifies. The
@@ -1237,6 +1278,12 @@ class UserIOService:
         """
         if str(conversation.get("source") or "") != "telegram":
             return False
+        account = str(conversation.get("account_ref") or "")
+        user = self._store._user(user_id)
+        if account and self.connector_registry.has_account(user, account):
+            # The draft goes out through this connector, never through the outbox.
+            return sum('reply' in caps for _, caps in
+                       self.connector_registry.advertised(user, account)) == 1
         outbox = self.telegram_outbox
         if outbox is None:
             return False
@@ -1305,13 +1352,14 @@ class UserIOService:
         if reply_to:
             # There is no default reply target. An anchor is accepted only
             # where the approved send can really thread it.
-            if not self.threaded_reply_supported(conv):
+            if not self.threaded_reply_supported(conv, user_id=user):
                 raise ContactStartError('reply_to_unsupported_for_route')
             anchor = self._reply_anchor(conv, user_id=user, reply_to=reply_to)
         upload_factory = self.draft_upload_factories.get(conv['source'])
         if upload_id and not upload_factory:
             raise ValueError('Канал не поддерживает вложения в черновиках')
-        draft_id = "draft_web_" + hashlib.sha256(f"{user}:{request_id}".encode()).hexdigest()
+        from .draft_status import manual_draft_id
+        draft_id = manual_draft_id(user,request_id)
         media_ids = []
         if media is not None:
             if upload_id or reply_to or not isinstance(media,list) or not 1<=len(media)<=10:
@@ -1648,6 +1696,12 @@ class UserIOService:
             self._store.release_reconciled_delivery(
                 draft_id, user_id=resolved_user_id,
                 expected_generation=attempt_generation, reason="provider_preflight_proved_not_submitted")
+            raise
+        except ValueError as error:
+            if str(error) == "connector_receipt_unknown":
+                raise DeliveryUnavailableError(
+                    "delivery outcome is unknown; reconciliation is required before retry",
+                    code="delivery_outcome_unknown") from None
             raise
         return self._commit_accepted_draft(
             draft_id, receipt, user_id=resolved_user_id,

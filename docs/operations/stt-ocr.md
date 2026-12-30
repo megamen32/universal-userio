@@ -25,9 +25,10 @@ URL and do not invoke the legacy key helper. `USERIO_WHISPER_URL`,
 the corresponding shared settings. The default model is `whisper-1`.
 
 Leave the backend unset to retain legacy HTTP defaults and credential lookup.
-The [Telegram ingress unit](../../deploy/userio-telegram-ingress.service) explicitly
-uses `https://whisper.bezrabotnyi.com/v1/audio/transcriptions`; this is not
-a universal default. Without an explicit backend or voice URL, recordings
+The historical standalone Node Telegram ingress unit used
+`https://whisper.bezrabotnyi.com/v1/audio/transcriptions`; it has been
+removed from source and this is not a universal default. Configure the
+active worker explicitly rather than relying on a retired unit. Without an explicit backend or voice URL, recordings
 using `whisper-1` may first use `USERIO_MESH_CORE_SOCKET` (`stt:whisper-1`).
 Select `http` explicitly to bypass that socket even when OCR uses it.
 

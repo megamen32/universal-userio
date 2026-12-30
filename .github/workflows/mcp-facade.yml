@@ -1,0 +1,24 @@
+name: MCP facade over connectors
+on:
+  pull_request:
+    paths:
+      - 'rust/userio-mcp-facade/**'
+      - '.github/workflows/mcp-facade.yml'
+  push:
+    branches: [main]
+    paths: ['rust/userio-mcp-facade/**']
+permissions:
+  contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Unit tests and MCP protocol tests with synthetic connectors
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 test --locked --manifest-path rust/userio-mcp-facade/Cargo.toml

@@ -113,3 +113,36 @@ def test_matrix_group_recording_is_muted_and_leaves_on_explicit_stop(tmp_path, m
     }]
     assert record["mic_enabled"] is False
     assert record["camera_enabled"] is False
+
+
+def test_matrix_unknown_join_is_not_repeated(tmp_path):
+    class RejectingRoom(FakeRoom):
+        def join(self, **kwargs):
+            self.join_calls.append(kwargs)
+            raise RuntimeError("synthetic transport loss")
+
+    room = RejectingRoom()
+    meetings = MatrixMeetings(
+        Service(),
+        tmp_path,
+        transport_factory=lambda **kwargs: MatrixRTCRecordingTransport(
+            room, account_ref=kwargs["account_ref"], room_id=kwargs["room_id"]
+        ),
+    )
+    started = meetings.start(
+        user_id="synthetic-owner",
+        account_ref="matrix:test-recorder",
+        room_id="!synthetic-room:test",
+        request_id="synthetic-matrix-request-002",
+        max_seconds=30,
+    )
+    wait_for(lambda: meetings.get(started["id"], "synthetic-owner")["status"] == "failed")
+    duplicate = meetings.start(
+        user_id="synthetic-owner",
+        account_ref="matrix:test-recorder",
+        room_id="!synthetic-room:test",
+        request_id="synthetic-matrix-request-002",
+        max_seconds=30,
+    )
+    assert duplicate["id"] == started["id"]
+    assert len(room.join_calls) == 1

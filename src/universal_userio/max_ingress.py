@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import signal
+import socket
 import threading
 import time
 import urllib.request
@@ -200,6 +201,7 @@ def run_loop(sink: MaxIngressClient, client: MaxClient, *, route_id: str = "max"
     stop = stop or threading.Event()
     delay = 3
     ready = False
+    address_unreachable = False
     kinds = {}
     titles = {}
     author_names: dict[str, str] = {}
@@ -223,6 +225,7 @@ def run_loop(sink: MaxIngressClient, client: MaxClient, *, route_id: str = "max"
                 if depth:
                     backfill(sink, client, depth=depth, route_id=route_id, account_id=account_id, stop=stop, author_names=author_names, author_retry=author_retry)
                 ready, delay = True, 3
+                address_unreachable = False
                 log.info("MAX identity and history ready")
             payload = client.dispatch(timeout=1)
             message = dispatch_to_message(payload)
@@ -252,7 +255,12 @@ def run_loop(sink: MaxIngressClient, client: MaxClient, *, route_id: str = "max"
                     envelope['sender_name'] = author_names.get(str(row.get('sender')), '')
                 sink.send_max_message(envelope=envelope, account_id=account_id, route_id=route_id)
         except (TimeoutError, OSError, RuntimeError, ValueError, websocket.WebSocketException) as error:
-            log.warning("MAX reconnect after %s", type(error).__name__)
+            if isinstance(error, (websocket.WebSocketAddressException, socket.gaierror)):
+                if not address_unreachable:
+                    log.warning("MAX is unreachable (DNS/address resolution); retrying")
+                    address_unreachable = True
+            else:
+                log.warning("MAX reconnect after %s", type(error).__name__)
             client.close()
             ready = False
             if stop.wait(delay):

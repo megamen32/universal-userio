@@ -1,3 +1,4 @@
+import {privateReplyRoute,scopedGroupReplies} from './dot-group-private.mjs';
 import {DOT_POLICY} from './dot-policy.mjs';
 import {OWNER,ROOM,textHash} from './dot-relay.mjs';
 import {MAX_IMAGES} from './dot-media.mjs';
@@ -34,6 +35,28 @@ export function resolveMirrorReply(relay,replyTo){
   matches.add(id);
  }
  return matches.size===1?{status:'resolved',receipt:[...matches][0]}:{status:'unresolved',receipt:null};
+}
+async function consumeQuestion(relay,message,receipt,body){
+ const account=relay.botAccountId,peer=relay.peerId;
+ const matches=Object.entries(relay.state.incoming).filter(([,r])=>r.echo===message.reply_to);
+ if(!matches.length)return null;
+ const [key,entry]=matches[0]||[];
+ if(matches.length!==1||key!==`${account}:${peer}:${receipt}`||entry.source!=='telegram'
+    ||entry.status!=='accepted'||!nativeTelegramMessageId(receipt)
+    ||entry.source_message_ids?.length!==1||entry.source_message_ids[0]!==receipt)
+  return {status:'held',reason:'ambiguous_echo'};
+ const hash=body===null?null:textHash(body);
+ const result=await relay.questionApproval({account_ref:account,peer_id:peer,
+  source_provider_message_id:receipt,message_sha256:hash});
+ if(result.status==='ordinary')return null;
+ if(body===null)return {status:'held',reason:'question_shape_requires_review'};
+ if(result.status==='held')return result;
+ if(result.status!=='accepted'||result.question_delivery_state!=='sent'
+    ||result.account_ref!==account||result.peer_id!==peer||result.source_provider_message_id!==receipt
+    ||result.source_message_id!==`${account}|${peer}:${receipt}`||result.message_sha256!==hash
+    ||!/^action_[a-f0-9]{64}$/.test(result.action_id)||result.receipt_ref!=='messenger:'+result.action_id
+    ||!nativeTelegramMessageId(result.provider_message_id))throw Error('invalid_question_receipt');
+ return result;
 }
 function mirrorTopic(relay,message){
  if(!relay.group)return {known:false};
@@ -147,7 +170,11 @@ export class DotMirror{
     if(!old||old.hash!==hash||old.format_hash!==format_hash)state.candidates[m.id]={hash,format_hash,since:this.now()};
    }
    this.relay.save();let changed=false;
-   for(const m of newRows){
+   const retries=rows.slice(0,index+1).filter(m=>state.held[m.id]?.retryQuestion);
+   for(const m of [...retries,...newRows]){
+    const retry=state.held[m.id]?.retryQuestion;
+    if(retry&&(state.held[m.id].hash!==mirrorSourceHash(m)||state.held[m.id].replyTo!==m.reply_to
+      ||state.candidates[m.id]?.format_hash!==formatHash(m)))continue;
     if(!['user','assistant'].includes(m.role)){state.cursor=m.id;continue;}
     const origin=this.relay.mirrorOrigin(m);
     if(origin==='uncertain'){state.status='incoming_origin_uncertain';this.relay.save();return {status:state.status};}
@@ -159,11 +186,41 @@ export class DotMirror{
     if(sensitiveText(m.text)||(!m.text.trim()&&!imageCount)){
      state.held[m.id]={reason:sensitiveText(m.text)?'sensitive_content':'no_visible_text',hash:c.hash};state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;
     }
-    let reply=resolveMirrorReply(this.relay,m.reply_to);
+    const route=scopedGroupReplies(this.relay)?privateReplyRoute(this.relay,m,rows):null;
+    const holdRoute=reason=>{
+     state.held[m.id]={reason,hash:c.hash,replyTo:m.reply_to??null};
+     state.cursor=m.id;delete state.candidates[m.id];changed=true;this.relay.save();
+    };
+    if(route?.hold){holdRoute(route.hold);continue;}
+    if(route?.private){
+     let allowed=false;
+     try{allowed=this.relay.memberPrivateEnabled&&await this.relay.checkPrivateMember(route.peerId);}
+     catch{holdRoute('private_group_membership_unavailable');continue;}
+     if(!allowed){holdRoute('private_group_member_required');continue;}
+    }
+    const peer=route?.peerId??(this.relay.peerId||OWNER);
+    const peerEvidence=route?.private?{peer_id:peer,private_member:true}:{};
+    let reply=route?{status:route.receipt?'resolved':'none',receipt:route.receipt}:resolveMirrorReply(this.relay,m.reply_to);
+    const holdQuestion=(reason,retryQuestion)=>{
+     if(state.held[m.id]?.reason!==reason)console.warn('dot mirror: question held for review:',reason);
+     state.held[m.id]={reason,hash:c.hash,replyTo:m.reply_to,retryQuestion};
+     if(!retry)state.cursor=m.id;
+     if(!retryQuestion)delete state.candidates[m.id];
+     changed=true;
+    };
+    if(this.relay.questionApproval&&m.reply_to&&Object.entries(this.relay.state.incoming).some(([key,r])=>
+      r.source==='telegram'&&r.echo===m.reply_to&&!key.startsWith(`${this.relay.botAccountId}:${this.relay.peerId}:`))){
+     holdQuestion('foreign_account',true);continue;
+    }
+    if(retry&&reply.status!=='resolved')continue;
+    if(reply.status==='unresolved'&&this.relay.questionApproval){
+     console.warn('dot mirror: unverified reply target, keeping ordinary message');
+     reply={status:'none',receipt:null};
+    }
     if(reply.status==='unresolved'){
      state.held[m.id]={reason:'reply_target_unresolved',hash:c.hash};state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;
     }
-    const topic=mirrorTopic(this.relay,m);let autoChain=false;
+    const topic=route?.private?{known:false}:mirrorTopic(this.relay,route?.anchor?{...m,reply_to:route.anchor}:m);let autoChain=false;
     if(reply.status==='none'&&this.relay.group&&typeof this.relay.groupOptions==='function'){
      const context=this.relay.state.groupContext,topicId=context?.currentTopic??null;
      const previous=context?.lastByTopic?.[topicId??'direct'];
@@ -174,6 +231,17 @@ export class DotMirror{
     let parts;try{parts=m.text.trim()?mirrorParts(m,this.relay.labels):[];}catch{state.held[m.id]={reason:'oversize_requires_review',hash:c.hash};state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;}
     let formatted;try{formatted=mirrorPartEntities(m,parts);}catch{state.held[m.id]={reason:'format_requires_review',hash:c.hash};state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;}
     let media=null,caption=null,captionEntities=[];
+    let result;
+    if(this.relay.questionApproval&&m.reply_to&&reply.receipt){
+     if(this.relay.state.outgoing['mirror:'+m.id+':0']){state.blocked='delivery_requires_review';this.relay.save();return {status:state.blocked};}
+     try{result=await consumeQuestion(this.relay,m,reply.receipt,!imageCount&&parts.length===1?parts[0]:null);}
+     catch{holdQuestion('question_requires_review',false);continue;}
+     if(result?.status==='held'){
+      holdQuestion(result.reason,result.reason!=='question_shape_requires_review');continue;
+     }
+     if(!result&&retry)continue;
+     if(!result)console.warn('dot mirror: no verified question, keeping ordinary message');
+    }
     if(imageCount){
      if(typeof this.relay.sendMedia!=='function'){state.status='media_transport_requires_review';this.relay.save();return {status:state.status};}
      // Download, validate and stage ALL images before any irreversible send.
@@ -194,36 +262,53 @@ export class DotMirror{
     }
     const pub={hash:c.hash,format_hash:c.format_hash,role:m.role,reply_to:m.reply_to||null,reply_receipt:reply.receipt,...(topic.known?{topic_id:topic.topicId}:{}),
      receipts:[],media_receipts:[],media_count:imageCount,
-     media_sha256:media?.map(f=>f.sha256)||[],partHashes:parts.map(textHash),partFormats:formatted,status:'sending'};
+     media_sha256:media?.map(f=>f.sha256)||[],partHashes:parts.map(textHash),partFormats:formatted,status:'sending',...peerEvidence};
+    if(result){
+     const key='mirror:'+m.id+':0';
+      const receipt=result.provider_message_id;
+      state.published[m.id]={...pub,status:'accepted',receipts:[receipt],question_receipt_ref:result.receipt_ref};
+      this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,part:0,receipt,receipt_ref:result.receipt_ref};
+      if(!retry)state.cursor=m.id;
+      delete state.held[m.id];delete state.candidates[m.id];changed=true;this.relay.save();continue;
+    }
     state.published[m.id]=pub;this.relay.save();
     if(imageCount){
      const key='mirror:'+m.id+':media:0';
      if(this.relay.state.outgoing[key]){state.blocked='delivery_requires_review';this.relay.save();return {status:state.blocked};}
      this.relay.state.outgoing[key]={status:'send_uncertain',source_id:m.id,kind:'media',
-      media_sha256:pub.media_sha256,part:0};this.relay.save();
+      media_sha256:pub.media_sha256,part:0,...peerEvidence};this.relay.save();
      try{
       // No competing claim: propagate the immutable original source identity.
       // Native claim fence integration belongs to the existing UserIO owner.
-      const receipts=await this.relay.sendMedia(this.relay.peerId||OWNER,media,caption,reply.receipt,{source_message_id:m.id},captionEntities);
+      const sendMedia=route?.private?this.relay.sendPrivateMedia:this.relay.sendMedia;
+      const receipts=await sendMedia.call(this.relay,peer,media,caption,reply.receipt,{source_message_id:m.id},captionEntities);
       if(!Array.isArray(receipts)||!receipts.length||receipts.some(id=>!/^[1-9][0-9]*$/.test(String(id))))throw Error('media_provider_receipt_unknown');
       pub.media_receipts=receipts.map(String);pub.receipts.push(...pub.media_receipts);
       if(topic.known)for(const receipt of pub.media_receipts)observeGroupMessage(this.relay.state,{messageId:receipt,topicId:topic.topicId});
-      this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,kind:'media',part:0,receipts:pub.media_receipts};
+      this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,kind:'media',part:0,receipts:pub.media_receipts,...peerEvidence};
       this.relay.save();
      }catch{state.blocked='delivery_unknown';this.relay.save();return {status:state.blocked};}
     }
     for(let n=0;n<parts.length;n++){
      const key='mirror:'+m.id+':'+n;
      if(this.relay.state.outgoing[key]){state.blocked='delivery_requires_review';this.relay.save();return {status:state.blocked};}
-     this.relay.state.outgoing[key]={status:'send_uncertain',source_id:m.id,part:n};this.relay.save();
+     this.relay.state.outgoing[key]={status:'send_uncertain',source_id:m.id,part:n,...peerEvidence};this.relay.save();
      const target=autoChain&&pub.receipts.length?pub.receipts.at(-1):reply.receipt;
-     try{const receipt=await this.relay.send(this.relay.peerId||OWNER,parts[n],target,formatted[n]);pub.receipts.push(String(receipt));if(topic.known)observeGroupMessage(this.relay.state,{messageId:String(receipt),topicId:topic.topicId});this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,part:n,receipt:String(receipt)};this.relay.save();}
+     try{
+      const send=route?.private?this.relay.sendPrivate:this.relay.send;
+      const receipt=String(await send.call(this.relay,peer,parts[n],target,formatted[n]));
+      if(route?.private&&!nativeTelegramMessageId(receipt))throw Error('private_provider_receipt_unknown');
+      pub.receipts.push(receipt);
+      if(topic.known)observeGroupMessage(this.relay.state,{messageId:receipt,topicId:topic.topicId});
+      this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,part:n,receipt,...peerEvidence};this.relay.save();
+     }
      catch{state.blocked='delivery_unknown';this.relay.save();return {status:state.blocked};}
     }
     pub.status='accepted';state.cursor=m.id;delete state.candidates[m.id];changed=true;this.relay.save();
    }
    for(const m of edits){
     const pub=state.published[m.id],c=state.candidates[m.id];if(!c||this.now()-c.since<this.stableMs)continue;
+    if(pub.question_receipt_ref){state.held[m.id]={reason:'question_edit_requires_approval',hash:c.hash};continue;}
     if(m.format_incomplete){state.held[m.id]={reason:'format_edit_requires_review',hash:c.hash};this.relay.save();continue;}
     if(pub.media_count||(m.attachment_count??m.attachment_names?.length??0)>0){state.held[m.id]={reason:'media_edit_requires_review',hash:c.hash};this.relay.save();continue;}
     if((m.reply_to||null)!==(pub.reply_to||null)){state.held[m.id]={reason:'reply_target_edited_requires_review',hash:c.hash};continue;}
@@ -233,8 +318,15 @@ export class DotMirror{
     if(parts.length!==pub.receipts.length){state.held[m.id]={reason:'edit_part_count_changed',hash:c.hash};continue;}
     if(!Array.isArray(pub.partFormats)||pub.partFormats.length!==parts.length){state.held[m.id]={reason:'edit_original_format_unknown',hash:c.hash};this.relay.save();continue;}
     if(typeof this.relay.edit!=='function'){state.blocked='edit_unavailable';this.relay.save();return {status:state.blocked};}
+    const editPeer=pub.peer_id??(this.relay.peerId||OWNER);
+    if(editPeer!==(this.relay.peerId||OWNER)){
+     const route=privateReplyRoute(this.relay,m,rows);
+     let allowed=false;
+     try{allowed=this.relay.memberPrivateEnabled&&pub.private_member===true&&route.private&&route.peerId===editPeer&&await this.relay.checkPrivateMember(editPeer);}catch{}
+     if(!allowed){state.held[m.id]={reason:'private_edit_requires_review',hash:c.hash};continue;}
+    }
     pub.status='edit_uncertain';this.relay.save();
-    try{for(let n=0;n<parts.length;n++)await this.relay.edit(this.relay.peerId||OWNER,pub.receipts[n],parts[n],pub.partHashes?.[n],formatted[n],pub.partFormats[n]);}
+    try{for(let n=0;n<parts.length;n++)await this.relay.edit(editPeer,pub.receipts[n],parts[n],pub.partHashes?.[n],formatted[n],pub.partFormats[n]);}
     catch{state.blocked='edit_unknown';this.relay.save();return {status:state.blocked};}
     pub.hash=c.hash;pub.format_hash=c.format_hash;pub.partHashes=parts.map(textHash);pub.partFormats=formatted;pub.status='accepted';delete state.held[m.id];delete state.candidates[m.id];changed=true;this.relay.save();
    }

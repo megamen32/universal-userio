@@ -1,0 +1,5 @@
+{
+  "math.rs": {"module": "crate::math", "kind": "pure"},
+  "model.rs": {"module": "crate::model", "kind": "pure"},
+  "clock.rs": {"module": "crate::clock", "kind": "effectful"}
+}

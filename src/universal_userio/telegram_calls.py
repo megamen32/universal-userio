@@ -64,17 +64,21 @@ def relay_request_id(worker_id):
 class TelegramCalls:
     def __init__(self, service, root=None):
         self.service, self.root = service, Path(root or ROOT)
-        self.lock = threading.Lock(); self.active = {}
+        self.lock = threading.RLock(); self.active = {}
 
     def _save(self, record):
-        folder = self.root/record['call_id']
-        if 'store_generation' not in record:
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temporary = folder/('.call-'+uuid.uuid4().hex)
-        with temporary.open('x') as output:
-            os.chmod(temporary,0o600); json.dump(record,output,ensure_ascii=False)
-            output.flush(); os.fsync(output.fileno())
-        os.replace(temporary,folder/'call.json')
+        with self.lock:
+            folder = self.root/record['call_id']
+            previous = folder / "call.json"
+            if previous.exists() and json.loads(previous.read_text()).get("stop_requested") is True:
+                record["stop_requested"] = True
+            if 'store_generation' not in record:
+                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            temporary = folder/('.call-'+uuid.uuid4().hex)
+            with temporary.open('x') as output:
+                os.chmod(temporary,0o600); json.dump(record,output,ensure_ascii=False)
+                output.flush(); os.fsync(output.fileno())
+            os.replace(temporary,folder/'call.json')
 
     def get(self, call_id, user_id):
         call_id=str(uuid.UUID(call_id))
@@ -86,10 +90,14 @@ class TelegramCalls:
         return record
 
     def stop(self, call_id, user_id):
-        record=self.get(call_id,user_id)
         with self.lock:
-            if stop:=self.active.get(record['call_id']): stop.set()
-        return record
+            record=self.get(call_id,user_id)
+            stop=self.active.get(record['call_id'])
+            if stop is not None:
+                record['stop_requested']=True
+                self._save(record)
+                stop.set()
+            return self.get(call_id,user_id)
 
     def validate_generation(self, generation, previous=None):
         proof = _generation_proof(self.root, generation, FENCE_MARKER, 'Telegram')
@@ -250,6 +258,8 @@ class TelegramCalls:
             self._save(record)
             with self.lock: self.active.pop(record['call_id'],None)
 
+    # REMOVE_AFTER 2027-02-28: retire direct Python Telegram relay-call orchestration behind a registered call adapter;
+    # preserve one account/session owner, stable admission and no redial after unknown.
     async def _call(self, record, provider, stop):
         path=PREFIX+quote(record['admission_id'],safe='')
         async def relay(method,suffix,payload=None):

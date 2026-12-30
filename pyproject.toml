@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=68", "setuptools-rust==1.12.0", "wheel==0.45.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -27,6 +27,7 @@ telegram = ["telethon>=1.42,<2", "pydantic>=2", "qrcode>=7,<9", "firecrawl-anydo
 chatgpt = ["curl-cffi>=0.5"]
 max = ["websocket-client>=1.6", "qrcode>=7,<9", "msgpack==1.2.3", "lz4==4.4.5"]
 fast-agent = ["fast-agent-mcp==0.10.43"]
+telemost = ["aiortc==1.14.0", "aiohttp==3.14.4"]
 test = ["pytest>=8,<9"]
 
 [tool.pytest.ini_options]
@@ -36,3 +37,13 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# Mandatory platform extension for every source installation. The existing
+# pinned Cargo lock and ABI3-py310 feature are the single native package source.
+[[tool.setuptools-rust.ext-modules]]
+target = "_userio_core"
+path = "rust/userio-core-python/Cargo.toml"
+binding = "PyO3"
+cargo-manifest-args = ["--locked"]
+rust-version = ">=1.95"
+optional = false

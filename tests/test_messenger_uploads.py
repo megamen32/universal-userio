@@ -118,3 +118,39 @@ def test_metadata_corruption_before_propose_is_refused(case):
     with pytest.raises(ValueError,match='upload_metadata_conflict'):
         api.propose(args['account_ref'],args['conversation_id'],args['source_message_id'],'file',{'upload_id':u['upload_id']},'tampered-metadata-action-123456')
     assert not case[2].calls
+
+@pytest.mark.parametrize('legacy',[False,True])
+def test_upload_counter_read_recovers_lost_response_and_absence(case,legacy):
+    api,args,_=staged(case)
+    identity={k:args[k] for k in ('account_ref','conversation_id','source_message_id','request_id')}
+    absent=dispatch(case,'upload_status',identity,legacy=legacy)
+    assert absent == {'ok':True,'upload':{'state':'absent'}}
+    # The first successful write's HTTP/MCP acknowledgement is lost.
+    api.upload(**args)
+    recovered=dispatch(case,'upload_status',identity,legacy=legacy)
+    assert recovered['ok'] and recovered['upload']['state']=='staged'
+    assert recovered['upload']['sha256']==args['sha256']
+    assert recovered['upload']['filename']==args['filename']
+    assert not case[2].calls and 'data' not in recovered['upload']
+    assert not dispatch(case,'upload_status',identity,legacy=legacy,readonly=True)['ok']
+    assert not dispatch(case,'upload_status',{**identity,'source_message_id':'another-source'},legacy=legacy)['ok']
+    # Availability of provider write route does not erase a durable local receipt.
+    case[2].operations.remove('file_upload')
+    assert dispatch(case,'upload_status',identity,legacy=legacy)==recovered
+    case[2].operations.add('file_upload')
+    assert api.upload(**args)['upload_id']==recovered['upload']['upload_id']
+    assert case[0]._connection.execute('SELECT COUNT(*) FROM messenger_uploads').fetchone()[0]==1
+
+
+def test_upload_counter_read_retains_bound_and_scrubbed_identity(case):
+    api,args,_=staged(case);u=api.upload(**args)
+    identity={k:args[k] for k in ('account_ref','conversation_id','source_message_id','request_id')}
+    a=api.propose(args['account_ref'],args['conversation_id'],args['source_message_id'],'file',
+        {'upload_id':u['upload_id']},'status-bound-action-123456')
+    status=api.upload_status(**identity)
+    assert status['state']=='bound' and status['action_id']==a['id']
+    assert api.approve(a['id'],a['hash'],True)['status']=='accepted'
+    status=api.upload_status(**identity)
+    assert status['state']=='consumed' and status['action_id']==a['id']
+    assert status['sha256']==args['sha256']
+    assert len(case[2].calls)==1

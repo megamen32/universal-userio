@@ -101,10 +101,11 @@ MCP call.
 ### MAX (oneme.ru) adapter
 
 MAX personal accounts have no official API, so the `max` channel speaks the
-same JSON WebSocket protocol (`wss://ws-api.oneme.ru/websocket`, protocol ver
-11) that web.max.ru itself uses. Reuse an authorized personal session and its
-exact stable device ID; the existing rooted Android authorization was verified
-on this transport without a browser or another SMS login. Set `USERIO_MAX_TOKEN`
+current public web client binary WebSocket transport (`wss://api.oneme.ru/websocket`,
+header version 10 and MessagePack). Reuse an authorized personal session and
+its exact stable device ID. Existing Android sessions were verified on the
+previous JSON transport; compatibility with the current endpoint requires
+an authorized live check, not an automatic new login or token replacement. Set `USERIO_MAX_TOKEN`
 and `USERIO_MAX_DEVICE_ID` in the protected environment; optionally point
 `USERIO_MAX_SOCKS` at a `host:port` SOCKS5 proxy to egress from the phone's
 mobile IP. The `userio-max-ingress` service keeps one logged-in session,
@@ -119,7 +120,7 @@ client reports server acceptance, not the peer's device delivery. Bind the
 channel to the owner by default; set `USERIO_MAX_USER_ID` to another user's id
 only after binding that user's `max` channel route. Keep the session token in
 UserIO's private environment file only. Install with the `max` extra
-(`websocket-client`).
+(`websocket-client`, `msgpack`, `lz4`).
 
 The native ingress is bounded to 96/128 MiB, swap 0, one CPU and 16 tasks.
 Set `USERIO_MAX_MANUAL_APPROVE_ONLY=1` for the owner and enable

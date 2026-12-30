@@ -45,6 +45,10 @@ def _seconds(value: str, default: int, *, maximum: int) -> float:
         return float(default)
 
 
+# REMOVE_AFTER 2027-04-30: retire the Python indexing supervisor after the Rust
+# single-writer worker preserves per-user opt-in, budgets, cursors and WAL policy.
+# Coordinate with the scoped semantic/Qwen migration; no index deletion or re-embedding
+# is implied by removing this scheduler.
 class IndexWorker:
     """One bounded worker for every owner who explicitly opted in.
 
@@ -72,8 +76,9 @@ class IndexWorker:
         """Users whose own settings enable semantic search, in a stable order."""
         if self.user_id:
             return [self.user_id]
-        rows = self.store._connection.execute(
-            "SELECT user_id FROM user_search_settings WHERE enabled=1 ORDER BY user_id").fetchall()
+        with self.store._lock:
+            rows = self.store._connection.execute(
+                "SELECT user_id FROM user_search_settings WHERE enabled=1 ORDER BY user_id").fetchall()
         return [str(row["user_id"]) for row in rows]
 
     def next_user(self) -> str | None:

@@ -1,19 +1,31 @@
 """Persistent, user-scoped exact-first search over contacts and retained messages."""
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import time
 import unicodedata
+from collections.abc import Iterable, Iterator
+from itertools import chain
 from typing import Any, Mapping, Sequence
 
 from .semantic_index import body_hash
 from urllib.parse import quote
 from functools import lru_cache
+from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 
 SEARCH_BACKFILL_BATCH = 1_000
+# A cold disk needs milliseconds for each compared text, so the pass for typos has a time limit.
+FUZZY_PAGE = 250
+FUZZY_SECONDS = 2.0
+FUZZY_CLOCK_ROWS = 50
+COVERAGE_SECONDS = 30.0
 
 
+# REMOVE_AFTER 2027-03-15: replace the Python search normalization/UDF with a native
+# Rust function only after golden Unicode/phone fixtures and persisted FTS trigger
+# compatibility pass. Preserve existing search indexes and message identities.
 def normalize(value: object) -> str:
     text = unicodedata.normalize('NFKC', str(value or '')).casefold().replace('ё', 'е')
     # Telephone formatting and @ are presentation, not identity.
@@ -31,8 +43,56 @@ def _execute_schema(db: Any, script: str) -> None:
             statement = ""
 
 
+# All durable schema objects installed by this initialization. The FTS shadow
+# tables are SQLite-owned, not independently created by the application.
+# If a migration adds another object, add it to this guard as well.
+_SEARCH_INIT_OBJECTS = frozenset(
+    {("table", name) for name in (
+        "search_profiles", "search_index_state", "search_documents", "search_fts",
+        "attachment_search_text", "attachment_search_revision", "attachment_search_fts",
+    )}
+    | {("index", name) for name in ("search_documents_chat", "search_documents_contact")}
+    | {("trigger", f"search_{family}_{event}")
+       for family in ("doc", "chat", "contact_names", "search_profiles", "message")
+       for event in ("insert", "update", "delete")}
+    | {("trigger", f"attachment_text_{action}") for action in (
+        "insert", "delete", "replace", "remove", "change", "message_delete", "message_update",
+    )}
+    | {("trigger", f"attachment_revision_{table}_{event}")
+       for table in ("messages", "message_attachments")
+       for event in ("insert", "update", "delete")}
+)
+
+
+def _search_schema_ready(db: sqlite3.Connection) -> bool:
+    names = sorted(name for _, name in _SEARCH_INIT_OBJECTS)
+    objects = {(row[0], row[1]) for row in db.execute(
+        "SELECT type,name FROM sqlite_master WHERE name IN (" + ",".join("?" for _ in names) + ")", names
+    )}
+    if not _SEARCH_INIT_OBJECTS.issubset(objects):
+        return False
+    marker = db.execute(
+        "SELECT value FROM search_index_state WHERE key='text_backfill_complete'"
+    ).fetchone()
+    return marker is not None and type(marker[0]) is str and marker[0] in {"0", "1"}
+
+
 def initialize_search(store: Any) -> None:
     db = store._connection
+    db.create_function('userio_search_text', 1, normalize, deterministic=True)
+    # Inspect one coherent read snapshot. A fully installed schema and its
+    # persisted backfill marker need no startup writer. Existing caller
+    # transactions stay owned by their caller.
+    if db.in_transaction:
+        ready = _search_schema_ready(db)
+    else:
+        db.execute("BEGIN")
+        try:
+            ready = _search_schema_ready(db)
+        finally:
+            db.rollback()
+    if ready:
+        return
     # Reserve the writer before taking a WAL snapshot, avoiding a failed read-to-write upgrade.
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
@@ -82,7 +142,6 @@ def initialize_search(store: Any) -> None:
 
 def _initialize_search(store: Any) -> None:
     db = store._connection
-    db.create_function('userio_search_text', 1, normalize, deterministic=True)
     db.execute('''CREATE TABLE IF NOT EXISTS search_profiles (
         user_id TEXT NOT NULL,conversation_id TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',
         first_name TEXT NOT NULL DEFAULT '',last_name TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',
@@ -139,53 +198,56 @@ def _initialize_search(store: Any) -> None:
 
 def backfill_search(store: Any, *, limit: int = SEARCH_BACKFILL_BATCH) -> dict[str, int | bool]:
     """Populate legacy search rows in bounded, restartable transactions."""
-    db = store._connection
-    limit = max(1, min(int(limit), 10_000))
-    state = db.execute(
-        "SELECT value FROM search_index_state WHERE key='text_backfill_complete'"
-    ).fetchone()
-    if state is not None and str(state[0]) == "1":
-        return {"inserted": 0, "complete": True}
-    contact_select = """SELECT c.user_id,c.id,'contact',userio_search_text(
-        c.sender||' '||COALESCE(c.identity_id,'')||' '||COALESCE(n.name,'')||' '||
-        COALESCE(p.username,'')||' '||COALESCE(p.first_name,'')||' '||
-        COALESCE(p.last_name,'')||' '||COALESCE(p.phone,''))
-        FROM conversations c LEFT JOIN contact_names n
-          ON n.user_id=c.user_id AND n.source=c.source AND n.sender=
-          CASE WHEN c.source IN ('max','phone','vk','yandex') AND c.account_ref!='' AND c.peer_id!=''
-            THEN 'chat:'||c.account_ref||':'||c.peer_id ELSE c.sender END
-        LEFT JOIN search_profiles p
-          ON p.user_id=c.user_id AND p.conversation_id=c.id"""
-    db.execute(
-        "INSERT INTO search_documents(user_id,conversation_id,kind,text) " + contact_select
-        + " WHERE NOT EXISTS (SELECT 1 FROM search_documents d WHERE d.user_id=c.user_id "
-          "AND d.conversation_id=c.id AND d.kind='contact') LIMIT ?",
-        (limit,),
-    )
-    inserted = int(db.execute("SELECT changes()").fetchone()[0])
-    remaining = limit - inserted
-    if remaining:
+    # One bounded batch with no network call: keep it under the lock so
+    # "SELECT changes()" reports this batch and not another thread's write.
+    with store._lock:
+        db = store._connection
+        limit = max(1, min(int(limit), 10_000))
+        state = db.execute(
+            "SELECT value FROM search_index_state WHERE key='text_backfill_complete'"
+        ).fetchone()
+        if state is not None and str(state[0]) == "1":
+            return {"inserted": 0, "complete": True}
+        contact_select = """SELECT c.user_id,c.id,'contact',userio_search_text(
+            c.sender||' '||COALESCE(c.identity_id,'')||' '||COALESCE(n.name,'')||' '||
+            COALESCE(p.username,'')||' '||COALESCE(p.first_name,'')||' '||
+            COALESCE(p.last_name,'')||' '||COALESCE(p.phone,''))
+            FROM conversations c LEFT JOIN contact_names n
+              ON n.user_id=c.user_id AND n.source=c.source AND n.sender=
+              CASE WHEN c.source IN ('max','phone','vk','yandex') AND c.account_ref!='' AND c.peer_id!=''
+                THEN 'chat:'||c.account_ref||':'||c.peer_id ELSE c.sender END
+            LEFT JOIN search_profiles p
+              ON p.user_id=c.user_id AND p.conversation_id=c.id"""
         db.execute(
-            """INSERT INTO search_documents(
-                user_id,conversation_id,kind,message_rowid,text)
-            SELECT m.user_id,m.conversation_id,'message',m.rowid,
-                   userio_search_text(m.body||' '||m.sender)
-              FROM messages m
-             WHERE m.deleted_at IS NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM search_documents d
-                    WHERE d.message_rowid=m.rowid)
-             ORDER BY m.rowid
-             LIMIT ?""",
-            (remaining,),
+            "INSERT INTO search_documents(user_id,conversation_id,kind,text) " + contact_select
+            + " WHERE NOT EXISTS (SELECT 1 FROM search_documents d WHERE d.user_id=c.user_id "
+              "AND d.conversation_id=c.id AND d.kind='contact') LIMIT ?",
+            (limit,),
         )
-        inserted += int(db.execute("SELECT changes()").fetchone()[0])
-    complete = inserted < limit
-    if complete:
-        db.execute(
-            "UPDATE search_index_state SET value='1' WHERE key='text_backfill_complete'"
-        )
-    db.commit()
+        inserted = int(db.execute("SELECT changes()").fetchone()[0])
+        remaining = limit - inserted
+        if remaining:
+            db.execute(
+                """INSERT INTO search_documents(
+                    user_id,conversation_id,kind,message_rowid,text)
+                SELECT m.user_id,m.conversation_id,'message',m.rowid,
+                       userio_search_text(m.body||' '||m.sender)
+                  FROM messages m
+                 WHERE m.deleted_at IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM search_documents d
+                        WHERE d.message_rowid=m.rowid)
+                 ORDER BY m.rowid
+                 LIMIT ?""",
+                (remaining,),
+            )
+            inserted += int(db.execute("SELECT changes()").fetchone()[0])
+        complete = inserted < limit
+        if complete:
+            db.execute(
+                "UPDATE search_index_state SET value='1' WHERE key='text_backfill_complete'"
+            )
+        db.commit()
     return {"inserted": inserted, "complete": complete}
 
 
@@ -193,15 +255,30 @@ def save_profile(store: Any, user_id: str, conversation_id: str, profile: dict) 
     fields = tuple(str(profile.get(k) or '')[:256] for k in ('username','first_name','last_name','phone'))
     if not any(fields):
         return
-    store._connection.execute('''INSERT INTO search_profiles(user_id,conversation_id,username,first_name,last_name,phone)
-      VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,conversation_id) DO UPDATE SET
-      username=excluded.username,first_name=excluded.first_name,last_name=excluded.last_name,phone=excluded.phone
-      WHERE (username,first_name,last_name,phone)!=(excluded.username,excluded.first_name,excluded.last_name,excluded.phone)''',
-      (user_id,conversation_id,*fields))
+    with store._lock:
+        store._connection.execute('''INSERT INTO search_profiles(user_id,conversation_id,username,first_name,last_name,phone)
+          VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,conversation_id) DO UPDATE SET
+          username=excluded.username,first_name=excluded.first_name,last_name=excluded.last_name,phone=excluded.phone
+          WHERE (username,first_name,last_name,phone)!=(excluded.username,excluded.first_name,excluded.last_name,excluded.phone)''',
+          (user_id,conversation_id,*fields))
 
 
-def _distance(a: str, b: str, maximum: int) -> int:
+def _distance(a: str, b: str, maximum: int, *, evaluator=None) -> int:
     """Bounded Damerau edit distance: includes adjacent swapped characters."""
+    if evaluator is not None:
+        # Negative legacy bounds return maximum+1 before comparing text.
+        if maximum < 0:
+            return maximum + 1
+        # Any bound above the maximum possible distance is equivalent.
+        bound = min(int(maximum), max(len(a), len(b)))
+        result = evaluate_result(evaluator, "search.edit_distance",
+                                 {"a": a, "b": b, "maximum": bound})
+        if (type(result) is not dict or set(result) != {"distance"}
+                or type(result["distance"]) is not int or result["distance"] < 0):
+            raise CoreBindingError()
+        return result["distance"]
+    # REMOVE_AFTER 2027-03-31: retire duplicate Python edit-distance loop
+    # after compiled search ranking parity and the selected core cutover.
     if abs(len(a)-len(b))>maximum:
         return maximum+1
     previous=list(range(len(b)+1)); before=None
@@ -216,6 +293,50 @@ def _distance(a: str, b: str, maximum: int) -> int:
             return maximum+1
         before,previous=previous,row
     return previous[-1]
+
+
+def _fuzzy_score(tokens: Sequence[str], text: str, words: Sequence[str], *,
+                 evaluator=None, near=None) -> int | None:
+    """Shared candidate score; Python owns the existing lexical preparation.
+
+    The caller prepares normalized indexed text and its words. Only already-
+    scoped candidate words and exact-hit flags cross the pure command boundary.
+    """
+    exact = [token in text for token in tokens]
+    if evaluator is not None:
+        # Words outside even the widest native distance bound cannot affect
+        # a minimum. Keep irrelevant body text out of the command envelope.
+        lengths = {length for token, matched in zip(tokens, exact) if not matched
+                   for length in range(max(0, len(token) - 2), len(token) + 3)}
+        candidates = sorted({word for word in words if len(word) in lengths})
+        result = evaluate_result(evaluator, "search.fuzzy_score",
+                                 {"tokens": list(tokens), "exact": exact, "words": candidates})
+        if type(result) is not dict or set(result) != {"score"}:
+            raise CoreBindingError()
+        score = result["score"]
+        if score is not None and (type(score) is not int or score <= 0
+                                  or score == 99 or score > 2 * len(tokens)):
+            raise CoreBindingError()
+        return score
+
+    # REMOVE_AFTER 2027-03-31: remove the duplicate Python candidate score
+    # after compiled search-ranking parity and selected core cutover.
+    if near is None:
+        near = _distance
+    candidates = set(words)
+    score = 0
+    for token, matched in zip(tokens, exact):
+        if matched:
+            continue
+        maximum = 2 if len(token) >= 9 else 1
+        if len(token) < 4:
+            return None
+        best = min((near(token, word, maximum) for word in candidates
+                    if abs(len(word) - len(token)) <= maximum), default=99)
+        if best > maximum:
+            return None
+        score += best
+    return score if score not in (0, 99) else None
 
 
 def source_clause(source: str) -> str:
@@ -288,6 +409,9 @@ def _hit(store: Any, uid: str, row: Mapping[str, Any], *, kind: str, score: floa
     mouth.
     """
     from .source_projection import canonical_author, canonical_source, routing_for
+    from .rust_core_binding import store_read_evaluator
+
+    evaluator = store_read_evaluator(store)
 
     body = str(row['body'] or '')
     conversation_id = str(row['conversation_id'])
@@ -304,14 +428,14 @@ def _hit(store: Any, uid: str, row: Mapping[str, Any], *, kind: str, score: floa
         channel=channel, account_ref=account_ref,
         conversation_kind=str(row['conversation_kind'] or ''), peer_id=str(row['peer_id'] or ''),
         direction=direction, sender=str(row['sender']),
-        sender_name=str(row['sender_name'] or ''), routing=routing)
+        sender_name=str(row['sender_name'] or ''), routing=routing, evaluator=evaluator)
     coordinates = canonical_source(
         account_ref=account_ref, conversation_id=conversation_id, peer_id=str(row['peer_id'] or ''),
         conversation_kind=str(row['conversation_kind'] or ''), channel=channel,
         message_id=message_id, provider_message_id=_provider_id(account_ref, message_id),
         direction=direction, routing=routing,
         thread_id=str(row['provider_thread_id'] or ''),
-        reply_to=str(row['provider_reply_to'] or ''))
+        reply_to=str(row['provider_reply_to'] or ''), evaluator=evaluator)
     snippet = body
     if channel == 'gmail' and re.search(r'<(?:!doctype|html|head|body|div|p|table|span)(?:\s|>)', body, re.I):
         from .channels.gmail import html_to_accessible_text
@@ -354,101 +478,204 @@ def _message_scope(store: Any, *, user_id: str, source: str | None, account_ref:
     return where, args
 
 
-def _exact_message_rows(store: Any, where: list[str], args: list[object],
-                         tokens: Sequence[str], *, offset: int, limit: int, include_attachments: bool = False) -> list[Any]:
-    """Trigram-indexed exact pass. Paged in SQL, so no hit is silently dropped."""
+def _fts_terms(tokens: Sequence[str], *, evaluator=None) -> tuple[str, str]:
+    """Bound MATCH values only; the caller owns SQL clauses and scope."""
+    if evaluator is not None:
+        result = evaluate_result(evaluator, "search.fts_terms", {"tokens": list(tokens)})
+        if type(result) is not dict or set(result) != {"exact", "fuzzy"}:
+            raise CoreBindingError()
+        exact, fuzzy = result["exact"], result["fuzzy"]
+        if (type(exact) is not str or type(fuzzy) is not str
+                or bool(exact) != any(len(token) >= 3 for token in tokens)
+                or bool(fuzzy) != any(len(token) >= 6 for token in tokens)):
+            raise CoreBindingError()
+        return exact, fuzzy
+
+    # REMOVE_AFTER 2027-03-31: retire duplicate Python MATCH parameter
+    # projection after compiled search query parity and selected core cutover.
     quoted = lambda token: '"' + token.replace('"', '""') + '"'
     indexed = [token for token in tokens if len(token) >= 3]
-    clause = 'd.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)' if indexed else '1=1'
-    text_args = [*([' AND '.join(map(quoted, indexed))] if indexed else [])]
-    for token in tokens:
-        clause += ' AND instr(d.text,?)>0'
-        text_args.append(token)
+    trigrams = {token[index:index + 3] for token in tokens if len(token) >= 6
+                for index in range(len(token) - 2)}
+    return ' AND '.join(map(quoted, indexed)), ' OR '.join(map(quoted, sorted(trigrams)))
+
+
+def _exact_message_rows(store: Any, where: list[str], args: list[object],
+                         tokens: Sequence[str], *, offset: int, limit: int, db: Any,
+                         include_attachments: bool = False, exact_match: str | None = None) -> list[Any]:
+    """Trigram-indexed exact pass. Paged in SQL, so no hit is silently dropped.
+
+    Texts and attachments are looked up separately, each through its own index:
+    one OR over both makes SQLite walk every message of the user.
+    """
+    if exact_match is None:
+        exact_match, _ = _fts_terms(tokens, evaluator=store_read_evaluator(store))
+    indexed = bool(exact_match)
+    fts = [exact_match] if indexed else []
+    holds = lambda column: ''.join(f' AND instr({column},?)>0' for _ in tokens)
+    if indexed:
+        found = ("SELECT t.id FROM search_fts f CROSS JOIN search_documents t ON t.id=f.rowid"
+                 " WHERE search_fts MATCH ?" + holds('t.text'))
+    else:
+        found = 'SELECT t.id FROM search_documents t WHERE t.user_id=?' + holds('t.text')
+    text_args = [*(fts or args[:1]), *tokens]
     if include_attachments:
-        attach_clause = 'a.rowid IN (SELECT rowid FROM attachment_search_fts WHERE attachment_search_fts MATCH ?)' if indexed else '1=1'
-        attach_args = [*([' AND '.join(map(quoted, indexed))] if indexed else [])]
-        for token in tokens:
-            attach_clause += ' AND instr(a.text,?)>0'
-            attach_args.append(token)
-        clause = '(' + clause + ''' OR EXISTS (SELECT 1 FROM attachment_search_text a
-          WHERE a.user_id=m.user_id AND a.source=m.source AND a.message_id=m.message_id AND ''' + attach_clause + '))'
-        text_args += attach_args
-    return store._connection.execute(
-        MESSAGE_SELECT + ' WHERE ' + ' AND '.join(where) + ' AND ' + clause
+        source = ('attachment_search_fts f CROSS JOIN attachment_search_text a ON a.rowid=f.rowid'
+                  if indexed else 'attachment_search_text a')
+        match = 'attachment_search_fts MATCH ?' if indexed else 'a.user_id=?'
+        found += (f" UNION SELECT t.id FROM {source}"
+                  " CROSS JOIN messages x ON x.user_id=a.user_id AND x.source=a.source AND x.message_id=a.message_id"
+                  " CROSS JOIN search_documents t ON t.message_rowid=x.rowid WHERE " + match + holds('a.text'))
+        text_args += [*(fts or args[:1]), *tokens]
+    # The unary plus keeps the planner on the found documents.
+    scope = ' AND '.join(where).replace('d.user_id=?', '+d.user_id=?').replace('m.user_id=?', '+m.user_id=?')
+    return db.execute(
+        MESSAGE_SELECT + ' WHERE d.id IN (' + found + ') AND ' + scope
         + ' ORDER BY m.received_at DESC,d.id DESC LIMIT ? OFFSET ?',
-        [*args, *text_args, limit, offset]).fetchall()
+        [*text_args, *args, limit, offset]).fetchall()
 
 
 def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens: Sequence[str],
-                        *, offset: int, limit: int, seen: set[int]) -> list[tuple[dict[str, Any], float]]:
+                        *, offset: int, limit: int, seen: set[int], db: Any,
+                        fuzzy_match: str | None = None) -> list[tuple[dict[str, Any], float]]:
     """Typo-tolerant pass over the same rows, ranked and paged.
 
-    Candidates stream from the trigram index in document order, so a long
-    history is never truncated by an arbitrary scan ceiling.
+    The most similar texts are compared first: the trigram index ranks them by
+    the parts they share with the query. Words too short for that index are
+    looked for in the newest messages. The number of compared texts and
+    the time are limited, so a typo in a common word of a long history may
+    still be missed.
     """
-    quoted = lambda token: '"' + token.replace('"', '""') + '"'
-    trigrams = set()
-    for token in tokens:
-        if len(token) >= 6:
-            trigrams.update(token[index:index + 3] for index in range(len(token) - 2))
+    evaluator = store_read_evaluator(store)
+    if fuzzy_match is None:
+        _, fuzzy_match = _fts_terms(tokens, evaluator=evaluator)
     near = lru_cache(maxsize=32768)(_distance)
-    found: dict[int, tuple[tuple[int, float], dict[str, Any]]] = {}
-    cursor = 0
-    pages = 0
-    max_pages = max(4, min(64, 2 + (offset + limit) // 50))
-    while len(found) < offset + limit and pages < max_pages:
-        pages += 1
-        clause = ' AND '.join(where) + ' AND d.id>?' + (
-            ' AND d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)' if trigrams else '')
-        page_args = [*args, cursor, *([' OR '.join(map(quoted, sorted(trigrams)))] if trigrams else [])]
-        rows = store._connection.execute(
-            MESSAGE_SELECT + ' WHERE ' + clause + ' ORDER BY d.id LIMIT 2000', page_args).fetchall()
-        if not rows:
-            break
-        cursor = max(int(row['document_id']) for row in rows)
+    deadline = time.monotonic() + FUZZY_SECONDS
+    ranked_ids = [int(row[0]) for row in _rows_until(
+        deadline, db, 'SELECT rowid FROM search_fts WHERE search_fts MATCH ? ORDER BY rank',
+        (fuzzy_match,))] if fuzzy_match else []
+    # The messages themselves are read only for the answer: that is a slow disk read for each.
+    # An edited or a deleted message has no document with the old text.
+    scope = [clause for clause in where if not clause.startswith('m.')]
+    texts = ('SELECT d.id AS id,d.message_rowid AS message_rowid,d.text AS text'
+             ' FROM search_documents d CROSS JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id'
+             ' WHERE ' + ' AND '.join(scope).replace('d.user_id=?', '+d.user_id=?'))
+    found: list[tuple[int, int, int]] = []
+    scope_args = [args[0], *args[2:]]
+    left = 2_000 * max(4, min(64, 2 + (offset + limit) // 50))
+    taken = 0
+    cursor = None
+    while len(found) < offset + limit and left > 0 and time.monotonic() < deadline:
+        size = min(FUZZY_PAGE, left)
+        if fuzzy_match:
+            page = ranked_ids[taken:taken + FUZZY_PAGE]
+            taken += len(page)
+            if not page:
+                break
+            rows = _rows_until(deadline, db, texts + ' AND d.id IN (SELECT value FROM json_each(?))',
+                               [*scope_args, json.dumps(page)])
+        else:
+            older = ' AND d.id<?' if cursor is not None else ''
+            rows = _rows_until(deadline, db, texts + older + ' ORDER BY d.id DESC LIMIT ?',
+                               [*scope_args, *([cursor] if older else []), size])
+            if not rows:
+                break
+            cursor = int(rows[-1]['id'])
+        left -= len(rows)
         for row in rows:
-            rowid = int(row['message_rowid'])
-            if rowid in seen:
+            if int(row['message_rowid']) in seen:
                 continue
-            body = str(row['body'] or '')
-            words = [word for word in re.findall(r'\w+', body)] or [body]
-            score = 0
-            for token in tokens:
-                if token in body:
-                    continue
-                maximum = 2 if len(token) >= 9 else 1
-                if len(token) < 4:
-                    score = 99
-                    break
-                best = min((near(token, word, maximum) for word in set(words)
-                            if abs(len(word) - len(token)) <= maximum), default=99)
-                if best > maximum:
-                    score = 99
-                    break
-                score += best
-            if score == 99 or score == 0:
-                continue
-            rank = (score, -float(row['received_at'] or 0))
-            if rowid not in found or rank < found[rowid][0]:
-                found[rowid] = (rank, dict(row))
-        if len(rows) < 2000:
+            text = str(row['text'])
+            score = (_typo_score(text, tokens, near) if evaluator is None else
+                     _fuzzy_score(tokens, text, text.split(), evaluator=evaluator, near=near))
+            if score:
+                found.append((score, -int(row['id']), int(row['id'])))
+        if not fuzzy_match and len(rows) < size:
             break
-    ranked = sorted(found.values(), key=lambda item: item[0])
-    return [(row, 1.0 / (1.0 + float(rank[0]))) for rank, row in ranked[offset:offset + limit]]
+    page = sorted(found)[offset:offset + limit]
+    scores = {document: score for score, _, document in page}
+    rows = {int(row['document_id']): dict(row) for row in db.execute(
+        MESSAGE_SELECT + ' WHERE d.id IN (SELECT value FROM json_each(?)) AND '
+        + ' AND '.join(where).replace('d.user_id=?', '+d.user_id=?').replace('m.user_id=?', '+m.user_id=?'),
+        [json.dumps(list(scores)), *args])}
+    return [(rows[document], 1.0 / (1.0 + score)) for document, score in scores.items() if document in rows]
+
+
+def _rows_until(deadline: float, db: Any, sql: str, values: Sequence[object]) -> list[Any]:
+    """The rows of one query that were read before the deadline."""
+    rows: list[Any] = []
+    db.set_progress_handler(lambda: time.monotonic() > deadline, 100)
+    try:
+        rows.extend(db.execute(sql, values))
+    except sqlite3.OperationalError as error:
+        if time.monotonic() <= deadline or 'interrupted' not in str(error):
+            raise
+    finally:
+        db.set_progress_handler(None, 0)
+    return rows
+
+
+def _newest_pages(read: Any, size: int) -> Iterator[list[Any]]:
+    """Pages of read(before_id), newest first; a short page is the last one."""
+    before = 2 ** 63 - 1
+    while True:
+        rows = read(before)
+        if rows:
+            yield rows
+        if len(rows) < size:
+            return
+        before = int(rows[-1]['id'])
+
+
+def _rank_page(rows: Iterable[Any], found: dict[str, Any], skip: set[str], *,
+               score: Any, expired: Any) -> bool:
+    """Keep the best row per conversation in found; False when the time ran out."""
+    for index, row in enumerate(rows):
+        if index % FUZZY_CLOCK_ROWS == 0 and expired():
+            return False
+        conversation = str(row['conversation_id'])
+        if conversation in skip:
+            continue
+        distance = score(row['text'])
+        if distance is None:
+            continue
+        rank = (distance, 0 if row['kind'] == 'contact' else 1, -float(row['received_at'] or row['updated_at']))
+        if conversation not in found or rank < found[conversation][0]:
+            found[conversation] = (rank, dict(row))
+    return True
+
+
+def _typo_score(text: str, tokens: Sequence[str], near: Any) -> int:
+    """Edits that turn the text into a match; 0 for an exact one and for none."""
+    words = set(text.split())
+    score = 0
+    for token in tokens:
+        if token in text:
+            continue
+        if len(token) < 4:
+            return 0
+        maximum = 2 if len(token) >= 9 else 1
+        best = min((near(token, word, maximum) for word in words
+                    if abs(len(word) - len(token)) <= maximum), default=maximum + 1)
+        if best > maximum:
+            return 0
+        score += best
+    return score
 
 
 def text_coverage(store: Any, *, user_id: str) -> dict[str, Any]:
-    # All use of the shared connection must follow the same lock order as
-    # ingress; SQLite callbacks can otherwise deadlock against a writer.
-    with store._lock:
-        messages = store._connection.execute(
+    with store._read_connection() as db:
+        messages = db.execute(
             "SELECT COUNT(*) FROM messages WHERE user_id=? AND deleted_at IS NULL"
             " AND length(trim(coalesce(body,'')))>0", (user_id,)).fetchone()[0]
-        conversations = store._connection.execute(
+        conversations = db.execute(
             "SELECT COUNT(*) FROM conversations WHERE user_id=?", (user_id,)).fetchone()[0]
     return {"messages": int(messages), "conversations": int(conversations), "exact": True}
 
 
+# REMOVE_AFTER 2027-03-31: retire the Python message/conversation query execution
+# boundary after Rust read parity (scope, ranking, paging, live-row revalidation,
+# coverage and semantic fallback). Preserve the current SQLite/Qdrant namespaces.
 def search_messages(store: Any, query: str, *, source: str | None = None, account_ref: str | None = None,
                     limit: int = 50, user_id: str | None = None, match_type: str = 'all',
                     offset: int = 0, conversation_ids: Sequence[str] = (), mode: str = 'text',
@@ -478,14 +705,17 @@ def search_messages(store: Any, query: str, *, source: str | None = None, accoun
     selected: list[tuple[dict[str, Any], str, float]] = []
     seen: set[int] = set()
     if mode in {'text', 'hybrid'}:
-        with store._lock:
-            rows = _exact_message_rows(store, where, args, tokens, offset=offset, limit=limit,
+        exact_match, fuzzy_match = _fts_terms(tokens, evaluator=store_read_evaluator(store))
+        with store._read_connection() as db:
+            rows = _exact_message_rows(store, where, args, tokens, offset=offset, limit=limit, db=db,
+                                       exact_match=exact_match,
                                        include_attachments=store.capability_enabled('download', user_id=uid))
             selected += [(dict(row), 'exact', 1.0) for row in rows]
             seen |= {int(row['message_rowid']) for row in rows}
-            if match_type != 'exact':
+            # Exact hits stand first, so a full page of them leaves no place for others.
+            if match_type != 'exact' and len(rows) < limit:
                 for row, score in _fuzzy_message_rows(store, where, args, tokens, offset=offset,
-                                                      limit=limit, seen=seen):
+                                                      limit=limit, seen=seen, db=db, fuzzy_match=fuzzy_match):
                     selected.append((row, 'fuzzy', score))
 
     semantic = {'available': False, 'reason': 'not_requested'}
@@ -533,18 +763,17 @@ def _live_message(store: Any, uid: str, message_rowid: int, account_ref: str | N
     for reading. Anything else is dropped and, when the text moved on, queued
     for re-indexing.
     """
-    row = store._connection.execute(
-        MESSAGE_SELECT + ' WHERE m.rowid=? AND m.user_id=? AND m.deleted_at IS NULL'
-        + (' AND c.account_ref=?' if account_ref else ''),
-        [message_rowid, uid, account_ref] if account_ref else [message_rowid, uid]).fetchone()
+    with store._lock:
+        row = store._connection.execute(
+            MESSAGE_SELECT + ' WHERE m.rowid=? AND m.user_id=? AND m.deleted_at IS NULL'
+            + (' AND c.account_ref=?' if account_ref else ''),
+            [message_rowid, uid, account_ref] if account_ref else [message_rowid, uid]).fetchone()
     if row is None:
         return None
     if expect_hash and body_hash(str(row['body'] or '')) != expect_hash:
         # The text changed after indexing: this ranking no longer describes it.
-        store._connection.execute(
-            "INSERT INTO search_vector_queue(message_rowid,operation,created_at) VALUES(?, 'upsert', ?)"
-            " ON CONFLICT(message_rowid) DO UPDATE SET operation='upsert',created_at=excluded.created_at",
-            (message_rowid, time.time()))
+        from .semantic_index import enqueue_refresh
+        enqueue_refresh(store, uid, message_rowid)
         store._connection.commit()
         return None
     if not _account_readable(store, uid, str(row['account_ref'] or '')):
@@ -585,16 +814,34 @@ def search_coverage_payload(store: Any, *, user_id: str,
     Text coverage is the retained history that exact search can reach. Semantic
     coverage is the derived ledger: what is really indexed, what is still owed
     and what failed, both globally and for the conversations actually requested.
-    It is plain SQL, so an answer never pays for an extra probe.
+    Counting walks the whole history, so the numbers are kept for a short time
+    and ``age_seconds`` in repeated ones says how old they are.
     """
     from . import semantic_index
 
-    payload: dict[str, Any] = {'text': text_coverage(store, user_id=user_id)}
-    if semantic_index.resolve_settings(store, user_id=user_id).configured():
-        payload['semantic'] = semantic_index.status(store, user_id=user_id)
-        scope = [str(value).strip() for value in conversation_ids if str(value).strip()][:100]
+    settings = semantic_index.resolve_settings(store, user_id=user_id)
+    fingerprint = semantic_index.config_fingerprint(settings) if settings.configured() else ''
+    scope = [str(value).strip() for value in conversation_ids if str(value).strip()][:100]
+    kept = store.__dict__.setdefault('_search_coverage', {})
+
+    def counted(kind: str, count: Any) -> dict[str, Any]:
+        key = (kind, user_id, fingerprint, tuple(scope) if kind == 'scope' else ())
+        at, value = kept.get(key, (None, None))
+        now = time.monotonic()
+        if at is None or now - at >= COVERAGE_SECONDS:
+            for old in [k for k, (then, _) in list(kept.items()) if now - then >= COVERAGE_SECONDS]:
+                kept.pop(old, None)
+            value = count()
+            kept[key] = (now, value)
+            return dict(value)
+        return {**value, 'age_seconds': int(now - at)}
+
+    payload: dict[str, Any] = {'text': counted('text', lambda: text_coverage(store, user_id=user_id))}
+    if fingerprint:
+        payload['semantic'] = counted('semantic', lambda: semantic_index.status(store, user_id=user_id))
         if scope:
-            payload['scope'] = semantic_index.status(store, user_id=user_id, conversation_ids=scope)
+            payload['scope'] = counted('scope', lambda: semantic_index.status(
+                store, user_id=user_id, conversation_ids=scope))
     return payload
 
 
@@ -613,16 +860,18 @@ def run_search_index(service: Any, payload: Mapping[str, Any] | None = None, *,
     uid = store._user(user_id)
     settings = semantic_index.resolve_settings(store, user_id=uid)
     if not settings.enabled or not settings.configured():
-        return {**semantic_index.status(store, user_id=uid), "ran": False,
+        return {**semantic_index.status(store, user_id=uid, settings=settings), "ran": False,
                 "reason": "not_configured", "text_only": True}
-    # A changed endpoint, collection or model invalidates only this owner's
-    # derived bookkeeping, so a switched configuration starts honestly instead of
-    # reporting an index that lives somewhere else.
-    switched = semantic_index.ensure_fingerprint(store, uid, settings)
+    # Check the exact collection and namespace before registering any cursor.
+    # A failed configuration cannot discard or advance a prior owner's state.
+    switched = {"changed": False}
     try:
-        semantic_index.ensure_collection(settings)
+        semantic_index.check_namespace(store, uid, settings)
+        collection = semantic_index.ensure_collection(settings)
+        switched = semantic_index.ensure_fingerprint(store, uid, settings,
+            fresh_collection_verified=collection.get("empty_verified") is True)
     except semantic_index.SemanticUnavailable as error:
-        return {**semantic_index.status(store, user_id=uid), "ran": False,
+        return {**semantic_index.status(store, user_id=uid, settings=settings), "ran": False,
                 "reason": error.reason, "text_only": True, "switched": switched}
     try:
         limit = max(1, min(int(payload.get("messages", 200)), semantic_index.MAX_CHUNK_ROWS))
@@ -636,8 +885,9 @@ def run_search_index(service: Any, payload: Mapping[str, Any] | None = None, *,
                                         deadline=max(deadline, time.monotonic() + 1.0),
                                         priority_conversation_ids=priority)
     store._connection.commit()
-    scoped = semantic_index.status(store, user_id=uid, conversation_ids=priority) if priority else {}
-    return {**semantic_index.status(store, user_id=uid),
+    store.__dict__.pop('_search_coverage', None)
+    scoped = semantic_index.status(store, user_id=uid, conversation_ids=priority, settings=settings) if priority else {}
+    return {**semantic_index.status(store, user_id=uid, settings=settings),
             "ran": True, "reason": "", "drained": drained, "step": step,
             "priority": scoped, "switched": switched, "budget_seconds": budget}
 
@@ -650,11 +900,17 @@ def search_coverage(store: Any, *, user_id: str | None = None,
     uid = store._user(user_id)
     settings = semantic_index.resolve_settings(store, user_id=uid, environment=environment)
     coverage = text_coverage(store, user_id=uid)
-    semantic = semantic_index.probe(settings) if settings.enabled else {
-        'available': False, 'reason': 'not_configured'}
-    vector = semantic_index.status(store, user_id=uid) if settings.enabled else {}
+    try:
+        if settings.enabled:
+            semantic_index.require_search_namespace(store, uid, settings)
+            semantic = semantic_index.probe(settings)
+        else:
+            semantic = {'available': False, 'reason': 'not_configured'}
+    except semantic_index.SemanticUnavailable as error:
+        semantic = {'available': False, 'reason': error.reason}
+    vector = semantic_index.status(store, user_id=uid, settings=settings) if settings.enabled else {}
     priority = store.user_search_settings_public(user_id=uid).get('priority_conversations') or []
-    scoped = semantic_index.status(store, user_id=uid, conversation_ids=priority) if priority else {}
+    scoped = semantic_index.status(store, user_id=uid, conversation_ids=priority, settings=settings) if priority else {}
     return {
         'text': coverage,
         'semantic': {**semantic,
@@ -665,6 +921,36 @@ def search_coverage(store: Any, *, user_id: str | None = None,
         'scope': {'conversation_ids': priority, **(scoped or {})},
         'text_only': not bool(semantic.get('available')),
     }
+
+
+def _conversation_context(
+    store: Any, user_id: str, conversation_ids: Sequence[str]
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    """Load latest message and unread count for many chats in two queries."""
+    ids = [str(value) for value in conversation_ids if str(value)]
+    if not ids:
+        return {}, {}
+    placeholders = ",".join("?" for _ in ids)
+    with store._read_connection() as db:
+        latest_rows = db.execute(
+            "SELECT conversation_id,message_id,body,received_at FROM ("
+            "SELECT conversation_id,message_id,body,received_at,"
+            "ROW_NUMBER() OVER (PARTITION BY conversation_id "
+            "ORDER BY received_at DESC,rowid DESC) AS rn "
+            "FROM messages WHERE user_id=? AND deleted_at IS NULL "
+            f"AND conversation_id IN ({placeholders})"
+            ") WHERE rn=1",
+            [user_id, *ids],
+        ).fetchall()
+        unread_rows = db.execute(
+            "SELECT conversation_id,COUNT(*) AS unread_count FROM messages "
+            "WHERE user_id=? AND deleted_at IS NULL AND seen_at IS NULL "
+            f"AND conversation_id IN ({placeholders}) GROUP BY conversation_id",
+            [user_id, *ids],
+        ).fetchall()
+    latest = {str(row["conversation_id"]): dict(row) for row in latest_rows}
+    unread = {str(row["conversation_id"]): int(row["unread_count"]) for row in unread_rows}
+    return latest, unread
 
 
 def search_conversations(store: Any, query: str, *, source: str|None=None, account_ref: str|None=None,
@@ -695,65 +981,143 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
       FROM search_documents d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id
       LEFT JOIN messages m ON m.rowid=d.message_rowid
       LEFT JOIN search_profiles p ON p.user_id=c.user_id AND p.conversation_id=c.id'''
-    quoted=lambda t:'"'+t.replace('"','""')+'"'
-    indexed=[t for t in tokens if len(t)>=3]
-    exact_clause=('d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)' if indexed else '1=1')
-    exact_args=[*args,*([' AND '.join(map(quoted,indexed))] if indexed else [])]
-    for token in tokens:
-        exact_clause+=' AND instr(d.text,?)>0'; exact_args.append(token)
+    evaluator = store_read_evaluator(store)
+    exact_match, fuzzy_match = _fts_terms(tokens, evaluator=evaluator)
+    holds = lambda column: ''.join(f' AND instr({column},?)>0' for _ in tokens)
+    if exact_match:
+        if store.capability_enabled('download', user_id=uid):
+            found = (
+                "SELECT t.id FROM search_fts f CROSS JOIN search_documents t ON t.id=f.rowid"
+                " WHERE search_fts MATCH ?" + holds('t.text')
+            )
+            found_args = [exact_match, *tokens]
+        else:
+            found = (
+                "SELECT t.id FROM search_fts f CROSS JOIN search_documents t ON t.id=f.rowid"
+                " WHERE search_fts MATCH ? AND t.kind='contact'" + holds('t.text')
+                + " UNION ALL SELECT id FROM ("
+                "SELECT t.id FROM search_fts f CROSS JOIN search_documents t ON t.id=f.rowid"
+                " WHERE search_fts MATCH ? AND t.kind='message'" + holds('t.text')
+                + ")"
+            )
+            found_args = [exact_match, *tokens, exact_match, *tokens]
+    else:
+        found = 'SELECT t.id FROM search_documents t WHERE 1=1' + holds('t.text')
+        found_args = list(tokens)
     if store.capability_enabled('download', user_id=uid):
-        attach_clause = 'a.rowid IN (SELECT rowid FROM attachment_search_fts WHERE attachment_search_fts MATCH ?)' if indexed else '1=1'
-        attach_args = [*([' AND '.join(map(quoted,indexed))] if indexed else [])]
-        for token in tokens:
-            attach_clause += ' AND instr(a.text,?)>0'; attach_args.append(token)
-        exact_clause = '(' + exact_clause + ''' OR (m.deleted_at IS NULL AND EXISTS (
-          SELECT 1 FROM attachment_search_text a WHERE a.user_id=m.user_id AND a.source=m.source
-          AND a.message_id=m.message_id AND ''' + attach_clause + ')))'
-        exact_args += attach_args
+        attachment_source = (
+            'attachment_search_fts f CROSS JOIN attachment_search_text a ON a.rowid=f.rowid'
+            if exact_match else 'attachment_search_text a'
+        )
+        attachment_match = 'attachment_search_fts MATCH ?' if exact_match else '1=1'
+        attachment_sql = (
+            " UNION SELECT t.id FROM " + attachment_source +
+            " CROSS JOIN messages x ON x.user_id=a.user_id AND x.source=a.source"
+            " AND x.message_id=a.message_id"
+            " CROSS JOIN search_documents t ON t.message_rowid=x.rowid WHERE " +
+            attachment_match + holds('a.text')
+        )
+        found += attachment_sql
+        found_args += ([exact_match] if exact_match else []) + list(tokens)
+    exact_clause = 'd.id IN (' + found + ')'
+    exact_args = [*args, *found_args]
     with store._lock:
-        # Collapse in SQL, before LIMIT: each page contains distinct conversations.
-        exact=store._connection.execute('''WITH hits AS ('''+base+' WHERE '+' AND '.join(where)+' AND '+exact_clause+'''), ranked AS (
-          SELECT *,ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY (kind='contact') DESC,received_at DESC,id DESC) AS rn FROM hits)
-          SELECT * FROM ranked WHERE rn=1 ORDER BY (kind='contact') DESC,COALESCE(received_at,updated_at) DESC,conversation_id LIMIT ? OFFSET ?''',
-          [*exact_args,limit if match_type!='fuzzy' else 100000,offset if match_type!='fuzzy' else 0]).fetchall()
+        # Select conversation ids before joining contact metadata. The old window
+        # query materialized every matching message, then evaluated display-name
+        # subqueries for all of them.
+        candidate_sql = (
+            "SELECT d.conversation_id,"
+            "MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END) AS priority,"
+            # The same key as the final order below, or two pages could repeat or skip a chat.
+            "CASE WHEN MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END)=1 "
+            "THEN MAX(c.updated_at) ELSE MAX(m.received_at) END AS latest "
+            "FROM search_documents d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id "
+            "LEFT JOIN messages m ON m.rowid=d.message_rowid WHERE "
+            + " AND ".join(where) + " AND " + exact_clause
+            + " GROUP BY d.conversation_id ORDER BY priority DESC,latest DESC,d.conversation_id "
+            + "LIMIT ? OFFSET ?"
+        )
+        top_rows = store._connection.execute(
+            candidate_sql,
+            [*exact_args, limit if match_type != 'fuzzy' else 100000,
+             offset if match_type != 'fuzzy' else 0],
+        ).fetchall()
+        if top_rows:
+            ids = [str(row['conversation_id']) for row in top_rows]
+            id_clause = "c.id IN (" + ",".join("?" for _ in ids) + ")"
+            exact = store._connection.execute(
+                "WITH hits AS (" + base + " WHERE " + " AND ".join(where)
+                + " AND " + id_clause + " AND " + exact_clause + "), ranked AS ("
+                + "SELECT *,ROW_NUMBER() OVER (PARTITION BY conversation_id "
+                + "ORDER BY (kind='contact') DESC,received_at DESC,id DESC) AS rn FROM hits)"
+                + " SELECT * FROM ranked WHERE rn=1 ORDER BY (kind='contact') DESC,"
+                + "CASE WHEN kind='contact' THEN updated_at ELSE received_at END DESC,conversation_id",
+                [*args, *ids, *found_args],
+            ).fetchall()
+        else:
+            exact = []
         selected=[(dict(r),'exact') for r in exact] if match_type!='fuzzy' else []
-        if match_type!='exact':
-            # Trigram index narrows long typo searches; short names inspect contacts only.
-            chunks=set()
-            for t in tokens:
-                if len(t)>=6:
-                    # All trigrams retain candidates when a typo destroys a middle chunk.
-                    chunks.update(t[i:i+3] for i in range(len(t)-2))
-            fuzzy_clause="d.kind='contact'"
-            fuzzy_args=list(args)
-            if chunks:
-                fuzzy_clause="("+fuzzy_clause+" OR d.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?))"
-                fuzzy_args.append(' OR '.join(map(quoted,sorted(chunks))))
-            rows=store._connection.execute(base+' WHERE '+' AND '.join(where)+' AND '+fuzzy_clause+" ORDER BY (d.kind='contact') DESC,m.received_at DESC LIMIT 5000",fuzzy_args).fetchall()
+        if match_type!='exact' and (match_type == 'fuzzy' or len(exact) < limit):
+            # Contacts are small and must not be truncated. Message typos use
+            # the scoped, bounded trigram ranking before fetching full rows.
+            deadline = time.monotonic() + FUZZY_SECONDS
+            contact_rows = _rows_until(
+                deadline,
+                store._connection,
+                base + ' WHERE ' + ' AND '.join(where)
+                + " AND d.kind='contact' ORDER BY m.received_at DESC",
+                args,
+            )
+            if fuzzy_match:
+                ranked_ids = [
+                    int(row[0]) for row in _rows_until(
+                        deadline,
+                        store._connection,
+                        "SELECT d.rowid FROM search_fts f "
+                        "CROSS JOIN search_documents d ON d.rowid=f.rowid "
+                        "JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id "
+                        "WHERE search_fts MATCH ? AND " + " AND ".join(where) +
+                        " AND d.kind='message' ORDER BY rank LIMIT 5000",
+                        [fuzzy_match, *args],
+                    )
+                ]
+                placeholders = ",".join("?" for _ in ranked_ids)
+                message_pages = [_rows_until(
+                    deadline,
+                    store._connection,
+                    base + ' WHERE ' + ' AND '.join(where)
+                    + " AND d.kind='message' AND d.id IN (" + placeholders + ")",
+                    [*args, *ranked_ids],
+                )] if ranked_ids else []
+            else:
+                # Words too short for the trigram index are looked for in the newest messages, page
+                # by page: the caller holds the store lock, and incoming messages wait for it.
+                newest = (base + ' WHERE ' + ' AND '.join(where).replace('d.user_id=?', '+d.user_id=?')
+                          + " AND d.kind='message' AND d.id<? ORDER BY d.id DESC LIMIT ?")
+                message_pages = _newest_pages(
+                    lambda before: _rows_until(deadline, store._connection, newest, [*args, before, FUZZY_PAGE]),
+                    FUZZY_PAGE)
             near = lru_cache(maxsize=32768)(_distance)
-            found={}; exact_ids={str(r['conversation_id']) for r in exact}
-            for r in rows:
-                cid=str(r['conversation_id'])
-                if cid in exact_ids: continue
-                words=r['text'].split(); score=0
-                for t in tokens:
-                    if t in r['text']: continue
-                    maximum=2 if len(t)>=9 else 1
-                    if len(t)<4: score=99; break
-                    dist=min((near(t,w,maximum) for w in set(words) if abs(len(w)-len(t))<=maximum),default=99)
-                    if dist>maximum: score=99; break
-                    score+=dist
-                if score==99 or score==0: continue
-                rank=(score,0 if r['kind']=='contact' else 1,-float(r['received_at'] or r['updated_at']))
-                if cid not in found or rank<found[cid][0]: found[cid]=(rank,dict(r))
+            found: dict[str, tuple[tuple[int, int, float], dict[str, Any]]] = {}
+            exact_ids = {str(r['conversation_id']) for r in exact}
+            for page in chain([contact_rows], message_pages):
+                if not _rank_page(
+                    page, found, exact_ids,
+                    score=lambda text: _fuzzy_score(tokens, text, text.split(), evaluator=evaluator, near=near),
+                    expired=lambda: time.monotonic() >= deadline,
+                ):
+                    break
             fuzzy=[(r,'fuzzy') for _,r in sorted(found.values(),key=lambda x:x[0])]
             selected+=fuzzy[offset:offset+limit] if match_type=='fuzzy' else fuzzy[:max(0,limit-len(selected))]
         results=[]
+        latest_by_chat, unread_by_chat = _conversation_context(
+            store, uid, [str(row['conversation_id']) for row, _ in selected]
+        )
         for r,kind in selected:
             cid=r['conversation_id']
-            latest=store._connection.execute('''SELECT message_id,body,received_at FROM messages WHERE user_id=? AND conversation_id=? AND deleted_at IS NULL ORDER BY received_at DESC,rowid DESC LIMIT 1''',(uid,cid)).fetchone()
+            latest=latest_by_chat.get(str(cid))
+            unread=unread_by_chat.get(str(cid), 0)
             message=r if r['kind']=='message' else (dict(latest) if latest else {})
-            unread=store._connection.execute('''SELECT COUNT(*) FROM messages WHERE user_id=? AND conversation_id=? AND seen_at IS NULL AND deleted_at IS NULL''',(uid,cid)).fetchone()[0]
             results.append({'id':cid,'source':r['source'],'sender':r['sender'],'identity_id':r['identity_id'],
               'display_name':r['display_name'],'account_ref':r['account_ref'],'preview':str(message.get('body') or '')[:300],
               'unread_count':unread,'last_at':message.get('received_at') or r['updated_at'],
@@ -813,12 +1177,12 @@ def lookup_conversation(store: Any, conversation_id: str, *, user_id: str | None
     if account_ref:
         clause += ' AND c.account_ref=?'
         args.append(account_ref)
-    with store._lock:
-        row = store._connection.execute(
+    with store._read_connection() as db:
+        row = db.execute(
             CONVERSATION_LOOKUP_SELECT + clause, args).fetchone()
         if row is None:
             return None
-        unread = store._connection.execute(
+        unread = db.execute(
             'SELECT COUNT(*) FROM messages WHERE user_id=? AND conversation_id=?'
             ' AND seen_at IS NULL AND deleted_at IS NULL', (uid, conversation_id)).fetchone()[0]
     r = dict(row)

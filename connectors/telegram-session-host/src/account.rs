@@ -8,9 +8,32 @@ pub(super) fn capabilities(g: &V) -> Vec<&'static str> {
     }
     if rpc("send_message") {
         caps.extend(["reply", "first_contact"]);
+        if rpc("send_file") {
+            caps.extend(["media_send", "media_inline"]);
+        }
+        if format::host_formats(g) {
+            caps.push("formatting");
+        }
     }
     if rpc("get_entity") {
         caps.extend(["profile", "contact.resolve"]);
+    }
+    if rpc("get_full_user") && rpc("get_profile_photos") {
+        caps.push("own_profile");
+        let writes = [
+            "update_profile",
+            "photos.uploadProfilePhoto",
+            "photos.deletePhotos",
+        ];
+        if writes.into_iter().all(rpc) {
+            caps.push("set_profile");
+        }
+        if showcase::READS.into_iter().all(rpc) {
+            caps.push("own_showcase");
+            if showcase::WRITES.into_iter().all(rpc) {
+                caps.push("set_showcase");
+            }
+        }
     }
     if rpc("search_chats") {
         caps.push("search_groups");
@@ -55,15 +78,37 @@ fn limit(v: &V) -> Result<u64> {
     Ok(n)
 }
 fn message(m: &V) -> Result<V> {
-    Ok(
-        json!({"message_ref":id(&m["id"])?.to_string(),"peer_ref":m["peer_id"].as_i64().context("peer")?.to_string(),
-        "text":m["message"],"outgoing":m["outgoing"],"sender":m["sender_id"],"date":m["date"],"service":m["service"]}),
-    )
+    let peer = m["peer_id"].as_i64().context("peer")?;
+    let reply = (m["reply_to_peer_id"].as_i64() == Some(peer))
+        .then(|| id(&m["reply_to_msg_id"]).ok().map(|id| id.to_string()))
+        .flatten();
+    let reactions: Option<Vec<_>> = m["reactions"].as_array().map(|rows| {
+        rows.iter()
+            .map(|row| json!({"sender":row["sender_id"],"emoji":row["emoji"]}))
+            .collect()
+    });
+    Ok(json!({
+        "message_ref":id(&m["id"])?.to_string(),"peer_ref":peer.to_string(),
+        "text":m["message"],"outgoing":m["outgoing"],"sender":m["sender_id"],
+        "date":m["date"],"service":m["service"],"reply_to":reply,"reactions":reactions
+    }))
 }
 fn mutation(method: &str, key: &str) -> String {
     format!("uio_{:x}", Sha256::digest(format!("{method}:{key}")))
 }
 impl App {
+    /// What may really be asked of this account. The person of a link let a product read and
+    /// write, never change the profile; a stranger can be written to only once resolved.
+    pub(super) fn offers(&self, g: &V) -> Vec<&'static str> {
+        let mut caps = capabilities(g);
+        if self.linked {
+            let resolves = caps.contains(&"contact.resolve");
+            caps.retain(|c| {
+                !["set_profile", "set_showcase"].contains(c) && (*c != "first_contact" || resolves)
+            });
+        }
+        caps
+    }
     pub(super) fn record(&self, e: &V) -> Result<()> {
         let cursor = e["cursor"].as_str().context("cursor")?;
         let (key, body) = match e["event_type"].as_str() {
@@ -113,7 +158,10 @@ impl App {
             event["cursor"] = json!(next);
             events.push(event);
         }
-        Ok(json!({"head":head,"next_cursor":next,"events":events,"gap":after>head}))
+        Ok(
+            json!({"head":head,"next_cursor":next,"events":events,"gap":after>head,
+            "restrictions":self.restrictions()?}),
+        )
     }
     /// An exact username of a person. Groups and channels are not contacts.
     fn resolve(&self, x: &V) -> Result<V> {
@@ -145,7 +193,7 @@ impl App {
                     Some(_) => key.to_owned(),
                     None => mutation("send_message", key),
                 };
-                let m = self.settle(self.lookup(&sent)?)?;
+                let m = self.settle(self.lookup(&sent)?, "send_message")?;
                 ensure!(m["peer_id"].as_i64() == Some(p.parse()?));
                 let n = id(&m["id"])?;
                 db.execute(
@@ -177,10 +225,21 @@ impl App {
             })
             .collect()
     }
-    fn mutate(&self, method: &str, args: V, key: &str) -> Result<V> {
+    pub(super) fn mutate(&self, method: &str, args: V, key: &str) -> Result<V> {
+        let intent = args.clone();
+        self.mutate_with(method, &intent, key, || Ok(args))
+    }
+    /// `args` runs only for the first request with this key and changes nothing by itself.
+    pub(super) fn mutate_with(
+        &self,
+        method: &str,
+        intent: &V,
+        key: &str,
+        args: impl FnOnce() -> Result<V>,
+    ) -> Result<V> {
         let k = mutation(method, key);
         let db = self.claims.lock().unwrap();
-        let digest = Sha256::digest(args.to_string());
+        let digest = Sha256::digest(intent.to_string());
         let inserted = db.execute(
             "INSERT OR IGNORE INTO mutations(account,key,intent) VALUES(?,?,?)",
             params![self.account, k, &digest[..]],
@@ -191,12 +250,21 @@ impl App {
                 params![self.account, k, &digest[..]],
                 |_| Ok(()),
             )?;
-            return self.settle(self.lookup(&k)?);
+            return self.settle(self.lookup(&k)?, method);
         }
+        let args = args().inspect_err(|_| {
+            // Nothing was submitted: the same key may try again.
+            let _ = db.execute(
+                "DELETE FROM mutations WHERE account=? AND key=?",
+                params![self.account, k],
+            );
+        })?;
+        // A file may take a minute to reach Telegram; the feed and the messages do not wait for it.
+        let _held = (patience(method) == SHORT).then_some(db);
         self.submit(method, args, Some(&k))
     }
     pub(super) fn account_op(&self, op: &str, x: &V) -> Result<V> {
-        ensure!(capabilities(&self.refresh(None)?).contains(&op));
+        ensure!(self.offers(&self.refresh(None)?).contains(&op));
         if op == "account_events" {
             return self.feed(x);
         }
@@ -206,13 +274,25 @@ impl App {
         if op == "contact.resolve" {
             return self.resolve(x);
         }
-        let p = peer(&x["peer_ref"])?;
         let key = || {
             x["request_id"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .context("request")
         };
+        if op == "own_profile" {
+            return Ok(json!({"profile":self.own_profile()?}));
+        }
+        if op == "own_showcase" {
+            return Ok(json!({"showcase":self.own_showcase()?}));
+        }
+        if op == "set_showcase" {
+            return self.set_showcase(x, key()?);
+        }
+        if op == "set_profile" {
+            return self.set_profile(x, key()?);
+        }
+        let p = peer(&x["peer_ref"])?;
         match op {
             "reconcile" => self.reconcile(&p, key()?),
             "profile" => Ok(json!({"profile":self.submit("get_entity",json!({"entity":p}),None)?})),
@@ -275,16 +355,36 @@ impl App {
                     request,
                 )?;
                 let forwarded = id(&sent[0]["id"])?;
-                let note = self.mutate(
-                    "send_message",
-                    json!({"entity":p,"message":text,"reply_to":forwarded,"parse_mode":null}),
-                    request,
-                )?;
+                let plain =
+                    json!({"entity":p,"message":text,"reply_to":forwarded,"parse_mode":null});
+                let args = format::styled(plain, x, &self.refresh(None)?);
+                let note = self.mutate("send_message", args, request)?;
                 Ok(
                     json!({"message_ref":forwarded.to_string(),"text_ref":id(&note["id"])?.to_string()}),
                 )
             }
             _ => bail!("unsupported"),
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn history_forwards_same_chat_replies_and_recent_reactions() {
+        let mut row = json!({
+            "id":8,"peer_id":-9,"reply_to_msg_id":7,"reply_to_peer_id":-9,
+            "reactions":[{"sender_id":44,"emoji":"👍"}]
+        });
+        let parsed = message(&row).unwrap();
+        assert_eq!(parsed["reply_to"], "7");
+        assert_eq!(parsed["reactions"], json!([{"sender":44,"emoji":"👍"}]));
+        row["reply_to_peer_id"] = json!(-10);
+        row["reactions"] = V::Null;
+        let parsed = message(&row).unwrap();
+        assert!(parsed["reply_to"].is_null());
+        assert!(parsed["reactions"].is_null());
     }
 }

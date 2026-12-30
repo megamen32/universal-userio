@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
+import subprocess
+import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from http.server import ThreadingHTTPServer
@@ -18,6 +22,7 @@ from .channels.sms_gateway import AndroidSmsGatewayClient
 from .channels.whatsapp import WhatsAppBridgeClient
 from .native_fast_agent import FastAgentDraftGenerator
 from .channels.live_telegram import live_telegram_outbox_from_env
+from .graceful_stop import InFlight, install_stop_signals
 from .draft_notifications import TelegramDraftApprovalNotifier
 from .delivery_reconciliation import TelegramDeliveryReconciliationWorker
 from .http_api import handler
@@ -37,6 +42,95 @@ _UNVERIFIED_IDENTITY = MappingProxyType(
 )
 
 
+_READ_FILE = """import sys
+total = 0
+try:
+    with open(sys.argv[1], 'rb', buffering=0) as stream:
+        while chunk := stream.read(1024 * 1024):
+            total += len(chunk)
+except OSError as error:
+    sys.exit(str(error))
+print(total)
+"""
+
+
+class DatabaseWarmup:
+    """Read the SQLite database and WAL without taking the store lock."""
+
+    def __init__(self, path: str | Path, *, logger=None, record: Callable[[int], None] | None = None) -> None:
+        self._path = Path(path)
+        self._logger = logger or logging.getLogger(__name__)
+        self._record = record
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run,
+            name="userio-database-warmup",
+            daemon=True,
+        )
+
+    def start(self) -> "DatabaseWarmup":
+        self._thread.start()
+        return self
+
+    def join(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2)
+
+    def _read(self, path: Path) -> int:
+        # Never open the database here: closing any descriptor of it drops all POSIX locks
+        # of this process, and another process may then delete the WAL still in use.
+        with subprocess.Popen(
+            [sys.executable, "-I", "-c", _READ_FILE, str(path)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as reader:
+            while True:
+                try:
+                    out, error = reader.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self._stop.is_set():
+                        reader.kill()
+        if reader.returncode == 0:
+            return int(out)
+        if not self._stop.is_set():
+            self._logger.warning("userio database warmup skipped %s: %s", path, error.strip()[-200:])
+        return 0
+
+    def _run(self) -> None:
+        started = time.monotonic()
+        total = 0
+        for path in (self._path, Path(str(self._path) + "-wal")):
+            if self._stop.is_set():
+                break
+            total += self._read(path)
+        elapsed = time.monotonic() - started
+        self._logger.info(
+            "userio database warmup complete: bytes=%d seconds=%.3f",
+            total,
+            elapsed,
+        )
+        if self._record is not None:
+            self._record(total)
+
+
+def start_database_warmup(
+    path: str | Path,
+    *,
+    logger=None,
+    record: Callable[[int], None] | None = None,
+) -> DatabaseWarmup:
+    return DatabaseWarmup(path, logger=logger, record=record).start()
+
+
+# REMOVE_AFTER 2027-02-14: retire this Python retention timer once the Rust supervisor
+# owns one monotonic bounded sweep and the canonical store retention port is ready.
+# Never run two sweepers or change retained user data as part of the language cutover.
 class SummaryCacheMaintenance:
     """Bounded periodic retention sweep driven by HTTPServer.service_actions."""
 
@@ -123,6 +217,29 @@ def seed_owner_from_file(store: SQLiteUserIOStore, path: str | Path) -> bool:
     return True
 
 
+def enroll_configured_legacy_accounts(
+    store: SQLiteUserIOStore,
+    environment: Mapping[str, str],
+    *,
+    sms_gateway: object | None,
+) -> None:
+    """Enroll only the unambiguous built-in accounts before conversation binding."""
+    if sms_gateway is not None:
+        user_id = environment.get("USERIO_SMS_USER_ID", store.default_user_id).strip()
+        store.enroll_legacy_default_account(
+            provider="sms", display_name="SMS · устройство по умолчанию",
+            credential_ref="sms-native:default", user_id=user_id,
+        )
+
+    session_file = environment.get("USERIO_CHATGPT_SESSION_FILE", "").strip()
+    if session_file:
+        user_id = environment.get("USERIO_CHATGPT_USER_ID", store.default_user_id).strip()
+        store.enroll_legacy_default_account(
+            provider="chatgpt", display_name="ChatGPT · сессия по умолчанию",
+            credential_ref="chatgpt-session:" + session_file, user_id=user_id,
+        )
+
+
 def telegram_outbox_from_env(environment: Mapping[str, str], *, store=None):
     """Prefer the telegram-qr connector HTTP outbox; fall back to in-process Telethon."""
     qr_url = environment.get("USERIO_TELEGRAM_QR_URL", "").strip()
@@ -149,6 +266,7 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     if bool(sms_url) != bool(sms_token):
         raise ValueError("USERIO_SMS_GATEWAY_URL and USERIO_SMS_GATEWAY_TOKEN must be set together")
     gateway = AndroidSmsGatewayClient(sms_url, sms_token) if sms_url else None
+    enroll_configured_legacy_accounts(store, environment, sms_gateway=gateway)
     sms_user_id = environment.get("USERIO_SMS_USER_ID", store.default_user_id).strip()
     sms_manual_approve = environment.get("USERIO_SMS_MANUAL_APPROVE_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
     max_client = None
@@ -226,6 +344,7 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
 
 def main() -> None:
     environment = os.environ
+    database_warmup = start_database_warmup(_required(environment, "USERIO_DB_PATH"))
     service = build_service(environment)
     token = _required(environment, "USERIO_API_TOKEN")
     runtime_identity = load_runtime_identity(
@@ -238,12 +357,18 @@ def main() -> None:
         ),
     )
 
+    inflight = InFlight()
+
     class UserIOHTTPServer(ThreadingHTTPServer):
         # The socketserver default listen backlog is 5. Under a burst of
         # internal sync/MCP connections the acceptor cannot drain it fast
         # enough, the kernel drops SYNs, and clients see connect timeouts
         # (curl 28) even though the process is alive. Let bursts queue instead.
         request_queue_size = 128
+
+        def process_request_thread(self, request, client_address) -> None:
+            with inflight.track():
+                super().process_request_thread(request, client_address)
 
         def service_actions(self) -> None:
             maintenance.run_if_due()
@@ -262,13 +387,15 @@ def main() -> None:
     from .account_connections import UserAccountPoller
     connected_poller = UserAccountPoller(service)
     connected_poller.start()
-    # The connected-account lifecycle also owns the inbound Matrix call intake:
-    # an incoming call for an allowed account is answered on the voice host.
+    # Voice workers are optional. Base-only installations must not import or
+    # start any voice component; each worker is gated by its own pure plan.
+    from .voice_runtime import voice_runtime_plan
+    voice_plan = voice_runtime_plan(environment)
     inbound_calls = None
     allowed_accounts = tuple(
         item.strip() for item in
         (environment.get("USERIO_MATRIX_INBOUND_ACCOUNTS", "") or "").split(",") if item.strip())
-    if allowed_accounts:
+    if voice_plan.matrix_inbound:
         from .matrix_inbound_calls import MatrixInboundCallWorker
         inbound_calls = MatrixInboundCallWorker(
             service,
@@ -282,18 +409,35 @@ def main() -> None:
         interval_seconds=float(environment.get("USERIO_TELEGRAM_DELIVERY_RECONCILE_POLL_SECONDS", "5") or "5"),
     )
     telegram_delivery_reconciliation.start()
+    # Owner question calls: off unless enabled; drains waiting attempts once.
+    if voice_plan.question_phone:
+        from .question_phone_gateway import install as install_question_phone
+        install_question_phone(service, environment)
     from .webhooks import WebhookDeliveryWorker
     webhook_delivery = WebhookDeliveryWorker(service._store)
     webhook_delivery.start()
     # A backend restart must not abandon a recording the worker is still making.
+    if voice_plan.telemost_recorder:
+        try:
+            from .telemost.meetings import meetings_for
+            meetings_for(service).resume()
+        except Exception:
+            pass
+    # SIGTERM stops accepting; serve_forever returns and running requests get a
+    # bounded drain. A send still running after it stays durably "sending",
+    # which reconciliation resolves as unknown and never resends.
+    stop = threading.Event()
+    install_stop_signals(stop, lambda: threading.Thread(target=server.shutdown, daemon=True).start())
     try:
-        from .telemost.meetings import meetings_for
-        meetings_for(service).resume()
-    except Exception:
-        pass
-    try:
-        server.serve_forever()
+        if not stop.is_set():
+            server.serve_forever(poll_interval=0.2)
     finally:
+        abandoned = inflight.drain(
+            float(environment.get("USERIO_SHUTDOWN_DRAIN_SECONDS", "3") or "3"))
+        if abandoned:
+            logging.getLogger(__name__).warning(
+                "userio stop: %d request(s) still running after drain; sends stay unknown", abandoned)
+        database_warmup.close()
         webhook_delivery.close()
         telegram_delivery_reconciliation.close()
         connected_poller.stop.set()
@@ -305,6 +449,11 @@ def main() -> None:
                 client.close()
             service._max_owned_clients.clear()
         server.server_close()
+    if stop.is_set():
+        # Connector pool and daemon threads may sit in provider calls. Their
+        # exit hooks would outlast the rollout grace; state is already durable.
+        logging.shutdown()
+        os._exit(0)
 
 
 if __name__ == "__main__":

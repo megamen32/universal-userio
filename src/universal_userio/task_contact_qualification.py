@@ -18,6 +18,7 @@ import sys
 import time
 from typing import ContextManager, Iterator, Protocol
 
+from .store_reads import read_one
 from .contracts import UserPrincipal
 
 
@@ -125,9 +126,10 @@ class TaskContactQualification:
                 or issuer.messenger_grants is not None or issuer.meeting_recorder
                 or getattr(issuer, "task_mandate_id", None) is not None):
             raise PermissionError("task_contact_full_owner_authentication_required")
-        row = self.store._connection.execute(
+        row = read_one(
+            self.store,
             "SELECT username,role FROM users WHERE id=?", (issuer.user_id,)
-        ).fetchone()
+        )
         if (row is None or str(row["role"]) != "owner"
                 or str(row["username"]).casefold() != issuer.username.casefold()):
             raise PermissionError("task_contact_full_owner_authentication_required")
@@ -376,11 +378,12 @@ class TaskContactQualification:
                 or float(proof.expires_at) <= time.time()):
             raise ContactQualificationError("catalog_contact_proof_expired")
 
-        account = self.store._connection.execute(
+        account = read_one(
+            self.store,
             "SELECT provider,enabled,can_read,can_reply FROM provider_accounts "
             "WHERE user_id=? AND id=?",
             (issuer.user_id, account_ref),
-        ).fetchone()
+        )
         if (account is not None
                 and str(account["provider"]).lower() != proof.provider.lower()):
             raise ContactQualificationError("catalog_contact_scope_conflict")

@@ -54,6 +54,28 @@ _GMAIL_PASSWORD_HELPER = "/usr/local/bin/universal-userio-gmail-password"
 _DASHBOARD_SESSION_LIFETIME = 12 * 60 * 60
 
 
+def _project_attachment_metadata(metadata, *, evaluator=None):
+    """Display fields from an already selected metadata operation, not raw bytes."""
+    filename, content_type, size = (metadata.get(key) for key in ('filename', 'content_type', 'size'))
+    if evaluator is not None:
+        from .rust_core_binding import CoreBindingError, evaluate_result
+        wire = {'filename':filename if isinstance(filename, str) else None,
+                'content_type':content_type if isinstance(content_type, str) else None,
+                'size_decimal':str(size) if type(size) is int and size >= 0 else None}
+        try:
+            result = evaluate_result(evaluator, 'attachment.project_metadata', wire)
+            if (type(result) is dict and result == wire
+                    and all(type(value) is str for value in result.values())):
+                return {'filename':result['filename'], 'content_type':result['content_type'], 'size':size}
+        except CoreBindingError:
+            pass
+        return None
+    # REMOVE_AFTER 2027-03-31: retire duplicate display-only metadata projection after compiled parity.
+    if not isinstance(filename, str) or not isinstance(content_type, str) or type(size) is not int or size < 0:
+        return None
+    return {'filename':filename, 'content_type':content_type, 'size':size}
+
+
 def _context_preferences(service: UserIOService, user_id: str) -> dict[str, object]:
     settings = dict(service._store.context_settings(user_id=user_id))
     settings["models"] = {
@@ -132,6 +154,7 @@ def _disconnect_telegram_qr(*, token: str, user_id: str, account_id: str,
         raise RuntimeError("Telegram did not confirm logout")
 
 
+# REMOVE_AFTER 2027-03-21: remove Python HTTP server handler after Rust route/auth/streaming parity and deployment rollback proof.
 def handler(
     service: UserIOService, *, token: str, vkid_app_id: str = "",
     trusted_proxy_token: str = "", runtime_identity: Mapping[str, object] | None = None,
@@ -483,7 +506,12 @@ def handler(
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             presented = self.headers.get('Authorization', '')
-            matches = authenticate(inbound_connectors, presented)
+            if path.startswith('/v1/account-links/'):
+                from .account_links import handle
+                handle(self, service._store, path.removeprefix('/v1/account-links/'), presented)
+                return
+            from .account_links import inbound
+            matches = authenticate(inbound_connectors, presented) or inbound(service._store, presented)
             if path == ARCHIVE_PATH:
                 # Never fall through to generic owner/service/personal authorization.
                 self.close_connection = True
@@ -590,7 +618,7 @@ def handler(
                     return
                 self._reply(202, result, {"Cache-Control": "no-store"})
                 return
-            if path == "/v1/questions/approved-original-send":
+            if path in ("/v1/questions/approved-original-send", "/v1/questions/mirror-answer"):
                 try:
                     bounded = 0 < int(self.headers.get("Content-Length", "0")) <= 4096
                 except ValueError:
@@ -608,11 +636,15 @@ def handler(
                 payload = self._json()
                 required = {"action_id", "expected_hash", "event_seq",
                             "revision", "epoch", "lease_token"}
+                mirror = path.endswith('/mirror-answer')
+                if mirror:
+                    required = {'account_ref', 'peer_id', 'source_provider_message_id', 'message_sha256'}
                 if not isinstance(payload, dict) or set(payload) != required:
                     self._reply(400, {"error": "exact_original_action_required"})
                     return
                 try:
-                    result = consent.send_approved_original(restricted, **payload)
+                    send = consent.mirror_answer if mirror else consent.send_approved_original
+                    result = send(restricted, **payload)
                 except (PermissionError, ValueError, KeyError) as error:
                     self._reply(409, {"error": str(error).strip("'"),
                                       "retryable": False},
@@ -622,7 +654,7 @@ def handler(
                     # Provider may already have accepted it. Never suggest an
                     # automatic retry with this or a new request ID.
                     self._reply(202, {"status": "unknown", "retryable": False,
-                        "action_id": payload["action_id"],
+                        "action_id": payload.get("action_id"),
                         "error": "original_delivery_unknown_read_original_receipt"},
                         {"Cache-Control": "no-store"})
                     return
@@ -865,6 +897,10 @@ def handler(
                     and hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+matrix_notice_token)):
                 principal = service._store.owner()
                 noticeplace_machine=True
+            from .question_phone_route import PATHS as QUESTION_PHONE_PATHS, machine_token as question_token
+            if (principal is None and path in QUESTION_PHONE_PATHS and question_token()
+                    and hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+question_token())):
+                principal = service._store.owner()
             if principal is None:
                 if path == "/mcp":
                     self._mcp_unauthorized()
@@ -948,7 +984,11 @@ def handler(
                         if expected_name is not None and self.headers.get("Mcp-Name") != expected_name:
                             header_mismatch("Mcp-Name header is missing or does not match request name")
                             return
-                    response = json_rpc_response(surface, request, principal=principal, subscription_hub=subscriptions)
+                    response = json_rpc_response(
+                        surface, request, principal=principal, subscription_hub=subscriptions,
+                        # Only a browser on our own page sends this: it draws the rows as they are stored.
+                        compact=self.headers.get("Sec-Fetch-Site") != "same-origin",
+                    )
                     if isinstance(response, dict) and response.get("error", {}).get("code") == -32022 and http_version == MODERN_PROTOCOL_VERSION:
                         self._reply(400, response)
                         return
@@ -1384,6 +1424,13 @@ def handler(
                         self._reply(200, operation(service,user_id,self._json(),channel='telegram',
                                                    machine_authorized=noticeplace_machine))
                     return
+                if path in QUESTION_PHONE_PATHS:
+                    from .question_phone_route import handle_http as question_phone_http
+                    if service._store.owner().user_id != user_id or not service._store.capability_enabled('send', user_id=user_id):
+                        self._reply(403, {'error':'owner_send_capability_required'})
+                        return
+                    self._reply(*question_phone_http(service, path, self._json()))
+                    return
                 if path in {'/v1/calls/matrix/noticeplace', '/v1/calls/telegram/noticeplace'}:
                     from .noticeplace_calls import noticeplace_call
                     if not service._store.capability_enabled('send', user_id=user_id):
@@ -1575,6 +1622,8 @@ def handler(
                             raise ValueError("invalid contact peer")
                     from .search import save_profile
                     updated = 0
+                    # REMOVE_AFTER 2027-02-21: remove HTTP handler's direct profile SQL/projection loop;
+                    # call one owned bulk-profile repository command preserving the authenticated account fence.
                     with service._store._lock, service._store._connection:
                         for profile in profiles:
                             rows = service._store._connection.execute(
@@ -1716,6 +1765,7 @@ def handler(
                         self._reply(201,result);return
                     if int(self.headers.get('Content-Length','0'))>3*1024*1024:
                         self._reply(413,{'error':'Вложение должно быть не больше 2 МБ'});return
+                    # REMOVE_AFTER 2027-01-24: remove source-keyed draft upload fallback; stage via the owned account's file capability.
                     factory = service.connector_registry.draft_upload_factories.get(conv['source'])
                     if factory:
                         self._reply(201, factory(service, user_id).stage(cid, self._json())); return
@@ -2627,11 +2677,15 @@ def handler(
                 if mode not in {"text", "semantic", "hybrid"}:
                     self._reply(400, {"error": "invalid mode"}); return
                 if scope == "message":
-                    found = search_messages(
-                        service._store, text, source=source, account_ref=account_ref,
-                        limit=min(limit, 200), user_id=user_id, match_type=match_type, offset=offset,
-                        conversation_ids=raw_ids, mode=mode, base_url=PUBLIC_WEB_URL,
-                    )
+                    from .rust_core_binding import CoreBindingError
+                    try:
+                        found = search_messages(
+                            service._store, text, source=source, account_ref=account_ref,
+                            limit=min(limit, 200), user_id=user_id, match_type=match_type, offset=offset,
+                            conversation_ids=raw_ids, mode=mode, base_url=PUBLIC_WEB_URL,
+                        )
+                    except CoreBindingError:
+                        self._reply(502, {"error": "unknown"}); return
                     for entry in found["results"]:
                         entry["analysis_policy"] = service._store.evaluate_workspace_chat(
                             conversation_id=str(entry["conversation_id"]), user_id=user_id,
@@ -2659,6 +2713,45 @@ def handler(
                     self._reply(200, public_search_settings(service._store, user_id=user_id))
                     return
                 self._reply(200, search_coverage(service._store, user_id=user_id))
+                return
+            if path.startswith('/v1/conversations/') and path.endswith('/uploads'):
+                if principal.service_account or principal.read_only or not service._store.capability_enabled('send',user_id=user_id):
+                    self._reply(403,{'error':'send_capability_disabled'});return
+                cid=unquote(path.removeprefix('/v1/conversations/').removesuffix('/uploads').strip('/'))
+                conv=service._store.conversation(cid,user_id=user_id)
+                if not conv:
+                    self._reply(404,{'error':'conversation_not_found'});return
+                if set(query)-{'request_id','source_message_id'} or any(len(v)!=1 for v in query.values()):
+                    self._reply(400,{'error':'invalid_upload_status_query'});return
+                req=query.get('request_id',[''])[0]
+                source=query.get('source_message_id',[''])[0]
+                try:
+                    if source:
+                        from .messenger import Messenger
+                        result=Messenger(service._store,service,principal).upload_status(
+                            str(conv['account_ref']),cid,source,request_id=req)
+                    else:
+                        # REMOVE_AFTER 2027-01-24: replace source-keyed legacy upload-status lookup with account-bound staging identity.
+                        # Old MAX/VK UI uploads use the conversation binding, not
+                        # a source message. Read persisted metadata without a client.
+                        if conv['source'] not in service.connector_registry.draft_upload_factories:
+                            raise ValueError('source_message_id_required')
+                        from .messenger_uploads import MessengerUploads
+                        result=MessengerUploads.status_for(service._store,user_id,
+                            {k:conv[k] for k in ('id','account_ref','peer_id')},req)
+                    self._reply(200,result,{'Cache-Control':'no-store'})
+                except PermissionError as error:
+                    self._reply(403,{'error':str(error)})
+                except (ValueError,KeyError) as error:
+                    self._reply(409,{'error':str(error).strip("'")})
+                return
+            if path == '/v1/drafts/status':
+                if any(len(v)!=1 for v in query.values()):
+                    self._reply(400,{'error':'invalid_draft_status_query'});return
+                from .draft_status import read_draft_status
+                result=read_draft_status(service._store,principal,{k:v[0] for k,v in query.items()})
+                self._reply(200 if result['ok'] else 409,
+                    result.get('draft',result),{'Cache-Control':'no-store'})
                 return
             if path == "/v1/drafts/pending":
                 if not service._store.capability_enabled("read", user_id=user_id):
@@ -2724,10 +2817,12 @@ def handler(
                     self._reply(500, {"error": f"collect tasks: {error}"})
                 return
             if path == "/v1/collect/results":
+                from .rust_core_binding import store_read_evaluator
                 try:
                     self._reply(200, collect.read_results(
                         task_id=(query.get("task_id", [""])[0].strip() or None),
                         limit=query.get("limit", ["50"])[0],
+                        evaluator=store_read_evaluator(service._store),
                     ))
                 except ValueError as error:
                     self._reply(400, {"error": str(error)})
@@ -2877,6 +2972,7 @@ def handler(
                     except (KeyError, ValueError, RuntimeError, OSError):
                         self._reply(503, {'error': 'Не удалось скачать вложение. Допустимый размер — до 2 МБ. Попробуйте позже.'}); return
                     self._reply_raw(200, file.data, content_type=file.content_type, filename=file.filename); return
+                # REMOVE_AFTER 2027-01-24: remove local/provider-name raw download fallback after registered download parity.
                 local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
                                              source_hint, 'http.media.download') if registry else None
                 if local is not None:
@@ -2973,6 +3069,7 @@ def handler(
                             connector=metadata_claims[0]) if metadata_claims else None)
                     except (PermissionError, KeyError, ValueError):
                         self._reply(403, {'error': 'attachment access denied'}); return
+                    # REMOVE_AFTER 2027-01-24: remove registered presentation's provider-name metadata fallback; declare metadata capability.
                     local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
                                                         source_hint, 'http.media.metadata', presentation=True) if metadata is None else None
                     if local is not None:
@@ -2984,12 +3081,15 @@ def handler(
                         item.update(available=True, download_url=f'{base}?attachment_index={idx}')
                     payload.update({key: selected[key] for key in ('kind','filename','content_type','size','available','download_url')})
                     if metadata is not None:
-                        if (not isinstance(metadata.get('filename'), str) or not isinstance(metadata.get('content_type'), str)
-                                or type(metadata.get('size')) is not int or metadata['size'] < 0):
+                        from .rust_core_binding import store_read_evaluator
+                        projected = _project_attachment_metadata(metadata, evaluator=store_read_evaluator(service._store))
+                        if projected is None:
                             self._reply(503, {'error': 'invalid attachment metadata'}); return
-                        payload.update({key: metadata[key] for key in ('filename', 'content_type', 'size')})
+                        payload.update(projected)
+                        selected.update(projected)
                     payload['reason'] = ''
                     self._reply(200, payload); return
+                # REMOVE_AFTER 2027-01-24: remove unregistered local and direct-provider metadata fallback; use owned registered capability.
                 local = registry.select_local_media(service._store, user_id, str(conv.get('account_ref') or ''),
                                              source_hint, 'http.media.metadata') if registry else None
                 if local is not None and (attachments or getattr(local, 'metadata_without_attachments', False)):
@@ -3132,6 +3232,7 @@ def handler(
     return UserIOHandler
 
 
+# REMOVE_AFTER 2027-01-24: remove source-dispatched attachment adapter helper after all owned downloads are account-registered.
 def _adapter_for_message(service, message: dict[str, object], user_id: str):
     """Pick the StoredChannelAdapter that owns this message's source."""
     from .adapters import (

@@ -1,5 +1,6 @@
 """Expose the existing private gateway archive through an owned call message."""
 from contextlib import nullcontext
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -10,9 +11,65 @@ import uuid
 import wave
 from urllib.parse import quote
 
+from .rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
+
 ARCHIVE = Path('/var/lib/agentcall/recordings')
 TRACKS = {'caller': 'Собеседник', 'assistant': 'Телефон'}
 MAX_RECORDING_PCM_BYTES = 48000 * 2 * 7200
+_WAV_RATES = (8000, 12000, 16000, 24000, 32000, 44100, 48000)
+
+
+@lru_cache(maxsize=1)
+def _archive_read_evaluator():
+    # All archive entry points share the same trusted read-mode selection.
+    # No per-request fallback or provider access.
+    return configured_read_evaluator()
+
+
+# REMOVE_AFTER 2027-02-21: drop the Python rollback policy after native archive
+# reader parity and the read-mode migration. Filesystem effects stay outside it.
+def _python_pcm_bytes(payload):
+    rate, expected = payload["sample_rate"], payload["manifest_rate"]
+    if ((payload["channels"], payload["sample_width"]) != (1, 2)
+            or rate not in _WAV_RATES or (expected is not None and rate != expected)):
+        return None
+    maximum = MAX_RECORDING_PCM_BYTES if expected is None else expected * 2 * 7200
+    if not 44 <= payload["initial_file_bytes"] <= 44 + maximum:
+        return None
+    return payload["frames"] * 2
+
+
+def _pcm_bytes_for_wave(audio, initial_size, manifest_rate=None):
+    # Only bounded numeric metadata reaches the pure core; never a path, PCM,
+    # transcript, tenant identity, or a receipt that could imply ownership.
+    payload = {"initial_file_bytes": initial_size,
+               "channels": audio.getnchannels(), "sample_width": audio.getsampwidth(),
+               "sample_rate": audio.getframerate(), "frames": audio.getnframes(),
+               "manifest_rate": manifest_rate}
+    try:
+        evaluate = _archive_read_evaluator()
+    except (RuntimeError, ValueError):
+        raise CoreBindingError() from None
+    if evaluate is None:
+        return _python_pcm_bytes(payload)
+    result = evaluate_result(evaluate, "archive.wav_track", payload)
+    if (type(result) is not dict or set(result) != {"valid", "frames", "pcm_bytes"}
+            or type(result["valid"]) is not bool
+            or type(result["frames"]) is not int or type(result["pcm_bytes"]) is not int):
+        raise CoreBindingError()
+    if not result["valid"]:
+        return None
+    if (result["frames"] != payload["frames"] or result["pcm_bytes"] != result["frames"] * 2
+            or result["pcm_bytes"] < 0):
+        raise CoreBindingError()
+    return result["pcm_bytes"]
+
+
+def recording_host():
+    value = os.environ.get('USERIO_ARCHIVE_RECORDING_HOST', 'server-44')
+    if not re.fullmatch(r'[a-zA-Z0-9.-]+', value):
+        raise ValueError('configured recording host required')
+    return value
 
 
 def archive_for(conversation):
@@ -33,14 +90,10 @@ def recorded_track_bytes(call_id, track='caller', root=None):
         if not stat.S_ISREG(metadata.st_mode) or not 44 <= metadata.st_size <= 44 + MAX_RECORDING_PCM_BYTES:
             return 0
         with wave.open(str(path)) as audio:
-            rate = audio.getframerate()
-            if ((audio.getnchannels(), audio.getsampwidth()) != (1, 2)
-                    or rate not in (8000, 12000, 16000, 24000, 32000, 44100, 48000)):
-                return 0
-            frames = audio.getnframes()
-        if metadata.st_size != 44 + frames * 2:
+            pcm_bytes = _pcm_bytes_for_wave(audio, metadata.st_size)
+        if pcm_bytes is None or metadata.st_size != 44 + pcm_bytes:
             return 0
-        return frames * 2
+        return pcm_bytes
     except (OSError, ValueError, TypeError, wave.Error):
         return 0
 
@@ -74,7 +127,7 @@ def _owned_archive_receipt(folder, conversation, message, user_id, call_id, bind
         if len(raw) != info.st_size:
             return False
         receipt = json.loads(raw, object_pairs_hook=_unique_pairs)
-    if (not isinstance(receipt, dict) or receipt.get('host') != 'server-44'
+    if (not isinstance(receipt, dict) or receipt.get('host') not in {recording_host(), 'server-44'}
             or not isinstance(receipt.get('fingerprint'), str)
             or re.fullmatch(r'[0-9a-f]{64}', receipt['fingerprint']) is None):
         return False
@@ -105,8 +158,15 @@ def recording(conversation, message, root=None, *, user_id=None, store=None):
         # Serialize the DB claim check and filesystem validation with archive
         # publication. An unclaimed legacy read cannot cross a new commit.
         with store._lock if store is not None else nullcontext():
+            if folder.is_symlink():
+                return None
             binding = lookup(store, call_id) if store is not None else None
-            if folder.is_symlink() or not _owned_archive_receipt(folder, conversation, message, user_id, call_id, binding):
+            from .matrix_archive_history import EVENT_PREFIX, verified_history_binding
+            if (str(message.get('message_id', '')).startswith(EVENT_PREFIX)
+                    and not verified_history_binding(conversation, message, user_id=user_id,
+                        store=store, root=root or archive_for(conversation))):
+                return None
+            if not _owned_archive_receipt(folder, conversation, message, user_id, call_id, binding):
                 return None
             return _recording(conversation, message, root)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, sqlite3.Error):
@@ -124,6 +184,8 @@ def validate_completed_recording(conversation, message, root):
     return bool(result and result['complete'])
 
 
+# REMOVE_AFTER 2027-02-21: replace the legacy Python WAV/manifest decoding with the native archive reader;
+# keep owned-recording authorization, old receipt compatibility and authenticated media presentation.
 def _recording(conversation, message, root=None):
     if (conversation.get('source') not in {'phone','telegram'} and not str(conversation.get('source', '')).startswith('matrix:')
             or message.get('source') != conversation.get('source')
@@ -148,7 +210,7 @@ def _recording(conversation, message, root=None):
         tracks = []
         frames = []
         rate=data.get('sampleRate',8000)
-        if type(rate) is not int or rate not in (8000,12000,16000,24000,32000,44100,48000):return None
+        if type(rate) is not int or rate not in _WAV_RATES:return None
         transcript = {}
         transcript_path = folder / 'live-transcript.json'
         if transcript_path.is_file() and not transcript_path.is_symlink() and transcript_path.stat().st_size <= 131072:
@@ -166,14 +228,16 @@ def _recording(conversation, message, root=None):
         for name, label in TRACKS.items():
             if name == 'assistant' and conversation.get('source') != 'phone': label = 'ИИ'
             path = folder / (name + '.wav')
-            if path.is_symlink() or not 44 <= path.stat().st_size <= 44 + rate * 2 * 7200:
+            if path.is_symlink():
+                return None
+            initial_size = path.stat().st_size
+            if not 44 <= initial_size <= 44 + rate * 2 * 7200:
                 return None
             with wave.open(str(path)) as audio:
-                if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, rate):
-                    return None
-                count = audio.getnframes()
-            if path.stat().st_size != 44 + count * 2:
+                pcm_bytes = _pcm_bytes_for_wave(audio, initial_size, rate)
+            if pcm_bytes is None or path.stat().st_size != 44 + pcm_bytes:
                 return None
+            count = pcm_bytes // 2
             frames.append(count)
             base = f"/v1/conversations/{quote(conversation['id'], safe='')}/call-audio/{quote(message['message_id'], safe='')}"
             tracks.append({'name': name, 'label': label, 'url': base + '/' + name,
@@ -188,7 +252,10 @@ def _recording(conversation, message, root=None):
 def enrich(conversation, *, user_id=None, store=None):
     if conversation and (conversation.get('source') in {'phone','telegram'} or str(conversation.get('source', '')).startswith('matrix:')):
         for message in conversation.get('messages', []):
-            if message.get('direction') == 'system' and message.get('body', '').startswith('Звонок завершён'):
+            from .matrix_archive_history import EVENT_PREFIX, BODY
+            archive_event = (str(message.get('message_id','')).startswith(EVENT_PREFIX)
+                             and message.get('body') == BODY)
+            if message.get('direction') == 'system' and (message.get('body', '').startswith('Звонок завершён') or archive_event):
                 audio = recording(conversation, dict(message, conversation_id=conversation['id']), user_id=user_id, store=store)
                 if audio:
                     message['call_audio'] = audio

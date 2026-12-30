@@ -8,7 +8,10 @@ from collections import defaultdict, deque
 from threading import Condition
 
 from .contracts import UserPrincipal
-from .mcp_surface import UserIOMcpSurface
+from .mcp_compaction import COMPACTION_NOTE, compact_tool_result
+from .mcp_surface import TOOL_SPECS, UserIOMcpSurface
+from .mcp_annotations import tool_annotations
+from .error_formatting import format_tool_error, validate_tool_arguments
 
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_MODERN_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION]
@@ -17,6 +20,9 @@ SUPPORTED_MODERN_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION]
 # on the legacy path instead of being rejected as a modern client.
 LEGACY_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"]
 _SERVER_INFO = {"name": "universal-userio", "version": "0.2.0"}
+_INSTRUCTIONS = (
+    "UserIO reads user-owned conversations and exposes bounded message media to MCP tools. " + COMPACTION_NOTE
+)
 
 
 class ResourceSubscriptionHub:
@@ -50,8 +56,10 @@ class ResourceSubscriptionHub:
                 self._condition.wait(timeout)
             return self._events[user_id].popleft() if self._events[user_id] else None
 
+# REMOVE_AFTER 2027-03-21: replace old Python MCP JSON-RPC dispatch envelope after Rust protocol/schema/notification parity.
 def json_rpc_response(
-    surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None, subscription_hub: ResourceSubscriptionHub | None = None
+    surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None, subscription_hub: ResourceSubscriptionHub | None = None,
+    compact: bool = True,
 ) -> dict[str, Any] | None:
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
         return _error(None, -32600, "Invalid Request")
@@ -92,7 +100,7 @@ def json_rpc_response(
                     **({"resources": {}} if can_read else {}),
                 },
                 "_meta": {"io.modelcontextprotocol/serverInfo": _SERVER_INFO},
-                "instructions": "UserIO reads user-owned conversations and exposes bounded message media to MCP tools.",
+                "instructions": _INSTRUCTIONS,
                 "ttlMs": 300000,
                 "cacheScope": "private" if principal is not None else "public",
             }
@@ -106,16 +114,47 @@ def json_rpc_response(
             result = {
                 "protocolVersion": protocol,
                 "serverInfo": _SERVER_INFO,
+                "instructions": _INSTRUCTIONS,
                 "capabilities": {
                     "tools": {"listChanged": False},
                     "resources": {"subscribe": can_subscribe, "listChanged": False},
                 },
             }
         elif method in {"tools/list", "tools/call"}:
+            if method == "tools/call":
+                tool_name = params.get("name")
+                if not isinstance(tool_name, str) or not tool_name:
+                    return _tool_call_error(request_id, "field name: expected a non-empty string", modern=modern)
+                tool_arguments = params.get("arguments", {})
+                if isinstance(tool_arguments, dict):
+                    tool_arguments = dict(tool_arguments)
+                    if tool_name in {"userio.channels.list", "userio.channels.search"} and tool_arguments.get("channel") == "gmail":
+                        tool_arguments["channel"] = "mail"
+                    if tool_name == "userio.meetings.telemost.start" and tool_arguments.get("confirm") is True:
+                        tool_arguments.pop("confirm")
+                spec = next((spec for spec in TOOL_SPECS if spec.name == tool_name), None)
+                ignored_fields: tuple[str, ...] = ()
+                if spec is not None:
+                    try:
+                        normalized, ignored_fields = validate_tool_arguments(
+                            spec.input_schema, tool_arguments,
+                            reject_unknown=not bool(tool_annotations(tool_name).get("readOnlyHint")),
+                        )
+                        params = {**params, "arguments": normalized}
+                    except ValueError as error:
+                        return _tool_call_error(request_id, format_tool_error(error, tool_arguments), modern=modern)
             result = surface.dispatch(method, params, principal=principal)
+            if method == "tools/call" and ignored_fields and isinstance(result, dict):
+                known = ", ".join(spec.input_schema.get("properties", {})) if spec is not None else ""
+                result["warnings"] = [
+                    f"field {field} is unknown and was ignored; known: {known}"
+                    for field in ignored_fields
+                ]
             if method == "tools/call":
                 result = dict(result)
                 media_blocks = result.pop("_mcp_content_blocks", [])
+                if compact:
+                    result = compact_tool_result(params.get("name"), result)
                 content = [{
                     "type": "text",
                     "text": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
@@ -181,6 +220,19 @@ def sse_message(payload: dict[str, Any]) -> bytes:
     return f"event: message\ndata: {data}\n\n".encode()
 
 
+
+def _tool_call_error(request_id: Any, message: str, *, modern: bool = False) -> dict[str, Any]:
+    payload = {"ok": False, "error": message}
+    result = {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
+        "structuredContent": payload,
+        "isError": True,
+    }
+    if modern:
+        result["resultType"] = "complete"
+        result["_meta"] = {"io.modelcontextprotocol/serverInfo": _SERVER_INFO}
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
 def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     error = {"code": code, "message": message}
     if data is not None:
@@ -188,6 +240,7 @@ def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
+# REMOVE_AFTER 2027-03-21: replace Python stdio MCP transport once Rust framing, authentication and resource subscriptions match.
 class StdioJsonRpcTransport:
     def __init__(self, surface: UserIOMcpSurface, input_stream: TextIO, output_stream: TextIO) -> None:
         self._surface, self._input, self._output = surface, input_stream, output_stream

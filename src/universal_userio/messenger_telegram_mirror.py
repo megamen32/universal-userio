@@ -6,6 +6,7 @@ Only IDs returned by the just-completed native page are projected as fresh.
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -77,26 +78,37 @@ class IdentityReadUnavailable(ValueError):
 
 
 class TelegramMirrorProvider:
-    operations=frozenset({'history','download'})
 
     def __init__(self, service, account_ref, user_id, opener=None):
         self.service=service; self.account_ref=account_ref; self.authorized_user=user_id
         self.sender_id=account_ref.split(':',1)[1]
-        self.opener=opener or urllib.request.build_opener(_NoRedirect,urllib.request.ProxyHandler({})).open
-        outbox=getattr(service,'telegram_outbox',None)
+        self._opener=opener
+
+    # A bound provider lives as long as the account binding: read the
+    # transport and the outbox's abilities from the current configuration.
+    @property
+    def opener(self):
+        return self._opener or urllib.request.build_opener(_NoRedirect,urllib.request.ProxyHandler({})).open
+
+    @property
+    def reaction_remove_supported(self):
+        return getattr(getattr(self.service,'telegram_outbox',None),'reaction_remove_supported',False) is True
+
+    @property
+    def operations(self):
+        outbox=getattr(self.service,'telegram_outbox',None)
         operations={'history','download'}
         if callable(getattr(outbox,'react',None)): operations.add('react')
         if callable(getattr(outbox,'button_click',None)) and callable(getattr(outbox,'prepare_button_click',None)):
             operations.add('button_click')
-        self.reaction_remove_supported=getattr(outbox,'reaction_remove_supported',False) is True
         if callable(getattr(outbox,'typing',None)): operations.add('typing')
         if callable(getattr(outbox,'edit_message',None)): operations.add('edit')
         supports_reply=getattr(outbox,'supports_reply',None)
-        if callable(getattr(outbox,'reply_message',None)) or (callable(supports_reply) and supports_reply(account_ref)):
+        if callable(getattr(outbox,'reply_message',None)) or (callable(supports_reply) and supports_reply(self.account_ref)):
             operations.add('reply')
         if callable(getattr(outbox,'send_file',None)):
             operations.update({'file','file_upload'})
-        self.operations=frozenset(operations)
+        return frozenset(operations)
 
     def upload_limit(self):
         outbox=getattr(self.service,'telegram_outbox',None)
@@ -134,6 +146,51 @@ class TelegramMirrorProvider:
             message_id=str(projected['source']['provider_message_id']),row=row,column=column,
             button_text=button_text)
 
+    def _supports_admin_readback(self, envelope):
+        outbox=getattr(self.service,'telegram_outbox',None)
+        supports=getattr(outbox,'supports_telegram_admin_status',None)
+        return (envelope.get('action')=='telegram_admin'
+                and envelope.get('operation') in {'group_create','group_invite','group_remove','channel_create'}
+                and callable(getattr(outbox,'telegram_admin_status',None))
+                and (not callable(supports) or supports()))
+
+    def _readback_admin_mutation(self, envelope, receipt=None):
+        if (not self._supports_admin_readback(envelope)
+                or envelope.get('account_ref')!=self.account_ref
+                or envelope.get('user_id')!=self.authorized_user
+                or envelope.get('channel')!='telegram'):
+            return None
+        operation=envelope['operation']
+        try:
+            status=self.service.telegram_outbox.telegram_admin_status(
+                account_ref=self.account_ref,request_id=envelope['action_id'])
+        except Exception:
+            return None
+        if (not isinstance(status,dict) or status.get('ok') is not True
+                or status.get('account_id')!=self.account_ref or status.get('operation')!=operation
+                or status.get('receipt')!=f"telegram-admin:{envelope['action_id']}"
+                or status.get('status') not in ('complete','partial')
+                or status.get('readback_verified') is not True):
+            return None
+        if operation in {'group_invite','group_remove'}:
+            from .rust_core_binding import store_read_evaluator
+            from .telegram_member_readback import verified_member_readback
+            payload = envelope['payload']
+            if not verified_member_readback(operation, envelope.get('peer_id') or payload.get('peer_id'),
+                    payload.get('participant_id'), payload.get('conversation_kind'),
+                    payload.get('ban_on_supergroup') is True, status,
+                    evaluator=store_read_evaluator(getattr(self.service, '_store', None))):
+                return None
+            peer = status['peer_id']
+        else:
+            peer=str(status.get('peer_id') or '')
+            if (not re.fullmatch(r'-[1-9][0-9]*',peer)
+                    or status.get('title')!=str(envelope['payload'].get('title') or '').strip()):
+                return None
+        return {'account_ref':self.account_ref,'operation':operation,'peer_id':peer,
+                'status':status['status'],'receipt':status['receipt'],
+                'result':{k:status[k] for k in ('title','conversation_kind','missing_invitees','participant_id','readback_verified') if k in status}}
+
     def execute_telegram_admin(self, envelope):
         if (envelope.get('action')!='telegram_admin' or envelope.get('channel')!='telegram'
                 or envelope.get('account_ref')!=self.account_ref
@@ -157,7 +214,7 @@ class TelegramMirrorProvider:
             raise RuntimeError('Telegram admin creation receipt has no peer')
         return {'account_ref':self.account_ref,'operation':operation,'peer_id':peer_id,
                 'status':result['status'],'receipt':result['receipt'],
-                'result':{k:result[k] for k in ('title','conversation_kind','missing_invitees','participant_id') if k in result}}
+                'result':{k:result[k] for k in ('title','conversation_kind','missing_invitees','participant_id','readback_verified') if k in result}}
 
     def resolve_username(self, username):
         """Use the existing connector's username READ, never its phone/import branch."""
@@ -346,7 +403,7 @@ class TelegramMirrorProvider:
         from .mcp_files import max_mcp_file_bytes
         file=TelegramChannelAdapter(self.service._store,self.service,self.authorized_user).download(
             file_ref=str(source['message_id']),attachment_index=attachment_index,
-            max_bytes=max_mcp_file_bytes())
+            max_bytes=max_mcp_file_bytes(store=self.service._store))
         return {'kind':'file','status':'ready','filename':file.filename,
                 'mimeType':file.content_type,'bytes':len(file.data),
                 'sha256':hashlib.sha256(file.data).hexdigest(),
@@ -368,6 +425,127 @@ class TelegramMirrorProvider:
 
     def capabilities(self):
         return list(self.operations)
+
+    def supports_mutation_readback(self, envelope):
+        outbox = getattr(self.service, 'telegram_outbox', None)
+        action = envelope.get('action')
+        if action == 'telegram_admin':
+            return self._supports_admin_readback(envelope)
+        if action == 'react':
+            support = getattr(outbox, 'supports_reaction_readback', None)
+            return callable(getattr(outbox, 'read_reaction', None)) and (
+                not callable(support) or support() is True)
+        # Formatted replies/edits need native entity proof as well as a body
+        # hash. The existing direct path already checks entities; its recovery
+        # records do not yet retain them.
+        return ('format' not in envelope.get('payload', {}) and
+                ((action == 'reply' and callable(getattr(outbox, 'send_attempt', None))) or
+                 (action == 'edit' and callable(getattr(outbox, 'reconcile_history', None)))))
+
+    def readback_mutation(self, envelope, receipt=None):
+        """Use the exact native reply attempt or native message edge, never
+        text-only history matching. The normal direct path has already read
+        the native message; a lost transport ACK must recover independently.
+        """
+        if envelope.get('action')=='telegram_admin':
+            return self._readback_admin_mutation(envelope,receipt)
+        if ((envelope.get('account_ref'), envelope.get('user_id')) !=
+                (self.account_ref, self.authorized_user)
+                or not self.supports_mutation_readback(envelope)):
+            return None
+        peer = str(envelope['peer_id'])
+        source = str(envelope['source_provider_message_id'])
+        action = envelope['action']
+        thread = str(envelope.get('thread_id') or '')
+        if not source.isdigit() or not 0 < int(source) <= 0x7fffffff:
+            return None
+
+        if action == 'react':
+            emoji = envelope['payload']['emoji']
+            if receipt is not None and (not isinstance(receipt, dict)
+                    or receipt.get('account_ref') != self.account_ref
+                    or str(receipt.get('peer_id')) != peer
+                    or str(receipt.get('provider_message_id')) != source):
+                return None
+            proof = receipt.get('receipt') if isinstance(receipt, dict) else None
+
+            def valid(proof):
+                return (isinstance(proof, dict) and proof.get('ok') is True
+                        and proof.get('account_id') == self.account_ref
+                        and str(proof.get('peer_id')) == peer
+                        and str(proof.get('message_id')) == source
+                        and proof.get('provider_readback_verified') is True
+                        and proof.get('own_reactions') == ([emoji] if emoji else []))
+
+            if not valid(proof):
+                proof = self.service.telegram_outbox.read_reaction(
+                    account_ref=self.account_ref, peer_id=peer, message_id=source, emoji=emoji)
+            if not valid(proof):
+                return None
+            return {'account_ref': self.account_ref, 'peer_id': peer,
+                    'provider_message_id': source, 'receipt': proof}
+
+        text = envelope['payload']['text']
+        def valid_date(value):
+            return type(value) in (float, int) and math.isfinite(value) and value > 0
+
+        if receipt is not None:
+            # execute_local only constructs these receipts after exact native
+            # GET proof (including owned out flag, text, reply/thread or edit).
+            if (not isinstance(receipt, dict) or receipt.get('account_ref') != self.account_ref
+                    or str(receipt.get('peer_id')) != peer):
+                return None
+            native = str(receipt.get('provider_message_id') or '')
+            if action == 'edit':
+                return receipt if native == source else None
+            if (native.isdigit() and 0 < int(native) <= 0x7fffffff
+                    and receipt.get('text') == text and valid_date(receipt.get('provider_at'))
+                    and str(receipt.get('reply_to_provider_message_id')) == source
+                    and str(receipt.get('provider_thread_id') or '') == thread):
+                return receipt
+            return None
+
+        body_hash = hashlib.sha256(text.encode('utf-8')).hexdigest()
+        outbox = self.service.telegram_outbox
+        if action == 'reply':
+            proof = outbox.send_attempt(envelope['action_id'])
+            if (not isinstance(proof, dict) or proof.get('state') != 'sent'
+                    or proof.get('attempt_id') != envelope['action_id']
+                    or proof.get('account_id') != self.account_ref
+                    or str(proof.get('peer_id')) != peer or proof.get('kind') != 'reply'
+                    or str(proof.get('reply_to_id')) != source
+                    or str(proof.get('thread_id') or '') != thread
+                    or proof.get('body_sha256') != body_hash
+                    or not valid_date(proof.get('date'))):
+                return None
+            native = str(proof.get('message_id') or '')
+            if not native.isdigit() or not 0 < int(native) <= 0x7fffffff:
+                return None
+            return {'account_ref': self.account_ref, 'peer_id': peer,
+                    'provider_message_id': native,
+                    'receipt': f"telegram-qr-reply:{proof.get('slot','?')}:{native}:{envelope['action_id']}",
+                    'text': text, 'provider_at': float(proof['date']),
+                    'reply_to_provider_message_id': source, 'provider_thread_id': thread}
+
+        if int(source) == 0x7fffffff:
+            return None  # The exclusive history cursor cannot exceed MTProto's range.
+        proof = outbox.reconcile_history(account_ref=self.account_ref, peer_id=peer,
+                                         limit=1, before_id=int(source)+1)
+        if (not isinstance(proof, dict) or proof.get('account_id') != self.account_ref
+                or str(proof.get('peer_id')) != peer
+                or proof.get('provider_read_acknowledged') is not False
+                or proof.get('message_ids') != [int(source)]):
+            return None
+        rows = proof.get('message_evidence')
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            return None
+        row = rows[0]
+        if (row.get('message_id') != int(source) or row.get('body_sha256') != body_hash
+                or row.get('outgoing') is not True or row.get('edited') is not True
+                or not valid_date(row.get('date'))):
+            return None
+        return {'account_ref': self.account_ref, 'peer_id': peer,
+                'provider_message_id': source, 'receipt': f'telegram-qr-edit:readback:{source}'}
 
     def execute_local(self, envelope):
         action=envelope.get('action')

@@ -13,6 +13,7 @@ import urllib.error
 
 import pytest
 
+from account_bindings import bind_messenger
 from test_messenger import case as messenger_case, dispatch  # noqa: F401  (fixtures/helpers)
 from universal_userio.adapters import _download_via_bridge
 from universal_userio.channels.core import AdapterNotSupported
@@ -46,7 +47,7 @@ class UnreachableConnector:
 
 def mirror_provider(service, store, connector):
     provider = TelegramMirrorProvider(service, REF, store.default_user_id, opener=connector.open)
-    service.messenger_providers[REF] = provider
+    bind_messenger(service, REF, provider)
     return provider
 
 

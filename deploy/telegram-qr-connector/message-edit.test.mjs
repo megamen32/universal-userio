@@ -85,3 +85,23 @@ test("refuses captions and media edits before invoking Telegram", async () => {
   );
   assert.equal(f.calls.length, 0);
 });
+
+test("recovers dropped edit ACK from one exact native read, without resending", async () => {
+  const f = fixture({});
+  const invoke = f.client.invoke;
+  f.client.invoke = async (...args) => { await invoke(...args); throw Error("lost ACK"); };
+  const result = await editOwnedTelegramText({...f,peer:"peer",messageId:77,expectedText:"before",text:"after"});
+  assert.equal(result.messageId,"77");
+  assert.equal(f.calls.length,1);
+});
+
+test("rejects a wrong native ID before submitting and after submitting", async () => {
+  const f=fixture({id:78});
+  await assert.rejects(editOwnedTelegramText({...f,peer:"peer",messageId:77,expectedText:"before",text:"after"}));
+  assert.equal(f.calls.length,0);
+  const g=fixture({});
+  const invoke=g.client.invoke;
+  g.client.invoke=async (...args)=>{await invoke(...args);g.current.id=78;};
+  await assert.rejects(editOwnedTelegramText({...g,peer:"peer",messageId:77,expectedText:"before",text:"after"}));
+  assert.equal(g.calls.length,1);
+});

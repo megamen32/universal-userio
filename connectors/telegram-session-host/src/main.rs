@@ -7,7 +7,11 @@ use sha2::{Digest, Sha256};
 use std::{
     env::var,
     fs,
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc, Mutex,
+    },
     thread,
     time::Duration,
 };
@@ -15,6 +19,14 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 mod account;
 mod events;
+mod format;
+mod links;
+mod login;
+mod media;
+mod notices;
+mod page;
+mod profile;
+mod showcase;
 
 struct App {
     client: Client,
@@ -27,6 +39,11 @@ struct App {
     auth: String,
     grant: Mutex<V>,
     claims: Mutex<Connection>,
+    notices: Mutex<Connection>,
+    /// A client's own account behind a consent link, not an account of the operator.
+    linked: bool,
+    /// The link has ended: no grant is taken any more.
+    stopped: AtomicBool,
 }
 
 fn secret(name: &str) -> Result<String> {
@@ -45,6 +62,16 @@ fn supports(g: &V, capability: &str, method: &str) -> bool {
         })
 }
 
+const SHORT: usize = 40;
+
+/// How many tenths of a second to wait for an operation of the host.
+fn patience(method: &str) -> usize {
+    match method {
+        "send_file" | "stories.sendStory" | "account.saveMusic" => 650,
+        _ => SHORT,
+    }
+}
+
 fn id(v: &V) -> Result<i64> {
     v.as_i64()
         .filter(|n| (1..=i32::MAX as i64).contains(n))
@@ -54,6 +81,7 @@ fn id(v: &V) -> Result<i64> {
 impl App {
     fn refresh(&self, stale: Option<&V>) -> Result<V> {
         let mut g = self.grant.lock().unwrap();
+        ensure!(!self.stopped.load(SeqCst), "stopped");
         let expires = |v: &V| -> Result<i64> {
             Ok(
                 DateTime::parse_from_rfc3339(v["expires_at"].as_str().context("expires")?)?
@@ -136,12 +164,17 @@ impl App {
         Ok(raw.get("operation").cloned().unwrap_or(raw))
     }
 
-    fn settle(&self, mut op: V) -> Result<V> {
-        for _ in 0..40 {
+    fn settle(&self, mut op: V, method: &str) -> Result<V> {
+        for _ in 0..patience(method) {
             match op["state"].as_str() {
                 Some("succeeded") if !op["result"].is_null() => return Ok(op["result"].take()),
                 Some("queued" | "running" | "succeeded") => (),
-                _ => bail!("unconfirmed"),
+                _ => {
+                    let writes =
+                        matches!(method, "send_message" | "send_file" | "forward_messages");
+                    self.notice(&op, writes);
+                    bail!("unconfirmed")
+                }
             }
             let oid = op["operation_id"].as_str().context("operation")?;
             thread::sleep(Duration::from_millis(100));
@@ -156,6 +189,9 @@ impl App {
             ensure!(supports(g, "rpc", method));
             let mut body = json!({"account_handle":handle,"grant_epoch":g["grant_epoch"],
                 "method":method,"arguments":args});
+            if patience(method) != SHORT {
+                body["timeout_seconds"] = json!(60);
+            }
             if let Some(k) = key {
                 body["operation_key"] = json!(k);
             }
@@ -164,12 +200,19 @@ impl App {
                 .post(format!("{}/operations", self.host))
                 .json(&body))
         })
-        .and_then(|op| self.settle(op))
+        .and_then(|op| self.settle(op, method))
     }
 
-    fn send(&self, key: &str, peer: &str, input: &V, uncertain: &mut bool) -> Result<i64> {
+    fn send(
+        &self,
+        key: &str,
+        peer: &str,
+        input: &V,
+        with_media: bool,
+        uncertain: &mut bool,
+    ) -> Result<i64> {
         let db = self.claims.lock().unwrap();
-        let digest = Sha256::digest(input.to_string());
+        let digest = Sha256::digest(media::intent(input));
         let binding = params![self.account, key, peer, &digest[..]];
         let existing: Option<Option<i64>> = db
             .query_row(
@@ -180,10 +223,12 @@ impl App {
             .optional()?;
         let result = match existing {
             Some(Some(mid)) => return Ok(mid),
-            Some(None) => self.settle(self.lookup(key)?)?,
+            Some(None) => self.settle(self.lookup(key)?, "send_message")?,
             None => {
                 *uncertain = false;
-                let mut args = json!({"entity":peer,"message":input["text"],"parse_mode":null});
+                let file = with_media.then(|| media::file(input)).transpose()?;
+                let plain = json!({"entity":peer,"message":input["text"],"parse_mode":null});
+                let mut args = format::styled(plain, input, &self.refresh(None)?);
                 let anchor = &input["reply_to"];
                 if !anchor.is_null() {
                     let mid: i32 = anchor["message_ref"].as_str().context("ref")?.parse()?;
@@ -197,13 +242,19 @@ impl App {
                     ensure!(rows[0]["id"] == mid && rows[0]["message"] == anchor["expected_text"]);
                     args["reply_to"] = json!(mid);
                 }
+                let method = if let Some(file) = &file {
+                    args = self.with_file(args, file)?;
+                    "send_file"
+                } else {
+                    "send_message"
+                };
                 db.execute(
                     "INSERT INTO claims(account,draft,peer,intent) VALUES(?,?,?,?)",
                     binding,
                 )?;
                 *uncertain = true;
-                self.submit("send_message", args, Some(key))
-                    .or_else(|_| self.settle(self.lookup(key)?))?
+                self.submit(method, args, Some(key))
+                    .or_else(|_| self.settle(self.lookup(key)?, "send_message"))?
             }
         };
         let mid = id(&result["id"])?;
@@ -221,11 +272,9 @@ impl App {
             json!({"version":1,"request_id":rid,"ok":false,
             "error":{"code":code,"effect":if code=="unknown" {"unknown"} else {"none"}}})
         };
-        if req["operation"] != "reply"
-            && req["version"] == 1
-            && req["account_ref"] == self.account
-            && rid.is_string()
-        {
+        let with_media = req["operation"] == "media_send";
+        let draft = with_media || req["operation"] == "reply";
+        if !draft && req["version"] == 1 && req["account_ref"] == self.account && rid.is_string() {
             let op = req["operation"].as_str().unwrap_or_default();
             return match self.account_op(op, input) {
                 Ok(result) => {
@@ -234,7 +283,7 @@ impl App {
                 Err(_) => error("unknown"),
             };
         }
-        if req["operation"] != "reply" || input["kind"] != "draft" {
+        if !draft || input["kind"] != "draft" {
             return error("unsupported_operation");
         }
         let Some((key, generation)) = rid.as_str().and_then(|s| s.rsplit_once(':')) else {
@@ -246,14 +295,16 @@ impl App {
             || key.is_empty()
             || generation.parse::<u64>().is_err()
             || peer.parse::<i64>().unwrap_or(0) == 0
-            || input["attachments"] != json!([])
+            || with_media == (input["attachments"] == json!([]))
             || !input["conversation_id"].is_string()
-            || !input["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+            || !input["text"]
+                .as_str()
+                .is_some_and(|s| with_media || !s.trim().is_empty())
         {
             return error("invalid_request");
         }
         let mut uncertain = true;
-        match self.send(key, peer, input, &mut uncertain) {
+        match self.send(key, peer, input, with_media, &mut uncertain) {
             Ok(mid) => json!({"version":1,"request_id":rid,"ok":true,"effect":"accepted",
                 "result":{"status":"sent","peer_ref":peer,"message_ref":mid.to_string()}}),
             Err(_) if uncertain => error("unknown"),
@@ -261,53 +312,71 @@ impl App {
         }
     }
 
-    fn handle(&self, mut req: Request) {
-        let (status, body) = if !req
+    /// The connector contract of this one account; `path` is relative to its base URL.
+    fn answer(&self, req: &mut Request, path: &str) -> (u16, V) {
+        if !req
             .headers()
             .iter()
             .any(|h| h.field.equiv("Authorization") && h.value.as_str() == self.auth)
         {
             (401, V::Null)
-        } else if req.method() == &Method::Get && req.url() == "/v1/capabilities" {
+        } else if req.method() == &Method::Get && path == "/v1/capabilities" {
             match self.refresh(None) {
-                Ok(g) => (
-                    200,
-                    json!({"version":1,"capabilities":account::capabilities(&g)}),
-                ),
+                Ok(g) => (200, json!({"version":1,"capabilities":self.offers(&g)})),
                 Err(_) => (503, V::Null),
             }
         } else if req.method() == &Method::Post
-            && req.url() == "/v1/execute"
-            && req.body_length().is_some_and(|n| n <= 1048576)
+            && path == "/v1/execute"
+            && req.body_length().is_some_and(|n| n <= media::REQUEST)
         {
+            let _turn = (req.body_length() > Some(media::SMALL))
+                .then(|| media::TURN.lock().unwrap_or_else(|e| e.into_inner()));
             (
                 200,
                 self.execute(serde_json::from_reader(req.as_reader()).unwrap_or_default()),
             )
         } else {
             (404, V::Null)
-        };
-        let _ = req.respond(
-            Response::from_string(body.to_string())
-                .with_status_code(status as u16)
-                .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
-        );
+        }
     }
+}
+
+fn reply(req: Request, status: u16, body: V) {
+    let _ = req.respond(
+        Response::from_string(body.to_string())
+            .with_status_code(status)
+            .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
+    );
+}
+
+/// The durable state of accounts, and a second connection for their notices.
+fn database(path: &Path) -> Result<(Connection, Connection)> {
+    let db = Connection::open(path)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS gap_pages(account TEXT,cursor TEXT,peer TEXT,mid INTEGER,body TEXT,PRIMARY KEY(account,cursor,peer,mid));")?;
+    db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims(account TEXT,draft TEXT,peer TEXT,intent BLOB,mid INTEGER,PRIMARY KEY(account,draft));")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS feed(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,key TEXT,body TEXT,UNIQUE(account,key));
+        CREATE TABLE IF NOT EXISTS mutations(account TEXT,key TEXT,intent BLOB,PRIMARY KEY(account,key));")?;
+    let notices = Connection::open(path)?;
+    notices.execute_batch(notices::SCHEMA)?;
+    Ok((db, notices))
+}
+
+fn http_client() -> Result<Client> {
+    Ok(Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(36))
+        .build()?)
 }
 
 fn main() -> Result<()> {
     let server = Server::http(("127.0.0.1", var("PORT")?.parse::<u16>()?))
         .map_err(|_| anyhow::anyhow!("bind"))?;
-    let db = Connection::open(var("CLAIMS")?)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS gap_pages(account TEXT,cursor TEXT,peer TEXT,mid INTEGER,body TEXT,PRIMARY KEY(account,cursor,peer,mid));")?;
-    db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS claims(account TEXT,draft TEXT,peer TEXT,intent BLOB,mid INTEGER,PRIMARY KEY(account,draft));")?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS feed(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT,key TEXT,body TEXT,UNIQUE(account,key));
-        CREATE TABLE IF NOT EXISTS mutations(account TEXT,key TEXT,intent BLOB,PRIMARY KEY(account,key));")?;
+    if var("LINK_SECRET_FILE").is_ok() {
+        return links::run(server);
+    }
+    let (db, notices) = database(Path::new(&var("CLAIMS")?))?;
     let app = Arc::new(App {
-        client: Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(36))
-            .build()?,
+        client: http_client()?,
         host: format!("{}/v1/cloud", var("HOST_URL")?.trim_end_matches('/')),
         host_token: secret("HOST_TOKEN_FILE")?,
         host_account: var("HOST_ACCOUNT")?,
@@ -317,6 +386,9 @@ fn main() -> Result<()> {
         auth: format!("Bearer {}", secret("CONNECTOR_TOKEN_FILE")?),
         grant: Mutex::new(V::Null),
         claims: Mutex::new(db),
+        notices: Mutex::new(notices),
+        linked: false,
+        stopped: AtomicBool::new(false),
     });
     app.refresh(None)?;
     let renewal = app.clone();
@@ -333,8 +405,10 @@ fn main() -> Result<()> {
             thread::sleep(Duration::from_secs(1));
         }
     });
-    for req in server.incoming_requests() {
-        app.handle(req);
+    for mut req in server.incoming_requests() {
+        let path = req.url().to_owned();
+        let (status, body) = app.answer(&mut req, &path);
+        reply(req, status, body);
     }
     Ok(())
 }

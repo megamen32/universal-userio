@@ -1,0 +1,154 @@
+{
+  "route": "/v1/conversations",
+  "legacy_policy": {
+    "personal_read_only_python_allowed": true,
+    "meeting_recorder_python_allowed": false,
+    "native_owner_adapter_requirement": "legacy personal read-only requires separate trusted adapter; no native admission granted",
+    "native_denied": {
+      "status": 403,
+      "body": {
+        "error": "forbidden"
+      }
+    },
+    "native_missing_dependencies": {
+      "status": 503,
+      "body": {
+        "error": "read service unavailable"
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "same-account",
+      "owner": "fixture-a",
+      "raw_query": "source=telegram&account_ref=telegram%3A10&conversation_ids=same",
+      "decoded_pairs": [
+        [
+          "source",
+          "telegram"
+        ],
+        [
+          "account_ref",
+          "telegram:10"
+        ],
+        [
+          "conversation_ids",
+          "same"
+        ]
+      ],
+      "python_response": {
+        "status": 200,
+        "body": {
+          "conversations": [
+            {
+              "id": "same",
+              "source": "telegram",
+              "sender": "local",
+              "identity_id": "fixture-id",
+              "updated_at": 2.0,
+              "account_ref": "telegram:10",
+              "peer_id": "20",
+              "preview": "actual fixture text 😀",
+              "last_at": 3.0,
+              "unread_count": 2,
+              "unread_source": "telegram",
+              "unread_observed_at": 3.5,
+              "display_name": "Fixture display",
+              "account_last_at": 97.0,
+              "analysis_policy": {
+                "conversation_id": "same",
+                "source": "telegram",
+                "account_ref": "telegram:10",
+                "peer_id": "20",
+                "chat_name": "local",
+                "conversation_kind": "direct",
+                "action": "allow",
+                "reason": "fixture rule",
+                "allowed": true,
+                "account_ai_disabled": false,
+                "effective_action": "allow",
+                "policy_revision": 7
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "foreign-account-empty",
+      "owner": "fixture-a",
+      "raw_query": "source=telegram&account_ref=telegram%3A999",
+      "decoded_pairs": [
+        [
+          "source",
+          "telegram"
+        ],
+        [
+          "account_ref",
+          "telegram:999"
+        ]
+      ],
+      "python_response": {
+        "status": 200,
+        "body": {
+          "conversations": []
+        }
+      }
+    },
+    {
+      "name": "foreign-conversation-empty",
+      "owner": "fixture-a",
+      "raw_query": "source=telegram&conversation_ids=foreign-only",
+      "decoded_pairs": [
+        [
+          "source",
+          "telegram"
+        ],
+        [
+          "conversation_ids",
+          "foreign-only"
+        ]
+      ],
+      "python_response": {
+        "status": 200,
+        "body": {
+          "conversations": []
+        }
+      }
+    },
+    {
+      "name": "read-disabled-before-bad-query",
+      "owner": "fixture-disabled",
+      "raw_query": "conversation_ids=",
+      "decoded_pairs": [
+        [
+          "conversation_ids",
+          ""
+        ]
+      ],
+      "python_response": {
+        "status": 403,
+        "body": {
+          "error": "read_capability_disabled"
+        }
+      }
+    },
+    {
+      "name": "invalid-folder-after-admission",
+      "owner": "fixture-a",
+      "raw_query": "conversation_ids=",
+      "decoded_pairs": [
+        [
+          "conversation_ids",
+          ""
+        ]
+      ],
+      "python_response": {
+        "status": 400,
+        "body": {
+          "error": "invalid conversation_ids"
+        }
+      }
+    }
+  ]
+}

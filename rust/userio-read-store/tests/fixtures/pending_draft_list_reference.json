@@ -1,0 +1,395 @@
+{
+  "cases": [
+    {
+      "name": "default-after-expiry",
+      "raw_query": "",
+      "read": true,
+      "python_response": {
+        "status": 200,
+        "body": {
+          "drafts": [
+            {
+              "id": "newest",
+              "conversation_id": "max-chat",
+              "body": "fixture <b>unsent</b> body",
+              "status": "proposed",
+              "created_at": 299000.0,
+              "source": "max",
+              "sender": "raw max sender",
+              "identity_id": "identity-max",
+              "display_name": "exact chat key"
+            },
+            {
+              "id": "second",
+              "conversation_id": "telegram-chat",
+              "body": "fixture Unicode 本文",
+              "status": "proposed",
+              "created_at": 298000.0,
+              "source": "telegram",
+              "sender": "raw tg sender",
+              "identity_id": null,
+              "display_name": "telegram name"
+            },
+            {
+              "id": "third",
+              "conversation_id": "phone-chat",
+              "body": "fixture phone body",
+              "status": "proposed",
+              "created_at": 297000.0,
+              "source": "phone",
+              "sender": "raw phone sender",
+              "identity_id": "identity-phone",
+              "display_name": "raw fallback name"
+            },
+            {
+              "id": "fourth",
+              "conversation_id": "no-name",
+              "body": "fixture no name",
+              "status": "proposed",
+              "created_at": 296000.0,
+              "source": "gmail",
+              "sender": "raw gmail sender",
+              "identity_id": null,
+              "display_name": ""
+            },
+            {
+              "id": "protected",
+              "conversation_id": "telegram-chat",
+              "body": "old protected body",
+              "status": "proposed",
+              "created_at": 40000.0,
+              "source": "telegram",
+              "sender": "raw tg sender",
+              "identity_id": null,
+              "display_name": "telegram name"
+            }
+          ]
+        }
+      },
+      "selected_limit": 100
+    },
+    {
+      "name": "first-only",
+      "raw_query": "limit=1",
+      "read": true,
+      "python_response": {
+        "status": 200,
+        "body": {
+          "drafts": [
+            {
+              "id": "newest",
+              "conversation_id": "max-chat",
+              "body": "fixture <b>unsent</b> body",
+              "status": "proposed",
+              "created_at": 299000.0,
+              "source": "max",
+              "sender": "raw max sender",
+              "identity_id": "identity-max",
+              "display_name": "exact chat key"
+            }
+          ]
+        }
+      },
+      "selected_limit": 1
+    },
+    {
+      "name": "negative-clamps-one",
+      "raw_query": "limit=-9",
+      "read": true,
+      "python_response": {
+        "status": 200,
+        "body": {
+          "drafts": [
+            {
+              "id": "newest",
+              "conversation_id": "max-chat",
+              "body": "fixture <b>unsent</b> body",
+              "status": "proposed",
+              "created_at": 299000.0,
+              "source": "max",
+              "sender": "raw max sender",
+              "identity_id": "identity-max",
+              "display_name": "exact chat key"
+            }
+          ]
+        }
+      },
+      "selected_limit": 1
+    },
+    {
+      "name": "large-clamps-200",
+      "raw_query": "limit=999",
+      "read": true,
+      "python_response": {
+        "status": 200,
+        "body": {
+          "drafts": [
+            {
+              "id": "newest",
+              "conversation_id": "max-chat",
+              "body": "fixture <b>unsent</b> body",
+              "status": "proposed",
+              "created_at": 299000.0,
+              "source": "max",
+              "sender": "raw max sender",
+              "identity_id": "identity-max",
+              "display_name": "exact chat key"
+            },
+            {
+              "id": "second",
+              "conversation_id": "telegram-chat",
+              "body": "fixture Unicode 本文",
+              "status": "proposed",
+              "created_at": 298000.0,
+              "source": "telegram",
+              "sender": "raw tg sender",
+              "identity_id": null,
+              "display_name": "telegram name"
+            },
+            {
+              "id": "third",
+              "conversation_id": "phone-chat",
+              "body": "fixture phone body",
+              "status": "proposed",
+              "created_at": 297000.0,
+              "source": "phone",
+              "sender": "raw phone sender",
+              "identity_id": "identity-phone",
+              "display_name": "raw fallback name"
+            },
+            {
+              "id": "fourth",
+              "conversation_id": "no-name",
+              "body": "fixture no name",
+              "status": "proposed",
+              "created_at": 296000.0,
+              "source": "gmail",
+              "sender": "raw gmail sender",
+              "identity_id": null,
+              "display_name": ""
+            },
+            {
+              "id": "protected",
+              "conversation_id": "telegram-chat",
+              "body": "old protected body",
+              "status": "proposed",
+              "created_at": 40000.0,
+              "source": "telegram",
+              "sender": "raw tg sender",
+              "identity_id": null,
+              "display_name": "telegram name"
+            }
+          ]
+        }
+      },
+      "selected_limit": 200
+    },
+    {
+      "name": "invalid-default",
+      "raw_query": "limit=bogus",
+      "read": true,
+      "python_response": {
+        "status": 200,
+        "body": {
+          "drafts": [
+            {
+              "id": "newest",
+              "conversation_id": "max-chat",
+              "body": "fixture <b>unsent</b> body",
+              "status": "proposed",
+              "created_at": 299000.0,
+              "source": "max",
+              "sender": "raw max sender",
+              "identity_id": "identity-max",
+              "display_name": "exact chat key"
+            },
+            {
+              "id": "second",
+              "conversation_id": "telegram-chat",
+              "body": "fixture Unicode 本文",
+              "status": "proposed",
+              "created_at": 298000.0,
+              "source": "telegram",
+              "sender": "raw tg sender",
+              "identity_id": null,
+              "display_name": "telegram name"
+            },
+            {
+              "id": "third",
+              "conversation_id": "phone-chat",
+              "body": "fixture phone body",
+              "status": "proposed",
+              "created_at": 297000.0,
+              "source": "phone",
+              "sender": "raw phone sender",
+              "identity_id": "identity-phone",
+              "display_name": "raw fallback name"
+            },
+            {
+              "id": "fourth",
+              "conversation_id": "no-name",
+              "body": "fixture no name",
+              "status": "proposed",
+              "created_at": 296000.0,
+              "source": "gmail",
+              "sender": "raw gmail sender",
+              "identity_id": null,
+              "display_name": ""
+            },
+            {
+              "id": "protected",
+              "conversation_id": "telegram-chat",
+              "body": "old protected body",
+              "status": "proposed",
+              "created_at": 40000.0,
+              "source": "telegram",
+              "sender": "raw tg sender",
+              "identity_id": null,
+              "display_name": "telegram name"
+            }
+          ]
+        }
+      },
+      "selected_limit": 100
+    },
+    {
+      "name": "blank-duplicate-first-nonblank",
+      "raw_query": "limit=&limit=2",
+      "read": true,
+      "python_response": {
+        "status": 200,
+        "body": {
+          "drafts": [
+            {
+              "id": "newest",
+              "conversation_id": "max-chat",
+              "body": "fixture <b>unsent</b> body",
+              "status": "proposed",
+              "created_at": 299000.0,
+              "source": "max",
+              "sender": "raw max sender",
+              "identity_id": "identity-max",
+              "display_name": "exact chat key"
+            },
+            {
+              "id": "second",
+              "conversation_id": "telegram-chat",
+              "body": "fixture Unicode 本文",
+              "status": "proposed",
+              "created_at": 298000.0,
+              "source": "telegram",
+              "sender": "raw tg sender",
+              "identity_id": null,
+              "display_name": "telegram name"
+            }
+          ]
+        }
+      },
+      "selected_limit": 2
+    },
+    {
+      "name": "read-disabled-before-expiry",
+      "raw_query": "limit=1",
+      "read": false,
+      "python_response": {
+        "status": 403,
+        "body": {
+          "error": "read_capability_disabled"
+        }
+      },
+      "selected_limit": null
+    }
+  ],
+  "post_expiry_drafts": [
+    [
+      "owner-a",
+      "approved",
+      "max-chat",
+      "approved body",
+      "approved",
+      299999.0,
+      "approved receipt"
+    ],
+    [
+      "owner-a",
+      "fourth",
+      "no-name",
+      "fixture no name",
+      "proposed",
+      296000.0,
+      ""
+    ],
+    [
+      "owner-a",
+      "newest",
+      "max-chat",
+      "fixture <b>unsent</b> body",
+      "proposed",
+      299000.0,
+      "private fixture receipt"
+    ],
+    [
+      "owner-a",
+      "orphan",
+      "missing-chat",
+      "unjoined body",
+      "proposed",
+      299999.0,
+      ""
+    ],
+    [
+      "owner-a",
+      "protected",
+      "telegram-chat",
+      "old protected body",
+      "proposed",
+      40000.0,
+      ""
+    ],
+    [
+      "owner-a",
+      "second",
+      "telegram-chat",
+      "fixture Unicode 本文",
+      "proposed",
+      298000.0,
+      "receipt-omitted"
+    ],
+    [
+      "owner-a",
+      "sending",
+      "max-chat",
+      "sending body",
+      "sending",
+      299999.0,
+      ""
+    ],
+    [
+      "owner-a",
+      "third",
+      "phone-chat",
+      "fixture phone body",
+      "proposed",
+      297000.0,
+      ""
+    ],
+    [
+      "owner-b",
+      "expired",
+      "max-chat",
+      "foreign old body",
+      "proposed",
+      40000.0,
+      "foreign old receipt"
+    ],
+    [
+      "owner-b",
+      "newest",
+      "max-chat",
+      "foreign unsent body",
+      "proposed",
+      299999.0,
+      "foreign receipt"
+    ]
+  ]
+}

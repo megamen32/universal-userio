@@ -1,0 +1,322 @@
+[
+  {
+    "name": "trimmed proposed body",
+    "body": "  new text  ",
+    "row_status": "proposed",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": true,
+        "draft": {
+          "id": "fixture-draft",
+          "conversation_id": "fixture-chat",
+          "body": "new text",
+          "status": "proposed",
+          "receipt": "",
+          "replayed": false
+        }
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "new text",
+        "status": "proposed",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "python unicode whitespace trim",
+    "body": "\u001c 新しい  本文　\u001f",
+    "row_status": "proposed",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": true,
+        "draft": {
+          "id": "fixture-draft",
+          "conversation_id": "fixture-chat",
+          "body": "新しい  本文",
+          "status": "proposed",
+          "receipt": "",
+          "replayed": false
+        }
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "新しい  本文",
+        "status": "proposed",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "internal newline unchanged",
+    "body": "\tline 1\n  line 2\r\n",
+    "row_status": "proposed",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": true,
+        "draft": {
+          "id": "fixture-draft",
+          "conversation_id": "fixture-chat",
+          "body": "line 1\n  line 2",
+          "status": "proposed",
+          "receipt": "",
+          "replayed": false
+        }
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "line 1\n  line 2",
+        "status": "proposed",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "blank before expiry",
+    "body": "\t \u001c",
+    "row_status": "proposed",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": true,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "draft body is required"
+      },
+      "expiry_called": false,
+      "post_owner": {
+        "body": "previous body",
+        "status": "proposed",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "blank before missing lookup",
+    "body": "  ",
+    "row_status": null,
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "draft body is required"
+      },
+      "expiry_called": false,
+      "post_owner": null
+    }
+  },
+  {
+    "name": "missing owner despite foreign id",
+    "body": "new",
+    "row_status": null,
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "KeyError",
+        "error": "draft not found"
+      },
+      "expiry_called": true,
+      "post_owner": null
+    }
+  },
+  {
+    "name": "proposal expired before lock",
+    "body": "new",
+    "row_status": "proposed",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": true,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "KeyError",
+        "error": "draft not found"
+      },
+      "expiry_called": true,
+      "post_owner": null
+    }
+  },
+  {
+    "name": "approved immutable",
+    "body": "new",
+    "row_status": "approved",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "only proposed drafts can be edited"
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "previous body",
+        "status": "approved",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "sending immutable",
+    "body": "new",
+    "row_status": "sending",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "only proposed drafts can be edited"
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "previous body",
+        "status": "sending",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "unknown delivery immutable",
+    "body": "new",
+    "row_status": "delivery_unknown",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "only proposed drafts can be edited"
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "previous body",
+        "status": "delivery_unknown",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "rejected immutable",
+    "body": "new",
+    "row_status": "rejected",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "only proposed drafts can be edited"
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "previous body",
+        "status": "rejected",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "other legacy status immutable",
+    "body": "new",
+    "row_status": "other",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "only proposed drafts can be edited"
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "previous body",
+        "status": "other",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "lost compare-and-set",
+    "body": "new",
+    "row_status": "proposed",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": true,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "only proposed drafts can be edited"
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "previous body",
+        "status": "proposed",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  },
+  {
+    "name": "unchanged text still observed update",
+    "body": "previous body",
+    "row_status": "proposed",
+    "existing_body": "previous body",
+    "existing_receipt": "fixture-receipt",
+    "expired": false,
+    "cas_failure": false,
+    "expected": {
+      "response": {
+        "ok": true,
+        "draft": {
+          "id": "fixture-draft",
+          "conversation_id": "fixture-chat",
+          "body": "previous body",
+          "status": "proposed",
+          "receipt": "",
+          "replayed": false
+        }
+      },
+      "expiry_called": true,
+      "post_owner": {
+        "body": "previous body",
+        "status": "proposed",
+        "outbox_receipt": "fixture-receipt"
+      }
+    }
+  }
+]

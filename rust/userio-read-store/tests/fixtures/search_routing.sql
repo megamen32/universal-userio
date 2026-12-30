@@ -1,0 +1,33 @@
+CREATE TABLE message_attachments (
+ user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,
+ idx INTEGER NOT NULL,kind TEXT NOT NULL,content_type TEXT NOT NULL,
+ filename TEXT NOT NULL,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,
+ transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,
+ PRIMARY KEY(user_id,source,message_id,idx)
+);
+INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,provider_ref) VALUES
+ ('owner-a','telegram','message',9,'telegram_routing','','','{"author_name":"later"}'),
+ ('owner-a','telegram','message',0,'image','','','{"author_name":"wrong kind"}'),
+ ('owner-a','telegram','message',1,'telegram_routing','','',NULL),
+ ('owner-a','telegram','message',2,'telegram_routing','','','{}'),
+ ('owner-a','telegram','message',3,'telegram_routing','','','malformed'),
+ ('owner-a','telegram','message',4,'telegram_routing','','','["not object"]'),
+ ('owner-a','telegram','message',5,'telegram_routing','','','{"author_id":77,"author_name":"first","author_username":"@fiction","author_first_name":false,"author_last_name":true,"reply_to_message_id":0,"reply_to_msg_id":-9,"reply_to_top_id":[],"thread_id":{},"forum_topic":true,"is_exact_account_mention":1,"is_reply_to_account":"true","unknown":"ignored"}'),
+ ('owner-b','telegram','message',0,'telegram_routing','','','{"author_name":"other owner"}'),
+ ('owner-a','vk','message',0,'telegram_routing','','','{"author_name":"other source"}'),
+ ('owner-a','telegram','other-message',0,'telegram_routing','','','{"author_name":"separate message"}'),
+ ('owner-b','telegram','foreign-only',0,'telegram_routing','','','{"author_name":"never visible to a"}'),
+ ('owner-a','telegram','unknown-first',0,'telegram_routing','','','{"unknown":5}'),
+ ('owner-a','telegram','unknown-first',1,'telegram_routing','','','{"author_name":"must not override"}'),
+ ('owner-a','telegram','duplicate',0,'telegram_routing','','','{"author_name":"before","author_name":"after","forum_topic":false,"forum_topic":true}'),
+ ('owner-a','telegram','missing',0,'telegram_routing','','',''),
+ ('owner-a','telegram','missing',1,'telegram_routing','','','NaN'),
+ ('owner-a','telegram','missing',2,'telegram_routing','','','0'),
+ ('owner-a','telegram','numeric-zero',0,'telegram_routing','','','{"author_id":-0.0,"reply_to_message_id":0.0,"author_name":18446744073709551615}'),
+ ('owner-a','telegram','complex',0,'telegram_routing','','','{"author_name":["fiction",true]}'),
+ ('owner-a','telegram','complex',1,'telegram_routing','','','{"author_name":"must not silently skip"}'),
+ ('owner-a','telegram','float',0,'telegram_routing','','','{"author_id":1.25}'),
+ ('owner-a','telegram','ambiguous-json',0,'telegram_routing','','','{bad}'),
+ ('owner-a','telegram','ambiguous-json',1,'telegram_routing','','','{"author_name":"legacy fallback"}'),
+ ('owner-a','telegram','nested-nonfinite',0,'telegram_routing','','','{"author_id":NaN}'),
+ ('owner-a','telegram','bigint',0,'telegram_routing','','','{"author_id":18446744073709551616}');

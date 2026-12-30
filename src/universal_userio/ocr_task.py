@@ -52,6 +52,9 @@ class Unknown:
     task_id: str
 
 
+# REMOVE_AFTER 2027-02-28: replace the Python OCR executor/fallback orchestration with
+# the common Rust task adapter; preserve Mesh/external/local selection, slot bounds
+# and the no-fallback-on-unknown contract. Keep OCR models and cached text.
 def run_step(step: Step, config: Config, data: bytes, mime: str, slot: BoundedSemaphore) -> Completed | Unavailable | Unknown:
     try:
         if step == "mesh":

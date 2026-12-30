@@ -1,6 +1,8 @@
 name: Local history bindings offline
 on:
   push:
+    branches: [main]
+    tags: ['**', '!archive/**']
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_local_history_external.py'
@@ -12,8 +14,12 @@ on:
       - 'tests/test_local_history_external.py'
       - 'tests/test_vk_history_connector.py'
       - '.github/workflows/local-history-bindings.yml'
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:
     runs-on: ubuntu-latest

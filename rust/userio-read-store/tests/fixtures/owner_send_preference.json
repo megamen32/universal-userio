@@ -1,0 +1,88 @@
+[
+  {
+    "owner": "fixture-default",
+    "query": "",
+    "pairs": [],
+    "read": false,
+    "send": false,
+    "send_enabled": true
+  },
+  {
+    "owner": "fixture-fallback-no",
+    "query": "",
+    "pairs": [],
+    "read": true,
+    "send": true,
+    "send_enabled": false
+  },
+  {
+    "owner": "fixture-precedence-on",
+    "query": "user_id=fixture-fallback-no&user_id=other",
+    "pairs": [
+      [
+        "user_id",
+        "fixture-fallback-no"
+      ],
+      [
+        "user_id",
+        "other"
+      ]
+    ],
+    "read": false,
+    "send": false,
+    "send_enabled": true
+  },
+  {
+    "owner": "fixture-precedence-off",
+    "query": "unrelated=1",
+    "pairs": [
+      [
+        "unrelated",
+        "1"
+      ]
+    ],
+    "read": true,
+    "send": true,
+    "send_enabled": false
+  },
+  {
+    "owner": "fixture-explicit-empty",
+    "query": "",
+    "pairs": [],
+    "read": true,
+    "send": false,
+    "send_enabled": true
+  },
+  {
+    "owner": "fixture-primary-zero",
+    "query": "",
+    "pairs": [],
+    "read": true,
+    "send": true,
+    "send_enabled": false
+  },
+  {
+    "owner": "fixture-primary-off",
+    "query": "",
+    "pairs": [],
+    "read": false,
+    "send": true,
+    "send_enabled": false
+  },
+  {
+    "owner": "fixture-unrelated",
+    "query": "",
+    "pairs": [],
+    "read": false,
+    "send": false,
+    "send_enabled": true
+  },
+  {
+    "owner": "fixture-fallback-false",
+    "query": "",
+    "pairs": [],
+    "read": true,
+    "send": true,
+    "send_enabled": false
+  }
+]

@@ -1,0 +1,160 @@
+{
+  "core_cases": [
+    {
+      "name": "no evidence",
+      "reported": {
+        "store_and_schema": false,
+        "admission_boundary": false,
+        "same_store_read_effects": false
+      },
+      "missing": [
+        "store_and_schema",
+        "admission_boundary",
+        "same_store_read_effects"
+      ]
+    },
+    {
+      "name": "only effects",
+      "reported": {
+        "store_and_schema": false,
+        "admission_boundary": false,
+        "same_store_read_effects": true
+      },
+      "missing": [
+        "store_and_schema",
+        "admission_boundary"
+      ]
+    },
+    {
+      "name": "only admission",
+      "reported": {
+        "store_and_schema": false,
+        "admission_boundary": true,
+        "same_store_read_effects": false
+      },
+      "missing": [
+        "store_and_schema",
+        "same_store_read_effects"
+      ]
+    },
+    {
+      "name": "missing store",
+      "reported": {
+        "store_and_schema": false,
+        "admission_boundary": true,
+        "same_store_read_effects": true
+      },
+      "missing": [
+        "store_and_schema"
+      ]
+    },
+    {
+      "name": "only store",
+      "reported": {
+        "store_and_schema": true,
+        "admission_boundary": false,
+        "same_store_read_effects": false
+      },
+      "missing": [
+        "admission_boundary",
+        "same_store_read_effects"
+      ]
+    },
+    {
+      "name": "missing admission",
+      "reported": {
+        "store_and_schema": true,
+        "admission_boundary": false,
+        "same_store_read_effects": true
+      },
+      "missing": [
+        "admission_boundary"
+      ]
+    },
+    {
+      "name": "missing same-store effects",
+      "reported": {
+        "store_and_schema": true,
+        "admission_boundary": true,
+        "same_store_read_effects": false
+      },
+      "missing": [
+        "same_store_read_effects"
+      ]
+    },
+    {
+      "name": "all reports are not verified readiness",
+      "reported": {
+        "store_and_schema": true,
+        "admission_boundary": true,
+        "same_store_read_effects": true
+      },
+      "missing": []
+    }
+  ],
+  "voice_cases": [
+    {
+      "name": "no voice configuration",
+      "environment": {},
+      "expected": {
+        "matrix_inbound": false,
+        "question_phone": false,
+        "telemost_recorder": false
+      }
+    },
+    {
+      "name": "matrix voice only",
+      "environment": {
+        "USERIO_MATRIX_INBOUND_ACCOUNTS": "matrix:fixture"
+      },
+      "expected": {
+        "matrix_inbound": true,
+        "question_phone": false,
+        "telemost_recorder": false
+      }
+    },
+    {
+      "name": "question phone only",
+      "environment": {
+        "USERIO_QUESTION_PHONE_ENABLED": "1",
+        "USERIO_QUESTION_PHONE_ACCOUNT": "phone:fixture",
+        "USERIO_QUESTION_PHONE_TARGET_REF": "agentcall.owner",
+        "USERIO_QUESTION_PHONE_ACTOR": "owner",
+        "USERIO_QUESTION_PHONE_STORE_GENERATION": "generation-fixture"
+      },
+      "expected": {
+        "matrix_inbound": false,
+        "question_phone": true,
+        "telemost_recorder": false
+      }
+    },
+    {
+      "name": "telemost recorder only",
+      "environment": {
+        "USERIO_TELEMOST_LOCAL": "1"
+      },
+      "expected": {
+        "matrix_inbound": false,
+        "question_phone": false,
+        "telemost_recorder": true
+      }
+    },
+    {
+      "name": "all optional voice workers",
+      "environment": {
+        "USERIO_MATRIX_INBOUND_ACCOUNTS": "matrix:fixture",
+        "USERIO_QUESTION_PHONE_ENABLED": "1",
+        "USERIO_QUESTION_PHONE_ACCOUNT": "phone:fixture",
+        "USERIO_QUESTION_PHONE_TARGET_REF": "agentcall.owner",
+        "USERIO_QUESTION_PHONE_ACTOR": "owner",
+        "USERIO_QUESTION_PHONE_STORE_GENERATION": "generation-fixture",
+        "USERIO_TELEMOST_LOCAL": "1"
+      },
+      "expected": {
+        "matrix_inbound": true,
+        "question_phone": true,
+        "telemost_recorder": true
+      }
+    }
+  ]
+}

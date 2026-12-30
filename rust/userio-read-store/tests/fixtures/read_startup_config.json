@@ -1,0 +1,90 @@
+[
+  {
+    "name": "missing-db",
+    "database": null,
+    "release": null,
+    "expected_database": null,
+    "expected_release": null,
+    "expected_error": "USERIO_DB_PATH is required"
+  },
+  {
+    "name": "empty-db",
+    "database": "",
+    "release": null,
+    "expected_database": null,
+    "expected_release": null,
+    "expected_error": "USERIO_DB_PATH is required"
+  },
+  {
+    "name": "blank-db",
+    "database": " \t\n\u001c",
+    "release": null,
+    "expected_database": null,
+    "expected_release": null,
+    "expected_error": "USERIO_DB_PATH is required"
+  },
+  {
+    "name": "db-trim",
+    "database": "  fixture.db\u001f ",
+    "release": null,
+    "expected_database": "fixture.db",
+    "expected_release": "/opt/universal-userio/.userio-release.json",
+    "expected_error": null
+  },
+  {
+    "name": "relative-db",
+    "database": "relative.db",
+    "release": "relative-release.json",
+    "expected_database": "relative.db",
+    "expected_release": "relative-release.json",
+    "expected_error": null
+  },
+  {
+    "name": "explicit-empty-release",
+    "database": "fixture.db",
+    "release": "",
+    "expected_database": "fixture.db",
+    "expected_release": null,
+    "expected_error": null
+  },
+  {
+    "name": "absent-only-default",
+    "database": "fixture.db",
+    "release": null,
+    "expected_database": "fixture.db",
+    "expected_release": "/opt/universal-userio/.userio-release.json",
+    "expected_error": null
+  },
+  {
+    "name": "release-whitespace-preserved",
+    "database": "  fixtures/database.db ",
+    "release": "  fixture release.json  ",
+    "expected_database": "fixtures/database.db",
+    "expected_release": "  fixture release.json  ",
+    "expected_error": null
+  },
+  {
+    "name": "whitespace-file-name",
+    "database": "fixture.db",
+    "release": " ",
+    "expected_database": "fixture.db",
+    "expected_release": " ",
+    "expected_error": null
+  },
+  {
+    "name": "unicode-path",
+    "database": " фикстура.db ",
+    "release": "метаданные.json",
+    "expected_database": "фикстура.db",
+    "expected_release": "метаданные.json",
+    "expected_error": null
+  },
+  {
+    "name": "legacy-memory-string-not-ready",
+    "database": ":memory:",
+    "release": null,
+    "expected_database": ":memory:",
+    "expected_release": "/opt/universal-userio/.userio-release.json",
+    "expected_error": null
+  }
+]

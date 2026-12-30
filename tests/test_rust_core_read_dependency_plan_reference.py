@@ -1,0 +1,76 @@
+"""Pure reference and structural guard; no runtime startup or voice effects."""
+import ast
+from dataclasses import asdict
+import itertools
+import json
+from pathlib import Path
+import re
+
+from universal_userio.voice_runtime import voice_runtime_plan
+
+ROOT = Path(__file__).resolve().parents[1]
+READ_STORE = ROOT / "rust/userio-read-store"
+FIXTURE = READ_STORE / "tests/fixtures/core_read_dependency_plan.json"
+REQUIREMENTS = ("store_and_schema", "admission_boundary", "same_store_read_effects")
+
+
+def test_reported_core_requirements_independent_of_existing_voice_plan():
+    fixture = json.loads(FIXTURE.read_text())
+    combinations = set()
+    for core in fixture["core_cases"]:
+        reported = core["reported"]
+        assert tuple(reported) == REQUIREMENTS
+        key = tuple(reported[requirement] for requirement in REQUIREMENTS)
+        assert all(type(value) is bool for value in key)
+        combinations.add(key)
+        assert core["missing"] == [
+            requirement for requirement in REQUIREMENTS if not reported[requirement]
+        ]
+    assert combinations == set(itertools.product((False, True), repeat=3))
+    # The existing Python reference determines which optional workers may
+    # start. Neither a disabled worker nor a configured worker supplies a
+    # mandatory read dependency fact. No voice worker is imported here.
+    for variant in fixture["voice_cases"]:
+        assert asdict(voice_runtime_plan(variant["environment"])) == variant["expected"]
+
+
+def test_native_plan_has_no_voice_or_readiness_activation():
+    source = (READ_STORE / "src/core_read_dependency_plan.rs").read_text()
+    implementation = source.split("#[cfg(test)]", 1)[0]
+    assert re.findall(r"^use .+;$", implementation, re.M) == [
+        "use crate::read_startup_config::ReadDependencyState;"
+    ]
+    assert not re.search(r"\b(?:std::|voice_runtime|open_read_dependencies|VerifiedReadAdmission)\b",
+                         implementation)
+    assert "ReadDependencyState::Unverified" in implementation
+    # The current bootstrap is not composed with admitted owner reads.
+    bootstrap = (ROOT / "rust/userio-native-server/src/lib.rs").read_text()
+    assert re.search(r'\("GET",\s*"/readyz"\)\s*=>\s*\(\s*503,', bootstrap)
+
+
+def test_existing_core_startup_is_not_guarded_by_voice_plan():
+    source = (ROOT / "src/universal_userio/runtime.py").read_text()
+    main = next(node for node in ast.parse(source).body
+                if isinstance(node, ast.FunctionDef) and node.name == "main")
+    positions = {}
+    gates = {}
+    for i, node in enumerate(main.body):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    positions[target.id] = i
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Attribute):
+            if isinstance(node.test.value, ast.Name) and node.test.value.id == "voice_plan":
+                gates[node.test.attr] = {
+                    entry.module for entry in ast.walk(node)
+                    if isinstance(entry, ast.ImportFrom)
+                }
+    # The ordinary store/service and HTTP binding are mandatory and assembled
+    # separately from voice worker selection.
+    assert all(positions[required] < positions["voice_plan"]
+               for required in ("database_warmup", "service", "token", "server"))
+    assert gates == {
+        "matrix_inbound": {"matrix_inbound_calls"},
+        "question_phone": {"question_phone_gateway"},
+        "telemost_recorder": {"telemost.meetings"},
+    }

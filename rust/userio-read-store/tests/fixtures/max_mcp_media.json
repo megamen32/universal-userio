@@ -1,0 +1,92 @@
+{
+  "ok": true,
+  "message": {
+    "source": "max",
+    "message_id": "fixture-in",
+    "conversation_id": "fixture-chat",
+    "sender": "fixture",
+    "body": "reply",
+    "direction": "incoming",
+    "received_at": 123.0,
+    "seen_at": null,
+    "edited_at": null,
+    "provider_read": 0,
+    "provider_reply_to": "99",
+    "provider_thread_id": "",
+    "attachments": [
+      {
+        "idx": 1,
+        "kind": "image",
+        "content_type": "image/png",
+        "filename": "picture.png",
+        "size": 0,
+        "src": null,
+        "attachment_id": null,
+        "provider_ref": null,
+        "transcript": null,
+        "transcription_status": null,
+        "transcription_model": null
+      },
+      {
+        "idx": 4,
+        "kind": "file",
+        "content_type": "application/pdf",
+        "filename": "fictional.pdf",
+        "size": 123,
+        "src": null,
+        "attachment_id": null,
+        "provider_ref": null,
+        "transcript": null,
+        "transcription_status": null,
+        "transcription_model": null,
+        "provider_media_id": "fixture-media"
+      },
+      {
+        "idx": 7,
+        "kind": "voice",
+        "content_type": "audio/ogg",
+        "filename": "audio.ogg",
+        "size": 44,
+        "src": null,
+        "attachment_id": null,
+        "provider_ref": null,
+        "transcript": null,
+        "transcription_status": "pending",
+        "transcription_model": null
+      }
+    ],
+    "task_reply_association": {
+      "status": "linked",
+      "reason": "exact_replied_to_operation",
+      "task_id": "task",
+      "operation_id": "op-one",
+      "contact_id": "contact",
+      "source_namespace": "namespace",
+      "source_id": "catalog",
+      "provider_message_id": "99"
+    }
+  },
+  "media_delivery": [
+    {
+      "message_id": "fixture-in",
+      "attachment_idx": 7,
+      "kind": "voice",
+      "file_ref": "max:fixture-in",
+      "transcription_status": "pending",
+      "transcript_available": false,
+      "transcript_in_message_body": false,
+      "audio_bytes_included": false,
+      "ai_input": "audio_not_sent_and_not_transcribed",
+      "delivery_note": "Аудио не отправлено модели; транскрипции нет."
+    },
+    {
+      "message_id": "fixture-in",
+      "attachment_idx": 1,
+      "kind": "image",
+      "file_ref": "max:fixture-in",
+      "image_included": false,
+      "opted_out": true,
+      "reason": "caller_opted_out"
+    }
+  ]
+}

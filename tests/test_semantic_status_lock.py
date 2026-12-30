@@ -1,4 +1,4 @@
-"""Coverage reads must serialize the store's shared SQLite connection."""
+"""Semantic coverage counts use a separate read-only SQLite connection."""
 import pytest
 
 from test_messenger import case
@@ -22,7 +22,7 @@ class CheckedConnection:
 
 
 @pytest.mark.parametrize('scope,expected', [('all', 1), ('exact', 1), ('foreign', 0)])
-def test_semantic_coverage_serializes_all_connection_access(case, scope, expected):
+def test_semantic_coverage_uses_readonly_connection_for_counts(case, scope, expected):
     store, _, _, cid, _ = case
     uid = store.owner().user_id
     original = store._connection
@@ -33,7 +33,9 @@ def test_semantic_coverage_serializes_all_connection_access(case, scope, expecte
         result = status(store, user_id=uid, conversation_ids=scopes)
         assert result['live_messages'] == expected
         assert result['scope_conversations'] == len(scopes)
-        assert checked.executions >= 8
+        # Only small settings/checkpoint reads touch the shared connection;
+        # aggregate coverage scans run on the independent mode=ro connection.
+        assert checked.executions >= 1
         # Existing callers may already hold this reentrant store lock.
         with store._lock:
             assert status(store, user_id=uid, conversation_ids=scopes) == result

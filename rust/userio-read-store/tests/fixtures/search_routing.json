@@ -1,0 +1,317 @@
+[
+  {
+    "name": "first valid",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "message",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "77",
+      "author_name": "first",
+      "author_username": "@fiction",
+      "author_first_name": "",
+      "author_last_name": "True",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "-9",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": true,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "same locator second owner",
+    "owner": "owner-b",
+    "source": "telegram",
+    "message": "message",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "",
+      "author_name": "other owner",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "same locator other source",
+    "owner": "owner-a",
+    "source": "vk",
+    "message": "message",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "",
+      "author_name": "other source",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "different message",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "other-message",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "",
+      "author_name": "separate message",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "other owner invisible",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "foreign-only",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "",
+      "author_name": "",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "missing",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "nonexistent",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "",
+      "author_name": "",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "first nonempty unknown object stops",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "unknown-first",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "",
+      "author_name": "",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "duplicate last key wins",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "duplicate",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "",
+      "author_name": "after",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": true,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "nonobject empty refs",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "missing",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "",
+      "author_name": "",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "zero and uint max",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "numeric-zero",
+    "native_refuses": false,
+    "expected": {
+      "author_id": "",
+      "author_name": "18446744073709551615",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "unsupported complex coercion",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "complex",
+    "native_refuses": true,
+    "expected": {
+      "author_id": "",
+      "author_name": "['fiction', True]",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "unsupported float coercion",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "float",
+    "native_refuses": true,
+    "expected": {
+      "author_id": "1.25",
+      "author_name": "",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "ambiguous invalid JSON",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "ambiguous-json",
+    "native_refuses": true,
+    "expected": {
+      "author_id": "",
+      "author_name": "legacy fallback",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "unsupported Python NaN",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "nested-nonfinite",
+    "native_refuses": true,
+    "expected": {
+      "author_id": "nan",
+      "author_name": "",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  },
+  {
+    "name": "unsupported huge integer",
+    "owner": "owner-a",
+    "source": "telegram",
+    "message": "bigint",
+    "native_refuses": true,
+    "expected": {
+      "author_id": "18446744073709551616",
+      "author_name": "",
+      "author_username": "",
+      "author_first_name": "",
+      "author_last_name": "",
+      "reply_to_message_id": "",
+      "reply_to_msg_id": "",
+      "reply_to_top_id": "",
+      "thread_id": "",
+      "forum_topic": false,
+      "is_exact_account_mention": false,
+      "is_reply_to_account": false
+    }
+  }
+]

@@ -22,7 +22,7 @@ def test_web_codec_budget_and_native_transport_remain_distinct():
         def settimeout(self,t):pass
         def recv(self):return self.data
     ws=WS();frame={'cmd':0,'seq':1,'opcode':6,'payload':{'deviceId':'new'}};text=json.dumps(frame)
-    native=MaxTransport();native.send(ws,text);assert ws.sent==[(text,{})];assert native.recv(ws,1)==frame
+    native=MaxTransport(web_auth=False);native.send(ws,text);assert ws.sent==[(text,{})];assert native.recv(ws,1)==frame
     web=MaxTransport(web_auth=True);web.send(ws,text);assert isinstance(ws.sent[-1][0],bytes)
     assert web.recv(ws,1)['payload']==frame['payload']
     with pytest.raises(ValueError):decode(b'bad')

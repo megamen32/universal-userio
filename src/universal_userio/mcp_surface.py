@@ -11,6 +11,7 @@ from typing import Any
 from .adapters import AdapterNotSupported, UnifiedChannels
 from .contracts import InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
+from .rust_core_binding import store_read_evaluator
 from .mcp_annotations import tool_annotations
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
 from .service import UserIOService
@@ -51,7 +52,7 @@ TOOL_SPECS = (
     ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", _schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
     ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", _schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
     ToolSpec("userio.channels.list", "List this user's chats across connected channels, or search their retained history when a search query is given. Read chats from the MCP CallToolResult `structuredContent.chats` array (or `chats` if your client unwraps it); do not assume `chats` is a top-level property on the MCP wrapper.", _schema({
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
+        "channel": {"type": "string", "enum": ["mail", "gmail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"]},
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
         "ignored_chats": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
         "search": {"type": "string", "minLength": 2, "maxLength": 256},
@@ -198,6 +199,12 @@ TOOL_SPECS = (
         "confirm": {"type": "boolean"},
         "request_id": {"type":"string","minLength":16,"maxLength":128},
     }, ["conversation_id", "message_id", "emoji"])),
+    ToolSpec("userio.draft.status",
+        "Read the exact local draft, including current attachment upload IDs, after prepare, update or delete. "
+        "Use the original request_id after a lost prepare response, or draft_id otherwise. Never sends.",
+        _schema({"conversation_id":{"type":"string"},"draft_id":{"type":"string"},
+                "request_id":{"type":"string","minLength":16,"maxLength":80}},["conversation_id"])
+        | {"oneOf":[{"required":["draft_id"]},{"required":["request_id"]}]}),
     ToolSpec("userio.draft.update", "Edit a proposed user-owned draft.", _schema({
         "draft_id": {"type": "string"}, "body": {"type": "string"},
     }, ["draft_id", "body"])),
@@ -264,9 +271,12 @@ TOOL_CAPABILITIES = {
     'userio.messenger.button_click': 'send',
     'userio.messenger.propose': 'send',
     'userio.messenger.dion_admin.propose': 'send',
+    'userio.messenger.forum_topics.list': 'read',
+    'userio.messenger.forum_topics.create': 'send',
     'userio.messenger.telegram_admin.create': 'send',
     'userio.messenger.telegram_admin.propose': 'send',
     'userio.messenger.upload': 'send',
+    'userio.messenger.upload_status': 'send',
     'userio.messenger.approve': 'send',
     "userio.channels.list": "read",
     "userio.channels.search": "read",
@@ -297,6 +307,7 @@ TOOL_CAPABILITIES = {
     "userio.message.mark_seen": "read",
     "userio.messages.react": "send",
     "userio.draft.update": "send",
+    "userio.draft.status": "send",
     "userio.draft.delete": "send",
     "userio.messages.send": "send",
     **{spec.name:'send' for spec in MESSAGE_SEND_SPECS[1:]},
@@ -328,14 +339,17 @@ class UserIOMcpSurface:
 
     def tool_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        from .account_links import connected, LINK_TOOLS
+        linked = bool(principal.messenger_grants is not None and connected(self._store, principal))
         specs = tuple(
             spec for spec in TOOL_SPECS
             if (not principal.read_only or spec.name in READ_ONLY_TOOLS)
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
-                 or spec.name in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.approve'}
+                 or linked and spec.name in LINK_TOOLS
+                 or spec.name in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.approve','userio.messenger.forum_topics.create'}
                  and any(g.get('telegram_admin') for g in principal.messenger_grants))
-            and (spec.name not in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose'}
+            and (spec.name not in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.forum_topics.create'}
                  or principal.messenger_accounts is None and principal.messenger_grants is None
                  or any(g.get('telegram_admin') for g in principal.messenger_grants or ()))
             and (spec.name != 'userio.messenger.dion_admin.propose'
@@ -348,7 +362,7 @@ class UserIOMcpSurface:
                     'search','fetch',
                     'userio.accounts.list','userio.channels.list','userio.channels.search',
                     'userio.channels.export','userio.channels.read','userio.channels.download',
-                    'userio.contacts.resolve','userio.messages.prepare',*(s.name for s in MESSAGE_SEND_SPECS)}
+                    'userio.contacts.resolve','userio.messages.prepare','userio.draft.status',*(s.name for s in MESSAGE_SEND_SPECS)}
                  or principal.messenger_grants is None and spec.name.startswith('userio.calls.telegram.')
                  and any(a.startswith('telegram:') for a in principal.messenger_accounts)
                  or principal.messenger_grants is None and spec.name.startswith('userio.calls.dion.')
@@ -403,9 +417,10 @@ class UserIOMcpSurface:
                 message["task_reply_association"] = association
 
     def _include_read_media(
-        self, result: dict[str, Any], *, arguments: dict[str, Any], user_id: str,
+        self, result: dict[str, Any], *, arguments: dict[str, Any], principal: UserPrincipal,
     ) -> dict[str, Any]:
-        """Attach bounded MCP image blocks and make transcript delivery explicit."""
+        """Attach bounded MCP image blocks under the exact read principal."""
+        user_id = principal.user_id
         include_images = arguments.get("include_images", True)
         if type(include_images) is not bool:
             raise ValueError("include_images must be a boolean")
@@ -467,27 +482,39 @@ class UserIOMcpSurface:
                     else:
                         image_attempts += 1
                         try:
-                            adapter = channels.adapter(adapter_name)
-                            bounded_download = getattr(adapter, "download_for_ai", None)
-                            if callable(bounded_download):
-                                kwargs: dict[str, Any] = {
-                                    "file_ref": message_id,
-                                    "max_bytes": min(_MCP_IMAGE_MAX_BYTES,
-                                                      _MCP_IMAGE_MAX_TOTAL_BYTES - total_bytes),
-                                }
-                                if adapter_name == "max":
-                                    kwargs["attachment_idx"] = item["attachment_idx"]
-                                file = bounded_download(**kwargs)
-                            else:
-                                declared_size = attachment.get("size")
-                                if type(declared_size) is not int or not 0 < declared_size <= _MCP_IMAGE_MAX_BYTES:
-                                    item["reason"] = "bounded_download_unavailable"
-                                    media_delivery.append(item)
-                                    continue
-                                file_ref = str(attachment.get("attachment_id") or message_id)
-                                if adapter_name == "vk" and not attachment.get("attachment_id"):
-                                    file_ref = f"{message_id}:{item['attachment_idx']}"
-                                file = adapter.download(file_ref=file_ref)
+                            file = None
+                            if adapter_name == "telegram":
+                                from .connector_download import configured_download
+                                file = configured_download(
+                                    self._store, self._service, principal, "telegram:" + message_id,
+                                    item["attachment_idx"], min(_MCP_IMAGE_MAX_BYTES,
+                                        _MCP_IMAGE_MAX_TOTAL_BYTES - total_bytes),
+                                )
+                            # None means no registered connector for this
+                            # owned item. A registered failure raises instead
+                            # of opening the old QR owner.
+                            if file is None:
+                                adapter = channels.adapter(adapter_name)
+                                bounded_download = getattr(adapter, "download_for_ai", None)
+                                if callable(bounded_download):
+                                    kwargs: dict[str, Any] = {
+                                        "file_ref": message_id,
+                                        "max_bytes": min(_MCP_IMAGE_MAX_BYTES,
+                                                          _MCP_IMAGE_MAX_TOTAL_BYTES - total_bytes),
+                                    }
+                                    if adapter_name == "max":
+                                        kwargs["attachment_idx"] = item["attachment_idx"]
+                                    file = bounded_download(**kwargs)
+                                else:
+                                    declared_size = attachment.get("size")
+                                    if type(declared_size) is not int or not 0 < declared_size <= _MCP_IMAGE_MAX_BYTES:
+                                        item["reason"] = "bounded_download_unavailable"
+                                        media_delivery.append(item)
+                                        continue
+                                    file_ref = str(attachment.get("attachment_id") or message_id)
+                                    if adapter_name == "vk" and not attachment.get("attachment_id"):
+                                        file_ref = f"{message_id}:{item['attachment_idx']}"
+                                    file = adapter.download(file_ref=file_ref)
                             data = getattr(file, "data", None)
                             mime = str(getattr(file, "content_type", "") or "").split(";", 1)[0].lower()
                             if not isinstance(data, bytes) or not data or len(data) > _MCP_IMAGE_MAX_BYTES:
@@ -581,6 +608,8 @@ class UserIOMcpSurface:
             }]
         }
 
+    # REMOVE_AFTER 2027-01-31: retire the duplicate stdio operation-dispatch body, not its auth gate;
+    # all transports must call one typed command dispatcher with unchanged principal/scope and errors.
     def dispatch(
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
@@ -617,6 +646,11 @@ class UserIOMcpSurface:
             from .mcp_company_search import dispatch
             return dispatch(name, arguments, store=self._store, principal=principal,
                             call=lambda child, args: self.dispatch(child, args, principal=principal))
+        from .account_links import LINK_TOOLS
+        if name == 'userio.draft.status' or (principal.messenger_accounts is not None and
+                (name in LINK_TOOLS or name == 'userio.accounts.list')):
+            from .mcp_dispatch import UserIOToolDispatcher
+            return UserIOToolDispatcher(self._store, self._service).dispatch(name, arguments, principal=principal)
         if name.startswith("userio.messenger.question."):
             if (principal.read_only or principal.meeting_recorder
                     or (principal.messenger_grants is not None
@@ -638,7 +672,7 @@ class UserIOMcpSurface:
             try:
                 result = configured_read(self._store, self._service, principal, arguments)
                 if result is not None:
-                    return self._include_read_media({'ok': True, **result}, arguments=arguments, user_id=principal.user_id)
+                    return self._include_read_media({'ok': True, **result}, arguments=arguments, principal=principal)
             except (PermissionError, ValueError, KeyError) as error:
                 return {'ok': False, 'error': str(error).strip("'")}
         if name == 'userio.channels.download' and not principal.meeting_recorder and (principal.messenger_accounts is None or principal.messenger_grants is not None):
@@ -648,9 +682,6 @@ class UserIOMcpSurface:
             from .scoped_permissions import enforce, dispatch_scoped
             try:
                 enforce(self._store, principal, name, arguments)
-                if name == 'userio.accounts.list':
-                    return {'ok':True, 'accounts':[{k:v for k,v in a.items() if k!='credential_ref'}
-                        for a in self._store.accounts(user_id=principal.user_id) if a['id'] in principal.messenger_accounts]}
                 if name.startswith('userio.messenger.'):
                     return dispatch_scoped(self._store,self._service,principal,name,arguments)
                 if name.startswith('userio.channels.'):
@@ -689,7 +720,7 @@ class UserIOMcpSurface:
                 name, arguments, principal=principal,
             )
             if name == "userio.channels.read" and result.get("ok"):
-                result = self._include_read_media(result, arguments=arguments, user_id=user_id)
+                result = self._include_read_media(result, arguments=arguments, principal=principal)
             return result
         channels = UnifiedChannels(self._store, self._service, user_id)
         try:
@@ -804,50 +835,8 @@ class UserIOMcpSurface:
                 if conversation_id in ignored_chats:
                     raise KeyError("chat not found")
                 return self._include_read_media(
-                    {"ok": True, **result}, arguments=arguments, user_id=user_id,
+                    {"ok": True, **result}, arguments=arguments, principal=principal,
                 )
-            if name == "userio.channels.download":
-                file_ref=self._required(arguments,"file_ref")
-                attachment_index=arguments.get('attachment_index',0)
-                if type(attachment_index) is not int or not 0<=attachment_index<8:
-                    raise ValueError('invalid_attachment_index')
-                mode=arguments.get('mode','base64')
-                if mode=='mcp_resource':
-                    include_images=arguments.get('include_images',True)
-                    if type(include_images) is not bool: raise ValueError('include_images_must_be_boolean')
-                    channel,separator,provider_ref=file_ref.partition(':')
-                    if not separator or channel not in {'telegram','max','dion'}:
-                        raise ValueError('mcp_resource_mode_requires_supported_channel')
-                    from .mcp_files import indexed_download
-                    from .limits import limits_from_sources
-                    max_file_bytes = limits_from_sources(os.environ).mcp_file_bytes
-                    if channel=='telegram':
-                        download_args={'file_ref':provider_ref,'max_bytes':max_file_bytes}
-                        if attachment_index:
-                            download_args['attachment_index']=attachment_index
-                        download=lambda: channels.adapter('telegram').download_for_ai(**download_args)
-                    else:
-                        download=lambda: channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                                          max_bytes=max_file_bytes)
-                    metadata,blocks=indexed_download(self._store,principal,channel,provider_ref,attachment_index,download,include_images)
-                    return {'ok':True,'file':metadata,'_mcp_content_blocks':blocks}
-                if mode!='base64': raise ValueError('invalid_download_mode')
-                from .limits import limits_from_sources
-                max_file_bytes = limits_from_sources(os.environ).mcp_file_bytes
-                channel,_,provider_ref=file_ref.partition(':')
-                if channel=='telegram':
-                    download_args={'file_ref':provider_ref,'max_bytes':max_file_bytes}
-                    if attachment_index:
-                        download_args['attachment_index']=attachment_index
-                    file=channels.adapter('telegram').download_for_ai(**download_args)
-                else:
-                    file = channels.download(file_ref=file_ref,attachment_index=attachment_index,
-                                             max_bytes=max_file_bytes)
-                return {"ok": True, "file": {
-                    "filename": file.filename, "content_type": file.content_type,
-                    "size": len(file.data), "sha256": hashlib.sha256(file.data).hexdigest(),
-                    "encoding": "base64", "data": base64.b64encode(file.data).decode(),
-                }}
             if name == "userio.users.create":
                 if principal.role != "owner":
                     return {"ok": False, "error": "owner_required"}
@@ -1056,7 +1045,10 @@ class UserIOMcpSurface:
         except RuntimeError as error:
             return {"ok": False, "error": str(error)}
         except (KeyError, TypeError, ValueError) as error:
-            payload = {"ok": False, "error": str(error).strip("'") or "invalid_arguments"}
+            if str(error) == "connector_receipt_unknown":
+                return {"ok": False, "error": "delivery outcome is unknown; reconciliation is required before retry", "code": "delivery_outcome_unknown", "retry_allowed": False}
+            from .error_formatting import format_tool_error
+            payload = {"ok": False, "error": format_tool_error(error, arguments)}
             code = getattr(error, "code", "")
             if code:
                 # A stable machine-readable reason. A consumer must branch on
@@ -1114,7 +1106,7 @@ class UserIOMcpSurface:
             expected_snapshot=snapshot,
         )
         conversation = self._store.conversation(draft.conversation_id, user_id=principal.user_id) or {}
-        delivery = delivery_fields(draft.receipt or "")
+        delivery = delivery_fields(draft.receipt or "", evaluator=store_read_evaluator(self._store))
         return {
             "ok": True, "draft": self._draft(draft),
             **delivery,

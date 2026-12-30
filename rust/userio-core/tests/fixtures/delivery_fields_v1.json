@@ -1,0 +1,169 @@
+[
+  {
+    "id": "empty",
+    "receipt": "",
+    "expected": {
+      "sent": false,
+      "delivery_status": "unknown",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": false,
+      "message_id": null,
+      "idempotency_key": null,
+      "sent_copy": {}
+    }
+  },
+  {
+    "id": "space",
+    "receipt": "\u001c  \n",
+    "expected": {
+      "sent": false,
+      "delivery_status": "unknown",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": false,
+      "message_id": null,
+      "idempotency_key": null,
+      "sent_copy": {}
+    }
+  },
+  {
+    "id": "legacy",
+    "receipt": " telegram-qr:test:12345:draft_web_3 ",
+    "expected": {
+      "sent": true,
+      "delivery_status": "delivered",
+      "delivery_confirmed": true,
+      "delivery_unconfirmed": false,
+      "message_id": null,
+      "idempotency_key": null,
+      "sent_copy": {}
+    }
+  },
+  {
+    "id": "scheduled",
+    "receipt": "scheduled:telegram:42",
+    "expected": {
+      "sent": false,
+      "delivery_status": "scheduled",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": false,
+      "message_id": "42",
+      "idempotency_key": null,
+      "sent_copy": {}
+    }
+  },
+  {
+    "id": "scheduled_empty",
+    "receipt": "scheduled:",
+    "expected": {
+      "sent": false,
+      "delivery_status": "scheduled",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": false,
+      "message_id": null,
+      "idempotency_key": null,
+      "sent_copy": {}
+    }
+  },
+  {
+    "id": "gmail_saved",
+    "receipt": "himalaya:test:draft_web_1:example@fixture.invalid:saved",
+    "expected": {
+      "sent": false,
+      "delivery_status": "smtp_accepted",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": true,
+      "message_id": "example@fixture.invalid",
+      "idempotency_key": "example@fixture.invalid",
+      "sent_copy": {
+        "saved": "true",
+        "mailbox": "sent",
+        "reason": ""
+      }
+    }
+  },
+  {
+    "id": "gmail_failed",
+    "receipt": "himalaya:test:draft_web_1:example@fixture.invalid:not_saved_command_failed",
+    "expected": {
+      "sent": false,
+      "delivery_status": "smtp_accepted",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": true,
+      "message_id": "example@fixture.invalid",
+      "idempotency_key": "example@fixture.invalid",
+      "sent_copy": {
+        "saved": "false",
+        "mailbox": "sent",
+        "reason": "sent_copy_command_failed"
+      }
+    }
+  },
+  {
+    "id": "gmail_rejected",
+    "receipt": "himalaya:test:draft_web_1:example@fixture.invalid:not_saved_rejected",
+    "expected": {
+      "sent": false,
+      "delivery_status": "smtp_accepted",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": true,
+      "message_id": "example@fixture.invalid",
+      "idempotency_key": "example@fixture.invalid",
+      "sent_copy": {
+        "saved": "false",
+        "mailbox": "sent",
+        "reason": "sent_copy_rejected"
+      }
+    }
+  },
+  {
+    "id": "gmail_missing",
+    "receipt": "himalaya:test",
+    "expected": {
+      "sent": false,
+      "delivery_status": "smtp_accepted",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": true,
+      "message_id": null,
+      "idempotency_key": null,
+      "sent_copy": {
+        "saved": "",
+        "mailbox": "sent",
+        "reason": ""
+      }
+    }
+  },
+  {
+    "id": "gmail_unknown_copy",
+    "receipt": "himalaya:test:draft_web_1:example@fixture.invalid:other",
+    "expected": {
+      "sent": false,
+      "delivery_status": "smtp_accepted",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": true,
+      "message_id": "example@fixture.invalid",
+      "idempotency_key": "example@fixture.invalid",
+      "sent_copy": {
+        "saved": "",
+        "mailbox": "sent",
+        "reason": ""
+      }
+    }
+  },
+  {
+    "id": "gmail_extra_colon",
+    "receipt": "himalaya:test:draft_web_1:example@fixture.invalid:saved:ignored",
+    "expected": {
+      "sent": false,
+      "delivery_status": "smtp_accepted",
+      "delivery_confirmed": false,
+      "delivery_unconfirmed": true,
+      "message_id": "example@fixture.invalid",
+      "idempotency_key": "example@fixture.invalid",
+      "sent_copy": {
+        "saved": "true",
+        "mailbox": "sent",
+        "reason": ""
+      }
+    }
+  }
+]

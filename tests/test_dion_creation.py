@@ -21,18 +21,31 @@ def case(tmp_path, monkeypatch):
         can_read=True, can_reply=True, credential_ref="connector:fixture", enabled=True, user_id=user)
     store.bind_channel_route(user_id=user,source="dion",route_id="dion")
     class Client:
-        calls=[]
-        uncertain=False
-        row=None
+        def __init__(self):
+            self.calls=[]
+            self.reads=[]
+            self.scans=0
+            self.uncertain=False
+            self.effect_before_timeout=False
+            self.read_unavailable=False
+            self.read_override=None
+            self.row=None
         def create_conversation(self, *, title, kind, participant_ids):
             self.calls.append((title,kind,participant_ids))
-            if self.uncertain: raise DionChatUncertain("fixture timeout")
+            if self.uncertain and not self.effect_before_timeout:
+                raise DionChatUncertain("fixture pre-effect timeout")
             self.row={"conversation_id":"new-peer-"+kind.lower(),"conversation_type":kind,"name":title}
+            if self.uncertain:
+                raise DionChatUncertain("fixture dropped ACK after effect")
             return self.row
         def conversation(self, peer):
+            self.reads.append(peer)
+            if self.read_unavailable:
+                raise RuntimeError("fixture GET unavailable")
             assert self.row["conversation_id"]==peer
-            return self.row
+            return self.row if self.read_override is None else self.read_override
         def list_conversations(self, **kwargs):
+            self.scans+=1
             return {"conversations":[self.row]}
         def history(self, peer, **kwargs):
             return {"messages":[]}
@@ -68,15 +81,60 @@ def test_creation_confirmation_idempotency_and_empty_chat_projection(case,operat
     assert full["conversation_kind"]==kind.lower()
     assert len(full["messages"])==0
 
-def test_unknown_creation_is_not_replayed(case):
-    _,_,api,client=case
+@pytest.mark.parametrize("effect_before_timeout",[False,True])
+def test_unknown_creation_is_not_replayed(case,effect_before_timeout):
+    store,service,api,client=case
     a=api.propose_dion_creation(ACCOUNT,"group_create",{"title":"Fixture"},"dion-create-unknown-001")
     client.uncertain=True
-    with pytest.raises(DionChatUncertain): api.approve(a["id"],a["hash"],True)
-    assert api.get(a["id"])["status"]=="sending"
-    with pytest.raises(ValueError,match="delivery_uncertain"):
-        api.approve(a["id"],a["hash"],True)
+    client.effect_before_timeout=effect_before_timeout
+    pending=api.approve(a["id"],a["hash"],True)
+    # A transport exception is now represented by a durable reconciliation
+    # state, never by acceptance. Even after an actual side effect, there is
+    # no native ID/correlation in a lost POST response. An identical title
+    # in native history cannot identify which request created it.
+    assert pending["status"]=="sending" and pending["reconciliation"]=="pending"
+    assert pending["receipt"] is None and pending["pending_receipt"] is None
+    assert (client.row is not None)==effect_before_timeout
+    # Simulate another same-title group when POST did not take effect.
+    if not effect_before_timeout:
+        client.row={"conversation_id":"unrelated-same-title","conversation_type":"GROUP","name":"Fixture"}
+    restarted=Messenger(store,service,store.owner())
+    for _ in range(2):
+        for state in (restarted.action_status(a["id"]),restarted.approve(a["id"],a["hash"],True)):
+            assert state["status"]=="sending" and state["reconciliation"]=="pending"
+            assert state["receipt"] is None and state["pending_receipt"] is None
     assert len(client.calls)==1
+    assert client.reads==[] and client.scans==0
+    assert store.conversations(source="dion",user_id=api.user)==[]
+
+
+def test_creation_known_post_id_recovers_only_exact_native_read(case):
+    store,service,api,client=case
+    a=api.propose_dion_creation(ACCOUNT,"group_create",{"title":"Fixture"},"dion-create-known-id-001")
+    client.read_unavailable=True
+    state=api.approve(a["id"],a["hash"],True)
+    assert state["status"]=="sending" and state["reconciliation"]=="pending"
+    assert state["receipt"] is None
+    candidate=state["pending_receipt"]
+    assert candidate["peer_id"]=="new-peer-group" and candidate["readback_verified"] is False
+    assert store.conversations(source="dion",user_id=api.user)==[]
+    restarted=Messenger(store,service,store.owner())
+    client.read_unavailable=False
+    for field,wrong in (("conversation_id","someone-else"),("conversation_type","CHANNEL"),("name","different title")):
+        client.read_override={**client.row,field:wrong}
+        state=restarted.action_status(a["id"])
+        assert state["status"]=="sending" and state["reconciliation"]=="pending"
+        assert state["receipt"] is None and state["pending_receipt"]==candidate
+        assert store.conversations(source="dion",user_id=api.user)==[]
+    client.read_override=None
+    state=restarted.action_status(a["id"])
+    assert state["status"]=="accepted" and state["reconciliation"]=="verified"
+    assert state["receipt"]["peer_id"]=="new-peer-group"
+    assert state["receipt"]["readback_verified"] is True
+    assert restarted.approve(a["id"],a["hash"],True)==state
+    assert len(client.calls)==1 and set(client.reads)=={"new-peer-group"} and client.scans==0
+    chats=store.conversations(source="dion",user_id=api.user)
+    assert len(chats)==1 and chats[0]["peer_id"]=="new-peer-group"
 
 def test_scope_requires_explicit_creation_permission(case):
     store,service,api,client=case

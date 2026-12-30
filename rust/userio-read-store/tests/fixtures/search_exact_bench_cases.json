@@ -1,0 +1,7 @@
+[
+  {"name":"scaled-newest","owner":"fixture-owner","source":"telegram","account_ref":"telegram:bench","conversation_ids":["bench-chat"],"query":"ＡＬＰＨＡ","limit":200,"offset":0,"base_url":"https://synthetic.invalid","expected_count":200},
+  {"name":"scaled-deep-beta","owner":"fixture-owner","source":"telegram","account_ref":"telegram:bench","conversation_ids":["bench-chat"],"query":"alpha beta","limit":100,"offset":200,"base_url":"https://synthetic.invalid","expected_count":50},
+  {"name":"scaled-gamma","owner":"fixture-owner","source":"telegram","account_ref":"telegram:bench","conversation_ids":null,"query":"alpha gamma","limit":200,"offset":0,"base_url":"https://synthetic.invalid","expected_count":200},
+  {"name":"scaled-foreign-owner","owner":"other-owner","source":"telegram","account_ref":"telegram:bench","conversation_ids":["bench-chat"],"query":"alpha","limit":100,"offset":0,"base_url":"https://synthetic.invalid","expected_count":100},
+  {"name":"scaled-none","owner":"fixture-owner","source":"telegram","account_ref":"telegram:bench","conversation_ids":null,"query":"nonexistentfixtureword","limit":50,"offset":0,"base_url":"https://synthetic.invalid","expected_count":0}
+]

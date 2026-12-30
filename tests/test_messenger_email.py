@@ -66,12 +66,67 @@ def test_stored_mail_source_history_and_exact_rfc_reply(tmp_path):
 
 
 def test_unknown_mail_is_not_replayed(tmp_path):
-    _,_,api,cid,calls=setup_mail(tmp_path,fail=True)
+    import json
+    from universal_userio.delivery_receipt import read_receipt
+
+    store,service,api,cid,calls=setup_mail(tmp_path,fail=True)
     action=api.propose('gmail-care',cid,'question@example.test','reply',{'text':'Ответ'},'mail-unknown-20261013')
-    with pytest.raises(RuntimeError,match='delivery did not complete'):api.approve(action['id'],action['hash'],True)
-    assert api.get(action['id'])['status']=='sending'
-    with pytest.raises(ValueError,match='delivery_uncertain'):api.approve(action['id'],action['hash'],True)
-    assert len(calls)==1
+
+    def assert_pending(outcome):
+        assert outcome['id']==action['id']
+        assert outcome['status']=='sending' and outcome['reconciliation']=='pending'
+        assert outcome['receipt'] is None and outcome['pending_receipt'] is None
+        assert sum(argv[-2:]==['message','send'] for argv,_ in calls)==1
+        assert not any('add' in argv for argv,_ in calls)
+
+    # The first SMTP command lost its ACK; even a read timeout does not turn
+    # ignorance into rejection. Reapproval only requests readback of that ID.
+    assert_pending(api.approve(action['id'],action['hash'],True))
+    assert_pending(api.get(action['id']))
+    assert_pending(api.approve(action['id'],action['hash'],True))
+    original=next(raw for argv,raw in calls if argv[-2:]==['message','send'])
+    mode='absent'
+
+    def read_only_sent(argv, **kwargs):
+        calls.append((list(argv),kwargs.get('input')))
+        assert not ('send' in argv or 'add' in argv)
+        assert argv[argv.index('--account')+1]=='care'
+        if argv[-3:]==['mailbox','list','--json']:
+            return SimpleNamespace(returncode=0,stdout=json.dumps([{'name':'[Gmail]/Sent Mail'}]),stderr='')
+        if 'envelope' in argv and 'search' in argv:
+            ids=[] if mode=='absent' else [{'id':'123'},{'id':'124'}] if mode=='duplicate' else [{'id':'123'}]
+            return SimpleNamespace(returncode=0,stdout=json.dumps(ids),stderr='')
+        assert 'message' in argv and 'read' in argv and '--raw' in argv
+        raw=original
+        if mode=='wrong_header':
+            wrong=message_from_string(original)
+            wrong.replace_header('In-Reply-To','<different@example.test>')
+            raw=wrong.as_string()
+        return SimpleNamespace(returncode=0,stdout=raw,stderr='')
+
+    service.gmail_outbox._runner=read_only_sent
+    # A fresh API object sees the durable pending action, not a new draft.
+    api=Messenger(store,service,store.owner())
+    assert_pending(api.action_status(action['id']))
+    mode='wrong_header'
+    assert_pending(api.action_status(action['id']))
+    mode='duplicate'
+    assert_pending(api.action_status(action['id']))
+    mode='exact'
+    recovered=api.action_status(action['id'])
+    assert recovered['status']=='accepted' and recovered['reconciliation']=='verified'
+    receipt=recovered['receipt']
+    assert receipt['provider_message_id']==message_from_string(original)['Message-ID'].strip('<>')
+    assert receipt['account_ref']=='gmail-care' and receipt['peer_id']=='owner@example.test'
+    assert receipt['delivery_status']=='smtp_accepted'
+    assert read_receipt(receipt['receipt'])['delivery_confirmed'] is False
+    assert receipt['sent_copy']['saved']=='true'
+    before=len(calls)
+    assert api.approve(action['id'],action['hash'],True)['receipt']==receipt
+    assert api.action_status(action['id'])['receipt']==receipt
+    assert len(calls)==before
+    assert sum(argv[-2:]==['message','send'] for argv,_ in calls)==1
+    assert not any('add' in argv for argv,_ in calls)
 
 
 def test_new_only_mail_events_survive_alias_binding(tmp_path):
@@ -100,3 +155,68 @@ def test_mail_tokens_are_account_scoped_and_readonly_stays_readonly(tmp_path):
     assert readonly.capabilities('gmail-care')['operations']['reply']['reason']=='read_only_token'
     with pytest.raises(KeyError):api.resolve('gmail-owner','owner@example.test','question@example.test')
     with pytest.raises(ValueError):api.resolve('gmail-care','different@example.test','question@example.test')
+
+
+def test_lost_smtp_ack_recovers_exact_native_sent_copy_without_replay(tmp_path):
+    import json
+    from universal_userio.delivery_receipt import read_receipt
+
+    _,service,api,cid,_=setup_mail(tmp_path)
+    provider=service.messenger_providers['gmail-care']
+    calls=[]
+    sent=[]
+    def runner(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[-2:]==['message','send']:
+            sent.append(kwargs['input'])
+            raise TimeoutError('simulated dropped SMTP ACK')
+        if argv[-3:]==['mailbox','list','--json']:
+            return SimpleNamespace(returncode=0,stdout=json.dumps([{'name':'[Gmail]/Sent Mail'}]),stderr='')
+        if 'envelope' in argv and 'search' in argv:
+            return SimpleNamespace(returncode=0,stdout=json.dumps([{'id':'123'}]),stderr='')
+        assert 'message' in argv and 'read' in argv and '--raw' in argv
+        return SimpleNamespace(returncode=0,stdout=sent[0],stderr='')
+    service.gmail_outbox._runner=runner
+    action=api.propose('gmail-care',cid,'question@example.test','reply',{'text':'Ответ'},'mail-readback-20261229')
+    envelope=action['envelope']
+    assert provider.supports_mutation_readback(envelope)
+    with pytest.raises(RuntimeError,match='delivery did not complete'):
+        provider.execute(envelope)
+    result=provider.readback_mutation(envelope,None)
+    assert result['provider_message_id']==service.gmail_outbox.outgoing_message_id('care',envelope['action_id'])
+    assert result['account_ref']=='gmail-care' and result['peer_id']=='owner@example.test'
+    assert result['delivery_status']=='smtp_accepted'
+    assert read_receipt(result['receipt'])['delivery_confirmed'] is False
+    assert result['sent_copy']['saved']=='true'
+    assert sum(argv[-2:]==['message','send'] for argv in calls)==1
+    assert not any('add' in argv for argv in calls)
+    before=len(calls)
+    assert provider.readback_mutation({**envelope,'account_ref':'gmail-owner'},None) is None
+    assert len(calls)==before
+
+
+def test_smtp_ack_identity_validation_and_empty_sent_lookup(tmp_path):
+    import json
+    _,service,api,cid,_=setup_mail(tmp_path)
+    provider=service.messenger_providers['gmail-care']
+    action=api.propose('gmail-care',cid,'question@example.test','reply',{'text':'Ответ'},'mail-acceptance-20261229')
+    envelope=action['envelope']
+    accepted=provider.execute(envelope)
+    assert provider.authoritative_mutation_ack(envelope,accepted)
+    for field,value in [('account_ref','gmail-owner'),('peer_id','other@example.test'),
+                        ('provider_message_id','different@userio.local'),('delivery_status','delivered'),
+                        ('receipt','bad-receipt'),('sent_copy',{})]:
+        assert not provider.authoritative_mutation_ack(envelope,{**accepted,field:value})
+
+    reads=[]
+    def empty_sent(argv, **kwargs):
+        reads.append(list(argv))
+        assert not ('send' in argv or 'add' in argv)
+        rows=[{'name':'[Gmail]/Sent Mail'}] if 'mailbox' in argv and 'list' in argv else []
+        return SimpleNamespace(returncode=0,stdout=json.dumps(rows),stderr='')
+    service.gmail_outbox._runner=empty_sent
+    assert provider.readback_mutation(envelope,None) is None
+    assert provider.readback_mutation(envelope,accepted) is None
+    assert provider.authoritative_mutation_ack(envelope,accepted)
+    service.gmail_outbox._binary=''
+    assert not provider.supports_mutation_readback(envelope)

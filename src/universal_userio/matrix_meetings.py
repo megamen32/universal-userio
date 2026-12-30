@@ -149,6 +149,7 @@ class MatrixMeetings(SharedRecorder):
         super().__init__(service, root)
         self.transport_factory = transport_factory
         self.transports = {}
+        self.stop_events = {}
 
     def _save_record(self, record):
         self._save(record)
@@ -208,6 +209,7 @@ class MatrixMeetings(SharedRecorder):
             stop = threading.Event()
             transport = self._transport(user_id=user_id, account_ref=account_ref, room_id=room_id)
             self.transports[identity] = transport
+            self.stop_events[identity] = stop
             self.active.add(identity)
             threading.Thread(target=self._run, args=(record, transport, stop),
                              daemon=True, name="matrix-recording").start()
@@ -271,9 +273,9 @@ class MatrixMeetings(SharedRecorder):
             transport.leave()
             if record["tracks"]:
                 self._archive(record)
+                record["status"] = "recorded"
             else:
                 record["status"] = "no_audio"
-            record["status"] = "recorded" if record["status"] != "failed" else record["status"]
         except Exception as error:
             record["status"] = "failed"
             record["error"] = type(error).__name__
@@ -284,12 +286,16 @@ class MatrixMeetings(SharedRecorder):
         finally:
             self._save_record(record)
             self.transports.pop(identity, None)
+            self.stop_events.pop(identity, None)
             self.active.discard(identity)
 
     def stop(self, identity, owner):
         record = self.get(identity, owner)
         if record.get("status") in TERMINAL_STATES:
             return record
+        stop_event = self.stop_events.get(record["id"])
+        if stop_event is not None:
+            stop_event.set()
         transport = self.transports.get(record["id"])
         if transport is not None:
             transport.leave()

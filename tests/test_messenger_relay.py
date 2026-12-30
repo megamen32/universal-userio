@@ -3,6 +3,7 @@
 Detects Python/relay signature drift, guessed projections, scoped account
 substitution, denied-vs-uncertain replay, and loss of actual image/voice data.
 """
+from account_bindings import bind_messenger
 import io
 import json
 import hashlib
@@ -47,7 +48,7 @@ def case(tmp_path):
         return Response(json.dumps(result).encode())
     p=RelayMessengerProvider(service=service,base_url='http://existing-relay',token_file=str(token),
         approval_key='fixture-approval-key',account_ref=ref,authorized_user=store.default_user_id,opener=opener)
-    service.messenger_providers[ref]=p
+    bind_messenger(service, ref, p)
     api=Messenger(store,service,store.owner())
     yield store,service,api,p,ref,peer,calls,options
     store.close()
@@ -150,7 +151,8 @@ def build(env):
    omitted={'source':dict(source,message_id=ref+'|'+peer+':79',provider_message_id='79'),'author':{'id':''},'text':'','at':12,'edited_at':0,'media':[]}
    out={'messages':[valid,omitted],'next_cursor':'older','partial':False}
   return Response(json.dumps(out).encode())
- s.messenger_providers[ref]=RelayMessengerProvider(service=s,base_url='http://fixture.invalid',token_file=str(token),approval_key='fixture',account_ref=ref,authorized_user=s._store.owner().user_id,opener=opener)
+ from universal_userio.account_binding import bind_messenger as _bind
+ _bind(s,ref,RelayMessengerProvider(service=s,base_url='http://fixture.invalid',token_file=str(token),approval_key='fixture',account_ref=ref,authorized_user=s._store.owner().user_id,opener=opener))
  return s
 runtime.build_service=build
 runtime.main()

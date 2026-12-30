@@ -88,3 +88,39 @@ def test_vk_returned_wrong_global_message_id_never_mutates(case):
     with pytest.raises(DeliveryNotSubmittedError):
         propose(api,cid,'👍','vk-wrong-global-id-fixture-1')
     assert not any(c[0] in {'messages.sendReaction','messages.deleteReaction'} for c in calls)
+
+
+def test_vk_reaction_readback_recovers_lost_ack_and_checks_owner_peer(case,monkeypatch):
+    api,cid,row,calls=case
+    provider=api._provider('vk:42')
+    action=api._prepare_action('vk:42',cid,'vk:42|111:8','react',{'emoji':'👍'},'vk-readback-lost-ack-1234')
+    e=action['envelope']
+    client,own=provider._client('111')
+    original=client.react
+    def lost_ack(**kwargs):
+        original(**kwargs)
+        raise TimeoutError('synthetic provider ACK lost')
+    monkeypatch.setattr(client,'react',lost_ack)
+    with pytest.raises(TimeoutError):provider.execute(e)
+    assert provider.supports_mutation_readback(e)
+    assert provider.readback_mutation(e,None)['provider_message_id']=='8'
+    assert len([c for c in calls if c[0]=='messages.sendReaction'])==1
+    row['reaction_id']=2
+    assert provider.readback_mutation(e,None) is None
+    row['reaction_id']=4;row['peer_id']=112
+    assert provider.readback_mutation(e,None) is None
+    row['peer_id']=111
+    assert provider.readback_mutation(dict(e,user_id='foreign'),None) is None
+    assert len([c for c in calls if c[0]=='messages.sendReaction'])==1
+    assert not provider.supports_mutation_readback(dict(e,action='reply'))
+
+
+def test_vk_removal_readback_requires_explicit_own_reaction_state(case):
+    api,cid,row,calls=case
+    provider=api._provider('vk:42')
+    e=api._prepare_action('vk:42',cid,'vk:42|111:8','react',{'emoji':''},'vk-readback-remove-1234')['envelope']
+    row['reaction_id']=0
+    assert provider.readback_mutation(e,None)['provider_message_id']=='8'
+    row.pop('reaction_id')
+    assert provider.readback_mutation(e,None) is None
+    assert not any(c[0] in {'messages.sendReaction','messages.deleteReaction'} for c in calls)

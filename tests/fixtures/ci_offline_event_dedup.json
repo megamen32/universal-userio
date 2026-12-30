@@ -1,0 +1,88 @@
+{
+  "connector-live-history.yml": {
+    "workflow_name": "Connector live history offline",
+    "paths": [
+      "src/universal_userio/**",
+      "tests/test_connector_live_history_external.py",
+      "tests/test_inbound_connector_startup.py",
+      ".github/workflows/connector-live-history.yml"
+    ],
+    "permissions_and_jobs_sha256": "c60a869e9655ea7af45b0423a662a055fca70dee78feee567e62b3a12d88f439"
+  },
+  "dion-live-history.yml": {
+    "workflow_name": "Dion live history offline",
+    "paths": [
+      "src/universal_userio/**",
+      "tests/test_dion_history_connector.py",
+      ".github/workflows/dion-live-history.yml"
+    ],
+    "permissions_and_jobs_sha256": "815e02a07ef933325d348066bfb672e41311614e387aa095e60db1a12b39ec70"
+  },
+  "history-routing-completion.yml": {
+    "workflow_name": "History routing completion offline",
+    "paths": [
+      "src/universal_userio/**",
+      "tests/test_custom_history_binding.py",
+      "tests/test_history_search.py",
+      "tests/test_semantic_fingerprint.py",
+      "tests/test_semantic_response_identity.py",
+      "tests/test_semantic_write_hotspot.py",
+      "tests/test_remove_after.py",
+      ".github/workflows/history-routing-completion.yml"
+    ],
+    "permissions_and_jobs_sha256": "87ddd9369fceed052b093d396a3bd433875eef662a8407a3959b8bf600ed1f0b"
+  },
+  "local-history-bindings.yml": {
+    "workflow_name": "Local history bindings offline",
+    "paths": [
+      "src/universal_userio/**",
+      "tests/test_local_history_external.py",
+      "tests/test_vk_history_connector.py",
+      ".github/workflows/local-history-bindings.yml"
+    ],
+    "permissions_and_jobs_sha256": "dcd24b86b280a6d4cb0daf037a328fd6e8bc82b36a5a5a756cd39c04d149b791"
+  },
+  "max-connector.yml": {
+    "workflow_name": "MAX offline connector",
+    "paths": [
+      "src/universal_userio/**",
+      "tests/test_max*",
+      "tests/test_*connector*",
+      ".github/workflows/max-connector.yml"
+    ],
+    "permissions_and_jobs_sha256": "11a6e26b596d75172d34c396d6678c82e35a8ee3c0ccbfc323059fb4489f7276"
+  },
+  "mirror-history-binding.yml": {
+    "workflow_name": "Mirror history binding offline",
+    "paths": [
+      "src/universal_userio/**",
+      "tests/test_telegram_mirror_legacy_projection.py",
+      "tests/test_telegram_file_runtime_external.py",
+      "tests/test_local_action_runtime_external.py",
+      "tests/test_http_file_capability_routing.py",
+      "tests/test_default_optional_max.py",
+      ".github/workflows/mirror-history-binding.yml"
+    ],
+    "permissions_and_jobs_sha256": "577943b0d46827e90a1b67f947c5a737cb3e041c5e64c904750401179f9e3f6f"
+  },
+  "relay-history-binding.yml": {
+    "workflow_name": "Relay history binding offline",
+    "paths": [
+      "src/universal_userio/**",
+      "tests/test_messenger_relay.py",
+      "tests/test_telegram_*delivery*.py",
+      "tests/test_telegram_auto_retry_http.py",
+      ".github/workflows/relay-history-binding.yml"
+    ],
+    "permissions_and_jobs_sha256": "388ffaa775cdb373159171afd9b51b9feff5a150283e377e1ec84447d3ec42cd"
+  },
+  "vk-live-history.yml": {
+    "workflow_name": "VK live history offline",
+    "paths": [
+      "src/universal_userio/**",
+      "tests/test_vk_history_connector.py",
+      ".github/workflows/vk-live-history.yml"
+    ],
+    "permissions_and_jobs_sha256": "2e9e34d6340a6a05a2858b35d64754a8476af4fca270ffea004aeabbf068d18b"
+  }
+}

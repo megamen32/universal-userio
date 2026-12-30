@@ -129,8 +129,17 @@ def mailbox_identity(message: GmailMessage, account_ref: str) -> str:
     return f"account_ref:{alias}"
 
 
-def readable_message_body(message: GmailMessage, account_ref: str = "") -> str:
+def readable_message_body(message: GmailMessage, account_ref: str = "", *, evaluator=None) -> str:
     identity = mailbox_identity(message, account_ref)
+    if evaluator is not None:
+        from ..rust_core_binding import CoreBindingError, evaluate_result
+        result = evaluate_result(evaluator, "mail.present_body", {
+            "identity":identity, "subject":message.subject, "body":message.body})
+        if type(result) is not dict or set(result) != {"text"} or type(result["text"]) is not str:
+            raise CoreBindingError()
+        return result["text"]
+    # REMOVE_AFTER 2027-03-14: retire duplicate Python mail presentation after
+    # the Rust ingress owns this DTO; mailbox identity and transport stay separate.
     body = message.body.strip()
     subject = " ".join(message.subject.split()) or "Без темы"
     return (
@@ -173,6 +182,29 @@ def _source(account: str) -> str:
     return "gmail" if account == "gmail" else f"gmail:{account}"
 
 
+class HimalayaCommandError(RuntimeError):
+    """A provider command failed; keep raw arguments and child output private."""
+
+    def __init__(self, *, operation: str, reason: str, exit_code: int | None = None) -> None:
+        self.operation = operation if operation in {"search", "fetch", "read"} else "unknown"
+        self.reason = reason if reason in {"timeout", "spawn_error", "nonzero_exit", "invalid_response"} else "unknown"
+        self.exit_code = exit_code if type(exit_code) is int else None
+        code = str(self.exit_code) if self.exit_code is not None else "none"
+        super().__init__(f"himalaya operation={self.operation} reason={self.reason} exit_code={code}")
+
+
+def _himalaya_operation(args: tuple[str, ...]) -> str:
+    if args[:3] == ("--json", "imap", "search"):
+        return "search"
+    if args[:3] == ("--json", "imap", "fetch"):
+        return "fetch"
+    if args[:5] == ("--backend", "imap", "--json", "message", "read"):
+        return "read"
+    return "unknown"
+
+
+# REMOVE_AFTER 2027-03-14: replace the Python Himalaya polling subprocess wrapper with the
+# Rust bounded mailbox reader; preserve cursor/UID semantics and sanitized failure classification.
 class HimalayaReader:
     def __init__(
         self, binary: str, account: str, *, mailbox: str = "Inbox",
@@ -184,13 +216,24 @@ class HimalayaReader:
         self.mailbox_address = mailbox_address
 
     def _run(self, *args: str) -> Any:
-        completed = subprocess.run(
-            (self.binary, "-a", self.account, *args), stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=30,
-        )
+        operation = _himalaya_operation(args)
+        try:
+            completed = subprocess.run(
+                (self.binary, "-a", self.account, *args), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            raise HimalayaCommandError(operation=operation, reason="timeout") from None
+        except OSError:
+            raise HimalayaCommandError(operation=operation, reason="spawn_error") from None
         if completed.returncode != 0:
-            raise RuntimeError(f"himalaya {self.account} failed")
-        return json.loads(completed.stdout)
+            raise HimalayaCommandError(
+                operation=operation, reason="nonzero_exit", exit_code=completed.returncode,
+            )
+        try:
+            return json.loads(completed.stdout)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise HimalayaCommandError(operation=operation, reason="invalid_response") from None
 
     def poll(
         self, cursor: str | None, *, limit: int = 100,

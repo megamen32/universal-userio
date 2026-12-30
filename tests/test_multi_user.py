@@ -10,6 +10,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import pytest
 
+from account_bindings import enroll
 from universal_userio.adapters import (
     AdapterNotSupported,
     ChatGPTCDPChannelAdapter,
@@ -335,6 +336,7 @@ def test_chatgpt_cdp_adapter_reads_page_visible_chats_without_provider_credentia
             return {"content": json.dumps({"chatRef": "chat_ref_1", "title": "Roadmap", "messages": [{"messageRef": "msg_ref_1", "role": "user", "text": "status?"}]})}
 
     store = SQLiteUserIOStore(tmp_path / "chatgpt.sqlite3")
+    enroll(store, "chatgpt", "chatgpt")
     adapter = ChatGPTCDPChannelAdapter(store, UserIOService(store, Generator(), Outbox()), store.default_user_id, client=CdpMcp())
 
     assert adapter.list() == [{"id": "chat_ref_1", "channel": "chatgpt", "title": "Roadmap", "last_message_snippet": "", "unread": True}]

@@ -1,0 +1,515 @@
+[
+  {
+    "name": "default_conversation",
+    "pairs": [],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "conversation",
+      "mode": "text"
+    },
+    "native_expected": {
+      "status": 503,
+      "error": "search scope or mode unavailable"
+    }
+  },
+  {
+    "name": "message_default_hybrid",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "hybrid"
+    },
+    "native_expected": {
+      "status": 503,
+      "error": "search scope or mode unavailable"
+    }
+  },
+  {
+    "name": "default_supported",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "disabled_precedes_invalid",
+    "pairs": [
+      [
+        "match_type",
+        "bad"
+      ]
+    ],
+    "read": false,
+    "legacy_expected": {
+      "status": 403,
+      "error": "read_capability_disabled"
+    },
+    "native_expected": {
+      "status": 403,
+      "error": "read_capability_disabled"
+    }
+  },
+  {
+    "name": "duplicate_blanks_and_scope",
+    "pairs": [
+      [
+        "scope",
+        ""
+      ],
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "scope",
+        "conversation"
+      ],
+      [
+        "mode",
+        ""
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "q",
+        ""
+      ],
+      [
+        "q",
+        "  fixture "
+      ],
+      [
+        "q",
+        "other"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "fixture",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "fixture",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "source_and_account",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "source",
+        " TELEGRAM "
+      ],
+      [
+        "account_ref",
+        " account "
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": "telegram",
+      "account_ref": "account",
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": "telegram",
+      "account_ref": "account",
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "invalid_account_first",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "account_ref",
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      [
+        "match_type",
+        "bad"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "status": 400,
+      "error": "invalid account_ref"
+    },
+    "native_expected": {
+      "status": 400,
+      "error": "invalid account_ref"
+    }
+  },
+  {
+    "name": "limit_invalid_default",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "limit",
+        "invalid"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "limit_clamp_message",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "limit",
+        "999999999999999999999999"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 200,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 200,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "limit_negative",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "limit",
+        "-999999999999999999999999"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 1,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 1,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "limit_unicode_underscore",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "limit",
+        " ١_٢ "
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 12,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 12,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "limit_bad_underscore",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "limit",
+        "1__2"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "limit_4301_digits",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "limit",
+        "99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "match_exact",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "match_type",
+        "exact"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "exact",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "exact",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  }
+]

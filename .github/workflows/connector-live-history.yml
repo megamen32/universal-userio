@@ -1,6 +1,8 @@
 name: Connector live history offline
 on:
   push:
+    branches: [main]
+    tags: ['**', '!archive/**']
     paths:
       - 'src/universal_userio/**'
       - 'tests/test_connector_live_history_external.py'
@@ -12,8 +14,12 @@ on:
       - 'tests/test_connector_live_history_external.py'
       - 'tests/test_inbound_connector_startup.py'
       - '.github/workflows/connector-live-history.yml'
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:
     runs-on: ubuntu-latest

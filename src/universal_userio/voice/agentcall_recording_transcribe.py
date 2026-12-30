@@ -4,11 +4,13 @@ The existing systemd service manager owns one bounded job per immutable call.
 It survives gateway restarts; no model/tool turn or phone action is replayed.
 """
 import audioop
+from functools import lru_cache
 import io
 import json
 import math
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import time
@@ -17,9 +19,11 @@ import uuid
 import wave
 from universal_userio.mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_task
 from universal_userio.limits import Limits, limits_from_sources
+from universal_userio.rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
 
 CHUNK_SECONDS=60
 JOB_SECONDS=1100
+SUBMIT_MAX_ATTEMPTS=3
 
 
 def write_bytes(path, payload):
@@ -66,33 +70,62 @@ def validate_manifest(value):
     return path,data
 
 
+def _start_transcription(job):
+    if os.environ.get('USERIO_VOICE_ROLE') in {'calls-primary', 'standby'}:
+        # Portable voice owns the same durable queue as the container
+        # worker; it has no host systemd inside its image.
+        from universal_userio.container_platform import submit
+        submit(['start', '--no-block', job['unit']])
+    else:
+        subprocess.run(['systemctl','start','--no-block',job['unit']],check=True,
+                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+
+
+def _write_json_locked(path, data):
+    temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
+    fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            f.write(json.dumps(data,ensure_ascii=False,indent=2).encode())
+            f.flush();os.fsync(f.fileno())
+        owner=path.parent.stat()
+        if os.geteuid()==0:os.chown(temporary,owner.st_uid,owner.st_gid)
+        os.replace(temporary,path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+# REMOVE_AFTER 2027-02-14: replace the Python transcription-job owner/spawn path with the Rust durable job runner;
+# keep exact manifest UUID/track hashes, atomic job claim, external STT adapter and current retry rules.
 def submit_transcription(value):
     path,data=validate_manifest(value)
     from agentcall_recording import archive_guard
     claim=path.parent/'transcription-job.json'
-    job={'callId':data['callId'],'status':'QUEUED','unit':'agentcall-transcribe@'+data['callId']+'.service'}
-    payload=json.dumps(job).encode()
     with archive_guard(path.parent.parent,0):
-        if claim.exists():return json.loads(claim.read_text())
-    with archive_guard(path.parent.parent,len(payload)):
-        try:fd=os.open(claim,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        except FileExistsError:return json.loads(claim.read_text())
-        with os.fdopen(fd,'wb') as f:
-            f.write(payload);f.flush();os.fsync(f.fileno())
-        owner=path.parent.stat()
-        if os.geteuid()==0:os.chown(claim,owner.st_uid,owner.st_gid)
-    try:
-        if os.environ.get('USERIO_VOICE_ROLE') in {'calls-primary', 'standby'}:
-            # Portable voice owns the same durable queue as the container
-            # worker; it has no host systemd inside its image.
-            from universal_userio.container_platform import submit
-            submit(['start', '--no-block', job['unit']])
+        if claim.exists():
+            job=json.loads(claim.read_text())
+            if job.get('status') != 'SUBMIT_FAILED':
+                return job
+            attempts=int(job.get('submitAttempts',1))
+            if attempts >= SUBMIT_MAX_ATTEMPTS:
+                return job
         else:
-            subprocess.run(['systemctl','start','--no-block',job['unit']],check=True,
-                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+            job={'callId':data['callId'],
+                 'unit':'agentcall-transcribe@'+data['callId']+'.service',
+                 'submitAttempts':0}
+        job['submitAttempts']=int(job.get('submitAttempts',0))+1
+        job['status']='QUEUED'
+        _write_json_locked(claim,job)
+    reserved_attempt=job['submitAttempts']
+    try:
+        _start_transcription(job)
     except Exception as error:
-        job.update(status='SUBMIT_FAILED',error=type(error).__name__)
-        write_json(claim,job)
+        with archive_guard(path.parent.parent,0):
+            current=json.loads(claim.read_text())
+            if (current.get('status') == 'QUEUED'
+                    and current.get('submitAttempts') == reserved_attempt):
+                current.update(status='SUBMIT_FAILED',error=type(error).__name__)
+                _write_json_locked(claim,current)
         raise RuntimeError('post-call transcription could not be queued') from None
     return job
 
@@ -166,14 +199,71 @@ def recognized_segments(value, offset, duration):
     return result
 
 
-def timeline_rows(tracks):
-    speech={role:[s for s in tracks.get(role,{}).get('segments',[])
-                  if s.get('timingSource')=='provider_segment'] for role in ('caller','assistant')}
+@lru_cache(maxsize=1)
+def _timeline_read_evaluator():
+    return configured_read_evaluator()
+
+
+# REMOVE_AFTER 2027-02-14: drop this Python rollback after native timeline parity.
+def _python_timeline_rows(speech):
     points=sorted({v for items in speech.values() for s in items for v in (s['start'],s['end'])})
     rows=[]
     for begin,end in zip(points,points[1:]):
         active={role:[s for s in items if s['start']<end and s['end']>begin] for role,items in speech.items()}
         if any(active.values()):rows.append(dict(start=begin,end=end,overlap=bool(active['caller'] and active['assistant']),**active))
+    return rows
+
+
+def timeline_rows(tracks):
+    speech={role:[s for s in tracks.get(role,{}).get('segments',[])
+                  if s.get('timingSource')=='provider_segment'] for role in ('caller','assistant')}
+    try:
+        evaluate = _timeline_read_evaluator()
+    except (RuntimeError, ValueError):
+        raise CoreBindingError() from None
+    if evaluate is None:
+        return _python_timeline_rows(speech)
+    # Send exact IEEE-754 bit patterns, not decimal timestamps that may be
+    # rounded differently by a JSON parser. The original segment dictionaries
+    # (including text and timing evidence) never leave this adapter.
+    def bits(value):
+        return struct.unpack('>Q', struct.pack('>d', 0.0 if value == 0 else value))[0]
+    payload = {role:[[bits(s['start']),bits(s['end'])] for s in items] for role,items in speech.items()}
+    result = evaluate_result(evaluate, "archive.timeline_rows", payload)
+    if type(result) is not dict or set(result) != {"rows"} or type(result["rows"]) is not list:
+        raise CoreBindingError()
+    points=sorted({v for items in speech.values() for s in items for v in (s['start'],s['end'])})
+    point_values={bits(v):v for v in points}
+    successors=dict(zip(points,points[1:]))
+    # Check each segment is represented without a gap or duplicate. This is
+    # linear in the returned references and does not repeat the interval sweep.
+    covered={role:[s['start'] for s in items] for role,items in speech.items()}
+    rows=[]
+    for row in result['rows']:
+        if type(row) is not dict or set(row) != {"start","end","caller","assistant"}:
+            raise CoreBindingError()
+        begin_bits,end_bits=row['start'],row['end']
+        if any(type(v) is not int or v not in point_values for v in (begin_bits,end_bits)):
+            raise CoreBindingError()
+        begin,end=point_values[begin_bits],point_values[end_bits]
+        if successors.get(begin) != end or (rows and begin < rows[-1]['end']):
+            raise CoreBindingError()
+        active={}
+        for role,items in speech.items():
+            indices=row[role]
+            if (type(indices) is not list or any(type(i) is not int or not 0<=i<len(items) for i in indices)
+                    or indices != sorted(set(indices))):
+                raise CoreBindingError()
+            active[role]=[items[i] for i in indices]
+            for i in indices:
+                if covered[role][i] != begin or end > items[i]['end']:
+                    raise CoreBindingError()
+                covered[role][i] = end
+        if not any(active.values()):
+            raise CoreBindingError()
+        rows.append(dict(start=begin,end=end,overlap=bool(active['caller'] and active['assistant']),**active))
+    if any(covered[role] != [s['end'] for s in items] for role,items in speech.items()):
+        raise CoreBindingError()
     return rows
 
 
@@ -205,6 +295,8 @@ def finish_job(claim, result):
     write_json(claim,job)
 
 
+# REMOVE_AFTER 2027-02-14: retire Python transcription/timeline orchestration after native output and interruption parity;
+# do not replace GigaAM/Whisper inference or disclose transcripts to a new route.
 def transcribe_manifest(value, *, transcribe=None, timeline_revision=False):
     path,data=validate_manifest(value)
     revision=2 if timeline_revision is True else timeline_revision

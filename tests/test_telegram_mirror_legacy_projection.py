@@ -1,4 +1,5 @@
 """Native-confirmed mirror reads preserve legacy row identities after hydration."""
+from account_bindings import bind_messenger
 import io
 import json
 
@@ -36,7 +37,7 @@ def legacy_mirror(tmp_path, monkeypatch):
             'provider_read_acknowledged': False, 'scan': True}).encode())
 
     provider = TelegramMirrorProvider(service, REF, store.default_user_id, opener=opener)
-    service.messenger_providers[REF] = provider
+    bind_messenger(service, REF, provider)
     yield store, service, provider, cid, requests
     store.close()
 
@@ -127,7 +128,8 @@ def build(env):
  s=orig(env);ref='telegram:900000103';peer='4242'
  def opener(req,timeout=None):
   return io.BytesIO(json.dumps({'account_id':ref,'peer_id':peer,'message_ids':[77],'fetched':1,'oldest_id':77,'has_more':False,'provider_read_acknowledged':False,'scan':True}).encode())
- s.messenger_providers[ref]=TelegramMirrorProvider(s,ref,s._store.owner().user_id,opener=opener)
+ from universal_userio.account_binding import bind_messenger as _bind
+ _bind(s,ref,TelegramMirrorProvider(s,ref,s._store.owner().user_id,opener=opener))
  return s
 runtime.build_service=build
 runtime.main()

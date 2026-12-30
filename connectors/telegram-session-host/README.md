@@ -1,6 +1,7 @@
 # Telegram through the session host
 
-One process per trusted UserIO account binding. No Telegram session, Python SDK,
+One process per trusted UserIO account binding; people's own accounts share one more
+process, see [Linked accounts](#linked-accounts). No Telegram session, Python SDK,
 handshake, or provider connection. Register the loopback listener (`PORT`) with
 `CONNECTOR_TOKEN_FILE` for discovery and execute. Set `ACCOUNT_REF` to the UserIO
 account and `HOST_ACCOUNT` to the corresponding broker account id. Configure
@@ -10,9 +11,14 @@ Use private files and a persistent, account-specific SQLite path `CLAIMS` for
 draft keys, intent digests and sent ids. Keep the same consumer and executor.
 Never run a second reader on this binding. See the [v1 contract](../../docs/connector-contract-v1.md).
 
-Only approved text draft `reply` is advertised with `rpc` and `send_message`.
+Approved text draft `reply` is advertised with `rpc` and `send_message`. With `send_file` on
+the host `media_send` and `media_inline` are advertised too: one file of at most 16 MiB with a
+caption. The bytes are checked and staged on the host before the draft is claimed.
+`formatting` is advertised when the host grant lists `formatting_entities`: draft and
+forward `entities` (UTF-16 offsets) then go out as explicit host entities. A span that does
+not fit the text, or an older host, sends the same plain text.
 Numeric reply anchors require `get_messages` and an exact text match. Unsupported:
-attachments, threaded sends, group search and public unbounded history reads.
+albums, threaded sends, group search and public unbounded history reads.
 The passive stream requires `events` and `events.subscribe`. The host owns the
 cursor. Pending sends are reconciled by key only; unresolved outgoing events
 remain unattributed. A missing receipt never authorizes another send.
@@ -22,11 +28,60 @@ Rust HTTP contract documents native `get_messages` pages (`limit`, `offset_id`);
 only gap repair uses these pages for known peers. No Telegram fallback. A gap
 cannot establish history for unknown chats. No media download is attempted.
 
+A refused operation answers `unknown`, as before. When the refusal holds back the
+whole account, its reason is kept in the CLAIMS store and `account_events` returns
+the newest 20 under `restrictions`; the shape is in `docs/connector-contract-v1.md`.
+Refusals before this version, and restrictions met by other clients, are not known.
+
 `deploy/k3s.yaml` runs the connector next to the host when UserIO is on another
 node. The release binary is an artifact of the CI run on `main`.
 
-Offline CI: build with `cargo build`, then run `python -m pytest -q test_offline.py`
-with UserIO installed. Only synthetic loopback servers and temporary stores are used.
+## Linked accounts
+
+With `LINK_SECRET_FILE` set the same binary serves, in one process, every account that a
+person connected on the consent page, and the page itself at `/account-link/`. It refuses
+to start together with `ACCOUNT_REF` or `HOST_ACCOUNT`: the accounts of the operator keep
+their own processes. The [product contract](../../docs/contracts/own-account-link.md) is UserIO's.
+
+| Setting | Value |
+| --- | --- |
+| `PORT`, `HOST_URL`, `HOST_TOKEN_FILE`, `USERIO_URL` | as above; the host token must be of the consumer that `tsh-login` connects accounts for |
+| `CLAIMS` | a private persistent **directory**; each link has a file in it, deleted after the link ends |
+| `LINK_SECRET_FILE` | the same value as `USERIO_LINK_SECRET` of UserIO |
+| `LINK_ORIGIN` | the public origin of the page, the same as `USERIO_LINK_ORIGIN` |
+| `LOGIN_URL`, `LOGIN_TOKEN_FILE` | origin and token of the login service `tsh-login` |
+
+UserIO itself needs four settings. Without `USERIO_LINK_SECRET` or `USERIO_LINK_ORIGIN` every link call
+is refused; without a product in `USERIO_LINK_KEYS` that product cannot start a link.
+
+| UserIO setting | Value |
+| --- | --- |
+| `USERIO_LINK_SECRET` | shared with this process, see `LINK_SECRET_FILE` |
+| `USERIO_LINK_ORIGIN` | the public `https://` origin of the page |
+| `USERIO_LINK_CONNECTOR_URL` | the address of this process inside the cluster |
+| `USERIO_LINK_KEYS` | JSON, the products that may ask for accounts: `{"<id of the product's API key>": {"name": "shown to the person", "returns": ["https://exact return address"]}}` |
+
+UserIO reaches this process at `USERIO_LINK_CONNECTOR_URL`. Publish only the page; `/links/`
+and UserIO's `/v1/account-links/internal/` are for these two processes alone:
+
+```nginx
+location ^~ /account-link/ { proxy_pass http://LINKS_CONNECTOR; proxy_read_timeout 30s; client_max_body_size 8k; }
+location ^~ /v1/account-links/internal/ { return 404; }
+```
+
+Every two seconds, and right after a login, the process asks UserIO for the connected links.
+An account comes and goes without a restart and has a reader, a cursor, a store and two tokens
+of its own; its connector address is `/links/<request id>`. When UserIO does not answer, the
+accounts go on as they are. A login is named by its link in the login service, so a restart
+loses neither a link nor a person in the middle of a login. One who signs in after the link
+was cancelled or expired is logged out, and an unconfirmed logout is repeated until Telegram
+confirms it. The QR text and the password pass through memory only.
+
+`set_profile` and `set_showcase` are never offered for a linked account. `first_contact` needs both sending and
+`get_entity`: a stranger is resolved by username, or was seen in a group, before the first message.
+
+`deploy/links.yaml` runs it next to the session host. Run one such process. Offline CI: build with `cargo build`, then run `cargo test`,
+`node --test page.test.mjs` and `python -m pytest -q .` with UserIO installed. Only synthetic loopback servers and temporary stores are used.
 
 ### Операции аккаунта
 
@@ -35,3 +90,7 @@ with UserIO installed. Only synthetic loopback servers and temporary stores are 
 Хост не сообщает устройство автора: `unattributed` означает своё сообщение без подтверждённой связи с отправкой коннектора. Прочтение — граница `through`, история после разрыва читается отдельно. Лента хранится в базе CLAIMS с момента обновления. Сохраняйте эту базу при перезапусках.
 
 Хост не умеет атомарно переслать оригинал с дополнительным текстом. Ссылка `original` состоит из `peer_ref` и `message_ref`; сначала идёт пересылка с автором, затем текст ответом на неё. При ошибке вторая часть может отсутствовать. Не повторяйте неопределённую операцию. Хост не гарантирует приём заявки в закрытую группу и не возвращает список удалённых сообщений: коннектор проверяет отсутствие сообщения отдельно.
+
+`own_profile` возвращает имя, описание, юзернейм, последнее фото аккаунта и пределы длины. `set_profile` меняет имя, описание и фото или убирает фото по `photo_ref`. Имя передаётся целиком в `display_name`. У каждой части свой ключ: повтор с тем же `request_id` доделывает недостающее и не загружает фото второй раз. Прежние фото остаются в профиле, поэтому удаление нового возвращает прежнее.
+
+`own_showcase` возвращает дату рождения, сториз и музыку профиля. `set_showcase` делает ровно одно изменение за запрос: `birthday`, `story`, `music` или снимает их через `remove_birthday`, `remove_story_ref`, `remove_music_ref`. Сториз видят все 24 часа, с `keep` она остаётся в профиле. Файл до 10 МиБ. Повтор с тем же `request_id` не публикует второй раз. Пока файл уходит в Telegram, лента и сообщения аккаунта не ждут.

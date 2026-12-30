@@ -1,5 +1,6 @@
 pub mod native;
 mod scheduled;
+mod scheduled_receipts;
 pub mod incoming;
 pub mod operations;
 pub mod provider;
@@ -22,3 +23,12 @@ pub mod convert;
 pub mod history_page;
 
 mod contact_resolve;
+
+mod group_create;
+mod forum_topics;
+mod forum_http;
+
+mod typing;
+
+mod read_ack;
+mod inline_buttons;

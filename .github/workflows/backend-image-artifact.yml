@@ -56,6 +56,9 @@ jobs:
           git fetch origin main --no-tags
           git merge-base --is-ancestor "$SOURCE_SHA" FETCH_HEAD
 
+      - name: Name temporary code that is past its day
+        run: python3 tests/test_remove_after.py
+
       - name: Download the exact pinned build context
         env:
           GH_TOKEN: ${{ github.token }}

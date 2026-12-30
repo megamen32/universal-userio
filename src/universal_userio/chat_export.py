@@ -105,13 +105,15 @@ def _conversation_display_name(store: Any, uid: str, row: Mapping[str, Any]) -> 
     sender = str(row["sender"] or "")
     key = (f"chat:{account_ref}:{peer_id}"
            if source in {"max", "phone", "vk", "yandex"} and account_ref and peer_id else sender)
-    name_row = store._connection.execute(
-        "SELECT name,is_explicit FROM contact_names WHERE user_id=? AND source=? AND sender=?",
-        (uid, source, key)).fetchone()
+    with store._lock:
+        name_row = store._connection.execute(
+            "SELECT name,is_explicit FROM contact_names WHERE user_id=? AND source=? AND sender=?",
+            (uid, source, key)).fetchone()
     explicit = str(name_row["name"] or "") if name_row and name_row["is_explicit"] else ""
-    profile = store._connection.execute(
-        "SELECT username,first_name,last_name,phone FROM search_profiles"
-        " WHERE user_id=? AND conversation_id=?", (uid, row["id"])).fetchone()
+    with store._lock:
+        profile = store._connection.execute(
+            "SELECT username,first_name,last_name,phone FROM search_profiles"
+            " WHERE user_id=? AND conversation_id=?", (uid, row["id"])).fetchone()
     profile_name = ""
     if profile is not None:
         profile_name = " ".join(
@@ -127,10 +129,12 @@ def _conversation_display_name(store: Any, uid: str, row: Mapping[str, Any]) -> 
 def _sender_names(store: Any, uid: str, source: str) -> dict[str, str]:
     names: dict[str, str] = {}
     explicit: dict[str, str] = {}
-    for row in store._connection.execute(
-        "SELECT sender,name,is_explicit FROM contact_names WHERE user_id=? AND source=?",
-        (uid, source)
-    ):
+    with store._lock:
+        rows = store._connection.execute(
+            "SELECT sender,name,is_explicit FROM contact_names WHERE user_id=? AND source=?",
+            (uid, source)
+        ).fetchall()
+    for row in rows:
         sender = str(row["sender"] or "")
         if not sender:
             continue
@@ -159,6 +163,12 @@ def _media_url(conversation_id: str, message_id: str, index: int) -> str:
     base = (f"/v1/conversations/{quote(conversation_id, safe='')}"
             f"/media/{quote(message_id, safe='')}/raw")
     return f"{base}?attachment_index={index}" if index else base
+
+
+def _attachment_kind(attachment: Mapping[str, Any]) -> str:
+    # Stored providers can preserve mixed case. Count and render the same
+    # media kind so voice transcripts and missing-transcript markers agree.
+    return str(attachment.get("kind") or "").lower()
 
 
 def _render_message(row: Mapping[str, Any], attachments: Sequence[Mapping[str, Any]],
@@ -191,7 +201,7 @@ def _render_message(row: Mapping[str, Any], attachments: Sequence[Mapping[str, A
     lines = [marker]
 
     body = str(row["body"] or "").strip()
-    voice = [a for a in attachments if str(a.get("kind") or "") in {"voice", "audio"}]
+    voice = [a for a in attachments if _attachment_kind(a) in {"voice", "audio"}]
     transcript = ""
     model = ""
     status = ""
@@ -225,7 +235,7 @@ def _render_message(row: Mapping[str, Any], attachments: Sequence[Mapping[str, A
         lines.append(body)
 
     for attachment in attachments:
-        kind = str(attachment.get("kind") or "").lower()
+        kind = _attachment_kind(attachment)
         if not kind or kind in HIDDEN_ATTACHMENT_KINDS:
             continue
         if kind in {"voice", "audio"}:
@@ -321,7 +331,7 @@ def export_conversation(store: Any, conversation_id: str, *, user_id: str | None
         key = (str(message["source"]), str(message["message_id"]))
         items = grouped.get(key, [])
         for attachment in items:
-            kind = str(attachment.get("kind") or "").lower()
+            kind = _attachment_kind(attachment)
             if kind in {"voice", "audio"}:
                 voice_count += 1
                 if not str(attachment.get("transcript") or "").strip():

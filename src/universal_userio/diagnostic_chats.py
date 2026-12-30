@@ -100,8 +100,25 @@ class DiagnosticChats:
                     conversation_kind='unknown', reconciliation=True),
                     conversation_id=conversation_id, user_id=user_id, account_ref='diagnostic',
                     conversation_key='diagnostic:'+chat['conversation']['sender'], policy=ConversationPolicy('diagnostic', 'approve'))
+                persisted = self.store._connection.execute(
+                    "SELECT body,direction,conversation_id,deleted_at FROM messages WHERE user_id=? AND source='diagnostic' AND message_id=?",
+                    (user_id, message_id)).fetchone()
+                if persisted is None:
+                    raise RuntimeError('diagnostic_message_not_persisted')
+                if (persisted['body'],persisted['direction'],persisted['conversation_id'],persisted['deleted_at']) != (body,direction,conversation_id,None):
+                    raise ValueError('request_id_conflict')
                 self.store._connection.execute('INSERT INTO diagnostic_chat_requests VALUES(?,?,?,?,?)',
                     (user_id, conversation_id, request_id, digest, message_id))
+        # Exact post-commit read, not a bounded history tail: old deduplicated
+        # messages may be outside the visible page and must not be reinserted.
+        with self.store._lock:
+            persisted = self.store._connection.execute(
+                "SELECT body,direction,conversation_id,deleted_at FROM messages WHERE user_id=? AND source='diagnostic' AND message_id=?",
+                (user_id, message_id)).fetchone()
+        if persisted is None or persisted['deleted_at'] is not None:
+            raise RuntimeError('diagnostic_message_not_persisted')
+        if (persisted['body'],persisted['direction'],persisted['conversation_id']) != (body,direction,conversation_id):
+            raise ValueError('request_id_conflict')
         return dict(ok=True, diagnostic=True, conversation_id=conversation_id, message_id=message_id,
                     duplicate=bool(prior), external_actions=0)
 

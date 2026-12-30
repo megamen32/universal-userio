@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .rust_core_binding import CoreBindingError, evaluate_result
+
 SCHEMA = "userio.delivery.receipt.v1"
 
 #: The provider confirmed the message with its own message id.
@@ -100,13 +102,54 @@ def read_receipt(receipt: str) -> dict[str, Any]:
     }
 
 
-def delivery_fields(receipt: str) -> dict[str, Any]:
+def _unknown_delivery_fields() -> dict[str, Any]:
+    return {
+        "sent": False, "delivery_status": UNKNOWN, "delivery_confirmed": False,
+        "delivery_unconfirmed": False, "message_id": None, "idempotency_key": None,
+        "sent_copy": {},
+    }
+
+
+def _valid_presentation(value: object) -> bool:
+    if type(value) is not dict or set(value) != set(_unknown_delivery_fields()):
+        return False
+    status = value["delivery_status"]
+    if status not in (*STATUSES, "scheduled"):
+        return False
+    if (value["sent"] is not (status == DELIVERED)
+            or value["delivery_confirmed"] is not (status == DELIVERED)
+            or value["delivery_unconfirmed"] is not (status == SMTP_ACCEPTED)):
+        return False
+    if any(field is not None and type(field) is not str
+           for field in (value["message_id"], value["idempotency_key"])):
+        return False
+    copy = value["sent_copy"]
+    if type(copy) is not dict:
+        return False
+    if status == SMTP_ACCEPTED:
+        return (set(copy) == {"saved", "mailbox", "reason"}
+                and all(type(field) is str for field in copy.values()) and copy["mailbox"] == "sent")
+    return not copy
+
+
+def delivery_fields(receipt: str, *, evaluator=None) -> dict[str, Any]:
     """The delivery facts of one stored receipt, ready for a tool answer.
 
     ``sent`` stays true only for a confirmed delivery. A message the
     transport merely accepted is reported as ``smtp_accepted`` with
     ``delivery_unconfirmed``, so a consumer cannot report it as delivered.
     """
+    if evaluator is not None:
+        try:
+            result = evaluate_result(evaluator, "delivery.present_receipt",
+                                     {"receipt": str(receipt or "")})
+        except CoreBindingError:
+            return _unknown_delivery_fields()
+        # The approval already happened. A failed presentation is unknown,
+        # not a failed send or permission to retry it.
+        return result if _valid_presentation(result) else _unknown_delivery_fields()
+    # REMOVE_AFTER 2027-03-31: retire duplicate Python presentation after native parity and cutover.
+    # Provider readback still owns read_receipt and its own exact evidence checks.
     report = read_receipt(receipt)
     status = report["delivery_status"]
     return {

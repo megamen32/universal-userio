@@ -1,0 +1,185 @@
+use serde_json::{json, Value};
+use std::io::Write;
+use std::process::{Command, Stdio};
+use userio_core::{command, read_contract};
+
+fn fixture() -> Vec<Value> {
+    let source: Value = serde_json::from_str(include_str!("fixtures/read_contract_v1.json")).unwrap();
+    source["cases"].as_array().unwrap().clone()
+}
+
+fn command_for(case: &Value, id: usize) -> Value {
+    let read = case["operation"] == "channels.read";
+    let input = if read {
+        json!({"target":case["target"],"result":case["result"]})
+    } else {
+        json!({"account_ref":case["account_ref"],"target":case["target"],"result":case["result"]})
+    };
+    json!({"version":1,"request_id":format!("fixture-{id}"),
+           "operation":if read {"read.validate_one"} else {"history.validate_stored"},
+           "input":input})
+}
+
+#[test]
+fn exact_python_reference_fixture() {
+    let cases = fixture();
+    assert_eq!(cases.len(), 34);
+    for (id, case) in cases.iter().enumerate() {
+        let expected = case["valid"].as_bool().unwrap();
+        let actual = if case["operation"] == "channels.read" {
+            read_contract::read_one(&case["target"], &case["result"])
+        } else {
+            read_contract::stored_history(case["account_ref"].as_str().unwrap(), &case["target"], &case["result"])
+        };
+        assert_eq!(actual, expected, "{}", case["name"]);
+        let request = command_for(case, id);
+        let response = command::execute_pure(&request);
+        assert_eq!(response["request_id"], request["request_id"]);
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["valid"], expected, "{}", case["name"]);
+    }
+}
+
+#[test]
+fn one_stdio_process_executes_all_reference_cases() {
+    let cases = fixture();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_userio-core"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    {
+        let mut input = child.stdin.take().unwrap();
+        for (id, case) in cases.iter().enumerate() {
+            writeln!(input, "{}", command_for(case, id)).unwrap();
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let lines: Vec<Value> = String::from_utf8(output.stdout).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(lines.len(), cases.len());
+    for (id, (response, case)) in lines.iter().zip(cases.iter()).enumerate() {
+        assert_eq!(response["request_id"], format!("fixture-{id}"));
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["valid"],case["valid"],"{}",case["name"]);
+    }
+}
+
+#[test]
+fn unsupported_or_invalid_command_is_not_a_valid_read() {
+    let mut request = command_for(&fixture()[0],0);
+    request["operation"] = json!("anything.write");
+    let result = command::execute_pure(&request);
+    assert_eq!(result["error"]["code"], "unsupported_operation");
+    request["version"] = json!(2);
+    let result = command::execute_pure(&request);
+    assert_eq!(result["error"]["code"], "invalid_request");
+}
+
+#[test]
+fn exact_live_history_identity_fixture() {
+    let rows: Value = serde_json::from_str(include_str!("fixtures/live_history_identities_v1.json")).unwrap();
+    for row in rows.as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        let valid = row["valid"].as_bool().unwrap();
+        assert_eq!(read_contract::unique_live_history_ids(&row["identities"]),valid,"{id}");
+        let request = json!({"version":1,"request_id":id,"operation":"history.validate_refresh_identities",
+            "input":{"identities":row["identities"]}});
+        assert_eq!(command::execute_pure(&request),json!({"version":1,"request_id":id,"ok":true,
+            "result":{"valid":valid}}),"{id}");
+    }
+    let malformed = json!({"version":1,"request_id":"bad","operation":"history.validate_refresh_identities","input":{}});
+    assert_eq!(command::execute_pure(&malformed)["error"]["code"],"invalid_request");
+}
+
+#[test]
+fn collection_result_page_preserves_exact_order_filter_and_bound() {
+    let ids = json!(["fixture", "Fixture", null, "fixture", "other"]);
+    for (filter, limit, expected) in [
+        (json!("fixture"), 500, json!([0,3])),
+        (json!("fixture"), 1, json!([0])),
+        (json!("Fixture"), 2, json!([1])),
+        (json!(null), 3, json!([0,1,2])),
+        (json!("missing"), 500, json!([])),
+    ] {
+        let request = json!({"version":1,"request_id":"collect-fixture",
+            "operation":"collect.select_result_page",
+            "input":{"task_ids":ids,"task_id":filter,"limit":limit}});
+        assert_eq!(command::execute_pure(&request),json!({"version":1,"request_id":"collect-fixture",
+            "ok":true,"result":{"indices":expected}}));
+    }
+}
+
+#[test]
+fn collection_result_page_rejects_invalid_or_unbounded_descriptors() {
+    for input in [
+        json!({"task_ids":["task"],"task_id":null,"limit":0}),
+        json!({"task_ids":["task"],"task_id":null,"limit":501}),
+        json!({"task_ids":["task"],"task_id":true,"limit":1}),
+        json!({"task_ids":["task",4],"task_id":null,"limit":1}),
+        json!({"task_ids":vec![Value::Null;257],"task_id":null,"limit":1}),
+        json!({"task_ids":["task"],"task_id":null,"limit":1,"data":"fixture"}),
+    ] {
+        let request = json!({"version":1,"request_id":"collect-fixture",
+            "operation":"collect.select_result_page","input":input});
+        assert_eq!(command::execute_pure(&request),json!({"version":1,"request_id":"collect-fixture",
+            "ok":false,"error":{"code":"invalid_request"}}));
+    }
+}
+
+#[test]
+fn exact_read_error_classification_fixture() {
+    let rows: Value = serde_json::from_str(include_str!("fixtures/read_error_v1.json")).unwrap();
+    for row in rows.as_array().unwrap() {
+        let input = &row["input"];
+        let (code, effect) = read_contract::normalize_read_error(&input["code"], &input["effect"]);
+        assert_eq!(json!({"code":code,"effect":effect}), row["expected"], "{}", row["id"]);
+        let id = row["id"].as_str().unwrap();
+        let request = json!({"version":1,"request_id":id,"operation":"read.normalize_error","input":input});
+        assert_eq!(command::execute_pure(&request),json!({"version":1,"request_id":id,"ok":true,
+            "result":row["expected"]}),"{id}");
+    }
+    let malformed = json!({"version":1,"request_id":"bad","operation":"read.normalize_error","input":{}});
+    assert_eq!(command::execute_pure(&malformed)["error"]["code"],"invalid_request");
+}
+
+#[test]
+fn exact_chat_list_summary_fixture() {
+    let rows: Value = serde_json::from_str(include_str!("fixtures/chat_list_summary_v1.json")).unwrap();
+    for row in rows.as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        let request = json!({"version":1,"request_id":id,"operation":"read.project_chat_summary","input":row["input"]});
+        assert_eq!(command::execute_pure(&request),json!({"version":1,"request_id":id,"ok":true,
+            "result":row["result"]}),"{id}");
+    }
+    let malformed = json!({"version":1,"request_id":"bad","operation":"read.project_chat_summary","input":{}});
+    assert_eq!(command::execute_pure(&malformed)["error"]["code"],"invalid_request");
+}
+
+#[test]
+fn stored_chat_fields_keep_unicode_clipping_and_integer_count_distinct_from_chatgpt() {
+    let preview = "я😀".repeat(260);
+    let result = command::execute_pure(&json!({
+        "version":1,"request_id":"stored-display","operation":"read.project_stored_chat_fields",
+        "input":{"title":"Fixture","preview":preview,"unread":42}
+    }));
+    assert_eq!(result, json!({"version":1,"request_id":"stored-display","ok":true,
+        "result":{"title":"Fixture","last_message_snippet":"я😀".repeat(250),"unread":42}}));
+    assert_eq!(read_contract::project_chat_summary(&json!({"id":"fixture","channel":"chatgpt",
+        "title":"Fixture","preview":"","unread":42})),None);
+    assert_eq!(read_contract::project_stored_chat_fields(&json!({"title":"","preview":"","unread":0})),
+        Some(json!({"title":"","last_message_snippet":"","unread":0})));
+}
+
+#[test]
+fn stored_chat_fields_reject_malformed_or_identity_bearing_input() {
+    for input in [
+        json!({"title":"Fixture","preview":"text","unread":true}),
+        json!({"title":"Fixture","preview":"text","unread":0.0}),
+        json!({"title":null,"preview":"text","unread":2}),
+        json!({"title":"Fixture","preview":"text","unread":2,"id":"fixture"}),
+    ] {
+        let result = command::execute_pure(&json!({"version":1,"request_id":"stored-display",
+            "operation":"read.project_stored_chat_fields","input":input}));
+        assert_eq!(result,json!({"version":1,"request_id":"stored-display","ok":false,
+            "error":{"code":"invalid_request"}}));
+    }
+}

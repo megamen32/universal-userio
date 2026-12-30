@@ -122,7 +122,11 @@ Actual UserIO cache118 messages and ordinary native analysis, plus existing
 same-card deep consumer, passed inside the unchanged128/256MiB core budget.
 Evidence: .agents/tasks/userio-original-consumer-proof-20261009.json.
 
-## Telegram ingress measured online soft-budget repair —2026-10-09
+## Historical Node Telegram ingress measured online soft-budget repair —2026-10-09
+
+Historical measurement of the old standalone Node worker; its unit is no
+longer distributed from source. This is not a current Rust process budget
+or an instruction to modify an installed service.
 
 `userio-telegram-ingress.service` uses soft224MiB/hard256MiB, swap64MiB,
 CPU1/tasks64/IOWeight50. This changes only ingress MemoryHigh; the core

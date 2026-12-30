@@ -11,12 +11,17 @@ from universal_userio.delivery_receipt import read_receipt
 
 
 def raw_mail(message_id, sender='from@example.test', to='to@example.test',
-             body='fixture body', subject='Re: UserIO reply', attachment=False):
+             body='fixture body', subject='Re: UserIO reply', attachment=False,
+             reply_to=None, references=None):
     mail=EmailMessage()
     mail['From']=sender
     mail['To']=to
     mail['Subject']=subject
     mail['Message-ID']='<'+message_id+'>'
+    if reply_to is not None:
+        mail['In-Reply-To'] = reply_to
+    if references is not None:
+        mail['References'] = references
     mail.set_content(body)
     if attachment:
         mail.add_attachment(b'file',maintype='application',subtype='octet-stream',filename='x.bin')
@@ -184,3 +189,25 @@ def test_existing_sent_copy_writer_uses_native_provider_mailbox_without_resendin
     outbox=HimalayaGmailOutbox(binary='/usr/bin/fake-mail',config='/fixture/config',runner=runner)
     assert outbox._save_sent_copy(account='work',raw='fixture original RFC5322')=='saved'
     assert len(actions)==2 and all('send' not in call for call in actions)
+
+
+@pytest.mark.parametrize('subject,reply_to,references,matched', [
+    ('Re: subject', '<source@example.test>', '<source@example.test>', True),
+    ('Wrong subject', '<source@example.test>', '<source@example.test>', False),
+    ('Re: subject', None, '<source@example.test>', False),
+    ('Re: subject', '<other@example.test>', '<source@example.test>', False),
+    ('Re: subject', '<source@example.test>', '<other@example.test>', False),
+    ('Re: subject', '<source@example.test>', None, False),
+])
+def test_sent_reply_requires_exact_frozen_subject_and_reply_headers(subject, reply_to, references, matched):
+    outbound=HimalayaGmailOutbox.outgoing_message_id('work','draft-one')
+    outbox,reader=pair(raw=raw_mail(outbound,subject=subject,reply_to=reply_to,references=references))
+    result=reconcile(outbox,expected_subject='Re: subject',expected_reply_to='source@example.test')
+    assert bool(result) is matched
+    assert all('send' not in args and 'add' not in args for args in reader.actions)
+
+
+def test_sent_copy_preserves_existing_trailing_newline():
+    outbound=HimalayaGmailOutbox.outgoing_message_id('work','draft-one')
+    outbox,_=pair(raw=raw_mail(outbound,body='fixture body\n'))
+    assert reconcile(outbox,body='fixture body\n')

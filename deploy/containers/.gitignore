@@ -1,2 +1,4 @@
-external/
+external/*
+!external/README.md
 release.json
+portable-release.json

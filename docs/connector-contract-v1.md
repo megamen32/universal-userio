@@ -2,6 +2,58 @@
 
 This is an internal, language-neutral JSON/HTTP contract; it does not change the public UserIO API or MCP. A connector is trusted application configuration, never a URL supplied by an MCP client. Multiple connectors may be registered per `(user_id, account_ref)` for disjoint capabilities; the core selects exactly one advertising the requested operation. Overlap and indeterminate discovery fail closed. Accounts remain owned and authorized by UserIO. Discovery is not authorization and does not allow multiple clients to own one provider session.
 
+## MCP facade target
+
+The owner-approved [architecture](COMMUNICATIONS-ARCHITECTURE.md#one-reusable-mcp-facade-target)
+requires one reusable MCP facade over this contract, configurable for one
+provider or multiple providers. This section describes the intended facade,
+not a second connector protocol or a claim that it is installed.
+
+The facade reads `GET /v1/capabilities` and maps generic semantic MCP
+operations to `POST /v1/execute` using the same capability and request/result
+DTOs defined below. It forwards the authorized exact account and request
+identity, propagates structured effect/receipt/readback evidence, and does
+not implement native provider operations or invent alternative methods.
+Providers may support different operation subsets. Unsupported is explicit,
+not a reason to select another account or connector. Capability advertisement
+does not authorize access: validate the principal, account, peer/chat and
+operation permission before effectful dispatch, preserving approvals and
+one-owner-per-session fencing. The same implementation is used by
+single-provider and multi-provider configurations; no per-provider MCP
+implementation, duplicated delivery journal or provider-name branch is
+permitted in the gateway. Keep the currently published UserIO HTTP/MCP
+schema stable until versioned replacement parity has been demonstrated.
+A first standalone implementation (stdio MCP, discovery, reads, text send with
+`reconcile` readback) is [rust/userio-mcp-facade](../rust/userio-mcp-facade/README.md);
+it is not deployed.
+
+## Interactive text and taps
+
+Opt-in operation `message.buttons` uses one authenticated, explicitly permitted
+account and chat binding. A grant for this operation permits sends, their status
+reads and tap polls for that binding; it is not implied by text reply or history
+permission. Current carrier: the
+[verified Telegram connector](../connectors/telegram-grammers/README.md#inline-helper-for-interactive-messages-opt-in).
+
+- `input: {"mode":"send","chat_id":"…","text":"…","buttons":[{"id":"done","text":"Done"}]}`
+  uses the envelope's stable `request_id`. IDs are unique within the message
+  and text/labels are plain text. A confirmed result has `status:"sent"`,
+  the original `request_id`, `chat_id`, `peer_ref`, and `message_ref`.
+  Reusing a committed request with different content is refused.
+- `input: {"mode":"status","chat_id":"…"}` uses the original send's envelope
+  `request_id` and never sends. The connector reads back the original message
+  and exact keyboard when a transport receipt is incomplete. A missing history
+  match after submission is not evidence that the message was never sent.
+- `input: {"mode":"poll","chat_id":"…","cursor":0}` reads a bounded page of
+  durable tap events and returns `next_cursor`. Events carry `event_id`,
+  the original send `request_id`, `message_ref`, `button_id` and `actor_ref`.
+  The chat identifies the **originating send**, not independent proof of where
+  the Telegram client tapped. A tap is stored once per provider query identity.
+  Retrying the same cursor may replay the same event ID: consumers should
+  commit their processing and cursor atomically or deduplicate by event ID.
+  Continue polling when `provider_pending` is true even if this page is empty;
+  null means provider progress was unavailable but stored events were returned.
+
 ## Discovery
 
 Both endpoints require `Authorization: Bearer <token>` from trusted configuration. The token must never appear in JSON, the endpoint URL, logs or MCP input. Redirects are rejected. `GET /v1/capabilities` returns JSON:
@@ -60,7 +112,7 @@ Error codes: `unsupported_operation`, `invalid_request`, `forbidden`, `not_found
 
 Capability names are the existing `OPERATIONS` in `src/universal_userio/messenger.py` (for example `react`, `reply`, `file`, `file_upload`, `download`), not a new catalog. Discovery indicates support only; Messenger still applies account, token, route, source binding, explicit approval and durable receipt policy. File upload is staged locally and its approved bytes are included only in the selected `file` request. The `input` for a Messenger mutation is its existing immutable Messenger action envelope; staged files add `upload_data_base64`. `download` receives `{"message":<existing projected message>,"attachment_index":0}`. Mutation success requires `"effect":"accepted"` alongside `ok:true`; an explicit pre-submission refusal is `ok:false` with `error.code` of `invalid_request`, `forbidden`, `unsupported_operation` or `not_found` and `error.effect` of `none`. Any other or malformed error, missing effect, timeout or wrong request identity is unknown; preserve the durable claim and do not try another connector. `download` success also carries `effect:accepted`.
 
-An approved draft uses the existing `reply` capability, separately from Messenger approval. Its wire input is `{"kind":"draft","conversation_id":"...","peer_ref":"...","text":"...","reply_to":null,"attachments":[]}`; a non-null `reply_to` is `{ "message_ref":"...", "expected_text":"...", "thread_ref":null }`. Each approved attachment is `{ "filename":"...", "mime_type":"...", "size":1, "sha256":"...", "data_base64":"..." }`. Destination and anchor come only from the existing owner-scoped binding; absence or mismatch is an error before submission. A successful draft result is `{ "status":"sent", "peer_ref":"...", "message_ref":"..." }`, with matching destination and nonempty provider message reference; unlike Messenger results this draft shape does not require a top-level effect. All submission occurs behind the original durable approval claim.
+An approved draft uses the existing `reply` capability, separately from Messenger approval. Its wire input is `{"kind":"draft","conversation_id":"...","peer_ref":"...","text":"...","reply_to":null,"attachments":[]}`; a non-null `reply_to` is `{ "message_ref":"...", "expected_text":"...", "thread_ref":null }`. Each approved attachment is `{ "filename":"...", "mime_type":"...", "size":1, "sha256":"...", "data_base64":"..." }`. An optional `entities` list carries styles over the exact `text`: `{ "type":"bold|italic|link|quote", "offset":0, "length":1, "url":"https://..." }`, with offsets in UTF-16 units; it is present only when `messages.prepare` received valid spans. A connector advertises the `formatting` capability (account flag `formatting`) when it can show them; any other connector ignores the field and sends the same plain text, and a span that does not fit drops all of them. Formatting never fails a send. Destination and anchor come only from the existing owner-scoped binding; absence or mismatch is an error before submission. A successful draft result is `{ "status":"sent", "peer_ref":"...", "message_ref":"..." }`, with matching destination and nonempty provider message reference; unlike Messenger results this draft shape does not require a top-level effect. All submission occurs behind the original durable approval claim.
 
 ## Registration
 
@@ -87,6 +139,44 @@ before acknowledging the upstream cursor. Replays are expected.
 For approved drafts `request_id` is `<draft id>:<generation>`. The session-host
 connector uses the draft id as operation key across generations.
 
+### The account's own profile
+
+`own_profile` (read, no peer) answers `{"profile":{"display_name","about","username","photo_ref","limits":{"display_name","about"}}}`:
+what people see on the account and how long its texts may be in this network.
+`set_profile` (write) takes `request_id` and any of `display_name`, `about`,
+`photo` `{"data_base64","sha256"}` (JPEG) and `remove_photo_ref`, checks all of
+them before the first provider call and answers the profile read back plus the
+`photo_ref` it uploaded. A repeated `request_id` finishes the missing parts and
+never adds a photo to the profile twice. Advertise both or, for a read-only account, only
+`own_profile`.
+
+`own_showcase` (read, no peer) answers `{"showcase":{"birthday","stories","music"}}`: `birthday` is
+`{"day","month","year"}` or null, a story has `story_ref`, `date`, `expires`, `kept` and `caption`, a
+track has `music_ref`, `title`, `performer` and `seconds`. `set_showcase` (write) takes `request_id`
+and exactly one of `birthday`, `story` (`data_base64`, `sha256`, `mime_type`, `caption`, `keep`),
+`music` (`data_base64`, `sha256`, `mime_type`, `title`, `performer`, `seconds`), `remove_birthday`,
+`remove_story_ref` and `remove_music_ref`. It answers the `ref` of what was added and the showcase
+read back; `showcase` is null when the change is made but could not be read. A repeated `request_id`
+never publishes twice. An account link never offers `set_showcase`.
+
+### Restrictions of an account
+
+`account_events` may carry `restrictions` beside `events`: the newest 20 refusals
+that concern the whole account, oldest first. They are repeated on every read and
+do not move the cursor; a connector that cannot tell omits the field.
+
+```json
+{"at":1798500000,"reason":"wait","wait_seconds":86400,"code":"FLOOD_WAIT"}
+```
+
+* `first_contact_blocked`: the provider refuses messages to strangers;
+* `wait`: a sent message was refused for `wait_seconds`; waits of reads are left out;
+* `session_ended`, `session_conflict`: the login no longer works;
+* `account_banned`: the provider closed the account.
+
+`at` is in Unix seconds, `code` is the provider's own name, for diagnostics only.
+The same reason within an hour is one restriction. Ignore reasons you do not know.
+
 ### Accounts without a connector
 
 `userio.messenger.account_read` answers `flags`, `account_events`, `history_page`,
@@ -111,7 +201,7 @@ The built-in adapter names are the factory keys in `src/universal_userio/connect
 
 The web client reads `web_upload_mode` from account capabilities. `messenger` requires both `file_upload` and `file` and binds the upload to the original source message through approval. `disabled` hides the picker; `null` preserves the existing draft upload controls. For registered Messenger actions, opaque message IDs are bounded to 256 non-whitespace characters; provider-specific ID checks still apply on Telegram, VK, MAX, Dion and Gmail.
 
-`media_send` and `schedule` use the draft envelope with ordered UserIO upload IDs for staged media. These operations require access to the account-bound upload store. `schedule` adds `schedule_date` (Unix seconds) and expects `status: scheduled`. A connector without shared storage can use the Messenger file envelope with inline bytes. A missing or ambiguous draft operation fails before submission and releases the claim. An uncertain result after dispatch keeps the claim.
+`media_send` and `schedule` use the draft envelope with ordered UserIO upload IDs for staged media. These operations require access to the account-bound upload store. `schedule` adds `schedule_date` (Unix seconds) and expects `status: scheduled`. A connector without shared storage advertises `media_inline` next to `media_send`: its attachments then have the inline shape of `reply` above and `entities` carries the styles of the caption; more than 16 MiB of files together is refused before submission. A connector without shared storage can use the Messenger file envelope with inline bytes. A missing or ambiguous draft operation fails before submission and releases the claim. An uncertain result after dispatch keeps the claim.
 Only the explicit `matrix-reply` binding advertises draft `reply` in addition to `channels.read`; existing `matrix` registrations remain read-only. Account send permission, user scope and approval still apply. Do not register both for the same account: overlapping reads fail closed. The binding uses the existing plain-text sender and rejects reply anchors, threads and attachments before submission rather than dropping them; encrypted rooms are also rejected by the sender. It does not expose edit, reactions, media or other Matrix provider capabilities. Encryption checks, account identity and Matrix transaction receipts remain those of the existing sender; an indeterminate outcome stays claimed for the existing read-only reconciliation path. Synthetic provider evidence covers matching transaction, sender, room and content, ambiguous matches and wrong scope; provider history that lacks a transaction ID cannot confirm delivery. No new Matrix provider session is created.
 
 This is operator-controlled service configuration, not user input. The token file is administrator-owned and read on each request. Each registration has its own token. Register only trusted endpoints, and use TLS where the network is not trusted. Unregistered accounts retain their existing local read path without network traffic. Registered reads require an existing locally owned conversation, enabled account read permission, UserIO read capability and applicable token/chat grant before discovery or dispatch. A configured connector must advertise the operation; conflicting eligible registrations, unauthorized targets and unsupported operations fail closed. For an in-process test or application registration, construct `HttpConnector(url, token=token)` or `HttpConnector(url, token_file=path)` and register it with `ConnectorRegistry({(user_id, account_ref): [connector]})`.
@@ -119,6 +209,32 @@ This is operator-controlled service configuration, not user input. The token fil
 For a trusted binding needing the existing Dion HTTP media limits, add `"http_download_max_bytes":20971520,"http_download_max_index":7` to that binding's local configuration. The defaults are 2097152 bytes and index 99; allowed byte limits are positive integers up to 20971520 and index limits are integers from 0 to 99. These are local HTTP policy, not remote discovery or request fields. They do not widen MCP limits. A configured limit does not establish provider support or account permission.
 
 The `channels.read` wire operation supports one exact target, not cursor pagination. `before_id` on a configured connector is rejected; `history_limit` is applied by the core to the returned messages. Stored Messenger history retains its existing offline pagination semantics.
+
+## Explicit human read acknowledgement
+
+The existing human conversation read action has a distinct native connector
+operation `read.ack`, never an implicit effect of `channels.read` or
+`history.refresh`. Only the authorized human read path (including its
+existing automatic/stealth preference) dispatches this operation. Request
+input is `{"conversation_id":"...","peer_ref":"...","message_id":"...","max_id":77}`
+with the exact locally owned non-outgoing cursor and positive native ID.
+The registered verified owner must have account read permission; send/reply
+permission is not required. No generic public Messenger mutation tool or
+new account grant is created.
+
+On Telegram native owner, the connector uses messages.GetPeerDialogs to
+observe this exact dialog's inbox read watermark and messages.ReadHistory
+(or channels.ReadHistory for channels). It sends at most once per request
+when the observed watermark is below the requested cursor, then reads the
+same watermark again even if the RPC reply is lost. Only a watermark at
+least the requested ID confirms this monotonic effect. An already reached
+watermark requires no new mutation. A missing/mismatched/insufficient
+readback is not success; no blind retry. The accepted v1 result is
+`{"account_ref":"...","peer_ref":"...","max_id":77,"read_inbox_max_id":77,"provider_read_acknowledged":true}`
+with outer `effect:accepted`. Core validates identity and watermark before
+updating local read state. Registered accounts do not fall back to another
+owner; unregistered legacy QR accounts retain their old read receipt path
+until native cutover. Passive reads never call this operation.
 
 ## Stored Messenger history
 

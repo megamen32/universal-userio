@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .contact_keys import mail_address
+from .rust_core_binding import store_read_evaluator
 
 _MAIL_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _PHONE = re.compile(r"[0-9]{7,15}")
@@ -145,6 +146,8 @@ class ContactStarter:
             raise ContactStartError("contact_identifier_required")
         account = self.account(user_id=user_id, account_ref=account_ref, need_send=need_send)
         provider = str(account.get("provider") or "").strip().lower()
+        # REMOVE_AFTER 2027-02-14: replace provider-name resolver dispatch and its availability twin
+        # with registered contact.resolve capabilities; preserve identifier and account checks.
         resolver = getattr(self, f"_resolve_{provider}", None)
         if resolver is None:
             raise ContactStartError(f"contact_resolution_unsupported:{provider or 'unknown'}")
@@ -220,7 +223,19 @@ class ContactStarter:
                         "forbidden":"contact_resolution_forbidden","invalid_request":"contact_identifier_invalid"}.get(
                             str(error), "connector_status_unavailable")
                 raise ContactStartError(code) from None
+            try:
+                projection = registry.project_telegram_contact(account_ref, value, found)
+            except ConnectorError:
+                raise ContactStartError("contact_telegram_not_resolved") from None
+            return ResolvedContact(
+                provider="telegram", account_ref=account_ref, source="telegram",
+                peer_id=projection["peer_id"], display_name=projection["display_name"],
+                route_id="telegram", identifier=identifier,
+                detail={"username": projection["username"], "phone": ""},
+            )
         else:
+            # REMOVE_AFTER 2027-02-14: remove unregistered Telegram contact lookup after
+            # native username/phone parity and account-scoped availability have passed.
             outbox = getattr(self._service, "telegram_outbox", None)
             resolve = getattr(outbox, "resolve_contact", None)
             if not callable(resolve):
@@ -322,7 +337,7 @@ class ContactStarter:
     def prepare(self, *, user_id: str, text: str, request_id: str,
                 media=None,
                 conversation_id: str = '', account_ref: str = '', identifier: str = '',
-                notify: bool = False, reply_to: Any = None) -> dict[str, Any]:
+                notify: bool = False, reply_to: Any = None, entities: Any = None) -> dict[str, Any]:
         """Canonical recipient first, then one durable draft. Never send here.
 
         Prepare is a local compose step: it stores exactly one draft and returns
@@ -359,9 +374,15 @@ class ContactStarter:
         draft = self._service.prepare_manual_message(str(conversation['id']), body=body,
             request_id=request_id, user_id=user_id, notify=notify, reply_to=anchor,media=media)
         from .delivery_receipt import delivery_fields
+        from . import draft_formatting
+        # Optional styles over the exact body; broken ones are dropped, never refused.
+        if entities:
+            draft_formatting.save(self._store, draft.id,
+                                  draft_formatting.for_body(text, draft.body, entities, evaluator=store_read_evaluator(self._store)),
+                                  user_id=user_id)
         return {'ok':True, 'conversation_id':str(conversation['id']),
             'channel':str(conversation.get('source') or ''), 'peer':peer,
             'draft_id':draft.id, 'body':draft.body, 'status':draft.status,
             'expected_attachments':[item[0] for item in self._store.draft_attachment_snapshot(draft.id, user_id=user_id)],
-            'reply_to':anchor,
-            'approval_required':draft.status=='proposed', **delivery_fields(draft.receipt or '')}
+            'reply_to':anchor, 'entities':draft_formatting.load(self._store, draft.id, user_id=user_id),
+            'approval_required':draft.status=='proposed', **delivery_fields(draft.receipt or '', evaluator=store_read_evaluator(self._store))}

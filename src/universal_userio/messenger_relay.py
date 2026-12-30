@@ -153,8 +153,10 @@ class RelayMessengerProvider:
     def execute(self, envelope):
         if envelope['account_ref']!=self.account_ref or envelope['user_id']!=self.authorized_user:
             raise PermissionError('relay account/user conflict')
-        action=self.service._store._connection.execute('SELECT hash,status FROM messenger_actions WHERE user_id=? AND id=?',
-            (self.authorized_user,envelope['action_id'])).fetchone()
+        from .store_reads import read_one
+        action=read_one(self.service._store,
+            'SELECT hash,status FROM messenger_actions WHERE user_id=? AND id=?',
+            (self.authorized_user,envelope['action_id']))
         if not action or action['status']!='sending' or action['hash']!=digest(envelope):
             raise ValueError('authoritative durable approval missing')
         now=int(time.time())

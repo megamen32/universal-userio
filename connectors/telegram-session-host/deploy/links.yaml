@@ -1,0 +1,108 @@
+# The process of the accounts that people connect themselves, with their consent page.
+# The layout is that of k3s.yaml: loopback of the session host's node, a socket, a relay
+# pod, a Service only for UserIO. The reverse proxy on the same node publishes
+# /account-link/ from 127.0.0.1:18113; README.md has its rules.
+#
+# Replace NODE, IMAGE, RELAY_IMAGE and PUBLIC_ORIGIN.
+# Secret telegram-links: host.token, login.token, link.secret.
+# Create /var/lib/userio-telegram-links on the node once, owned by 10001, mode 0750.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: telegram-links, namespace: userio}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path-retain
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: telegram-links, namespace: userio}
+spec:
+  replicas: 1
+  # Two processes would read the same accounts and steal events from each other.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: telegram-links}}
+  template:
+    metadata: {labels: {app: telegram-links}}
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/hostname: NODE}
+      securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
+      containers:
+        - name: connector
+          image: IMAGE
+          command: [/usr/local/bin/telegram-session-host]
+          env:
+            - {name: PORT, value: "18113"}
+            - {name: HOST_URL, value: "http://127.0.0.1:8085"}
+            - {name: LOGIN_URL, value: "http://127.0.0.1:8086"}
+            - {name: LINK_ORIGIN, value: PUBLIC_ORIGIN}
+            - {name: USERIO_URL, value: "http://userio.userio.svc.cluster.local:18093"}
+            - {name: HOST_TOKEN_FILE, value: /run/secrets/link/host.token}
+            - {name: LOGIN_TOKEN_FILE, value: /run/secrets/link/login.token}
+            - {name: LINK_SECRET_FILE, value: /run/secrets/link/link.secret}
+            - {name: CLAIMS, value: /data/links}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 256Mi}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: link, mountPath: /run/secrets/link, readOnly: true}
+        - name: to-socket
+          image: RELAY_IMAGE
+          command: [python, /etc/userio-scripts/fwd.py, "unix:/run/link/connector.sock=127.0.0.1:18113"]
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+          volumeMounts:
+            - {name: socket, mountPath: /run/link}
+            - {name: scripts, mountPath: /etc/userio-scripts, readOnly: true}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: telegram-links}}
+        - {name: link, secret: {secretName: telegram-links, defaultMode: 0440}}
+        # Created once by the installer, owned by 10001. Not under /run: it must survive a reboot.
+        - {name: socket, hostPath: {path: /var/lib/userio-telegram-links, type: Directory}}
+        - {name: scripts, configMap: {name: userio-scripts}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: telegram-links-relay, namespace: userio}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: telegram-links-relay}}
+  template:
+    metadata: {labels: {app: telegram-links-relay}}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/hostname: NODE}
+      securityContext: {runAsUser: 10001, runAsGroup: 10001, runAsNonRoot: true}
+      containers:
+        - name: relay
+          image: RELAY_IMAGE
+          command: [python, /etc/userio-scripts/fwd.py, "0.0.0.0:18113=unix:/run/link/connector.sock"]
+          ports: [{containerPort: 18113}]
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+          volumeMounts:
+            - {name: socket, mountPath: /run/link}
+            - {name: scripts, mountPath: /etc/userio-scripts, readOnly: true}
+      volumes:
+        - {name: socket, hostPath: {path: /var/lib/userio-telegram-links, type: Directory}}
+        - {name: scripts, configMap: {name: userio-scripts}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: telegram-links, namespace: userio}
+spec:
+  selector: {app: telegram-links-relay}
+  ports: [{port: 18113}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: telegram-links-relay, namespace: userio}
+spec:
+  podSelector: {matchLabels: {app: telegram-links-relay}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: userio}}}]
+      ports: [{port: 18113}]
