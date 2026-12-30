@@ -72,6 +72,22 @@ mod matrix_adapter_core;
 mod whatsapp_read_adapter;
 #[allow(dead_code)]
 mod adapter_read_sdk;
+#[allow(dead_code)]
+mod gmail_poll_adapter;
+#[allow(dead_code)]
+mod yandex_messenger_adapter_core;
+#[allow(dead_code)]
+mod telemost_metadata_adapter;
+#[allow(dead_code)]
+mod telemost_metadata_http_bridge;
+#[allow(dead_code)]
+mod telegram_sdk_read;
+#[allow(dead_code)]
+mod telegram_whatsapp_sdk;
+#[allow(dead_code)]
+mod dion_history_adapter;
+#[allow(dead_code)]
+mod dion_history_connector_v1;
 pub mod draft_edit_transition;
 pub mod draft_rejection_transition;
 mod delivery_command;
