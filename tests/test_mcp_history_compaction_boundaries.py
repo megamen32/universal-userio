@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+from universal_userio.mcp_compact import compact_mcp_answer
+from universal_userio.mcp_surface import ToolSpec
+
+
+def test_multichat_history_keeps_reply_ids_zero_counters_and_sender_context():
+    payload = {
+        "results": [
+            {
+                "conversation_id": "conversation1",
+                "sender_id": "sender-1",
+                "sender": "Ada",
+                "direction": "inbound",
+                "reply_to_id": "message-0",
+                "created_at": "2026-12-30T00:00:00Z",
+                "unread_count": 0,
+                "text": "first",
+            },
+            {
+                "conversation_id": "conversation2",
+                "sender_id": "sender-2",
+                "sender": "Bob",
+                "direction": "outbound",
+                "reply_to_id": "message-1",
+                "created_at": "2026-12-30T00:01:00Z",
+                "unread_count": 0,
+                "text": "second",
+            },
+        ]
+    }
+
+    assert compact_mcp_answer("userio.channels.search", payload)["results"] == payload["results"]
+
+
+def test_workspace_poll_keeps_each_event_contract_field_on_each_event():
+    payload = {
+        "events": [
+            {
+                "seq": 1,
+                "source": "telegram",
+                "message_id": "m-1",
+                "conversation_id": "c-1",
+                "sender": "Ada",
+                "body": "one",
+                "received_at": 1.0,
+                "direction": "incoming",
+                "sender_is_bot": 0,
+                "route_id": "telegram",
+                "account_ref": "telegram:1",
+                "peer_id": "peer-1",
+                "conversation_kind": "direct",
+            },
+            {
+                "seq": 2,
+                "source": "telegram",
+                "message_id": "m-2",
+                "conversation_id": "c-2",
+                "sender": "Bob",
+                "body": "two",
+                "received_at": 2.0,
+                "direction": "incoming",
+                "sender_is_bot": 0,
+                "route_id": "telegram",
+                "account_ref": "telegram:1",
+                "peer_id": "peer-2",
+                "conversation_kind": "direct",
+            },
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.workspace.poll", payload)
+    assert "common" not in compact
+    assert compact["events"] == payload["events"]
+
+
+def test_compaction_keeps_explicit_false_sent_state_for_multiple_drafts():
+    payload = {
+        "drafts": [
+            {"draft_id": "d-1", "sent": False, "body": "one"},
+            {"draft_id": "d-2", "sent": False, "body": "two"},
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.ai.propose", payload)
+    assert [row["sent"] for row in compact["drafts"]] == [False, False]
+
+
+def test_declared_tool_schema_preserves_peer_id_follow_up_field():
+    spec = ToolSpec(
+        "userio.workspace.poll",
+        "",
+        {"type": "object", "properties": {"peer_id": {"type": "string"}}},
+    )
+    payload = {
+        "events": [
+            {"peer_id": "peer-1", "body": "one"},
+            {"peer_id": "peer-2", "body": "two"},
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.workspace.poll", payload, tool_specs=[spec])
+    assert [row["peer_id"] for row in compact["events"]] == ["peer-1", "peer-2"]
+
+
+def test_json_rpc_compaction_stays_in_mcp_envelope():
+    from universal_userio.mcp_transport import json_rpc_response
+
+    class Surface:
+        _store = type("Store", (), {"capability_enabled": lambda *_args, **_kwargs: True})()
+
+        def dispatch(self, method, params, *, principal=None):
+            assert method == "tools/call"
+            return {
+                "ok": True,
+                "events": [
+                    {"source": "telegram", "peer_id": "peer-1", "sender_is_bot": 0},
+                    {"source": "telegram", "peer_id": "peer-2", "sender_is_bot": 0},
+                ],
+            }
+
+    response = json_rpc_response(
+        Surface(),
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "userio.workspace.poll", "arguments": {}},
+        },
+    )
+    result = response["result"]["structuredContent"]
+    assert result["events"][0]["peer_id"] == "peer-1"
+    assert result["events"][0]["sender_is_bot"] == 0
+
+
+def test_declared_boolean_false_field_survives_compaction():
+    spec = ToolSpec(
+        "userio.channels.search",
+        "",
+        {"type": "object", "properties": {"reconciliation": {"type": "boolean"}}},
+    )
+    payload = {
+        "messages": [
+            {"message_id": "m-1", "reconciliation": False, "body": "one"},
+            {"message_id": "m-2", "reconciliation": False, "body": "two"},
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.search", payload, tool_specs=[spec])
+    assert [row["reconciliation"] for row in compact["messages"]] == [False, False]
