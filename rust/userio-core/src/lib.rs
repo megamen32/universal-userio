@@ -5,7 +5,7 @@ pub mod command;
 pub mod read_contract;
 // Internal live-page identity planning; no dispatcher or store effect.
 #[allow(dead_code)]
-mod live_history_plan;
+mod live_history_identity_plan;
 // Internal live-page validation; no command or route until reviewed integration.
 #[allow(dead_code)]
 mod live_history_header;

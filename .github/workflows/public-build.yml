@@ -97,7 +97,9 @@ jobs:
           python -c 'import sqlite3; print("Python linked SQLite version:", sqlite3.sqlite_version)'
           sha256sum rust/userio-read-store/Cargo.lock
           cargo +1.95.0 test --locked --manifest-path rust/userio-read-store/Cargo.toml -- --nocapture
-          python -m pytest -q tests/test_rust_conversation_identity_reference.py tests/test_rust_account_freshness_reference.py tests/test_rust_cursor_reference.py tests/test_rust_phone_history_response_reference.py tests/test_rust_telegram_history_reference.py tests/test_rust_local_read_reference.py tests/test_rust_phone_history_admission_reference.py
+          python -m pytest -q tests/test_rust_conversation_identity_reference.py tests/test_rust_account_freshness_reference.py tests/test_rust_cursor_reference.py tests/test_rust_phone_history_response_reference.py tests/test_rust_telegram_history_reference.py tests/test_rust_local_read_reference.py tests/test_rust_phone_history_admission_reference.py tests/test_rust_owner_read_router_reference.py tests/test_rust_phone_history_legacy_policy_reference.py tests/test_rust_draft_expiry_reference.py tests/test_rust_live_history_header_reference.py tests/test_rust_live_history_plan_reference.py
+          python rust/userio-read-store/tests/fixtures/generate_call_audio_projection.py
+          git diff --exit-code -- rust/userio-read-store/tests/fixtures/call_audio_projection.json
           sha256sum -c "$RUNNER_TEMP/userio-native-tested.sha256"
       - run: python -m pytest -q -n auto
       - name: Record exact tested native extension identity
