@@ -1694,6 +1694,12 @@ class UserIOService:
                 draft_id, user_id=resolved_user_id,
                 expected_generation=attempt_generation, reason="provider_preflight_proved_not_submitted")
             raise
+        except ValueError as error:
+            if str(error) == "connector_receipt_unknown":
+                raise DeliveryUnavailableError(
+                    "delivery outcome is unknown; reconciliation is required before retry",
+                    code="delivery_outcome_unknown") from None
+            raise
         return self._commit_accepted_draft(
             draft_id, receipt, user_id=resolved_user_id,
             expected_attempt_generation=attempt_generation)

@@ -6,6 +6,8 @@ import re
 import sqlite3
 import time
 import unicodedata
+from collections.abc import Iterable, Iterator
+from itertools import chain
 from typing import Any, Mapping, Sequence
 
 from .semantic_index import body_hash
@@ -17,6 +19,7 @@ SEARCH_BACKFILL_BATCH = 1_000
 # A cold disk needs milliseconds for each compared text, so the pass for typos has a time limit.
 FUZZY_PAGE = 250
 FUZZY_SECONDS = 2.0
+FUZZY_CLOCK_ROWS = 50
 COVERAGE_SECONDS = 30.0
 
 
@@ -612,6 +615,36 @@ def _rows_until(deadline: float, db: Any, sql: str, values: Sequence[object]) ->
     return rows
 
 
+def _newest_pages(read: Any, size: int) -> Iterator[list[Any]]:
+    """Pages of read(before_id), newest first; a short page is the last one."""
+    before = 2 ** 63 - 1
+    while True:
+        rows = read(before)
+        if rows:
+            yield rows
+        if len(rows) < size:
+            return
+        before = int(rows[-1]['id'])
+
+
+def _rank_page(rows: Iterable[Any], found: dict[str, Any], skip: set[str], *,
+               score: Any, expired: Any) -> bool:
+    """Keep the best row per conversation in found; False when the time ran out."""
+    for index, row in enumerate(rows):
+        if index % FUZZY_CLOCK_ROWS == 0 and expired():
+            return False
+        conversation = str(row['conversation_id'])
+        if conversation in skip:
+            continue
+        distance = score(row['text'])
+        if distance is None:
+            continue
+        rank = (distance, 0 if row['kind'] == 'contact' else 1, -float(row['received_at'] or row['updated_at']))
+        if conversation not in found or rank < found[conversation][0]:
+            found[conversation] = (rank, dict(row))
+    return True
+
+
 def _typo_score(text: str, tokens: Sequence[str], near: Any) -> int:
     """Edits that turn the text into a match; 0 for an exact one and for none."""
     words = set(text.split())
@@ -995,7 +1028,9 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
         candidate_sql = (
             "SELECT d.conversation_id,"
             "MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END) AS priority,"
-            "MAX(COALESCE(m.received_at,c.updated_at)) AS latest "
+            # The same key as the final order below, or two pages could repeat or skip a chat.
+            "CASE WHEN MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END)=1 "
+            "THEN MAX(c.updated_at) ELSE MAX(m.received_at) END AS latest "
             "FROM search_documents d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id "
             "LEFT JOIN messages m ON m.rowid=d.message_rowid WHERE "
             + " AND ".join(where) + " AND " + exact_clause
@@ -1016,7 +1051,7 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                 + "SELECT *,ROW_NUMBER() OVER (PARTITION BY conversation_id "
                 + "ORDER BY (kind='contact') DESC,received_at DESC,id DESC) AS rn FROM hits)"
                 + " SELECT * FROM ranked WHERE rn=1 ORDER BY (kind='contact') DESC,"
-                + "COALESCE(received_at,updated_at) DESC,conversation_id",
+                + "CASE WHEN kind='contact' THEN updated_at ELSE received_at END DESC,conversation_id",
                 [*args, *ids, *found_args],
             ).fetchall()
         else:
@@ -1024,7 +1059,7 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
         selected=[(dict(r),'exact') for r in exact] if match_type!='fuzzy' else []
         if match_type!='exact' and (match_type == 'fuzzy' or len(exact) < limit):
             # Contacts are small and must not be truncated. Message typos use
-            # the global trigram ranking before applying the conversation scope.
+            # the scoped, bounded trigram ranking before fetching full rows.
             deadline = time.monotonic() + FUZZY_SECONDS
             contact_rows = _rows_until(
                 deadline,
@@ -1038,41 +1073,40 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                     int(row[0]) for row in _rows_until(
                         deadline,
                         store._connection,
-                        "SELECT rowid FROM search_fts WHERE search_fts MATCH ?"
-                        " ORDER BY rank",
-                        (fuzzy_match,),
+                        "SELECT d.rowid FROM search_fts f "
+                        "CROSS JOIN search_documents d ON d.rowid=f.rowid "
+                        "JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id "
+                        "WHERE search_fts MATCH ? AND " + " AND ".join(where) +
+                        " AND d.kind='message' ORDER BY rank LIMIT 5000",
+                        [fuzzy_match, *args],
                     )
                 ]
-                if ranked_ids:
-                    placeholders = ",".join("?" for _ in ranked_ids)
-                    message_rows = _rows_until(
-                        deadline,
-                        store._connection,
-                        base + ' WHERE ' + ' AND '.join(where)
-                        + " AND d.kind='message' AND d.id IN (" + placeholders + ")",
-                        [*args, *ranked_ids],
-                    )
-                else:
-                    message_rows = []
-            else:
-                message_rows = _rows_until(
+                placeholders = ",".join("?" for _ in ranked_ids)
+                message_pages = [_rows_until(
                     deadline,
                     store._connection,
                     base + ' WHERE ' + ' AND '.join(where)
-                    + " AND d.kind='message' ORDER BY m.received_at DESC",
-                    args,
-                )
-            rows = [*contact_rows, *message_rows]
+                    + " AND d.kind='message' AND d.id IN (" + placeholders + ")",
+                    [*args, *ranked_ids],
+                )] if ranked_ids else []
+            else:
+                # Words too short for the trigram index are looked for in the newest messages, page
+                # by page: the caller holds the store lock, and incoming messages wait for it.
+                newest = (base + ' WHERE ' + ' AND '.join(where).replace('d.user_id=?', '+d.user_id=?')
+                          + " AND d.kind='message' AND d.id<? ORDER BY d.id DESC LIMIT ?")
+                message_pages = _newest_pages(
+                    lambda before: _rows_until(deadline, store._connection, newest, [*args, before, FUZZY_PAGE]),
+                    FUZZY_PAGE)
             near = lru_cache(maxsize=32768)(_distance)
-            found={}; exact_ids={str(r['conversation_id']) for r in exact}
-            for r in rows:
-                cid=str(r['conversation_id'])
-                if cid in exact_ids: continue
-                score = _fuzzy_score(tokens, r['text'], r['text'].split(),
-                                     evaluator=evaluator, near=near)
-                if score is None: continue
-                rank=(score,0 if r['kind']=='contact' else 1,-float(r['received_at'] or r['updated_at']))
-                if cid not in found or rank<found[cid][0]: found[cid]=(rank,dict(r))
+            found: dict[str, tuple[tuple[int, int, float], dict[str, Any]]] = {}
+            exact_ids = {str(r['conversation_id']) for r in exact}
+            for page in chain([contact_rows], message_pages):
+                if not _rank_page(
+                    page, found, exact_ids,
+                    score=lambda text: _fuzzy_score(tokens, text, text.split(), evaluator=evaluator, near=near),
+                    expired=lambda: time.monotonic() >= deadline,
+                ):
+                    break
             fuzzy=[(r,'fuzzy') for _,r in sorted(found.values(),key=lambda x:x[0])]
             selected+=fuzzy[offset:offset+limit] if match_type=='fuzzy' else fuzzy[:max(0,limit-len(selected))]
         results=[]

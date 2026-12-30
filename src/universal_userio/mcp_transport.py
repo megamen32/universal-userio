@@ -118,8 +118,14 @@ def json_rpc_response(
             if method == "tools/call":
                 tool_name = params.get("name")
                 if not isinstance(tool_name, str) or not tool_name:
-                    return _tool_call_error(request_id, "field name: expected a non-empty string")
+                    return _tool_call_error(request_id, "field name: expected a non-empty string", modern=modern)
                 tool_arguments = params.get("arguments", {})
+                if isinstance(tool_arguments, dict):
+                    tool_arguments = dict(tool_arguments)
+                    if tool_name in {"userio.channels.list", "userio.channels.search"} and tool_arguments.get("channel") == "gmail":
+                        tool_arguments["channel"] = "mail"
+                    if tool_name == "userio.meetings.telemost.start" and tool_arguments.get("confirm") is True:
+                        tool_arguments.pop("confirm")
                 spec = next((spec for spec in TOOL_SPECS if spec.name == tool_name), None)
                 ignored_fields: tuple[str, ...] = ()
                 if spec is not None:
@@ -130,7 +136,7 @@ def json_rpc_response(
                         )
                         params = {**params, "arguments": normalized}
                     except ValueError as error:
-                        return _tool_call_error(request_id, format_tool_error(error, tool_arguments))
+                        return _tool_call_error(request_id, format_tool_error(error, tool_arguments), modern=modern)
             result = surface.dispatch(method, params, principal=principal)
             if method == "tools/call" and ignored_fields and isinstance(result, dict):
                 known = ", ".join(spec.input_schema.get("properties", {})) if spec is not None else ""
@@ -207,17 +213,17 @@ def sse_message(payload: dict[str, Any]) -> bytes:
 
 
 
-def _tool_call_error(request_id: Any, message: str) -> dict[str, Any]:
+def _tool_call_error(request_id: Any, message: str, *, modern: bool = False) -> dict[str, Any]:
     payload = {"ok": False, "error": message}
-    return {
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "result": {
-            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
-            "structuredContent": payload,
-            "isError": True,
-        },
+    result = {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
+        "structuredContent": payload,
+        "isError": True,
     }
+    if modern:
+        result["resultType"] = "complete"
+        result["_meta"] = {"io.modelcontextprotocol/serverInfo": _SERVER_INFO}
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     error = {"code": code, "message": message}
