@@ -12,7 +12,7 @@ FIXTURES=ROOT/"rust/userio-read-store/tests/fixtures"
 OWNER="fictional-owner"
 
 
-def reference():
+def reference(*,augment=None):
     store=SQLiteUserIOStore(":memory:")
     db=store._connection
     expiry_calls=[]
@@ -26,6 +26,8 @@ def reference():
                     (OWNER,'{"history":{"status":"unknown"}}'))
         events=(FIXTURES/"draft_delivery_history.sql").read_text().split("WITH RECURSIVE",1)[1]
         db.executescript("WITH RECURSIVE"+events)
+        if augment is not None:
+            augment(store,db)
         db.commit()
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")

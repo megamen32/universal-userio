@@ -1,0 +1,58 @@
+{
+  "chat_name": "Привет 😀 /\"\\\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f  ",
+  "cases": [
+    {
+      "name": "direct-owner-query-does-not-switch-owner",
+      "raw": "/v1/conversations/fixture-chat/analysis-policy?user_id=foreign-owner",
+      "read": true,
+      "path": "/v1/conversations/fixture-chat/analysis-policy",
+      "decoded": "fixture-chat",
+      "pairs": [
+        [
+          "user_id",
+          "foreign-owner"
+        ]
+      ],
+      "wire": {
+        "status": 200,
+        "body": "{\"analysis_policy\": {\"conversation_id\": \"fixture-chat\", \"source\": \"telegram\", \"account_ref\": \"telegram:one\", \"peer_id\": \"peer-one\", \"chat_name\": \"Привет 😀 /\\\"\\\\\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f  \", \"conversation_kind\": \"direct\", \"action\": \"inherit\", \"reason\": \"\", \"allowed\": true, \"account_ai_disabled\": false, \"effective_action\": \"allow\", \"policy_revision\": 7}}"
+      }
+    },
+    {
+      "name": "alias-first-even-when-old-row-still-exists",
+      "raw": "/v1/conversations/old/analysis-policy",
+      "read": true,
+      "path": "/v1/conversations/old/analysis-policy",
+      "decoded": "old",
+      "pairs": [],
+      "wire": {
+        "status": 200,
+        "body": "{\"analysis_policy\": {\"conversation_id\": \"fixture-chat\", \"source\": \"telegram\", \"account_ref\": \"telegram:one\", \"peer_id\": \"peer-one\", \"chat_name\": \"Привет 😀 /\\\"\\\\\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f  \", \"conversation_kind\": \"direct\", \"action\": \"inherit\", \"reason\": \"\", \"allowed\": true, \"account_ai_disabled\": false, \"effective_action\": \"allow\", \"policy_revision\": 7}}"
+      }
+    },
+    {
+      "name": "owner-only-foreign-row",
+      "raw": "/v1/conversations/foreign-only/analysis-policy",
+      "read": true,
+      "path": "/v1/conversations/foreign-only/analysis-policy",
+      "decoded": "foreign-only",
+      "pairs": [],
+      "wire": {
+        "status": 404,
+        "body": "{\"error\": \"conversation not found\"}"
+      }
+    },
+    {
+      "name": "disabled-before-invalid-id",
+      "raw": "/v1/conversations//analysis-policy",
+      "read": false,
+      "path": "/v1/conversations//analysis-policy",
+      "decoded": "",
+      "pairs": [],
+      "wire": {
+        "status": 403,
+        "body": "{\"error\": \"read_capability_disabled\"}"
+      }
+    }
+  ]
+}
