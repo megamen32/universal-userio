@@ -50,6 +50,9 @@ mod workspace_chat_policy_reader;
 // Explicit startup configuration only; not a readiness or authority adapter.
 #[allow(dead_code)]
 mod read_startup_config;
+// Pure reported read-core prerequisites; never a readiness transition.
+#[allow(dead_code)]
+mod core_read_dependency_plan;
 // Private startup dependency opening; no readiness or listener transition.
 #[allow(dead_code)]
 mod read_startup_dependencies;
