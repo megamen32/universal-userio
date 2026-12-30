@@ -47,6 +47,8 @@ mod web_ticket_redemption_plan;
 // Unactivated pure authorization-code exchange eligibility/consume plan.
 #[allow(dead_code)]
 mod oauth_code_exchange_plan;
+#[cfg(test)]
+mod oauth_client_read_fixture_tests;
 // Private verified direct owner facts; no credential boundary or listener.
 #[allow(dead_code)]
 mod verified_read_admission;
