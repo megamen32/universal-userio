@@ -42,7 +42,7 @@ def schema(
 
 CHANNEL_SCHEMA = {
     "type": "string",
-    "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"],
+    "enum": ["mail", "gmail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"],
 }
 IGNORED_CHATS_SCHEMA = {
     "type": "array",

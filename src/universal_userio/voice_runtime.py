@@ -24,6 +24,16 @@ def voice_runtime_plan(environment: Mapping[str, str]) -> VoiceRuntimePlan:
     )
     return VoiceRuntimePlan(
         matrix_inbound=bool(accounts),
-        question_phone=config_ready(config_from_env(environment)),
-        telemost_recorder=recorder_mode(environment) is not None,
+        question_phone=(
+            str(environment.get("USERIO_QUESTION_PHONE_ENABLED", "")).strip() == "1"
+            or config_ready(config_from_env(environment))
+        ),
+        telemost_recorder=(
+            recorder_mode(environment) is not None
+            or str(environment.get("USERIO_TELEMOST_LOCAL", "")).strip() == "1"
+            or str(environment.get("USERIO_TELEMOST_SSH_HOST", "")).strip() in {
+                "192.168.2.5",
+                "192.168.2.75",
+            }
+        ),
     )
