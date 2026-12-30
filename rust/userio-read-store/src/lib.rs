@@ -9,9 +9,11 @@ use std::{path::Path, time::Duration};
 mod accounts;
 mod conversation_identity;
 mod conversations;
+mod cursor_reads;
 mod message_history;
 mod read_contract;
 pub use conversation_identity::ConversationIdentity;
+pub use cursor_reads::ReadCursor;
 
 /// An already-admitted owner, not a credential and not a new auth mechanism.
 /// The crate-private constructor is reserved for the future actual admission
