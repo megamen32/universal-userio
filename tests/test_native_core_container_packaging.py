@@ -277,7 +277,11 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertEqual(len(tests), 4)
         self.assertIn('rust/userio-core/src/login_challenge_plan_tests.rs', tests)
         for test in tests:
-            self.assertIn(test, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+            if test.endswith('/login_challenge_plan_tests.rs'):
+                self.assertNotIn(test, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+                self.assertIn(test, container_release.BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES)
+            else:
+                self.assertIn(test, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
             self.assertTrue(runtime_release.native_core_source(test))
         # Historical files could exist before this manifest began hashing them.
         with patch.object(container_release, 'output', return_value='\n'.join([MARKER, *tests])):
@@ -361,15 +365,37 @@ class CoreContainerPackaging(unittest.TestCase):
 
     def test_login_challenge_plan_provenance_follows_revision_presence(self):
         module = 'rust/userio-core/src/login_challenge_plan.rs'
-        self.assertIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertNotIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertNotIn(module, container_release.BACKEND_SOURCE_HASH_PATHS)
+        self.assertIn(module, container_release.BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES)
         self.assertIn(module, container_release.BACKEND_REVISION_ADDED_SOURCES)
         self.assertTrue(runtime_release.native_core_source(module))
         with patch.object(container_release, 'output', return_value=MARKER):
             self.assertNotIn(module, container_release.backend_recovery_hash_paths('before-login-challenge', {}))
         with patch.object(container_release, 'output', return_value='\n'.join([MARKER, module])):
             self.assertIn(module, container_release.backend_recovery_hash_paths('with-login-challenge', {}))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertNotIn(module, container_release.backend_recovery_hash_paths('after-relocation', {}))
         self.assertEqual(container_release.backend_source_target(module),
                          '/opt/universal-userio/native-core-source/' + module)
+
+    def test_relocated_login_paths_keep_exact_historical_order_and_current_absence(self):
+        plan, test = container_release.BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES
+        compare = container_release.BACKEND_AUTH_COMPARE_MARKER
+        inbound_test = 'rust/userio-core/src/inbound_auth_contract_tests.rs'
+        draft = 'rust/userio-core/src/draft_formatting.rs'
+        historical = 'BACKEND_NATIVE_CORE_HASH_PATHS = ' + repr((compare, inbound_test, plan, test, draft))
+        present = '\n'.join([MARKER, compare, inbound_test, plan, test, draft])
+        with patch.object(container_release, 'output', side_effect=[present, historical]):
+            restored = container_release.backend_recovery_hash_paths('historical-login', {})
+            self.assertEqual(restored[restored.index(inbound_test):restored.index(draft)+1],
+                             (inbound_test, plan, test, draft))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, compare, inbound_test, draft])):
+            current = container_release.backend_recovery_hash_paths('relocated-login', {})
+            self.assertEqual(current[current.index(inbound_test):current.index(draft)+1],
+                             (inbound_test, draft))
+        self.assertNotIn(plan, container_release.BACKEND_SOURCE_HASH_PATHS)
+        self.assertNotIn(test, container_release.BACKEND_SOURCE_HASH_PATHS)
 
     def test_attachment_module_recovery_follows_exact_historical_git_tree(self):
         module = 'rust/userio-core/src/attachment_presentation.rs'
