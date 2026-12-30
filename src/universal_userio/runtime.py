@@ -7,6 +7,8 @@ import logging
 import os
 import re
 import stat
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -40,6 +42,18 @@ _UNVERIFIED_IDENTITY = MappingProxyType(
 )
 
 
+_READ_FILE = """import sys
+total = 0
+try:
+    with open(sys.argv[1], 'rb', buffering=0) as stream:
+        while chunk := stream.read(1024 * 1024):
+            total += len(chunk)
+except OSError as error:
+    sys.exit(str(error))
+print(total)
+"""
+
+
 class DatabaseWarmup:
     """Read the SQLite database and WAL without taking the store lock."""
 
@@ -68,21 +82,33 @@ class DatabaseWarmup:
         self._stop.set()
         self._thread.join(timeout=2)
 
+    def _read(self, path: Path) -> int:
+        # Never open the database here: closing any descriptor of it drops all POSIX locks
+        # of this process, and another process may then delete the WAL still in use.
+        with subprocess.Popen(
+            [sys.executable, "-I", "-c", _READ_FILE, str(path)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as reader:
+            while True:
+                try:
+                    out, error = reader.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self._stop.is_set():
+                        reader.kill()
+        if reader.returncode == 0:
+            return int(out)
+        if not self._stop.is_set():
+            self._logger.warning("userio database warmup skipped %s: %s", path, error.strip()[-200:])
+        return 0
+
     def _run(self) -> None:
         started = time.monotonic()
         total = 0
         for path in (self._path, Path(str(self._path) + "-wal")):
             if self._stop.is_set():
                 break
-            try:
-                with path.open("rb") as stream:
-                    while not self._stop.is_set():
-                        chunk = stream.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-            except OSError as exc:
-                self._logger.warning("userio database warmup skipped %s: %s", path, exc)
+            total += self._read(path)
         elapsed = time.monotonic() - started
         self._logger.info(
             "userio database warmup complete: bytes=%d seconds=%.3f",
