@@ -213,7 +213,7 @@ pub(crate) struct VerifiedStoredToken<'s> {
     metadata: StoredTokenMetadata,
     digest: [u8; 32],
 }
-impl VerifiedStoredToken<'_> {
+impl<'s> VerifiedStoredToken<'s> {
     /// ID-only recheck is intentionally not exposed without the previous
     /// matched receipt. Changed scope/owner/role or revoked/expired => false.
     pub(crate) fn still_matches(&self, now: f64) -> Result<bool, StoredTokenError> {
@@ -230,6 +230,90 @@ impl VerifiedStoredToken<'_> {
     }
     pub(crate) fn metadata(&self) -> &StoredTokenMetadata {
         &self.metadata
+    }
+
+    /// The private counterpart of the existing legacy token restriction
+    /// projection. Recheck this exact matched receipt on its own connection
+    /// before exposing facts; false, invalid metadata or storage errors
+    /// never produce an unrestricted or different identity.
+    pub(crate) fn restriction_facts(
+        &self,
+        now: f64,
+    ) -> Result<Option<StoredTokenRestrictionFacts<'_, 's>>, StoredTokenError> {
+        if self.still_matches(now)? {
+            Ok(Some(StoredTokenRestrictionFacts { receipt: self }))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// Read-only snapshot of restriction facts carried by an already matched
+/// receipt. Not an admitted principal or permission to invoke any action.
+/// It cannot be constructed from an owner ID, raw input, or boolean flags,
+/// and does not outlive the borrowed receipt. Any later use that needs
+/// current identity must recheck the same underlying receipt again.
+pub(crate) struct StoredTokenRestrictionFacts<'r, 's> {
+    receipt: &'r VerifiedStoredToken<'s>,
+}
+
+impl StoredTokenRestrictionFacts<'_, '_> {
+    pub(crate) fn metadata(&self) -> &StoredTokenMetadata {
+        self.receipt.metadata()
+    }
+
+    pub(crate) fn token_id(&self) -> &str {
+        self.receipt.metadata.token_id()
+    }
+
+    pub(crate) fn still_matches(&self, now: f64) -> Result<bool, StoredTokenError> {
+        self.receipt.still_matches(now)
+    }
+
+    pub(crate) fn read_only(&self) -> bool {
+        matches!(
+            self.receipt.metadata.scope(),
+            Scope::PersonalReadOnly | Scope::LegacyTelegramAdmin(_)
+        )
+    }
+
+    pub(crate) fn meeting_recorder(&self) -> bool {
+        matches!(self.receipt.metadata.scope(), Scope::MeetingRecorder)
+    }
+
+    /// Preserve absence versus an explicitly assigned empty set. Scoped
+    /// messenger accounts retain the order of the stored exact grants.
+    pub(crate) fn messenger_accounts(&self) -> Option<Vec<&str>> {
+        match self.receipt.metadata.scope() {
+            Scope::LegacyTelegramAdmin(accounts) | Scope::MessengerActions(accounts) => {
+                Some(accounts.iter().map(String::as_str).collect())
+            }
+            Scope::ScopedMessenger(grants) => Some(
+                grants
+                    .iter()
+                    .map(|grant| grant.account_ref.as_str())
+                    .collect(),
+            ),
+            Scope::PersonalFull
+            | Scope::PersonalReadOnly
+            | Scope::MeetingRecorder
+            | Scope::OAuthUserio => None,
+        }
+    }
+
+    /// Account/chat restrictions and admin flags remain the original typed
+    /// grants, including an explicit empty grant list. No flattening or
+    /// interpretation as an action capability occurs in this projection.
+    pub(crate) fn messenger_grants(&self) -> Option<&[AccountGrant]> {
+        match self.receipt.metadata.scope() {
+            Scope::ScopedMessenger(grants) => Some(grants.as_slice()),
+            Scope::PersonalFull
+            | Scope::PersonalReadOnly
+            | Scope::LegacyTelegramAdmin(_)
+            | Scope::MessengerActions(_)
+            | Scope::MeetingRecorder
+            | Scope::OAuthUserio => None,
+        }
     }
 }
 
