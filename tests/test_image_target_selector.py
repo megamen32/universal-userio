@@ -24,9 +24,9 @@ class ImageTargetSelector(unittest.TestCase):
 
     def test_proven_paths(self):
         for path, expected in [
-            ("rust/userio-core/src/lib.rs", ("backend", "voice", "portable-voice")),
+            ("rust/userio-core/src/lib.rs", ("backend", "voice", "portable-voice", "native-server")),
             ("rust/userio-core-python/Cargo.lock", ("backend", "voice", "portable-voice")),
-            ("rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt", ("backend", "voice", "portable-voice")),
+            ("rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt", ("backend", "voice", "portable-voice", "native-server")),
             ("rust/userio-core/tests/fixtures/read_contract_v1.json", ()),
             ("setup.cfg", ("backend", "voice", "portable-voice")),
             ("MANIFEST.in", ("backend", "voice", "portable-voice")),
@@ -69,7 +69,7 @@ class ImageTargetSelector(unittest.TestCase):
             write("rust/userio-core/src/lib.rs", b"new")
             head = commit()
             env = {"BASE": base, "GITHUB_SHA": head, "GITHUB_EVENT_NAME": "pull_request"}
-            self.assertEqual(choose(repo, env), (("backend", "voice", "portable-voice"), "reviewed_pr_inputs"))
+            self.assertEqual(choose(repo, env), (("backend", "voice", "portable-voice", "native-server"), "reviewed_pr_inputs"))
             self.assertEqual(choose(repo, dict(env, GITHUB_EVENT_NAME="push"))[0], ALL)
             self.assertEqual(choose(repo, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))[0], ALL)
             self.assertEqual(choose(repo, dict(env, BASE="missing"))[0], ALL)
@@ -78,7 +78,7 @@ class ImageTargetSelector(unittest.TestCase):
             write("rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt", b"fixture")
             dataset_head = commit()
             self.assertEqual(choose(repo, dict(env, BASE=head, GITHUB_SHA=dataset_head)),
-                             (("backend", "voice", "portable-voice"), "reviewed_pr_inputs"))
+                             (("backend", "voice", "portable-voice", "native-server"), "reviewed_pr_inputs"))
             head = dataset_head
             # Rename across domains must include both deleted and new paths.
             git("mv", "rust/userio-core/src/lib.rs", "frontend.conf")  # unknown destination

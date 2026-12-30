@@ -15,7 +15,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "832763d41d674cdf5f8d427d61b3f1b7aa8ecc9f00d32fbe246261c788da636b",
+    "Dockerfile": "0416493bbc5124d9d74c2ba56b468cc91cddbba873c094801b240b1af0a87c8f",
     ".dockerignore": "30a0f1c41a6b9b8fc143a68899d9bb1cc5df2677455071f0bbca669b1ef2d036",
 }
 
@@ -50,9 +50,9 @@ def affected(path: str) -> tuple[str, ...]:
                         "connectors/telegram-grammers/")):
         return BACKEND
     # The locked native wheel copies this Unicode dataset into its build
-    # context and backend provenance; all three Python images consume it.
+    # context and backend provenance; native standalone also links this crate.
     if path.startswith("rust/userio-core/tests/fixtures/unicode-15.0.0/"):
-        return BACKEND + PORTABLE
+        return BACKEND + PORTABLE + ("native-server",)
     if path.startswith("rust/userio-native-server/"):
         relative = path.removeprefix("rust/userio-native-server/")
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
@@ -64,7 +64,7 @@ def affected(path: str) -> tuple[str, ...]:
         if path.startswith(crate):
             relative = path[len(crate):]
             if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
-                return BACKEND + PORTABLE
+                return BACKEND + PORTABLE + (("native-server",) if crate == "rust/userio-core/" else ())
             if relative.startswith("tests/") or relative == "README.md":
                 return ()  # not copied by the Dockerfile
             return ALL

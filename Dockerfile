@@ -44,6 +44,10 @@ FROM rust:1.95-trixie AS native-server-build
 WORKDIR /build
 COPY rust/userio-native-server/Cargo.toml rust/userio-native-server/Cargo.lock /build/
 COPY rust/userio-native-server/src /build/src
+# Keep the Cargo ../userio-core path dependency in its exact sibling layout.
+COPY rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock /userio-core/
+COPY rust/userio-core/src /userio-core/src
+COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /userio-core/tests/fixtures/unicode-15.0.0
 RUN cargo build --release --locked --bin userio-native-server
 
 # Explicit fixture-only native runtime image. Neither the Python backend nor
@@ -52,9 +56,12 @@ FROM debian:trixie-slim AS native-server
 COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
 COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
+COPY --from=native-server-build --chmod=0644 /userio-core/Cargo.toml /userio-core/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/src /opt/universal-userio/native-core-source/rust/userio-core/src
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/tests/fixtures/unicode-15.0.0 /opt/universal-userio/native-core-source/rust/userio-core/tests/fixtures/unicode-15.0.0
 RUN test -x /usr/local/bin/userio-native-server \
     && sha256sum /usr/local/bin/userio-native-server > /opt/universal-userio/native-core-source/native-server.sha256 \
-    && find /opt/universal-userio/native-core-source/rust/userio-native-server -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
+    && find /opt/universal-userio/native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
     && test -s /opt/universal-userio/native-core-source/native-server-sources.sha256
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/userio-native-server"]

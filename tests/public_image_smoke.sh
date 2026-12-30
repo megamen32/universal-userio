@@ -76,6 +76,8 @@ serves_native_bootstrap() {
         if command -v python || command -v python3; then exit 1; fi
         sha256sum -c /opt/universal-userio/native-core-source/native-server.sha256
         sha256sum -c /opt/universal-userio/native-core-source/native-server-sources.sha256
+        grep -Fq " /opt/universal-userio/native-core-source/rust/userio-core/Cargo.toml" /opt/universal-userio/native-core-source/native-server-sources.sha256
+        grep -Fq " /opt/universal-userio/native-core-source/rust/userio-core/src/lib.rs" /opt/universal-userio/native-core-source/native-server-sources.sha256
     '
     native_request 200 /healthz '{"status":"ok","service":"userio-native-server"}'
     native_request 503 /readyz '{"status":"unavailable","error":"dependencies_unavailable"}'

@@ -37,7 +37,8 @@ this binary or imply service readiness.
 ## Isolated native runtime image
 
 The explicit `native-server` Dockerfile target contains the locked Rust binary,
-its exact build source and SHA-256 receipts, not Python, the Python supervisor,
+its exact build source (including the linked shared core crate) and SHA-256 receipts,
+not Python, the Python supervisor,
 provider connectors, configuration or data. It runs as a non-root principal.
 The existing backend and default final image remain unchanged. For the
 bootstrap only, in a disposable local environment:

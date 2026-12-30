@@ -159,7 +159,7 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertIn("python3 -m tools.select_image_targets", workflow)
         self.assertIn("fromJSON(needs.changes.outputs.targets)", workflow)
         for relative, expected in (
-                ("rust/userio-core/src/command.rs", ("backend", "voice", "portable-voice")),
+                ("rust/userio-core/src/command.rs", ("backend", "voice", "portable-voice", "native-server")),
                 ("rust/userio-core-python/Cargo.lock", ("backend", "voice", "portable-voice")),
                 ("rust/userio-core/tests/fixtures/read_contract_v1.json", ()),
                 ("rust/userio-core-python/README.md", ())):

@@ -98,6 +98,29 @@ def test_explicit_native_runtime_image_has_no_python_or_implicit_listen():
     assert select_image_targets.select(["src/universal_userio/static/index.html"]) == ("backend", "voice", "frontend", "portable-voice")
 
 
+def test_native_core_path_dependency_and_receipt_closure():
+    docker = (ROOT / "Dockerfile").read_text()
+    build = docker.split("AS native-server-build", 1)[1].split("FROM ", 1)[0]
+    target = docker.split("AS native-server\n", 1)[1].split("FROM ", 1)[0]
+    # The crate at /build resolves ../userio-core, same public source as wheel.
+    for source, dest in (
+        ("Cargo.toml rust/userio-core/Cargo.lock", ""),
+        ("src", "src"),
+        ("tests/fixtures/unicode-15.0.0", "tests/fixtures/unicode-15.0.0"),
+    ):
+        assert f"COPY rust/userio-core/{source} /userio-core/{dest}" in build
+    for path in ("Cargo.toml", "Cargo.lock", "src", "tests/fixtures/unicode-15.0.0"):
+        assert f"/userio-core/{path}" in target
+    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core -type f" in target
+    assert "COPY rust/userio-read-store" not in build  # still not linked
+    for relative in ("Cargo.toml", "Cargo.lock", "src/lib.rs",
+                     "tests/fixtures/unicode-15.0.0/CaseFolding.txt"):
+        path = "rust/userio-core/" + relative
+        assert select_image_targets.select([path]) == ("backend", "voice", "portable-voice", "native-server")
+        assert runtime_release.native_core_source(path)
+        assert path in container_release.BACKEND_NATIVE_CORE_HASH_PATHS
+
+
 def test_native_image_smoke_controller_accepts_only_the_bootstrap_contract(tmp_path):
     # No Docker daemon or sockets: a synthetic CLI fixture returns only
     # the process probes expected from the future hosted image smoke.
