@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use time::OffsetDateTime;
 
+pub mod bound_history;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadError<E = Infallible> {
     Transport(E),

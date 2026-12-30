@@ -25,6 +25,16 @@ UserIO connector contract; an integration must bind the same account/peer,
 normalize the existing result/error envelopes and prove parity before
 activating it. No current release changes are made.
 
+The fixed native `bound_history` adapter implements the existing ReadTransport
+over a separately provided, already-admitted peer-bound MAX read client. It
+snapshots only the admitted account/peer and established own-sender display context,
+rechecks them before any effect, clamps backward exactly like the existing
+ordinary history client, requests no forward messages and leaves the latest
+marker to that bound client. Its native SDK history/reference functions call
+the existing projection without constructing a session or scope. The actual
+native MAX client binding is still absent; the adapter cannot activate it,
+change permissions, or fall back to another client.
+
 Focused synthetic Rust tests:
 
 ```sh
