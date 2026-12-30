@@ -180,6 +180,7 @@ class CoreContainerPackaging(unittest.TestCase):
             'matrix_adapter_core', 'matrix_yandex_adapter_commands', 'max_catalog_projection',
             'native_email_read', 'sms_message_projection', 'read_startup_paths',
             'native_himalaya_read', 'mcp_control', 'sms_gateway_inbound', 'sms_gateway_http_transport',
+            'native_himalaya_sender', 'sms_gateway_timestamp',
             'telegram_sdk_read', 'telegram_whatsapp_projection_commands', 'telegram_whatsapp_sdk',
             'telemost_metadata_adapter', 'telemost_metadata_http_bridge', 'telemost_metadata_projection',
             'vk_message_text', 'whatsapp_read_adapter', 'yandex_messenger_adapter_core',
