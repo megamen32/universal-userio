@@ -25,6 +25,7 @@ SOURCES = (
     "rust/userio-native-server/src/owned_child.rs",
 )
 NOT_COPIED = ("rust/userio-native-server/tests/transport.rs",
+              "rust/userio-native-server/tests/worker_generation.rs",
               "rust/userio-native-server/target/release/userio-native-server")
 
 

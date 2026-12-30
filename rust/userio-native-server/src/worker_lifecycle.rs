@@ -5,13 +5,19 @@
 //! No PID/command/environment/path is supplied by this interface.
 
 use std::{
-    io, thread,
+    collections::VecDeque,
+    io,
+    sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 
 const GRACE: Duration = Duration::from_secs(5);
 const FORCE_GRACE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
+const RESTART_DELAY: Duration = Duration::from_secs(3);
+const RESTART_WINDOW: Duration = Duration::from_secs(300);
+const START_CAP: usize = 5;
 
 /// All operations must return promptly. A terminal result must mean the
 /// worker is actually finished and reaped, not merely that a signal was sent.
@@ -191,9 +197,40 @@ pub enum WorkerStatus {
     Owned(StopOutcome),
 }
 
+/// An exact registration identity, not merely a reused worker name or number.
+/// Equality includes the private allocation identity, so a report from another
+/// supervisor or another slot cannot authorize this generation's replacement.
+#[derive(Clone, Debug)]
+pub struct WorkerGeneration {
+    number: u64,
+    identity: Arc<()>,
+}
+
+impl WorkerGeneration {
+    fn new(number: u64) -> Self {
+        Self {
+            number,
+            identity: Arc::new(()),
+        }
+    }
+
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+}
+
+impl PartialEq for WorkerGeneration {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number && Arc::ptr_eq(&self.identity, &other.identity)
+    }
+}
+impl Eq for WorkerGeneration {}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkerReport {
     pub id: String,
+    pub generation: Option<WorkerGeneration>,
+    pub replacement_pending: bool,
     pub status: WorkerStatus,
 }
 
@@ -205,17 +242,21 @@ pub struct SupervisorReport {
 impl SupervisorReport {
     pub fn complete(&self) -> bool {
         self.workers.iter().all(|row| {
-            matches!(
-                row.status,
-                WorkerStatus::NotStarted | WorkerStatus::Owned(StopOutcome::Exited { .. })
-            )
+            !row.replacement_pending
+                && matches!(
+                    row.status,
+                    WorkerStatus::NotStarted | WorkerStatus::Owned(StopOutcome::Exited { .. })
+                )
         })
     }
 
     pub fn clean(&self) -> bool {
-        self.workers.iter().all(|row| match row.status {
-            WorkerStatus::NotStarted => true,
-            WorkerStatus::Owned(outcome) => outcome.clean(),
+        self.workers.iter().all(|row| {
+            !row.replacement_pending
+                && match row.status {
+                    WorkerStatus::NotStarted => true,
+                    WorkerStatus::Owned(outcome) => outcome.clean(),
+                }
         })
     }
 }
@@ -225,6 +266,14 @@ pub enum RegistrationError {
     UnknownWorker,
     AlreadyRegistered,
     Stopping,
+    MissingGeneration,
+    StaleGeneration,
+    NotReaped,
+    Backoff { remaining: Duration },
+    RestartLimit,
+    PendingReplacement,
+    InvalidTicket,
+    GenerationExhausted,
 }
 
 /// Return a refused handle to its existing owner, rather than silently
@@ -234,9 +283,48 @@ pub struct RejectedWorker<H> {
     pub handle: H,
 }
 
+/// One restart reservation for a trusted caller's already-authorized startup.
+/// It does not launch a worker and cannot be minted outside the supervisor.
+#[must_use]
+pub struct ReplacementTicket {
+    id: String,
+    prior: WorkerGeneration,
+    attempt: u64,
+    next_generation: u64,
+}
+
 struct WorkerSlot<H> {
     id: String,
     lifecycle: Option<WorkerLifecycle<H, ()>>,
+    generation: Option<WorkerGeneration>,
+    observed_exit: Option<Duration>,
+    starts: VecDeque<Duration>,
+    pending_attempt: Option<u64>,
+}
+
+impl<H: OwnedWorkerHandle> WorkerSlot<H> {
+    fn validate_generation(&self, expected: &WorkerGeneration) -> Result<(), RegistrationError> {
+        match self.generation.as_ref() {
+            None => Err(RegistrationError::MissingGeneration),
+            Some(current) if current != expected => Err(RegistrationError::StaleGeneration),
+            Some(_) => Ok(()),
+        }
+    }
+
+    fn validate_ticket(&self, ticket: &ReplacementTicket) -> Result<(), RegistrationError> {
+        self.validate_generation(&ticket.prior)?;
+        if self.pending_attempt != Some(ticket.attempt) {
+            return Err(RegistrationError::InvalidTicket);
+        }
+        Ok(())
+    }
+
+    fn install(&mut self, handle: H, number: u64) {
+        self.lifecycle = Some(WorkerLifecycle::from_handle(handle, ()));
+        self.generation = Some(WorkerGeneration::new(number));
+        self.observed_exit = None;
+        self.pending_attempt = None;
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -264,6 +352,7 @@ pub struct WorkerSupervisor<H, C = MonotonicClock> {
     stopping: bool,
     group: Group,
     window: Window,
+    next_attempt: u64,
 }
 
 impl<H: OwnedWorkerHandle> WorkerSupervisor<H> {
@@ -288,6 +377,10 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                 .map(|id| WorkerSlot {
                     id,
                     lifecycle: None,
+                    generation: None,
+                    observed_exit: None,
+                    starts: VecDeque::new(),
+                    pending_attempt: None,
                 })
                 .collect(),
             primary,
@@ -295,6 +388,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
             stopping: false,
             group: Group::Secondary,
             window: Window::New,
+            next_attempt: 0,
         })
     }
 
@@ -303,7 +397,10 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
             RegistrationError::Stopping
         } else if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
             if slot.lifecycle.is_none() {
-                slot.lifecycle = Some(WorkerLifecycle::from_handle(handle, ()));
+                // The caller already owns this first successfully started
+                // worker. All subsequent startup attempts are reserved first.
+                slot.starts.push_back(self.clock.now());
+                slot.install(handle, 1);
                 return Ok(());
             }
             RegistrationError::AlreadyRegistered
@@ -313,6 +410,117 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
         Err(RejectedWorker { reason, handle })
     }
 
+    /// Reconcile the current handle first, then reserve once per observed
+    /// generation. The trusted runtime run loop calls this only after startup
+    /// succeeds, never for a failed initial primary readiness check. The
+    /// three-second delay starts at the first successful terminal observation.
+    /// A failed external launch still consumes one attempt when cancelled.
+    pub fn reserve_replacement(
+        &mut self,
+        id: &str,
+        expected: &WorkerGeneration,
+    ) -> Result<ReplacementTicket, RegistrationError> {
+        if self.stopping {
+            return Err(RegistrationError::Stopping);
+        }
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.id == id)
+            .ok_or(RegistrationError::UnknownWorker)?;
+        slot.validate_generation(expected)?;
+        if slot.pending_attempt.is_some() {
+            return Err(RegistrationError::PendingReplacement);
+        }
+        if !matches!(
+            slot.lifecycle.as_ref().map(WorkerLifecycle::outcome),
+            Some(StopOutcome::Exited { .. })
+        ) {
+            return Err(RegistrationError::NotReaped);
+        }
+        let observed = slot.observed_exit.ok_or(RegistrationError::NotReaped)?;
+        let now = self.clock.now();
+        let ready_at = observed.saturating_add(RESTART_DELAY);
+        if now < ready_at {
+            return Err(RegistrationError::Backoff {
+                remaining: ready_at - now,
+            });
+        }
+        // Python removes a start only when its age is strictly >300s.
+        while slot
+            .starts
+            .front()
+            .is_some_and(|at| now.saturating_sub(*at) > RESTART_WINDOW)
+        {
+            slot.starts.pop_front();
+        }
+        if slot.starts.len() >= START_CAP {
+            // The legacy run loop raises and enters shutdown, not a delayed retry.
+            self.stopping = true;
+            return Err(RegistrationError::RestartLimit);
+        }
+        let next_generation = expected
+            .number
+            .checked_add(1)
+            .ok_or(RegistrationError::GenerationExhausted)?;
+        self.next_attempt = self
+            .next_attempt
+            .checked_add(1)
+            .ok_or(RegistrationError::GenerationExhausted)?;
+        slot.pending_attempt = Some(self.next_attempt);
+        slot.starts.push_back(now);
+        Ok(ReplacementTicket {
+            id: id.to_owned(),
+            prior: expected.clone(),
+            attempt: self.next_attempt,
+            next_generation,
+        })
+    }
+
+    /// Adopt an already-owned replacement, not a process specification. A
+    /// wrong, stale, reused or cancelled ticket returns the supplied handle to
+    /// its caller. The caller must launch at most once per reservation.
+    pub fn register_replacement(
+        &mut self,
+        ticket: &ReplacementTicket,
+        handle: H,
+    ) -> Result<(), RejectedWorker<H>> {
+        let reason = if self.stopping {
+            RegistrationError::Stopping
+        } else if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == ticket.id) {
+            match slot.validate_ticket(ticket) {
+                Ok(()) => {
+                    // The prior generation was confirmed reaped before this
+                    // ticket was issued, and cannot change while it is pending.
+                    slot.install(handle, ticket.next_generation);
+                    return Ok(());
+                }
+                Err(reason) => reason,
+            }
+        } else {
+            RegistrationError::UnknownWorker
+        };
+        Err(RejectedWorker { reason, handle })
+    }
+
+    /// Resolve a failed external start: release only the reservation, retaining
+    /// the rolling attempt history. If stopping rejected an already-created
+    /// replacement, the caller must first reconcile its returned handle.
+    /// Pending reservations prevent a clean/complete report until resolved.
+    pub fn cancel_replacement(
+        &mut self,
+        ticket: &ReplacementTicket,
+    ) -> Result<(), RegistrationError> {
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.id == ticket.id)
+            .ok_or(RegistrationError::UnknownWorker)?;
+        slot.validate_ticket(ticket)?;
+        slot.pending_attempt = None;
+        Ok(())
+    }
+
     pub fn report(&self) -> SupervisorReport {
         SupervisorReport {
             workers: self
@@ -320,6 +528,8 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                 .iter()
                 .map(|slot| WorkerReport {
                     id: slot.id.clone(),
+                    generation: slot.generation.clone(),
+                    replacement_pending: slot.pending_attempt.is_some(),
                     status: slot
                         .lifecycle
                         .as_ref()
@@ -334,13 +544,22 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
     /// one worker does not discard its handle or prevent siblings being reaped.
     pub fn reconcile(&mut self) -> io::Result<SupervisorReport> {
         let mut error = None;
-        for worker in self
-            .slots
-            .iter_mut()
-            .filter_map(|slot| slot.lifecycle.as_mut())
-        {
-            if let Err(cause) = worker.reconcile() {
-                error.get_or_insert(cause);
+        for slot in &mut self.slots {
+            let Some(worker) = slot.lifecycle.as_mut() else {
+                continue;
+            };
+            match worker.reconcile() {
+                Ok(Some(_)) => {
+                    // Keep the first known terminal observation for this exact
+                    // generation, never reset the delay on subsequent polls.
+                    if slot.observed_exit.is_none() {
+                        slot.observed_exit = Some(self.clock.now());
+                    }
+                }
+                Ok(None) => (),
+                Err(cause) => {
+                    error.get_or_insert(cause);
+                }
             }
         }
         match error {
