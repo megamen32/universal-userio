@@ -102,6 +102,9 @@ mod workspace_chat_policy_reader;
 // Explicit startup configuration only; not a readiness or authority adapter.
 #[allow(dead_code)]
 mod read_startup_config;
+// Uncalled process-selected non-secret startup inputs, not authority.
+#[allow(dead_code)]
+mod read_process_startup;
 // Pure reported read-core prerequisites; never a readiness transition.
 #[allow(dead_code)]
 mod core_read_dependency_plan;
