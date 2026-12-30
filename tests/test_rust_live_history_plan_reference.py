@@ -23,19 +23,20 @@ def test_live_history_plan_reference(case, monkeypatch):
 
     class Store:
         def message(self, mid, *, source, user_id):
-            assert source == scope["channel"] and user_id == "synthetic-owner"
+            assert source == scope["channel"] and user_id == scope["owner_id"]
+            assert all(evidence[mid][key] == scope[key] for key in scope)
             reads.append(mid)
             existing = evidence[mid]["existing_conversation_id"]
             return None if existing is None else {"conversation_id": existing}
 
         def ingest_history_page(self, prepared, *, conversation, user_id, account_ref):
             # Capture only the boundary call, never write.
-            assert user_id == "synthetic-owner" and account_ref == scope["account_ref"]
+            assert user_id == scope["owner_id"] and account_ref == scope["account_ref"]
             assert conversation["id"] == scope["conversation_id"]
             imports.append(prepared)
 
     def project(conversation, item):
-        assert conversation["id"] == scope["conversation_id"]
+        assert (conversation["id"], conversation["account_ref"], conversation["peer_id"], conversation["source"]) == (scope["conversation_id"], scope["account_ref"], scope["peer_id"], scope["channel"])
         mid = item["message_id"]
         projected.append(mid)
         return {"source": {"provider_message_id": evidence[mid]["normalized_provider_message_id"]}}
@@ -53,7 +54,7 @@ def test_live_history_plan_reference(case, monkeypatch):
 
     class Registry:
         def execute(self, user, account, operation, payload, **kwargs):
-            assert user == "synthetic-owner" and account == scope["account_ref"]
+            assert user == scope["owner_id"] and account == scope["account_ref"]
             assert operation == "history.refresh" and payload["conversation_id"] == scope["conversation_id"]
             return page
 
@@ -66,7 +67,7 @@ def test_live_history_plan_reference(case, monkeypatch):
     connector = SimpleNamespace(relay_evidence=value["mode"] == "relay",
                                 mirror_evidence=value["mode"] == "mirror",
                                 prepare_projection=lambda item, conv: item)
-    api = SimpleNamespace(user="synthetic-owner", store=Store(), _project=project)
+    api = SimpleNamespace(user=scope["owner_id"], store=Store(), _project=project)
     conv = {"id": scope["conversation_id"], "peer_id": scope["peer_id"],
             "source": scope["channel"], "account_ref": scope["account_ref"],
             "conversation_kind": "direct"}
