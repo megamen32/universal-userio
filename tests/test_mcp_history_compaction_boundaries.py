@@ -523,3 +523,26 @@ def test_declared_nested_eight_metadata_keys_stay_row_local():
             "tenant": "tenant-a",
         },
     ]
+
+
+
+def test_declared_nested_eight_metadata_keys_stay_row_local_across_lists_and_order():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {"type": "object", "properties": {"metadata": {"type": "object"}}},
+    )
+    payload = {
+        "claims": [
+            {"event_id": "c-2", "metadata": {"source": "sms", "kind": "group", "channel": "secondary", "transport": "fallback", "account": "secondary-account", "region": "eu", "provider": "backup", "tenant": "tenant-b"}},
+            {"event_id": "c-1", "metadata": {"source": "telegram", "kind": "direct", "channel": "primary", "transport": "native", "account": "primary-account", "region": "us", "provider": "official", "tenant": "tenant-a"}},
+        ],
+        "events": [
+            {"event_id": "e-2", "metadata": {"source": "email", "kind": "broadcast", "channel": "tertiary", "transport": "relay", "account": "tertiary-account", "region": "ap", "provider": "partner", "tenant": "tenant-c"}},
+            {"event_id": "e-1", "metadata": {"source": "matrix", "kind": "room", "channel": "quaternary", "transport": "bridge", "account": "quaternary-account", "region": "sa", "provider": "community", "tenant": "tenant-d"}},
+        ],
+    }
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["claims"]] == [row["metadata"] for row in payload["claims"]]
+    assert [row["metadata"] for row in compact["events"]] == [row["metadata"] for row in payload["events"]]
