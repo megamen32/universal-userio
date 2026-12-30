@@ -50,7 +50,7 @@ fn eligible_source(source: &str) -> bool {
     matches!(source, "phone" | "telegram") || source.starts_with("matrix:")
 }
 
-fn eligible_message(source: &str, message: &Value) -> bool {
+pub(crate) fn eligible_message(source: &str, message: &Value) -> bool {
     eligible_source(source)
         && message["direction"].as_str() == Some("system")
         && message["body"].as_str().is_some_and(|body| {
