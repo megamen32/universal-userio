@@ -161,10 +161,40 @@ fn lookup_session(
     })
 }
 
+/// A refusal or unavailable verifier must stop the existing lazy resolver.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WebSessionStageError {
+    Refused,
+    Unavailable,
+}
+
+fn resolve_session_stage(
+    connection: &Connection,
+    headers: &[&str],
+    now: f64,
+) -> crate::principal_resolution::StageResult<ObservedWebSession, WebSessionStageError> {
+    match observe_session(connection, headers, now) {
+        ObservedWebSession::MissingCookie | ObservedWebSession::NoMatch => Ok(None),
+        ObservedWebSession::RefusedCookie => Err(WebSessionStageError::Refused),
+        ObservedWebSession::Unavailable => Err(WebSessionStageError::Unavailable),
+        matched @ ObservedWebSession::Projected { .. } => Ok(Some(matched)),
+    }
+}
+
 impl crate::ReadStore {
     /// Observe the existing session on this exact opened store. This is not admission.
     pub(crate) fn observe_web_session(&self, headers: &[&str], now: f64) -> ObservedWebSession {
         observe_session(&self.connection, headers, now)
+    }
+
+    /// The existing resolver's stage result, retaining the already observed row
+    /// and never establishing an admitted owner or permission.
+    pub(crate) fn resolve_web_session_stage(
+        &self,
+        headers: &[&str],
+        now: f64,
+    ) -> crate::principal_resolution::StageResult<ObservedWebSession, WebSessionStageError> {
+        resolve_session_stage(&self.connection, headers, now)
     }
 }
 

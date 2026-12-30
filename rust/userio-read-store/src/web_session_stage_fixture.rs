@@ -2,7 +2,10 @@
 //! private verified projection, not a credential boundary or principal grant.
 //! Only privately owned fresh disposable memory or temporary-file fixtures are opened here.
 
-use super::{observe_session as observe_fixture_session, ObservedWebSession as Stage};
+use super::{
+    observe_session as observe_fixture_session, resolve_session_stage, ObservedWebSession as Stage,
+    WebSessionStageError,
+};
 use crate::private_token_digest::credential_digest;
 use rusqlite::{params, Connection};
 
@@ -81,6 +84,10 @@ fn actual_quoted_cookie_digest_join_and_current_role() {
             read_only: false,
         }
     );
+    assert_eq!(
+        resolve_session_stage(&changed.connection, &[&quoted], 20.999),
+        Ok(Some(changed.observe(&[&quoted], 20.999)))
+    );
 }
 
 #[test]
@@ -104,9 +111,17 @@ fn refuses_missing_invalid_revoked_expired_or_unavailable() {
     for scenario in [Scenario::Revoked, Scenario::Orphan] {
         let store = Fixture::new(scenario).unwrap();
         assert_eq!(store.observe(&[&raw], 20.0), Stage::NoMatch);
+        assert_eq!(
+            resolve_session_stage(&store.connection, &[&raw], 20.0),
+            Ok(None)
+        );
     }
     let store = Fixture::new(Scenario::Unavailable).unwrap();
     assert_eq!(store.observe(&[&raw], 20.0), Stage::Unavailable);
+    assert_eq!(
+        resolve_session_stage(&store.connection, &[&raw], 20.0),
+        Err(WebSessionStageError::Unavailable)
+    );
 }
 
 // This fixture exercises the exact existing startup/opened ReadStore
@@ -211,6 +226,43 @@ fn same_opened_read_store_observes_both_fictional_credentials_without_admission(
     assert_eq!(
         opened.store().observe_web_session(&[&foreign], 20.999),
         Stage::NoMatch
+    );
+
+    assert_eq!(
+        opened.store().resolve_web_session_stage(&[&header], 20.999),
+        Ok(Some(Stage::Projected {
+            user_id: "fictional-session-user".into(),
+            username: "fixture-session".into(),
+            role: "owner".into(),
+            service_account: false,
+            read_only: false,
+        }))
+    );
+    assert_eq!(
+        opened.store().resolve_web_session_stage(&[], 20.999),
+        Ok(None)
+    );
+    assert_eq!(
+        opened.store().resolve_web_session_stage(&[&header], 21.0),
+        Ok(None)
+    );
+    assert_eq!(
+        opened
+            .store()
+            .resolve_web_session_stage(&[&foreign], 20.999),
+        Ok(None)
+    );
+    assert_eq!(
+        opened
+            .store()
+            .resolve_web_session_stage(&["userio_web_session=invalid"], 20.999),
+        Err(WebSessionStageError::Refused)
+    );
+    assert_eq!(
+        opened
+            .store()
+            .resolve_web_session_stage(&[&header], f64::NAN),
+        Err(WebSessionStageError::Unavailable)
     );
 
     let bearer = match_stored_bearer(connection, "fictional-stored-only", 20.999)

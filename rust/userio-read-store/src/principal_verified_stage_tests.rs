@@ -12,7 +12,7 @@ use crate::{
     private_token_digest::credential_digest,
 };
 use rusqlite::{params, Connection};
-use super::{fictional_cookie, observe_fixture_session, Stage as CookieStage};
+use super::{fictional_cookie, resolve_session_stage, Stage as CookieStage, WebSessionStageError};
 
 #[path = "request_credential_selection.rs"]
 mod request_credential_selection;
@@ -136,12 +136,12 @@ impl<'s> VerifiedPrincipalStages for Fixture<'s> {
 
     fn web_session(&mut self) -> StageResult<Self::Principal, Self::Error> {
         self.called.push(PrincipalOrigin::WebSession);
-        match observe_fixture_session(&self.db.connection, self.credentials.cookie_headers(), 10.0) {
-            CookieStage::MissingCookie | CookieStage::NoMatch => Ok(None),
-            CookieStage::RefusedCookie => Err(FixtureError::WebSessionRefused),
-            CookieStage::Unavailable => Err(FixtureError::WebSessionUnavailable),
-            matched @ CookieStage::Projected { .. } => Ok(Some(FixtureVerified::Web(matched))),
-        }
+        resolve_session_stage(&self.db.connection, self.credentials.cookie_headers(), 10.0)
+            .map(|matched| matched.map(FixtureVerified::Web))
+            .map_err(|error| match error {
+                WebSessionStageError::Refused => FixtureError::WebSessionRefused,
+                WebSessionStageError::Unavailable => FixtureError::WebSessionUnavailable,
+            })
     }
 
     fn anonymous_visitor(&mut self) -> StageResult<Self::Principal, Self::Error> {

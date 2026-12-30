@@ -373,3 +373,19 @@ def test_exact_legacy_disabled_visitor_can_reach_only_internal_proxy_gate():
             assert calls==["visitor-effect"]
         assert observe("existing request cache","proxy exact",allowed) is sentinel_cache
         assert calls==[]
+
+
+def test_private_web_session_stage_preserves_refusal_and_no_match():
+    source = (ROOT / "rust/userio-read-store/src/web_session_projection.rs").read_text()
+    production = source.split("#[cfg(test)]", 1)[0]
+    stage = production.split("fn resolve_session_stage(", 1)[1].split("impl crate::ReadStore", 1)[0]
+    assert "ObservedWebSession::MissingCookie | ObservedWebSession::NoMatch => Ok(None)" in stage
+    assert "ObservedWebSession::RefusedCookie => Err(WebSessionStageError::Refused)" in stage
+    assert "ObservedWebSession::Unavailable => Err(WebSessionStageError::Unavailable)" in stage
+    assert "matched @ ObservedWebSession::Projected { .. } => Ok(Some(matched))" in stage
+    assert "pub(crate) fn resolve_web_session_stage(" in production
+    assert "resolve_session_stage(&self.connection, headers, now)" in production
+    code = "\n".join(line for line in production.splitlines() if not line.lstrip().startswith("//"))
+    assert "AdmittedOwner" not in code and "VerifiedReadAdmission" not in code
+    resolver = (ROOT / "rust/userio-read-store/src/principal_verified_stage_tests.rs").read_text()
+    assert "resolve_session_stage(&self.db.connection" in resolver
