@@ -77,6 +77,41 @@ fn plan_request(
     RequestPlan::ChallengeCreationRequired
 }
 
+// Shape is independently checked by the existing verifier before any
+// candidate query. No submitted code or comparison value is carried here.
+// This private per-request fact also prevents reusing another request's
+// comparison/consumption observation for the same destination.
+enum InputShape {
+    Valid,
+    Invalid,
+    Unavailable,
+}
+struct VerificationRequest<'a> {
+    scope: &'a EmailScope<'a>,
+    shape: InputShape,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CandidateReadPlan {
+    Denied,
+    Unverified,
+    CandidatesRequired,
+}
+// The future trusted adapter calls this before reading candidate metadata.
+// A malformed or unavailable shape cannot ask for candidate reads.
+fn plan_candidate_read(enabled: bool, request: &VerificationRequest<'_>) -> CandidateReadPlan {
+    if !enabled
+        || request.scope.destination.is_empty()
+        || matches!(request.shape, InputShape::Invalid)
+    {
+        return CandidateReadPlan::Denied;
+    }
+    if !matches!(request.shape, InputShape::Valid) {
+        return CandidateReadPlan::Unverified;
+    }
+    CandidateReadPlan::CandidatesRequired
+}
+
 struct Candidate<'a> {
     scope: &'a EmailScope<'a>,
     id: &'a str,
@@ -102,6 +137,7 @@ enum Consumption {
     Unavailable,
 }
 struct Observation<'a> {
+    request: &'a VerificationRequest<'a>,
     candidate: &'a Candidate<'a>,
     comparison: Comparison,
     consumption: Consumption,
@@ -122,14 +158,17 @@ enum VerifyPlan<'a> {
 // Unavailable comparison/consumption is not a mismatch and must not fall through.
 fn plan_verification<'a>(
     enabled: bool,
-    scope: &'a EmailScope<'a>,
+    request: &'a VerificationRequest<'a>,
     limits: &Limits,
     now: f64,
     candidates: &'a [Candidate<'a>],
     observations: &[Observation<'a>],
 ) -> VerifyPlan<'a> {
-    if !enabled || scope.destination.is_empty() {
-        return VerifyPlan::Denied;
+    let scope = request.scope;
+    match plan_candidate_read(enabled, request) {
+        CandidateReadPlan::Denied => return VerifyPlan::Denied,
+        CandidateReadPlan::Unverified => return VerifyPlan::Unverified,
+        CandidateReadPlan::CandidatesRequired => (),
     }
     if !now.is_finite()
         || candidates.len() > 5
@@ -143,6 +182,7 @@ fn plan_verification<'a>(
                 || row.expires_at < now
                 || (i > 0 && candidates[i - 1].created_at < row.created_at)
                 || candidates[..i].iter().any(|prior| prior.id == row.id)
+                || !std::ptr::eq(request, observations[i].request)
                 || !std::ptr::eq(row, observations[i].candidate)
         })
     {

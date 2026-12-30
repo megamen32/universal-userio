@@ -77,6 +77,14 @@ fn rate_limits_are_bound_to_exact_scope_and_window() {
 fn exact_candidate_scope_expiry_commit_and_attempts() {
     let scope = scope();
     let limits = limits();
+    let request = VerificationRequest {
+        scope: &scope,
+        shape: InputShape::Valid,
+    };
+    let other_request = VerificationRequest {
+        scope: &scope,
+        shape: InputShape::Valid,
+    };
     let rows = [
         Candidate {
             scope: &scope,
@@ -97,42 +105,78 @@ fn exact_candidate_scope_expiry_commit_and_attempts() {
     ];
     let mut observations = [
         Observation {
+            request: &request,
             candidate: &rows[0],
             comparison: Comparison::Match,
             consumption: Consumption::NotAttempted,
         },
         Observation {
+            request: &request,
             candidate: &rows[1],
             comparison: Comparison::Unavailable,
             consumption: Consumption::NotAttempted,
         },
     ];
     assert!(
-        matches!(plan_verification(true, &scope, &limits, 8.0, &rows, &observations),
+        matches!(plan_verification(true, &request, &limits, 8.0, &rows, &observations),
         VerifyPlan::ConsumeRequired(row) if std::ptr::eq(row, &rows[0]))
     );
     assert!(matches!(
-        plan_verification(true, &scope, &limits, 8.01, &rows, &observations),
+        plan_verification(true, &request, &limits, 8.01, &rows, &observations),
         VerifyPlan::Unverified
     ));
     observations[0].consumption = Consumption::Unavailable;
     assert!(matches!(
-        plan_verification(true, &scope, &limits, 8.0, &rows, &observations),
+        plan_verification(true, &request, &limits, 8.0, &rows, &observations),
         VerifyPlan::Unverified
     ));
     observations[0].consumption = Consumption::LostRace;
     assert!(
-        matches!(plan_verification(true, &scope, &limits, 8.0, &rows, &observations),
+        matches!(plan_verification(true, &request, &limits, 8.0, &rows, &observations),
         VerifyPlan::BumpAttemptsRequired(ref rows) if rows.len() == 2)
     );
     observations[0].consumption = Consumption::Committed;
     assert!(
-        matches!(plan_verification(true, &scope, &limits, 8.0, &rows, &observations),
+        matches!(plan_verification(true, &request, &limits, 8.0, &rows, &observations),
         VerifyPlan::IdentityLookupRequired(exact) if std::ptr::eq(exact, &scope))
     );
+    // The same scope/row and even a committed observation cannot be reused
+    // under a different exact verification request.
+    assert!(matches!(
+        plan_verification(true, &other_request, &limits, 8.0, &rows, &observations),
+        VerifyPlan::Unverified
+    ));
+    assert_eq!(
+        plan_candidate_read(true, &request),
+        CandidateReadPlan::CandidatesRequired
+    );
+    let invalid = VerificationRequest {
+        scope: &scope,
+        shape: InputShape::Invalid,
+    };
+    let unavailable = VerificationRequest {
+        scope: &scope,
+        shape: InputShape::Unavailable,
+    };
+    assert_eq!(
+        plan_candidate_read(true, &invalid),
+        CandidateReadPlan::Denied
+    );
+    assert_eq!(
+        plan_candidate_read(true, &unavailable),
+        CandidateReadPlan::Unverified
+    );
+    assert!(matches!(
+        plan_verification(true, &invalid, &limits, 8.0, &[], &[]),
+        VerifyPlan::Denied
+    ));
+    assert!(matches!(
+        plan_verification(true, &unavailable, &limits, 8.0, &[], &[]),
+        VerifyPlan::Unverified
+    ));
     observations[0].candidate = &rows[1];
     assert!(matches!(
-        plan_verification(true, &scope, &limits, 8.0, &rows, &observations),
+        plan_verification(true, &request, &limits, 8.0, &rows, &observations),
         VerifyPlan::Unverified
     ));
 }

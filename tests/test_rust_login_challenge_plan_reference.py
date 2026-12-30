@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from universal_userio.login_codes import normalize_email, _CODE
+
 ROOT = Path(__file__).resolve().parents[1]
 LOGIN = ast.parse((ROOT / "src/universal_userio/login_codes.py").read_text())
 STORE = ast.parse((ROOT / "src/universal_userio/store.py").read_text())
@@ -26,7 +28,7 @@ def compile_method(name, **extras):
     node = method(LOGIN, name)
     namespace = {"CHANNEL_EMAIL": "email", "UserPrincipal": object,
                  "LOG": logging.getLogger(__name__),
-                 "normalize_email": lambda supplied: DESTINATION if supplied == DESTINATION else None,
+                 "normalize_email": normalize_email,
                  **extras}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "<unchanged legacy>", "exec"), namespace)
     return namespace[name]
@@ -66,6 +68,23 @@ def test_rate_limit_order_and_no_creation_before_both_counts():
     counts[:] = [1, 2]
     with pytest.raises(Boundary):
         service(fixture, DESTINATION, request_ip="fictional-address")
+
+
+def test_actual_normalization_and_malformed_shape_refuse_before_candidate_effect():
+    # Real normalization/shape validation, no OTP or valid code supplied.
+    assert normalize_email("  FICTIONAL@EXAMPLE.INVALID  ") == DESTINATION
+    for value in ("not-an-address", "fictional@example invalid", "x" * 255):
+        assert normalize_email(value) == ""
+    def must_not_query(**_kwargs):
+        raise AssertionError("invalid input must not reach candidate read")
+    verify = compile_method("verify_email_code", _CODE=_CODE)
+    fixture = SimpleNamespace(
+        _settings=SimpleNamespace(enabled=True,max_attempts=2),
+        _store=SimpleNamespace(login_challenge_candidates=must_not_query),
+        _clock=lambda: 8,
+    )
+    for malformed in ("", "fictional-proof-marker", "not-a-code"):
+        assert verify(fixture, "  FICTIONAL@EXAMPLE.INVALID  ", malformed) is None
 
 
 def test_actual_candidate_select_is_inclusive_scoped_newest_and_read_only():
