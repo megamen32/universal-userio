@@ -1,0 +1,167 @@
+[
+  {
+    "name": "ordinary all terms",
+    "body": "fictional text",
+    "message_sender": "Alice",
+    "query": "text alice",
+    "raw_input": "fictional text Alice",
+    "normalized": "fictional text alice",
+    "terms": [
+      "text",
+      "alice"
+    ],
+    "matches": true,
+    "stale_index": null
+  },
+  {
+    "name": "actual sender only",
+    "body": "message body",
+    "message_sender": "Ёлка",
+    "query": "елка",
+    "raw_input": "message body Ёлка",
+    "normalized": "message body елка",
+    "terms": [
+      "елка"
+    ],
+    "matches": true,
+    "stale_index": null
+  },
+  {
+    "name": "conversation counterpart must not match",
+    "body": "message body",
+    "message_sender": "actual author",
+    "query": "conversation counterpart",
+    "raw_input": "message body actual author",
+    "normalized": "message body actual author",
+    "terms": [
+      "conversation",
+      "counterpart"
+    ],
+    "matches": false,
+    "stale_index": null
+  },
+  {
+    "name": "edited body stale index",
+    "body": "fresh text",
+    "message_sender": "Alice",
+    "query": "old needle",
+    "raw_input": "fresh text Alice",
+    "normalized": "fresh text alice",
+    "terms": [
+      "old",
+      "needle"
+    ],
+    "matches": false,
+    "stale_index": "old needle alice"
+  },
+  {
+    "name": "edited sender stale index",
+    "body": "stable body",
+    "message_sender": "New author",
+    "query": "former author",
+    "raw_input": "stable body New author",
+    "normalized": "stable body new author",
+    "terms": [
+      "former",
+      "author"
+    ],
+    "matches": false,
+    "stale_index": "stable body former author"
+  },
+  {
+    "name": "unicode compatibility fullwidth",
+    "body": "ＡＢＣ ﬃ",
+    "message_sender": "Straße",
+    "query": "abc ffi strasse",
+    "raw_input": "ＡＢＣ ﬃ Straße",
+    "normalized": "abc ffi strasse",
+    "terms": [
+      "abc",
+      "ffi",
+      "strasse"
+    ],
+    "matches": true,
+    "stale_index": null
+  },
+  {
+    "name": "telephone normalization",
+    "body": "Call +7 (999) 111-22-33",
+    "message_sender": "fictional",
+    "query": "79991112233",
+    "raw_input": "Call +7 (999) 111-22-33 fictional",
+    "normalized": "call 79991112233 fictional",
+    "terms": [
+      "79991112233"
+    ],
+    "matches": true,
+    "stale_index": null
+  },
+  {
+    "name": "every term required",
+    "body": "alpha only",
+    "message_sender": "fixture",
+    "query": "alpha beta",
+    "raw_input": "alpha only fixture",
+    "normalized": "alpha only fixture",
+    "terms": [
+      "alpha",
+      "beta"
+    ],
+    "matches": false,
+    "stale_index": null
+  },
+  {
+    "name": "repeated terms",
+    "body": "alpha beta",
+    "message_sender": "fixture",
+    "query": "alpha alpha",
+    "raw_input": "alpha beta fixture",
+    "normalized": "alpha beta fixture",
+    "terms": [
+      "alpha",
+      "alpha"
+    ],
+    "matches": true,
+    "stale_index": null
+  },
+  {
+    "name": "match spanning raw body sender terms",
+    "body": "alpha",
+    "message_sender": "beta",
+    "query": "alpha beta",
+    "raw_input": "alpha beta",
+    "normalized": "alpha beta",
+    "terms": [
+      "alpha",
+      "beta"
+    ],
+    "matches": true,
+    "stale_index": null
+  },
+  {
+    "name": "substring exact not word equality",
+    "body": "alphabet",
+    "message_sender": "fictional",
+    "query": "alpha",
+    "raw_input": "alphabet fictional",
+    "normalized": "alphabet fictional",
+    "terms": [
+      "alpha"
+    ],
+    "matches": true,
+    "stale_index": null
+  },
+  {
+    "name": "empty body with actual message sender",
+    "body": "",
+    "message_sender": "only author",
+    "query": "author",
+    "raw_input": " only author",
+    "normalized": "only author",
+    "terms": [
+      "author"
+    ],
+    "matches": true,
+    "stale_index": null
+  }
+]

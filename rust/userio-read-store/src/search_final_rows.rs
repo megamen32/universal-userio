@@ -28,6 +28,10 @@ pub(crate) struct SearchFinalLocator<'a> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct SearchFinalRow {
+    pub(crate) admitted_owner: String,
+    // Only internal normalized-live evidence; not additional public fields.
+    pub(crate) body_present: bool,
+    pub(crate) message_sender: Option<String>,
     pub(crate) document_id: i64,
     pub(crate) conversation_id: String,
     pub(crate) message_rowid: i64,
@@ -96,7 +100,7 @@ const QUERY: &str = "SELECT d.id,c.id,d.message_rowid,
  COALESCE(NULLIF((SELECT name FROM contact_names x WHERE x.user_id=c.user_id
    AND x.source=c.source AND x.sender=c.sender AND x.is_explicit=1),''),
    NULLIF(trim(COALESCE(p.first_name,'')||' '||COALESCE(p.last_name,'')),''),
-   NULLIF('@'||p.username,'@'),NULLIF(p.phone,''),NULLIF(n.name,''),'') AS display_name
+   NULLIF('@'||p.username,'@'),NULLIF(p.phone,''),NULLIF(n.name,''),'') AS display_name,m.sender
  FROM json_each(?2) loc
  CROSS JOIN search_documents d ON d.id=json_extract(loc.value,'$[0]')
  JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id
@@ -166,12 +170,16 @@ impl ReadStore {
                 let optional = |i: usize| -> rusqlite::Result<String> {
                     Ok(r.get::<_, Option<String>>(i)?.unwrap_or_default())
                 };
+                let body: Option<String> = r.get(4)?;
                 Ok(SearchFinalRow {
+                    admitted_owner: owner.user_id().to_owned(),
+                    body_present: body.is_some(),
+                    message_sender: r.get(17)?,
                     document_id: r.get(0)?,
                     conversation_id: r.get(1)?,
                     message_rowid: r.get(2)?,
                     message_id: optional(3)?,
-                    body: optional(4)?,
+                    body: body.unwrap_or_default(),
                     received_at: r.get(5)?,
                     source: r.get(6)?,
                     sender: r.get(7)?,

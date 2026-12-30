@@ -1,5 +1,5 @@
 CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,sender TEXT,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,PRIMARY KEY(user_id,id));
-CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,body TEXT,received_at REAL,deleted_at REAL,direction TEXT,provider_thread_id TEXT,provider_reply_to TEXT,PRIMARY KEY(user_id,source,message_id));
+CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,body TEXT,sender TEXT DEFAULT 'fixture message sender',received_at REAL,deleted_at REAL,direction TEXT,provider_thread_id TEXT,provider_reply_to TEXT,PRIMARY KEY(user_id,source,message_id));
 CREATE TABLE search_documents(id INTEGER PRIMARY KEY,user_id TEXT,conversation_id TEXT,kind TEXT,message_rowid INTEGER UNIQUE,text TEXT);
 CREATE TABLE search_profiles(user_id TEXT,conversation_id TEXT,username TEXT,first_name TEXT,last_name TEXT,phone TEXT,PRIMARY KEY(user_id,conversation_id));
 CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,is_explicit INTEGER,PRIMARY KEY(user_id,source,sender));
