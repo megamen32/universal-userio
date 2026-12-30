@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "rust/userio-core/tests/fixtures/anonymous_visitor_plan.json"
+FIXTURE = ROOT / "rust/userio-read-store/tests/fixtures/anonymous_visitor_plan.json"
 DATA = json.loads(FIXTURE.read_text())
 GENERATED = "G" * 43
 

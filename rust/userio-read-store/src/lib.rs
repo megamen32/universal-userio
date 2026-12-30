@@ -62,6 +62,9 @@ mod principal_resolution;
 // Private configured credential comparison in the authority-owned crate.
 #[allow(dead_code)]
 mod configured_auth_match;
+// Private planning only; no verified visitor adapter or admission.
+#[allow(dead_code)]
+mod anonymous_visitor_plan;
 // Unactivated stored bearer verification and shared digest.
 #[allow(dead_code)]
 mod private_token_digest;
