@@ -98,6 +98,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/contact_names_schema_migration.rs',
     'rust/userio-read-store/src/contact_names_schema_migration_tests.rs',
     'rust/userio-read-store/src/conversation_identity.rs',
+    'rust/userio-read-store/src/conversation_schema_migration.rs',
+    'rust/userio-read-store/src/conversation_schema_migration_tests.rs',
     'rust/userio-read-store/src/conversations.rs',
     'rust/userio-read-store/src/core_read_dependency_plan.rs',
     'rust/userio-read-store/src/core_read_schema.rs',
