@@ -58,7 +58,13 @@ Today BezVPN turned these short outages into a permanent one.
 - `android-s21-network-adb.service`: `status=ok target=127.0.0.1:22221 model=SM-G998B serial=R5CR702SRFP`.
 - `userio-phone` 3/3 Running. Through the pod's 18080: MCP `initialize` → `android-remote-control-mcp-s21 1.10.0`;
   `tools/call android_s21_list_storage_locations` answered with the storage list (read-only, no call, no SMS).
-- One-hour watch of the `mcp` restartCount: see the PR description.
+- One-hour watch of the `mcp` restartCount (done 30.12): stable at 142 from 04:28 MSK to 06:39 MSK (2h+). The 04:28 MSK
+  restart was not a tunnel crash: k3s on server-88 restarted (`ActiveEnterTimestamp` 04:26:07 MSK), so kubelet killed all
+  three containers together (`link`/`sms` exit 137, `mcp` ssh exit 0 — a clean close, not the crash-loop's 255).
+  Six short `mcp` restarts earlier that night (restartCount 135→142) match the documented "restarts on every real tunnel
+  outage" caveat. Full chain re-proven 30.12 06:38 MSK: from server-100 through `127.0.0.1:18080` (proxyd →
+  `userio-phone` svc → pod `mcp` ssh tunnel → phone 8080), MCP `initialize` and the read-only
+  `android_s21_list_storage_locations` answered with the storage list; no call, no SMS, no key changes, BezVPN untouched.
 
 ## Left
 
