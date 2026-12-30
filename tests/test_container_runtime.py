@@ -112,3 +112,25 @@ def test_close_kills_sigterm_ignoring_edge_without_waiting_a_full_rollout_grace(
     elapsed = time.monotonic() - started
     assert not clean
     assert elapsed < 7, f'edge shutdown took {elapsed:.1f}s'
+
+
+def test_shutdown_uses_short_sigterm_grace_for_workers(tmp_path, monkeypatch):
+    class UnresponsiveChild:
+        pid = 12345
+        returncode = None
+        def __init__(self):
+            self.timeouts = []
+        def poll(self):
+            return None
+        def wait(self, timeout=None):
+            self.timeouts.append(timeout)
+            if len(self.timeouts) == 1:
+                raise subprocess.TimeoutExpired('worker', timeout)
+            return -signal.SIGKILL
+
+    child = UnresponsiveChild()
+    supervisor = runtime.Supervisor({'processes': []}, status=tmp_path / 'status')
+    supervisor.children['worker'] = child
+    monkeypatch.setattr(runtime.os, 'killpg', lambda *_args: None)
+    supervisor.close()
+    assert child.timeouts[0] <= 3, 'worker shutdown can add a long rollout delay'

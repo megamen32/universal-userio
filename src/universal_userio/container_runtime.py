@@ -99,7 +99,7 @@ class Supervisor:
         groups = ([(n, p) for n, p in children if n != self.primary],
                   [(n, p) for n, p in children if n == self.primary])
         clean = True
-        for group, grace in zip(groups, (5, 5)):
+        for group, grace in zip(groups, (2, 2)):
             for _name, child in group:
                 if child.poll() is None:
                     os.killpg(child.pid, signal.SIGTERM)
