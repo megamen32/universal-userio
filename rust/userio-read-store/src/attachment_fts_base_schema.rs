@@ -149,3 +149,6 @@ pub(crate) fn stage_attachment_fts_base_schema(
 #[cfg(test)]
 #[path = "attachment_fts_base_schema_tests.rs"]
 mod tests;
+
+#[path = "attachment_cleanup_revision_structure.rs"]
+pub(crate) mod attachment_cleanup_revision_structure;
