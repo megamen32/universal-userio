@@ -14,10 +14,10 @@ mod search_presentation;
 mod search_hit_projection;
 // Private search display composition only; no dispatcher activation.
 #[allow(dead_code)]
-mod search_hit_composition;
+pub mod search_hit_composition;
 // Private normalized lexical preparation; unsupported unindexed path refuses.
 #[allow(dead_code)]
-mod search_normalized_terms;
+pub mod search_normalized_terms;
 // Private lexical tail; raw NFKC/full casefold remain external.
 #[allow(dead_code)]
 mod search_lexical_tail;
@@ -25,9 +25,12 @@ mod search_lexical_tail;
 #[allow(dead_code)]
 mod search_casefold_table;
 #[allow(dead_code)]
-mod search_raw_normalize;
+pub mod search_raw_normalize;
 #[allow(dead_code)]
 mod search_score;
+// Private bounded fuzzy ranking; actual complete page evidence required.
+#[allow(dead_code)]
+mod search_fuzzy_rank;
 // Internal accessible HTML event projection; tokenizer not activated.
 #[allow(dead_code)]
 mod search_html_text;

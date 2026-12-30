@@ -20,7 +20,7 @@ fn nfkc_full_casefold(raw: &str) -> String {
     result
 }
 
-pub(crate) fn normalize_search_text(raw: &str) -> String {
+pub fn normalize_search_text(raw: &str) -> String {
     prepare_lexical_tail(&nfkc_full_casefold(raw))
 }
 

@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 rusqlite = "=0.37.0"
 serde_json = "=1.0.157"
+unicode-general-category = "=0.6.0"
+userio-core = { path = "../userio-core" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.192"

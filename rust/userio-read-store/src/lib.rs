@@ -68,12 +68,23 @@ mod search_exact_revalidation;
 // Private bounded scoped fuzzy candidate pages; no search route.
 #[allow(dead_code)]
 mod search_fuzzy_page;
+// Private search request parameters; unsupported match modes remain refused.
+#[allow(dead_code)]
+mod search_request_params;
+// Private exact text-only search composition, no public route or fallback.
+#[allow(dead_code)]
+mod search_exact_composition;
 // Private already-admitted owner list read effects.
 #[allow(dead_code)]
 mod owner_list_read_effects;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;
+// Private phone audio eligibility and archive metadata; no recording availability.
+#[allow(dead_code)]
+mod phone_audio_candidate;
+#[allow(dead_code)]
+mod phone_archive_manifest;
 mod phone_history_response;
 mod phone_history_handler;
 mod phone_history_admission;
