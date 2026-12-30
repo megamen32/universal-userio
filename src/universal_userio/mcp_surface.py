@@ -751,7 +751,7 @@ class UserIOMcpSurface:
                     max_messages=int(arguments.get("max_messages") or 20000),
                 )
                 if not result:
-                    return {"ok": False, "error": "conversation not found"}
+                    raise KeyError("conversation not found")
                 markdown = str(result.pop("markdown"))
                 result["preview"] = markdown[:2000]
                 if len(markdown.encode("utf-8")) <= 32768:
@@ -985,11 +985,12 @@ class UserIOMcpSurface:
                 if conversation_id in ignored_chats:
                     return {"ok": True, "conversation": None}
                 conversation = self._store.conversation(conversation_id, user_id=user_id)
-                if conversation is not None:
-                    self._attach_task_reply_associations(
-                        conversation.get("messages", []),
-                        conversation_id=conversation_id, user_id=user_id,
-                    )
+                if conversation is None:
+                    raise KeyError("conversation not found")
+                self._attach_task_reply_associations(
+                    conversation.get("messages", []),
+                    conversation_id=conversation_id, user_id=user_id,
+                )
                 return {"ok": True, "conversation": conversation}
             if name == "userio.message.mark_seen":
                 return {"ok": True, "changed": self._store.mark_seen(
@@ -1047,7 +1048,7 @@ class UserIOMcpSurface:
             if str(error) == "connector_receipt_unknown":
                 return {"ok": False, "error": "delivery outcome is unknown; reconciliation is required before retry", "code": "delivery_outcome_unknown", "retry_allowed": False}
             from .error_formatting import format_tool_error
-            payload = {"ok": False, "error": format_tool_error(error, arguments)}
+            payload = {"ok": False, "error": format_tool_error(error)}
             code = getattr(error, "code", "")
             if code:
                 # A stable machine-readable reason. A consumer must branch on
@@ -1170,7 +1171,8 @@ class UserIOMcpSurface:
     def _required(arguments: dict[str, Any], key: str) -> str:
         value = arguments.get(key)
         if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{key} is required")
+            from .error_formatting import ToolValidationError
+            raise ToolValidationError(key, "a non-empty string", value)
         return value.strip()
 
     @staticmethod

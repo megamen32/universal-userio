@@ -483,11 +483,12 @@ class UserIOToolDispatcher:
                 conversation = self._store.conversation(
                     conversation_id, user_id=user_id,
                 )
-                if conversation is not None:
-                    self._attach_task_reply_associations(
-                        conversation.get("messages"),
-                        conversation_id=str(conversation["id"]), user_id=user_id,
-                    )
+                if conversation is None:
+                    raise KeyError("conversation not found")
+                self._attach_task_reply_associations(
+                    conversation.get("messages"),
+                    conversation_id=str(conversation["id"]), user_id=user_id,
+                )
                 return {"ok": True, "conversation": conversation}
             if name == "userio.message.mark_seen":
                 return {
@@ -714,7 +715,8 @@ class UserIOToolDispatcher:
     def _required(arguments: dict[str, Any], key: str) -> str:
         value = arguments.get(key)
         if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{key} is required")
+            from .error_formatting import ToolValidationError
+            raise ToolValidationError(key, "a non-empty string", value)
         return value.strip()
 
     @staticmethod

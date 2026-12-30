@@ -26,27 +26,32 @@ def parse_args():
     return parser.parse_args()
 
 
-def call_http(base, name, payload):
-    body = json.dumps({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": name, "arguments": payload},
-    }).encode()
-    request = urllib.request.Request(
-        base,
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": "Bearer bench-token",
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "MCP-Protocol-Version": "2026-07-28",
-            "Mcp-Method": "tools/call",
-            "Mcp-Name": name,
-            "Origin": base.rsplit("/mcp", 1)[0],
-        },
+def mcp_request(base, method, params):
+    headers = {
+        "Authorization": "Bearer bench-token",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": method,
+        "Origin": base.rsplit("/mcp", 1)[0],
+    }
+    if "name" in params:
+        headers["Mcp-Name"] = params["name"]
+    return urllib.request.Request(
+        base, method="POST", headers=headers,
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
     )
+
+
+def decode_mcp(raw):
+    text = raw.decode("utf-8")
+    if "data:" in text and not text.lstrip().startswith("{"):
+        text = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")][-1]
+    return json.loads(text)
+
+
+def call_http(base, name, payload):
+    request = mcp_request(base, "tools/call", {"name": name, "arguments": payload})
     started = time.perf_counter()
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -69,11 +74,7 @@ def call_http(base, name, payload):
             "elapsed": round(time.perf_counter() - started, 4),
         }
     try:
-        text = raw.decode("utf-8")
-        if "data:" in text and not text.lstrip().startswith("{"):
-            data_lines = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
-            text = data_lines[-1] if data_lines else text
-        payload = json.loads(text)
+        payload = decode_mcp(raw)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         return {
             "ok": False,

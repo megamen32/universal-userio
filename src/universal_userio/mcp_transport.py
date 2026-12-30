@@ -11,7 +11,7 @@ from .contracts import UserPrincipal
 from .mcp_compaction import COMPACTION_NOTE, compact_tool_result
 from .mcp_surface import TOOL_SPECS, UserIOMcpSurface
 from .mcp_annotations import tool_annotations
-from .error_formatting import format_tool_error, validate_tool_arguments
+from .error_formatting import format_tool_error, result_validation_fault, validate_tool_arguments
 
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_MODERN_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION]
@@ -142,16 +142,20 @@ def json_rpc_response(
                         )
                         params = {**params, "arguments": normalized}
                     except ValueError as error:
-                        return _tool_call_error(request_id, format_tool_error(error, tool_arguments), modern=modern)
+                        return _tool_call_error(request_id, format_tool_error(error), modern=modern)
             result = surface.dispatch(method, params, principal=principal)
             if method == "tools/call" and ignored_fields and isinstance(result, dict):
-                known = ", ".join(spec.input_schema.get("properties", {})) if spec is not None else ""
+                known = ", ".join(spec.input_schema.get("properties", {})) or "none"
                 result["warnings"] = [
-                    f"field {field} is unknown and was ignored; known: {known}"
-                    for field in ignored_fields
+                    f"field arguments: ignored unexpected fields; allowed: {known}",
                 ]
             if method == "tools/call":
                 result = dict(result)
+                if spec is not None:
+                    fault = result_validation_fault(result, spec.input_schema)
+                    if fault is not None:
+                        result.setdefault("code", result["error"])
+                        result["error"] = format_tool_error(fault)
                 media_blocks = result.pop("_mcp_content_blocks", [])
                 if compact:
                     result = compact_tool_result(params.get("name"), result)
