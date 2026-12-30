@@ -13,7 +13,7 @@ COMPACTION_NOTE = (
 # Below this many rows, saying a value once costs as much as it saves.
 _HOIST_ROWS = 3
 # A follow-up call takes these from the row itself.
-_ROW_IDS = frozenset({"id", "conversation_id", "message_id", "chat_id", "sender_id", "reply_to_id", "reply_to_provider_message_id"})
+_ROW_IDS = frozenset({"id", "conversation_id", "message_id", "chat_id", "sender_id", "reply_to_id", "reply_to_provider_message_id", "thread_id"})
 # Their answer form is set by ChatGPT, not by us.
 _FIXED_FORM_TOOLS = frozenset({"search", "fetch"})
 # (field, the field of the same row whose text it may repeat)
