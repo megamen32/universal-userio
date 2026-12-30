@@ -4,6 +4,7 @@
 //! No request dispatch, credential/provider access, navigation or grant.
 use crate::{
     search_presentation::project_search_presentation,
+    search_provider_link::prepare_provider_link,
     source_projection::{canonical_author, source_view, Author, Routing, Source},
 };
 use serde_json::{json, Value};
@@ -47,19 +48,10 @@ fn provider_id<'a>(account_ref: &str, message_id: &'a str) -> &'a str {
 }
 
 fn safe_prepared_display_link(source: &str, username: &str, link: &str) -> bool {
-    if link.is_empty() {
-        return true;
-    }
-    // Never reinterpret a prepared provider link as arbitrary navigation.
-    // The existing classifier decides its exact username and Unicode policy;
-    // this guard only checks the supported display source/shape.
-    source == "telegram"
-        && link.strip_prefix("https://t.me/").is_some_and(|suffix| {
-            !suffix.is_empty()
-                && suffix == username.trim_start_matches('@')
-                && suffix.chars().all(|c| c == '_' || c.is_alphanumeric())
-                && suffix.chars().any(|c| c.is_alphanumeric())
-        })
+    // Match the exact existing classifier instead of Rust's broader inherent
+    // Unicode alphanumeric property. Empty prepared links remain permitted.
+    // These are display strings only, never navigation or authority.
+    link.is_empty() || link == prepare_provider_link(Some(source), Some(username))
 }
 
 /// Project one full public search result without supplying access or performing
@@ -154,6 +146,15 @@ mod tests {
         for case in cases.as_array().unwrap() {
             assert_eq!(project_search_hit(prepared(case)).unwrap(), case["expected"], "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn prepared_link_guard_uses_exact_python_unicode_category() {
+        assert!(safe_prepared_display_link("telegram", "@name_2", "https://t.me/name_2"));
+        assert!(safe_prepared_display_link("telegram", "𑼄", "https://t.me/𑼄"));
+        assert!(!safe_prepared_display_link("telegram", "a\u{0345}", "https://t.me/a\u{0345}"));
+        assert!(!safe_prepared_display_link("telegram", "name", "https://t.me/other"));
+        assert!(safe_prepared_display_link("telegram", "name", ""));
     }
 
     #[test]

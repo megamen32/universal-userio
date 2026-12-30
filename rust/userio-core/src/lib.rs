@@ -17,6 +17,9 @@ mod search_score;
 // Internal accessible HTML event projection; tokenizer not activated.
 #[allow(dead_code)]
 mod search_html_text;
+// Private provider display classifier pinned to Python Unicode categories.
+#[allow(dead_code)]
+mod search_provider_link;
 // Internal live-page validation; no command or route until reviewed integration.
 #[allow(dead_code)]
 mod live_history_header;

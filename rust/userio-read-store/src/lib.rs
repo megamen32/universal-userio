@@ -23,6 +23,9 @@ mod runtime_identity_file;
 // Private request composition; no public listener or authority adapter.
 #[allow(dead_code)]
 mod private_read_http;
+// Private target parser; no listener or request admission wiring.
+#[allow(dead_code)]
+mod private_read_target;
 // Pure workspace policy response; trusted snapshot adapter remains absent.
 #[allow(dead_code)]
 mod workspace_chat_policy;

@@ -307,8 +307,8 @@ class CoreContainerPackaging(unittest.TestCase):
         with patch.object(container_release, 'output', return_value='\n'.join([MARKER, path])):
             self.assertIn(path, container_release.backend_recovery_hash_paths('with-search-presentation', {}))
 
-    def test_search_hit_score_and_html_are_revision_added_provenance(self):
-        for name in ('search_hit_projection', 'search_score', 'search_html_text'):
+    def test_search_hit_score_html_and_provider_are_revision_added_provenance(self):
+        for name in ('search_hit_projection', 'search_score', 'search_html_text', 'search_provider_link'):
             with self.subTest(name=name):
                 path = f'rust/userio-core/src/{name}.rs'
                 self.assertIn(path, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
