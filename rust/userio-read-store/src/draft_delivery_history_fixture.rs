@@ -185,3 +185,42 @@ fn latest_history_event_order_same_owner_and_no_attempt_inference() {
         Err(Unavailable::InvalidEvidence)
     );
 }
+
+#[test]
+fn historical_accepted_event_is_not_current_operation_or_receipt() {
+    let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();
+    let detail = VerifiedDetail {
+        owner: &owner,
+        raw_conversation: "alias",
+        canonical: "chat",
+        account: "account",
+        source: "telegram",
+        peer: "peer",
+        admitted: true,
+    };
+    let mut draft = ObservedDraft {
+        detail: &detail,
+        owner: "fictional-owner",
+        draft: "draft",
+        status: "delivery_unknown",
+        generation: 2,
+        receipt: "",
+        expiry_completed: true,
+    };
+    let fixture = Fixture::new().unwrap();
+    fixture.db.execute_batch("INSERT INTO draft_delivery_reconciliation_events(user_id,draft_id,checked_at,automatic,previous_status,previous_delivery_state,new_status,new_delivery_state,resolution,reason,evidence_json) VALUES ('fictional-owner','draft',10,0,'sending','claimed','approved','delivered','accepted','historical fixture','{\"receipt\":\"fictional-old-receipt\",\"operation_id\":\"fictional-old-operation\",\"generation\":1}'); PRAGMA query_only=ON;").unwrap();
+    let history = fixture.read(&detail, &draft).unwrap();
+    assert_eq!(history["delivery_history"][0]["resolution"], "accepted");
+    assert_eq!(
+        history["delivery_history"][0]["evidence"]["receipt"],
+        "fictional-old-receipt"
+    );
+    for key in ["receipt", "operation_id", "sent", "retry_allowed"] {
+        assert!(history.get(key).is_none());
+    }
+    draft.receipt = "fictional-old-receipt";
+    assert_eq!(
+        fixture.read(&detail, &draft),
+        Err(Unavailable::MissingOrChanged)
+    );
+}

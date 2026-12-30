@@ -282,3 +282,43 @@ fn existing_mail_transport_acceptance_is_not_delivery_confirmation() {
         Err(Unavailable::MissingOrChanged)
     );
 }
+
+#[test]
+fn accepted_historical_event_cannot_supply_a_current_replay_receipt() {
+    let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();
+    let request = VerifiedReplay {
+        owner: &owner,
+        path: ApprovalPath::ExplicitMcp,
+        draft: "fixture-draft",
+        body: "reviewed",
+        conversation: "fixture-chat",
+        source: "telegram",
+        route: "fixture-route",
+        account: "fixture-account",
+        peer: "fixture-peer",
+        admitted: true,
+        send_policy_enabled: true,
+        existing_approval_fact: true,
+        exact_empty_attachments_observed: true,
+    };
+    let fixture = Fixture::new().unwrap();
+    fixture.db.execute_batch("CREATE TABLE draft_delivery_reconciliation_events(user_id TEXT,draft_id TEXT,resolution TEXT,evidence_json TEXT); INSERT INTO draft_delivery_reconciliation_events VALUES ('fictional-owner','fixture-draft','accepted','{\"receipt\":\"fixture-receipt\",\"operation_id\":\"fictional-old-operation\",\"generation\":3}'); UPDATE drafts SET status='delivery_unknown',outbox_receipt=NULL,delivery_state='unknown',delivery_attempt_generation=4 WHERE user_id='fictional-owner' AND id='fixture-draft'; PRAGMA query_only=ON;").unwrap();
+    let mut observed = ApprovedObservation {
+        request: &request,
+        owner: "fictional-owner",
+        draft: "fixture-draft",
+        receipt: "fixture-receipt",
+        generation: 3,
+        approved_at: 123.0,
+        committed_read: true,
+    };
+    assert_eq!(
+        fixture.read(&request, &observed),
+        Err(Unavailable::MissingOrChanged)
+    );
+    observed.generation = 4;
+    assert_eq!(
+        fixture.read(&request, &observed),
+        Err(Unavailable::MissingOrChanged)
+    );
+}
