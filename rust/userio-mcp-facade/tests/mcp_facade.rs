@@ -178,3 +178,34 @@ fn an_unreachable_or_refusing_connector_shows_nothing() {
                json!({"account_ref":"acct-w","status":"unavailable","operations":[]}));
     assert_eq!(other.executes().len(), 0);
 }
+
+#[test]
+fn one_interactive_tool_routes_send_readback_and_taps_without_resending() {
+    let op = "message.buttons";
+    let p = Provider::losing_send_answers("swift", "tok-swift", &[op]);
+    let mut mcp = Mcp::start(json!({"timeout_ms":400,"connectors":[
+        binding(&p, "acct-ui", &[op]), binding(&p, "acct-read", &[])]}));
+    assert_eq!(names(&mcp.tools()), ["accounts", "message_buttons"]);
+    assert_eq!(accounts_of(&mcp.tools(), "message_buttons"), ["acct-ui"]);
+
+    let mut send = json!({"account_ref":"acct-read","mode":"send","chat_id":"isolated",
+        "request_id":"one","text":"Reminder","buttons":[{"id":"done","text":"Done"},{"id":"later","text":"Later"}]});
+    assert_eq!(refusal(&mcp.call("message_buttons", send.clone())), ("forbidden".into(), "none".into()));
+    assert_eq!(p.count(op), 0);
+    send["account_ref"] = json!("acct-ui");
+    let r = mcp.call("message_buttons", send);
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(r["structuredContent"]["result"]["message_ref"], "swift-1");
+
+    let poll = mcp.call("message_buttons", json!({"account_ref":"acct-ui","mode":"poll","chat_id":"isolated"}));
+    assert_eq!(poll["structuredContent"]["result"]["events"][0]["button_id"], "done");
+    assert_eq!(poll["structuredContent"]["result"]["next_cursor"], 1);
+
+    let ex = p.executes();
+    assert_eq!(ex.len(), 3);
+    assert_eq!(ex[0]["input"]["mode"], "send");
+    assert_eq!(ex[0]["input"]["buttons"].as_array().unwrap().len(), 2);
+    assert_eq!(ex[1]["input"], json!({"mode":"status","chat_id":"isolated"}));
+    assert_eq!(ex[1]["request_id"], ex[0]["request_id"]);
+    assert_eq!(ex[2]["input"], json!({"mode":"poll","chat_id":"isolated","cursor":0}));
+}
