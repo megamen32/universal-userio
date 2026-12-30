@@ -3,6 +3,8 @@
 
 pub mod command;
 pub mod read_contract;
+// Pure compact display of an already selected JSON result, no route.
+pub mod mcp_compaction;
 // Private restricted route gates only; no principal construction or admission.
 #[allow(dead_code)]
 mod restricted_route_policy;
