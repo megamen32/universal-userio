@@ -192,6 +192,9 @@ mod draft_delete_contract;
 // Private pending list projection after separate verified owner-wide expiry.
 #[allow(dead_code)]
 mod pending_draft_list;
+// Read-only existing draft notification selection, not an external effect.
+#[allow(dead_code)]
+mod draft_notification_read;
 // Private poll observation effect; no writable runtime composition.
 #[allow(dead_code)]
 mod poll_observation_effect;
