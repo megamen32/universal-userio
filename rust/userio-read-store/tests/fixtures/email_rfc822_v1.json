@@ -1,0 +1,198 @@
+[
+  {
+    "name": "text_offset",
+    "raw": "From: Fixture Person <fixture@example.invalid>\r\nMessage-ID: <one@example.invalid>\r\nIn-Reply-To: <parent@example.invalid>\r\nDate: Tue, 29 Dec 2026 23:11:07 +0300\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nHello fixture",
+    "expected": {
+      "uid": 1,
+      "sender": "fixture@example.invalid",
+      "body": "Hello fixture",
+      "message_id": "<one@example.invalid>",
+      "reply_to_message_id": "<parent@example.invalid>",
+      "date": "2026-12-29T23:11:07+03:00",
+      "attachments": []
+    }
+  },
+  {
+    "name": "html_not_body",
+    "raw": "From: sender@example.invalid\r\nMessage-ID: <html@example.invalid>\r\nDate: 29 Dec 2026 11:00 -0000\r\nContent-Type: text/html\r\n\r\n<b>fixture</b>",
+    "expected": {
+      "uid": 2,
+      "sender": "sender@example.invalid",
+      "body": "",
+      "message_id": "<html@example.invalid>",
+      "reply_to_message_id": null,
+      "date": "2026-12-29T11:00:00",
+      "attachments": []
+    }
+  },
+  {
+    "name": "multipart_precedence",
+    "raw": "From: sender@example.invalid\r\nContent-Type: multipart/mixed; boundary=example-boundary\r\nMIME-Version: 1.0\r\n\r\nPreamble\r\n--example-boundary\r\nContent-Type: text/html\r\n\r\n<p>ignore</p>\r\n--example-boundary\r\nContent-Type: text/plain\r\n\r\n\r\n--example-boundary\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nfixture=20body=E9\r\n--example-boundary\r\nContent-Type: text/plain\r\n\r\nignore second body\r\n--example-boundary\r\nContent-Type: application/octet-stream; name=first.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nZml4dHVyZQ==\r\n--example-boundary\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename=\"second.png\"\r\n\r\nfixture attachment\r\n--example-boundary--\r\n",
+    "expected": {
+      "uid": 3,
+      "sender": "sender@example.invalid",
+      "body": "fixture body�",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": [
+        {
+          "filename": "first.bin",
+          "media_type": "application/octet-stream"
+        },
+        {
+          "filename": "second.png",
+          "media_type": "image/png"
+        }
+      ]
+    }
+  },
+  {
+    "name": "invalid_base64_then_valid",
+    "raw": "From: sender@example.invalid\r\nDate: invalid date\r\nMessage-ID: <invalid-encoding@example.invalid>\r\nIn-Reply-To: <a@example.invalid>\r\nIn-Reply-To: <b@example.invalid>\r\nContent-Type: multipart/mixed; boundary=fixture\r\n\r\n--fixture\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n%%%%\r\n--fixture\r\nContent-Type: text/plain\r\n\r\nvalid after malformed part\r\n--fixture--\r\n",
+    "expected": {
+      "uid": 4,
+      "sender": "sender@example.invalid",
+      "body": "valid after malformed part",
+      "message_id": "<invalid-encoding@example.invalid>",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": []
+    }
+  },
+  {
+    "name": "unpadded_base64_utf8_replacement",
+    "raw": "From: sender@example.invalid\r\nDate: 29 Dec 26 11:00:00 GMT\r\nIn-Reply-To: <a@example.invalid> <b@example.invalid>\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n/w",
+    "expected": {
+      "uid": 5,
+      "sender": "sender@example.invalid",
+      "body": "�",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": "2026-12-29T11:00:00+00:00",
+      "attachments": []
+    }
+  },
+  {
+    "name": "malformed_base64_raw_preserved",
+    "raw": "From: sender@example.invalid\r\nContent-Transfer-Encoding: base64\r\n\r\na",
+    "expected": {
+      "uid": 6,
+      "sender": "sender@example.invalid",
+      "body": "a",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": []
+    }
+  },
+  {
+    "name": "single_plain_filename",
+    "raw": "From: sender@example.invalid\r\nContent-Type: text/plain; name=filename.txt\r\nContent-Disposition: attachment; filename=filename.txt\r\n\r\nstill plain legacy body",
+    "expected": {
+      "uid": 7,
+      "sender": "sender@example.invalid",
+      "body": "still plain legacy body",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": []
+    }
+  },
+  {
+    "name": "single_attachment_ignored",
+    "raw": "From: sender@example.invalid\r\nContent-Type: application/octet-stream; name=filename.bin\r\nContent-Disposition: attachment; filename=filename.bin\r\n\r\nnot legacy body",
+    "expected": {
+      "uid": 8,
+      "sender": "sender@example.invalid",
+      "body": "",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": []
+    }
+  },
+  {
+    "name": "encoded_id_is_not_promoted",
+    "raw": "From: sender@example.invalid\r\nMessage-ID: =?utf-8?Q?=3Cfixture=40example.invalid=3E?=\r\nIn-Reply-To: =?utf-8?Q?=3Cfixture=40example.invalid=3E?=\r\n\r\nfixture",
+    "expected": {
+      "uid": 9,
+      "sender": "sender@example.invalid",
+      "body": "fixture",
+      "message_id": "=?utf-8?Q?=3Cfixture=40example.invalid=3E?=",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": []
+    }
+  },
+  {
+    "name": "date_unknown_zone",
+    "raw": "Date: 29 Dec 2026 12:34:56 X\r\n\r\nmissing sender",
+    "expected": {
+      "uid": 10,
+      "sender": "",
+      "body": "missing sender",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": "2026-12-29T12:34:56",
+      "attachments": []
+    }
+  },
+  {
+    "name": "date_legacy_two_digit_year",
+    "raw": "Date: 29 Dec 68 12:34:56 +0545\r\n\r\nfixture",
+    "expected": {
+      "uid": 11,
+      "sender": "",
+      "body": "fixture",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": "2068-12-29T12:34:56+05:45",
+      "attachments": []
+    }
+  },
+  {
+    "name": "date_malformed",
+    "raw": "Date: 31 Feb 2026 11:00:00 +0000\r\n\r\nfixture",
+    "expected": {
+      "uid": 12,
+      "sender": "",
+      "body": "fixture",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": []
+    }
+  },
+  {
+    "name": "nested_message",
+    "raw": "From: sender@example.invalid\r\nContent-Type: multipart/mixed; boundary=nested-fixture\r\n\r\n--nested-fixture\r\nContent-Type: message/rfc822\r\n\r\nFrom: nested@example.invalid\r\nContent-Type: text/plain\r\n\r\nnested fixture body\r\n--nested-fixture--\r\n",
+    "expected": {
+      "uid": 13,
+      "sender": "sender@example.invalid",
+      "body": "nested fixture body",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": []
+    }
+  },
+  {
+    "name": "attachment_rfc2231",
+    "raw": "From: sender@example.invalid\r\nContent-Type: multipart/mixed; boundary=attachment-fixture\r\n\r\n--attachment-fixture\r\nContent-Type: text/plain\r\n\r\nfixture\r\n--attachment-fixture\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=utf-8''caf%C3%A9.txt\r\n\r\nfixture bytes\r\n--attachment-fixture--\r\n",
+    "expected": {
+      "uid": 14,
+      "sender": "sender@example.invalid",
+      "body": "fixture",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": [
+        {
+          "filename": "café.txt",
+          "media_type": "application/octet-stream"
+        }
+      ]
+    }
+  }
+]
