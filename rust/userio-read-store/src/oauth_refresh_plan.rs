@@ -175,3 +175,7 @@ mod tests;
 #[cfg(test)]
 #[path = "oauth_refresh_same_store_fixture_tests.rs"]
 mod same_store_fixture_tests;
+
+#[cfg(test)]
+#[path = "oauth_refresh_transaction_fixture_tests.rs"]
+mod transaction_fixture_tests;

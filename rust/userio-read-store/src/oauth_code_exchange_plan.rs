@@ -191,3 +191,7 @@ mod tests;
 #[cfg(test)]
 #[path = "oauth_code_read_fixture_tests.rs"]
 mod read_fixture_tests;
+
+#[cfg(test)]
+#[path = "oauth_code_transaction_fixture_tests.rs"]
+mod transaction_fixture_tests;
