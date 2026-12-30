@@ -1,0 +1,141 @@
+use super::*;
+use crate::{workspace_chat_policy::ReadCapabilityFact, AdmittedOwner};
+
+fn fixture() -> ReadStore {
+    super::super::tests::fixture_with_extra(include_str!(
+        "../tests/fixtures/ordinary_history_completion.sql"
+    ))
+}
+
+fn observed_expiry<'f, 'a, 'r>(
+    admitted: &'f AdmittedOrdinaryHistory<'a, 'r>,
+    store: &'a ReadStore,
+) -> CurrentOrdinaryExpiry<'f, 'a, 'r> {
+    CurrentOrdinaryExpiry {
+        request: admitted,
+        completed: CompletedPendingDraftExpiry::for_synthetic_fixture(admitted.owner, store),
+    }
+}
+
+#[test]
+fn exact_complete_subset_and_explicit_partial_dependencies() {
+    let store = fixture();
+    let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+    let before: i64 = store
+        .connection
+        .query_row("SELECT total_changes()", [], |r| r.get(0))
+        .unwrap();
+    let cases: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/ordinary_history_completion.json"
+    ))
+    .unwrap();
+    for case in cases.as_array().unwrap() {
+        let admitted = AdmittedOrdinaryHistory {
+            owner: &owner,
+            read: ReadCapabilityFact::Enabled,
+            raw_conversation_id: case["id"].as_str().unwrap(),
+        };
+        let result = store
+            .complete_ordinary_history(&admitted, Some(observed_expiry(&admitted, &store)))
+            .unwrap();
+        match result {
+            OrdinaryCompletion::Complete(body) => {
+                assert_eq!(case["outcome"], "complete");
+                assert_eq!(body, case["body"]);
+            }
+            OrdinaryCompletion::Partial {
+                header,
+                messages,
+                missing,
+            } => {
+                assert_eq!(case["outcome"], "partial");
+                assert_eq!(header, case["header"]);
+                assert_eq!(json!(messages), case["messages"]);
+                let labels: Vec<_> = missing
+                    .iter()
+                    .map(|reason| match reason {
+                        MissingEnrichment::AllDraftDetails => "drafts",
+                        MissingEnrichment::TelegramEditCapability => "can_edit",
+                        MissingEnrichment::CallAudio => "call_audio",
+                    })
+                    .collect();
+                assert_eq!(json!(labels), case["missing"]);
+                assert!(header.get("drafts").is_none());
+            }
+            OrdinaryCompletion::Missing => assert_eq!(case["outcome"], "missing"),
+            OrdinaryCompletion::UnsupportedPhone => assert_eq!(case["outcome"], "phone"),
+        }
+    }
+    let after: i64 = store
+        .connection
+        .query_row("SELECT total_changes()", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn missing_or_foreign_expiry_and_exact_request_mismatch_refuse_before_read() {
+    let store = fixture();
+    let other_store = fixture();
+    let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+    let same_text_other_fact = AdmittedOwner::from_admission("owner-a").unwrap();
+    let a = AdmittedOrdinaryHistory {
+        owner: &owner,
+        read: ReadCapabilityFact::Enabled,
+        raw_conversation_id: "max-group",
+    };
+    let same_request_different_instance = AdmittedOrdinaryHistory {
+        owner: &owner,
+        read: ReadCapabilityFact::Enabled,
+        raw_conversation_id: "max-group",
+    };
+    assert!(matches!(
+        store.complete_ordinary_history(&a, None),
+        Err(CompletionError::MissingCurrentExpiry)
+    ));
+    assert!(matches!(
+        store.complete_ordinary_history(
+            &a,
+            Some(observed_expiry(&same_request_different_instance, &store))
+        ),
+        Err(CompletionError::ExpiryRequestOrScopeMismatch)
+    ));
+    assert!(matches!(
+        store.complete_ordinary_history(&a, Some(observed_expiry(&a, &other_store))),
+        Err(CompletionError::ExpiryRequestOrScopeMismatch)
+    ));
+    let wrong_owner = CurrentOrdinaryExpiry {
+        request: &a,
+        completed: CompletedPendingDraftExpiry::for_synthetic_fixture(
+            &same_text_other_fact,
+            &store,
+        ),
+    };
+    assert!(matches!(
+        store.complete_ordinary_history(&a, Some(wrong_owner)),
+        Err(CompletionError::ExpiryRequestOrScopeMismatch)
+    ));
+
+    let unavailable = ReadStore {
+        connection: rusqlite::Connection::open_in_memory().unwrap(),
+    };
+    let denied = AdmittedOrdinaryHistory {
+        owner: &owner,
+        read: ReadCapabilityFact::Disabled,
+        raw_conversation_id: "max-group",
+    };
+    assert!(matches!(
+        unavailable.complete_ordinary_history(&denied, None),
+        Err(CompletionError::Stored(
+            OrdinaryEnrichmentError::ReadCapabilityDisabled
+        ))
+    ));
+    assert!(matches!(
+        unavailable.complete_ordinary_history(&a, None),
+        Err(CompletionError::MissingCurrentExpiry)
+    ));
+    assert!(matches!(
+        unavailable.complete_ordinary_history(&a, Some(observed_expiry(&a, &unavailable))),
+        Err(CompletionError::Stored(OrdinaryEnrichmentError::Storage(_)))
+    ));
+}

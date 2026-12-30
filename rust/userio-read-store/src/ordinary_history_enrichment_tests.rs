@@ -2,6 +2,10 @@ use super::*;
 use rusqlite::Connection;
 
 fn fixture() -> ReadStore {
+    fixture_with_extra("")
+}
+
+pub(super) fn fixture_with_extra(extra: &str) -> ReadStore {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE conversations(user_id TEXT,id TEXT,conversation_key TEXT,route_id TEXT,
@@ -28,6 +32,7 @@ fn fixture() -> ReadStore {
         "../tests/fixtures/ordinary_history_enrichment.sql"
     ))
     .unwrap();
+    db.execute_batch(extra).unwrap();
     db.execute_batch("PRAGMA query_only=ON;").unwrap();
     ReadStore { connection: db }
 }

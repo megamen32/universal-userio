@@ -299,46 +299,62 @@ impl ReadStore {
         &self,
         admitted: &AdmittedOrdinaryHistory<'_, '_>,
     ) -> Result<EnrichedStoredHistory, OrdinaryEnrichmentError> {
-        match admitted.read {
-            ReadCapabilityFact::Enabled => {}
-            ReadCapabilityFact::Disabled => {
-                return Err(OrdinaryEnrichmentError::ReadCapabilityDisabled)
-            }
-            ReadCapabilityFact::Unverified => {
-                return Err(OrdinaryEnrichmentError::ReadCapabilityUnverified)
-            }
-        }
+        require_read(admitted)?;
         let snapshot = self.connection.unchecked_transaction()?;
-        let result = match ordinary_stored_history_in_snapshot(
-            &snapshot,
-            admitted.owner,
-            admitted.raw_conversation_id,
-        )? {
-            OrdinaryStoredHistory::Missing => EnrichedStoredHistory::Missing,
-            OrdinaryStoredHistory::UnsupportedPhone => EnrichedStoredHistory::UnsupportedPhone,
-            OrdinaryStoredHistory::Stored {
-                conversation_id,
-                messages,
-            } => {
-                let header = read_header(&snapshot, admitted.owner, &conversation_id)?;
-                if header.source == "phone" || header.id != conversation_id {
-                    return Err(OrdinaryEnrichmentError::InvalidStoredFacts);
-                }
-                let projected_header = project_header(&snapshot, admitted.owner, &header)?;
-                let messages = messages
-                    .into_iter()
-                    .map(|message| project_message(&snapshot, admitted.owner, &header, message))
-                    .collect::<Result<Vec<_>, _>>()?;
-                EnrichedStoredHistory::Stored {
-                    header: projected_header,
-                    messages,
-                }
-            }
-        };
+        let result = enriched_history_in_snapshot(&snapshot, admitted)?;
         snapshot.commit()?;
         Ok(result)
     }
 }
+
+fn require_read(admitted: &AdmittedOrdinaryHistory<'_, '_>) -> Result<(), OrdinaryEnrichmentError> {
+    match admitted.read {
+        ReadCapabilityFact::Enabled => {}
+        ReadCapabilityFact::Disabled => {
+            return Err(OrdinaryEnrichmentError::ReadCapabilityDisabled)
+        }
+        ReadCapabilityFact::Unverified => {
+            return Err(OrdinaryEnrichmentError::ReadCapabilityUnverified)
+        }
+    }
+    Ok(())
+}
+
+fn enriched_history_in_snapshot(
+    connection: &Connection,
+    admitted: &AdmittedOrdinaryHistory<'_, '_>,
+) -> Result<EnrichedStoredHistory, OrdinaryEnrichmentError> {
+    let result = match ordinary_stored_history_in_snapshot(
+        connection,
+        admitted.owner,
+        admitted.raw_conversation_id,
+    )? {
+        OrdinaryStoredHistory::Missing => EnrichedStoredHistory::Missing,
+        OrdinaryStoredHistory::UnsupportedPhone => EnrichedStoredHistory::UnsupportedPhone,
+        OrdinaryStoredHistory::Stored {
+            conversation_id,
+            messages,
+        } => {
+            let header = read_header(connection, admitted.owner, &conversation_id)?;
+            if header.source == "phone" || header.id != conversation_id {
+                return Err(OrdinaryEnrichmentError::InvalidStoredFacts);
+            }
+            let projected_header = project_header(connection, admitted.owner, &header)?;
+            let messages = messages
+                .into_iter()
+                .map(|message| project_message(connection, admitted.owner, &header, message))
+                .collect::<Result<Vec<_>, _>>()?;
+            EnrichedStoredHistory::Stored {
+                header: projected_header,
+                messages,
+            }
+        }
+    };
+    Ok(result)
+}
+
+#[path = "ordinary_history_completion.rs"]
+mod completion;
 
 #[cfg(test)]
 #[path = "ordinary_history_enrichment_tests.rs"]
