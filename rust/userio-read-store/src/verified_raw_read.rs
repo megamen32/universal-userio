@@ -93,6 +93,10 @@ where
 mod ai_preference_tests;
 
 #[cfg(test)]
+#[path = "verified_raw_send_preference_tests.rs"]
+mod send_preference_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{

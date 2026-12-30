@@ -66,6 +66,9 @@ pub(crate) enum VerifiedOwnerTarget<'r> {
     AiPreference {
         query: &'r [(&'r str, &'r str)],
     },
+    SendPreference {
+        query: &'r [(&'r str, &'r str)],
+    },
     Conversations {
         query: &'r [(&'r str, &'r str)],
     },
@@ -178,6 +181,21 @@ impl<'a> OwnerGetAdmission<'a> for VerifiedReadAdmission<'a, '_> {
         }
         // Status metadata is independent of permission to read content or
         // invoke models. The exact existing authority decision is required.
+        Ok(self.owner)
+    }
+
+    fn admit_send_preference(
+        &self,
+        query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        let VerifiedOwnerTarget::SendPreference { query: bound } = &self.target else {
+            return Err(OwnerReadError::Denied);
+        };
+        if *bound != query {
+            return Err(OwnerReadError::Denied);
+        }
+        // Existing verified direct-owner metadata target only; the queried
+        // setting cannot modify this fact or enable an actual send.
         Ok(self.owner)
     }
 
