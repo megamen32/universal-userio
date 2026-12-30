@@ -325,24 +325,3 @@ def test_disabled_or_unwired_route_fails_closed(tmp_path):
         unwired.admit(payload())
     assert route(tmp_path, FakeAsterisk(clock), clock).readiness() == {
         'ready': True, 'dial_deadline': True, 'confirmed_answer': True, 'protocol': PROTOCOL}
-
-
-def test_route_for_resumes_admitted_rows_after_restart(tmp_path, monkeypatch):
-    import time
-    phone = FakeAsterisk(time.time, [{'kind': 'input', 'method': 'dtmf', 'value': '2'}, YES])
-    database = tmp_path / 'question-calls.sqlite'
-    first = QuestionCallRoute(database, phone, CONFIG)
-    first.admit(payload(not_after=time.time() + 600))
-    values = {'ENABLED': '1', 'ACCOUNT': CONFIG.account_ref, 'TARGET_REF': CONFIG.target_ref,
-              'ACTOR': CONFIG.actor, 'STORE_GENERATION': CONFIG.store_generation,
-              'ALLOWED_HOURS': '00:00-24:00', 'DB': str(database)}
-    class Service:
-        _manual_send_lock = threading.Lock()
-        _question_phone_adapter = phone
-    resumed = route_for(Service(), {f'USERIO_QUESTION_PHONE_{key}': value for key, value in values.items()})
-    for _ in range(100):
-        if resumed.readback('att-1').get('state') == 'confirmed':
-            break
-        time.sleep(0.01)
-    assert resumed.readback('att-1')['state'] == 'confirmed'
-    assert len(phone.originated) == 1

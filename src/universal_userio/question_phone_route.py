@@ -254,8 +254,6 @@ def route_for(service, env=os.environ) -> QuestionCallRoute:
             cached = service._question_phone_route = QuestionCallRoute(database, adapter, config)
             resume = True
         cached.config = config
-    if resume:
-        threading.Thread(target=cached.drain, name='question-phone-resume', daemon=True).start()
     return cached
 
 

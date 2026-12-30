@@ -1022,9 +1022,6 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
         else:
             exact = []
         selected=[(dict(r),'exact') for r in exact] if match_type!='fuzzy' else []
-        # Do not hold the shared store lock while reading/ranking large fuzzy
-        # histories. Reacquire it before the final projection below.
-        store._lock.release()
         if match_type!='exact' and (match_type == 'fuzzy' or len(exact) < limit):
             # Contacts are small and must not be truncated. Message typos use
             # the global trigram ranking before applying the conversation scope.
@@ -1081,7 +1078,6 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                 if cid not in found or rank<found[cid][0]: found[cid]=(rank,dict(r))
             fuzzy=[(r,'fuzzy') for _,r in sorted(found.values(),key=lambda x:x[0])]
             selected+=fuzzy[offset:offset+limit] if match_type=='fuzzy' else fuzzy[:max(0,limit-len(selected))]
-        store._lock.acquire()
         results=[]
         latest_by_chat, unread_by_chat = _conversation_context(
             store, uid, [str(row['conversation_id']) for row, _ in selected]

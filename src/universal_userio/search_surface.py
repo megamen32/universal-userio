@@ -94,10 +94,9 @@ def search_tool_response(store: Any, arguments: Mapping[str, Any], *, user_id: s
                          query: str | None = None) -> dict[str, Any]:
     options = normalize_search_arguments(arguments)
     if options['scope'] == 'conversation':
-        # Search owns its short SQLite critical sections. Do not hold the store
-        # lock across fuzzy ranking or semantic coverage work.
-        return _search_tool_response(store, arguments, user_id=user_id,
-                                     source=source, ignored=ignored, query=query)
+        with store._lock:
+            return _search_tool_response(store, arguments, user_id=user_id,
+                                         source=source, ignored=ignored, query=query)
     return _search_tool_response(store, arguments, user_id=user_id,
                                  source=source, ignored=ignored, query=query)
 
