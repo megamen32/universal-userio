@@ -45,6 +45,9 @@ mod telegram_state_schema_migration;
 // Unactivated fixed additive draft schema; isolated caller-owned transaction.
 #[allow(dead_code)]
 mod draft_schema_migration;
+// Private fixed contact and draft CREATE only, no runtime activation.
+#[allow(dead_code)]
+mod contact_draft_base_schema;
 mod conversation_schema_migration;
 // Private local reconciliation pagination hint, never delivery evidence.
 #[allow(dead_code)]
