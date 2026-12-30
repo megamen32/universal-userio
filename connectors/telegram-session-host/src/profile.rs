@@ -55,7 +55,7 @@ fn change(x: &V) -> Result<Change> {
     })
 }
 
-impl App {
+impl AccountApp {
     pub(super) fn own_profile(&self) -> Result<V> {
         let full = self.submit("get_full_user", json!({"user_id":null}), None)?;
         let me = &full["user"];

@@ -343,12 +343,12 @@ impl AccountApp {
     }
 }
 
-struct App {
+struct Router {
     accounts: std::collections::HashMap<String, Arc<AccountApp>>,
     default: String,
 }
 
-impl App {
+impl Router {
     fn account_for(&self, account_ref: &str) -> Option<&Arc<AccountApp>> {
         self.accounts.get(account_ref)
     }
@@ -462,7 +462,7 @@ fn main() -> Result<()> {
             thread::sleep(Duration::from_secs(1));
         }
     });
-    let app = App {
+    let app = Router {
         accounts: [(account_app.account.clone(), account_app.clone())].into_iter().collect(),
         default: account_app.account.clone(),
     };
