@@ -35,6 +35,9 @@ mod web_session_projection;
 // Synthetic parser candidate only; native verification pending.
 #[cfg(test)]
 mod web_session_cookie;
+// Unactivated bridge transaction plan, no consume or session creation.
+#[allow(dead_code)]
+mod web_ticket_redemption_plan;
 // Private verified direct owner facts; no credential boundary or listener.
 #[allow(dead_code)]
 mod verified_read_admission;
