@@ -58,14 +58,6 @@ fn utc_iso(date: UtcDate) -> Result<String, SmsProjectionError> {
     Ok(iso)
 }
 
-fn sms_sdk_summary(summary: &SmsChatSummary) -> Value {
-    // Same exact SDK fields as adapter_read_sdk in the core crate, which is
-    // crate-private. A single shared DTO exporter can be integrated later;
-    // this module does not change it or infer absent fields.
-    json!({ "id": summary.id, "title": summary.title, "username": summary.username,
-        "kind": summary.kind, "unread_count": summary.unread_count })
-}
-
 fn sms_sdk_message(message: &SmsChatMessage) -> Result<Value, SmsProjectionError> {
     let date = message.date.map(utc_iso).transpose()?;
     Ok(json!({
@@ -87,7 +79,7 @@ pub(crate) fn read_sms_sdk<E: SmsReadEffects>(
     let projection = |error| SmsSdkError::Read(SmsReadError::Projection(error));
     match request {
         SmsSdkRead::ListChats => sms_read_adapter::list_chats(effects)
-            .map(|rows| Value::Array(rows.iter().map(sms_sdk_summary).collect()))
+            .map(|rows| Value::Array(rows.iter().map(SmsChatSummary::to_sdk_value).collect()))
             .map_err(SmsSdkError::Read),
         SmsSdkRead::History { peer, limit } => {
             let rows =

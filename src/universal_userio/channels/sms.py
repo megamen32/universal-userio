@@ -30,14 +30,39 @@ def _row_sender(row) -> str:
     return str(getattr(row, "sender", "") or "").lstrip("+")
 
 
+_CONFIGURED_PROJECTION = object()
+
+
+def _native_sms_chat_summaries(rows, evaluator) -> list[ChatSummary]:
+    """Project the existing decoded page, without accessing the provider."""
+    from universal_userio.rust_core_binding import CoreBindingError, evaluate_result
+
+    # Keep the existing peer normalization; only the summary projection moves.
+    senders = [_row_sender(row) for row in rows]
+    result = evaluate_result(evaluator, "adapter.sms.list_chats", {"senders": senders})
+    expected_ids = list(dict.fromkeys(sender for sender in senders if sender))
+    if type(result) is not list or len(result) != len(expected_ids):
+        raise CoreBindingError()
+    for summary, expected_id in zip(result, expected_ids):
+        if (type(summary) is not dict
+                or set(summary) != {"id", "title", "username", "kind", "unread_count"}
+                or type(summary["id"]) is not str or summary["id"] != expected_id
+                or summary["title"] != expected_id or summary["username"] is not None
+                or summary["kind"] != "dm" or type(summary["unread_count"]) is not int
+                or summary["unread_count"] != 0):
+            raise CoreBindingError()
+    return [ChatSummary(**summary) for summary in result]
+
+
 class AndroidSmsChannel:
     """Universal SMS channel backed by one Android SMS Gateway instance."""
 
     platform = "sms"
     capabilities = frozenset({"read", "send"})
 
-    def __init__(self, client: object) -> None:
+    def __init__(self, client: object, *, projection_evaluator=_CONFIGURED_PROJECTION) -> None:
         self._client = client
+        self._projection_evaluator = projection_evaluator
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AndroidSmsChannel":
@@ -72,6 +97,12 @@ class AndroidSmsChannel:
 
     async def list_chats(self) -> list[ChatSummary]:
         rows = await asyncio.to_thread(self._client.inbound)
+        if self._projection_evaluator is _CONFIGURED_PROJECTION:
+            from universal_userio.rust_core_binding import configured_read_evaluator
+            self._projection_evaluator = configured_read_evaluator()
+        if self._projection_evaluator is not None:
+            return _native_sms_chat_summaries(rows, self._projection_evaluator)
+        # REMOVE_AFTER 2027-03-31: explicit Python rollback for SMS summary projection.
         chats: dict[str, ChatSummary] = {}
         for row in rows:
             sender = _row_sender(row)

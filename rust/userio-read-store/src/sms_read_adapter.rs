@@ -6,7 +6,7 @@
 //! SDK history semantics and grants no access to a mailbox.
 
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+pub use userio_core::SmsChatSummary;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SmsInboundRequest;
@@ -22,15 +22,6 @@ pub struct SmsInboundRow {
 pub trait SmsReadEffects {
     type Error;
     fn inbound(&mut self, request: SmsInboundRequest) -> Result<Vec<SmsInboundRow>, Self::Error>;
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SmsChatSummary {
-    pub id: String,
-    pub title: String,
-    pub username: Option<String>,
-    pub kind: &'static str,
-    pub unread_count: u64,
 }
 
 /// Exact UTC timestamp at the SDK datetime's microsecond resolution. A zero
@@ -126,22 +117,10 @@ pub fn project_message(row: SmsInboundRow) -> Result<SmsChatMessage, SmsProjecti
 }
 
 pub fn project_chat_summaries(rows: Vec<SmsInboundRow>) -> Vec<SmsChatSummary> {
-    let mut seen = HashSet::new();
-    let mut summaries = Vec::new();
-    for row in rows {
-        let sender = normalized_sender(&row.sender);
-        if sender.is_empty() || !seen.insert(sender.to_owned()) {
-            continue;
-        }
-        summaries.push(SmsChatSummary {
-            id: sender.to_owned(),
-            title: sender.to_owned(),
-            username: None,
-            kind: "dm",
-            unread_count: 0,
-        });
-    }
-    summaries
+    userio_core::project_sms_sender_summaries(
+        rows.into_iter()
+            .map(|row| normalized_sender(&row.sender).to_owned()),
+    )
 }
 
 fn effective_limit(limit: Option<i64>) -> i64 {

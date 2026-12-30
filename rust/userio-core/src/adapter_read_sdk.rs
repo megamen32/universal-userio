@@ -25,10 +25,97 @@ pub(crate) fn email_sdk_summary(summary: &EmailChatSummary) -> Value {
     })
 }
 
+/// SMS SDK summary from an already normalized sender display identifier.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SmsChatSummary {
+    pub id: String,
+    pub title: String,
+    pub username: Option<String>,
+    pub kind: &'static str,
+    pub unread_count: u64,
+}
+
+impl SmsChatSummary {
+    pub fn to_sdk_value(&self) -> Value {
+        json!({
+            "id": self.id, "title": self.title, "username": self.username,
+            "kind": self.kind, "unread_count": self.unread_count,
+        })
+    }
+}
+
+/// Keep first occurrence order, excluding only empty sender identifiers.
+/// Caller retains the existing SMS peer normalization and page admission.
+pub fn project_sms_sender_summaries(
+    senders: impl IntoIterator<Item = String>,
+) -> Vec<SmsChatSummary> {
+    let mut seen = std::collections::HashSet::new();
+    senders
+        .into_iter()
+        .filter(|sender| !sender.is_empty() && seen.insert(sender.clone()))
+        .map(|sender| SmsChatSummary {
+            id: sender.clone(),
+            title: sender,
+            username: None,
+            kind: "dm",
+            unread_count: 0,
+        })
+        .collect()
+}
+
+pub(crate) fn project_sms_chat_summaries(input: &Value) -> Result<Value, &'static str> {
+    if !crate::command::keys(input, &["senders"]) {
+        return Err("invalid_request");
+    }
+    let senders = input["senders"]
+        .as_array()
+        .ok_or("invalid_request")?
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned).ok_or("invalid_request"))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::Array(
+        project_sms_sender_summaries(senders)
+            .iter()
+            .map(SmsChatSummary::to_sdk_value)
+            .collect(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::whatsapp_read_adapter::{ChatMessage, ChatSummary};
+
+    #[test]
+    fn sms_summary_command_preserves_order_and_sdk_fields() {
+        let call = |input| {
+            crate::command::execute_pure(&json!({
+                "version": 1, "request_id": "synthetic",
+                "operation": "adapter.sms.list_chats", "input": input
+            }))
+        };
+        assert_eq!(
+            call(json!({"senders": ["first", "", "second", "first", "", "  "]})),
+            json!({"version":1,"request_id":"synthetic","ok":true,"result":[
+                {"id":"first","title":"first","username":null,"kind":"dm","unread_count":0},
+                {"id":"second","title":"second","username":null,"kind":"dm","unread_count":0},
+                {"id":"  ","title":"  ","username":null,"kind":"dm","unread_count":0}
+            ]})
+        );
+        assert_eq!(call(json!({"senders": []}))["result"], json!([]));
+        for input in [
+            json!({"senders": [1]}),
+            json!({"senders": [null]}),
+            json!({"senders": "first"}),
+            json!({"senders": [], "extra": false}),
+        ] {
+            assert_eq!(
+                call(input),
+                json!({"version":1,"request_id":"synthetic","ok":false,
+                       "error":{"code":"invalid_request"}})
+            );
+        }
+    }
 
     #[test]
     fn email_and_whatsapp_use_the_existing_sdk_fields_without_inventing_metadata() {
