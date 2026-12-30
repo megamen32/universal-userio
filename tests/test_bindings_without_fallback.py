@@ -257,3 +257,83 @@ store.close()
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+
+
+def test_bound_media_preserves_selected_connector_and_pre_submit_size_guard(monkeypatch):
+    from types import SimpleNamespace
+    import base64
+
+    from universal_userio import connector_draft, draft_formatting
+    from universal_userio.connector_contract import ConnectorError
+
+    owner, account = 'fixture-owner', 'fixture-account'
+    data = b'fixture'
+    identity = 'fixture-attachment'
+    metadata = {'filename': 'fixture.txt', 'mime_type': 'text/plain', 'size': len(data),
+                'sha256': 'fixture-digest', 'upload_id': 'fixture-upload'}
+
+    class Store:
+        def accounts(self, *, user_id):
+            assert user_id == owner
+            return [{'id': account, 'enabled': True, 'capabilities': ['reply']}]
+
+        def draft_reply_anchor(self, draft_id, *, user_id):
+            assert user_id == owner
+            return None
+
+        def draft_delivery_state(self, draft_id, *, user_id):
+            assert user_id == owner
+            return {'generation': 1, 'schedule_date': None}
+
+        def draft_attachment_snapshot(self, draft_id, *, user_id):
+            assert user_id == owner
+            return [(identity, metadata, data)]
+
+        def draft_media_ids(self, draft_id, *, user_id):
+            assert user_id == owner
+            return [metadata['upload_id']]
+
+    connector = SimpleNamespace(capabilities=lambda: ['reply', 'media_send', 'media_inline'])
+
+    class Registry:
+        read_evaluator = None
+
+        def __init__(self):
+            self.sent = []
+
+        def has_account(self, user_id, account_ref):
+            assert (user_id, account_ref) == (owner, account)
+            return False
+
+        def bound(self, user_id, account_ref, operation):
+            assert (user_id, account_ref, operation) == (owner, account, 'reply')
+            return connector
+
+        def execute(self, user_id, account_ref, operation, target, *, request_id, connector):
+            assert (user_id, account_ref, operation) == (owner, account, 'media_send')
+            self.sent.append((connector, target))
+            return {'status': 'sent', 'peer_ref': target['peer_ref'], 'message_ref': 'fixture-receipt'}
+
+    registry = Registry()
+    service = SimpleNamespace(_store=Store(), connector_registry=registry)
+    draft = SimpleNamespace(id='fixture-draft', conversation_id='fixture-chat', body='fixture')
+    conversation = {'account_ref': account, 'source': 'synthetic', 'peer_id': 'fixture-peer'}
+    expected = {'expected_attachments': [identity]}
+    monkeypatch.setattr(draft_formatting, 'load', lambda *args, **kwargs: [])
+    monkeypatch.setattr(connector_draft, 'INLINE_BYTES', len(data) - 1)
+    with pytest.raises(ValueError, match='attachments_too_large'):
+        connector_draft.prepare(service, draft, conversation, owner, expected)
+    assert registry.sent == []
+
+    monkeypatch.setattr(connector_draft, 'INLINE_BYTES', len(data))
+    send = connector_draft.prepare(service, draft, conversation, owner, expected)
+    assert registry.sent == []
+    assert send() == 'fixture-receipt'
+    [(selected, target)] = registry.sent
+    assert selected is connector
+    assert base64.b64decode(target['attachments'][0]['data_base64']) == data
+
+    connector.capabilities = lambda: ['reply']
+    with pytest.raises(ConnectorError, match='unsupported_operation'):
+        connector_draft.prepare(service, draft, conversation, owner, expected)
+    assert len(registry.sent) == 1

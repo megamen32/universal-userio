@@ -11,7 +11,7 @@ import urllib.request
 import urllib.parse
 import uuid
 
-from .rust_core_binding import configured_read_evaluator, valid_read
+from .rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result, valid_read
 
 DEFAULT_HTTP_BYTES = 2 * 1024 * 1024
 MAX_HTTP_BYTES = 20 * 1024 * 1024
@@ -23,10 +23,38 @@ def http_download_policy(max_bytes=DEFAULT_HTTP_BYTES, max_index=99):
 
 
 class ConnectorError(ValueError):
-    def __init__(self, code, effect='unknown', *, rpc_error=None):
+    def __init__(self, code, effect='unknown', *, rpc_error=None, reason=None):
         super().__init__(code)
         self.effect = effect
         self.rpc_error = rpc_error
+        self.reason = reason
+
+
+_READ_REFUSALS = ('unsupported_operation', 'invalid_request', 'forbidden', 'not_found')
+_READ_CODES = _READ_REFUSALS + ('unavailable', 'unknown')
+
+
+def _normalized_read_error(code, effect, *, evaluator=None):
+    """Only the V1 declared execute-error fields, never raw provider details."""
+    # Capture typed lexical values only; unknown shape has no recognized code.
+    code = code if type(code) is str else None
+    effect = effect if type(effect) is str else None
+    if evaluator is not None:
+        try:
+            result = evaluate_result(evaluator, 'read.normalize_error', {'code':code,'effect':effect})
+            if (type(result) is dict and set(result) == {'code','effect'}
+                    and type(result['code']) is str and result['code'] in _READ_CODES
+                    and result['code'] in (code, 'unknown')
+                    and type(result['effect']) is str and result['effect'] in ('none','unknown')
+                    and (result['effect'] != 'none' or (effect == 'none' and result['code'] in _READ_REFUSALS))):
+                return result['code'], result['effect']
+        except CoreBindingError:
+            pass
+        return 'unknown', 'unknown'
+    # REMOVE_AFTER 2027-02-21: retire only the Python read error reference after
+    # compiled normalization parity; keep selection/auth/transport and mutation semantics.
+    return (code if code in _READ_CODES else 'unknown',
+            'none' if effect == 'none' and code in _READ_REFUSALS else 'unknown')
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -60,7 +88,7 @@ class HttpConnector:
             limit = 4 * (((download_limit or DEFAULT_HTTP_BYTES) + 2) // 3) + 65536 if body and body.get('operation') == 'download' else 2_000_000
             operation = body.get('operation') if body else None
             # A reply can spend STORED_READ_BUDGET (4 s) finding the peer before it sends.
-            floor = 120 if operation in ('schedule','media_send','group_create','set_profile') else 30 if operation == 'reply' else 0
+            floor = 120 if operation in ('schedule','media_send','group_create','set_profile','set_showcase') else 30 if operation == 'reply' else 0
             timeout = max(self.timeout, floor)
             with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
                 raw = response.read(limit + 1)
@@ -187,11 +215,21 @@ class ConnectorRegistry:
         found = self.linked(user_id, account_ref) if self.linked else None
         return () if found is None else (found,)
 
+    def project_telegram_contact(self, account_ref, username, result):
+        from .contact_projection import project_registered_telegram_contact
+        from .rust_core_binding import CoreBindingError
+        try:
+            return project_registered_telegram_contact(self._read_evaluator, account_ref, username, result)
+        except CoreBindingError:
+            raise ConnectorError('unknown') from None
+
     def advertised(self, user_id, account_ref):
+        from .connector_capabilities import project_capabilities
         if not self.has_account(user_id, account_ref):
             raise ConnectorError('unavailable')
         try:
-            return [(connector, set(connector.capabilities())) for connector in self.connectors(user_id, account_ref)]
+            return [(connector, project_capabilities(self._read_evaluator, connector.capabilities()))
+                    for connector in self.connectors(user_id, account_ref)]
         except ConnectorError as error:
             if str(error) == 'forbidden':
                 raise
@@ -200,7 +238,11 @@ class ConnectorRegistry:
             raise ConnectorError('unavailable') from None
 
     def select(self, user_id, account_ref, operation):
-        eligible = [connector for connector, capabilities in self.advertised(user_id, account_ref) if operation in capabilities]
+        return self.select_with_capabilities(user_id, account_ref, operation)[0]
+
+    def select_with_capabilities(self, user_id, account_ref, operation):
+        """One discovery for both: a linked account gets a new connector object on every lookup."""
+        eligible = [found for found in self.advertised(user_id, account_ref) if operation in found[1]]
         if not eligible:
             raise ConnectorError('unsupported_operation')
         if len(eligible) != 1:
@@ -219,7 +261,16 @@ class ConnectorRegistry:
             error = response.get('error')
             code = error.get('code') if isinstance(error, dict) else None
             effect = error.get('effect') if isinstance(error, dict) else None
+            if operation in ('channels.read', 'history', 'history.refresh'):
+                raise ConnectorError(*_normalized_read_error(code, effect, evaluator=self._read_evaluator))
             allowed = {'unsupported_operation', 'invalid_request', 'forbidden', 'not_found'}
+            if operation in ('forum_topics.list', 'forum_topics.create') and effect == 'none':
+                # A stable connector refusal reason, shown to the caller; nothing was changed.
+                reason, name = error.get('reason'), error.get('rpc_error')
+                if code == 'provider_rejected' and isinstance(name, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}', name):
+                    raise ConnectorError(code, 'none', rpc_error=name)
+                if isinstance(reason, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', reason):
+                    raise ConnectorError(code if code in allowed | {'unavailable'} else 'unknown', 'none', reason=reason)
             if operation == 'group_create' and effect == 'none':
                 if code == 'unavailable':
                     raise ConnectorError(code, 'none')
@@ -333,16 +384,13 @@ class MessengerConnector:
             # V1 generic errors do not prove a particular native RPC code or
             # retry interval; preserve UNKNOWN instead of inventing absence.
             raise IdentityReadUnavailable() from None
-        peer = result.get('peer_id')
-        if (not isinstance(peer, str) or not re.fullmatch(r'[1-9][0-9]{0,18}', peer)
-                or not isinstance(result.get('username'), str)
-                or result['username'].casefold() != username.casefold()
-                or any(key in result and result[key] != self.account_ref
-                       for key in ('account_ref', 'account_id'))):
-            raise IdentityReadUnavailable('INVALID_RESPONSE')
+        try:
+            projection = self.registry.project_telegram_contact(self.account_ref, username, result)
+        except ConnectorError:
+            raise IdentityReadUnavailable('INVALID_RESPONSE') from None
         # The native result need not repeat account_ref: the registry
         # selects exactly the configured user/account and verifies request id.
-        return {'account_ref': self.account_ref, 'peer_id': peer}
+        return {'account_ref': self.account_ref, 'peer_id': projection['peer_id']}
 
     def media(self, projected, *, attachment_index=0):
         connector = self.registry.select(self.authorized_user, self.account_ref, 'download')

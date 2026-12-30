@@ -29,7 +29,7 @@ impl VerifiedOwner {
     fn actor_finished(&self)->bool {
         match self { Self::Client(owner)=>owner.actor_finished(), Self::Synthetic(owner)=>owner.actor_finished() }
     }
-    fn watchdog_requests(&self)->tokio::sync::mpsc::Sender<crate::lifecycle::Command> {
+    pub(crate) fn watchdog_requests(&self)->tokio::sync::mpsc::Sender<crate::lifecycle::Command> {
         match self { Self::Client(owner)=>owner.requests.clone(), Self::Synthetic(owner)=>owner.watchdog_requests() }
     }
     async fn shutdown(self)->Result<(),&'static str> {
@@ -200,6 +200,11 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
             }
             Err(failure)=>error(failure.code),
         };
+    }
+    if op == "forum_topics.list" || op == "forum_topics.create" {
+        let owner=owner.filter(|(owner,_)| forum_owner(owner));
+        let ready=contact_resolution_ready(config) && (op == "forum_topics.list" || group_create_ready(config));
+        return crate::forum_http::execute(config,id,op,&request["input"],owner,ready);
     }
     if op == "contact.resolve" {
         let Some((owner,runtime))=owner else { return error("unsupported_operation"); };
@@ -557,6 +562,11 @@ fn group_create_owner(owner:&VerifiedOwner)->bool {
         matches!(owner,VerifiedOwner::Synthetic(_)) && std::env::var_os("USERIO_TEST_GROUP_CREATE").is_some()
 }
 
+pub(crate) fn forum_owner(owner:&VerifiedOwner)->bool {
+    matches!(owner,VerifiedOwner::Client(_)) ||
+        matches!(owner,VerifiedOwner::Synthetic(_)) && std::env::var_os("USERIO_TEST_FORUM_TOPICS").is_some()
+}
+
 fn group_create_ready(config:&Config)->bool {
     let Ok(db)=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) else { return false };
     db.query_row("SELECT EXISTS(SELECT 1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram' AND enabled=1 AND can_reply=1)",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false)
@@ -608,6 +618,10 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
             if owner.is_some_and(|(owner,_)| matches!(owner,VerifiedOwner::Client(_))) && contact_resolution_ready(config) {caps.push("read.ack");}
             if owner.is_some_and(|(owner,_)| matches!(owner,VerifiedOwner::Client(_))) && typing_ready(config) {caps.push("typing");}
             if owner.is_some_and(|(owner,_)| group_create_owner(owner)) && group_create_ready(config) { caps.push("group_create"); }
+            if owner.is_some_and(|(owner,_)| forum_owner(owner)) && contact_resolution_ready(config) {
+                caps.push("forum_topics.list");
+                if group_create_ready(config) { caps.push("forum_topics.create"); }
+            }
             (200,json!({"version":1,"capabilities":caps}))
         } else if request.method().as_str() == "POST" && request.url() == "/v1/execute" {
             let mut bytes = Vec::new();

@@ -169,18 +169,24 @@ class TelegramMirrorProvider:
         if (not isinstance(status,dict) or status.get('ok') is not True
                 or status.get('account_id')!=self.account_ref or status.get('operation')!=operation
                 or status.get('receipt')!=f"telegram-admin:{envelope['action_id']}"
-                or status.get('status') not in {'complete','partial'}
+                or status.get('status') not in ('complete','partial')
                 or status.get('readback_verified') is not True):
             return None
-        peer=str(status.get('peer_id') or '')
-        if not re.fullmatch(r'-[1-9][0-9]*',peer):
-            return None
         if operation in {'group_invite','group_remove'}:
-            if (peer!=str(envelope.get('peer_id') or envelope['payload'].get('peer_id') or '')
-                    or str(status.get('participant_id') or '')!=str(envelope['payload'].get('participant_id') or '')):
+            from .rust_core_binding import store_read_evaluator
+            from .telegram_member_readback import verified_member_readback
+            payload = envelope['payload']
+            if not verified_member_readback(operation, envelope.get('peer_id') or payload.get('peer_id'),
+                    payload.get('participant_id'), payload.get('conversation_kind'),
+                    payload.get('ban_on_supergroup') is True, status,
+                    evaluator=store_read_evaluator(getattr(self.service, '_store', None))):
                 return None
-        elif status.get('title')!=str(envelope['payload'].get('title') or '').strip():
-            return None
+            peer = status['peer_id']
+        else:
+            peer=str(status.get('peer_id') or '')
+            if (not re.fullmatch(r'-[1-9][0-9]*',peer)
+                    or status.get('title')!=str(envelope['payload'].get('title') or '').strip()):
+                return None
         return {'account_ref':self.account_ref,'operation':operation,'peer_id':peer,
                 'status':status['status'],'receipt':status['receipt'],
                 'result':{k:status[k] for k in ('title','conversation_kind','missing_invitees','participant_id','readback_verified') if k in status}}
@@ -397,7 +403,7 @@ class TelegramMirrorProvider:
         from .mcp_files import max_mcp_file_bytes
         file=TelegramChannelAdapter(self.service._store,self.service,self.authorized_user).download(
             file_ref=str(source['message_id']),attachment_index=attachment_index,
-            max_bytes=max_mcp_file_bytes())
+            max_bytes=max_mcp_file_bytes(store=self.service._store))
         return {'kind':'file','status':'ready','filename':file.filename,
                 'mimeType':file.content_type,'bytes':len(file.data),
                 'sha256':hashlib.sha256(file.data).hexdigest(),

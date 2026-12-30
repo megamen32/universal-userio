@@ -305,7 +305,8 @@ class UserIOService:
                 else f"phone:{account_ref}:call:{message.sender}")
         else:
             conversation_key = peer_conversation_key(
-                message.source, account_ref, message.peer_id, message.sender, native_sms=native_sms)
+                message.source, account_ref, message.peer_id, message.sender, native_sms=native_sms,
+                evaluator=store_read_evaluator(self._store))
         conversation_id = self._store.conversation_id_for_key(
             conversation_key, user_id=user_id,
             account_ref=account_ref if message.source == 'phone' and account_ref else None,

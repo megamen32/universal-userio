@@ -271,6 +271,8 @@ TOOL_CAPABILITIES = {
     'userio.messenger.button_click': 'send',
     'userio.messenger.propose': 'send',
     'userio.messenger.dion_admin.propose': 'send',
+    'userio.messenger.forum_topics.list': 'read',
+    'userio.messenger.forum_topics.create': 'send',
     'userio.messenger.telegram_admin.create': 'send',
     'userio.messenger.telegram_admin.propose': 'send',
     'userio.messenger.upload': 'send',
@@ -344,9 +346,9 @@ class UserIOMcpSurface:
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
                  or linked and spec.name in LINK_TOOLS
-                 or spec.name in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.approve'}
+                 or spec.name in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.approve','userio.messenger.forum_topics.create'}
                  and any(g.get('telegram_admin') for g in principal.messenger_grants))
-            and (spec.name not in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose'}
+            and (spec.name not in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.forum_topics.create'}
                  or principal.messenger_accounts is None and principal.messenger_grants is None
                  or any(g.get('telegram_admin') for g in principal.messenger_grants or ()))
             and (spec.name != 'userio.messenger.dion_admin.propose'
@@ -1042,7 +1044,8 @@ class UserIOMcpSurface:
         except RuntimeError as error:
             return {"ok": False, "error": str(error)}
         except (KeyError, TypeError, ValueError) as error:
-            payload = {"ok": False, "error": str(error).strip("'") or "invalid_arguments"}
+            from .error_formatting import format_tool_error
+            payload = {"ok": False, "error": format_tool_error(error, arguments)}
             code = getattr(error, "code", "")
             if code:
                 # A stable machine-readable reason. A consumer must branch on

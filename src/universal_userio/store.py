@@ -172,6 +172,38 @@ def _prefix_for_tokens(value: object, token_limit: int, *, evaluator=None) -> st
     return text[:low]
 
 
+def _select_context_suffix(metadata: list[str], token_limit: int, *, evaluator=None) -> tuple[int, int]:
+    """Newest suffix whose metadata leaves a strictly positive body budget."""
+    if not metadata or token_limit <= 0:
+        return len(metadata), 0
+    if evaluator is not None:
+        result = evaluate_result(evaluator, "context.select_suffix", {
+            "metadata": metadata, "token_limit": token_limit,
+        })
+        if type(result) is not dict or set(result) != {"start", "available"}:
+            raise CoreBindingError()
+        start, available = result["start"], result["available"]
+        if (type(start) is not int or not 0 <= start <= len(metadata)
+                or type(available) is not int
+                or (start == len(metadata) and available != 0)
+                or (start < len(metadata) and not 0 < available < token_limit)):
+            raise CoreBindingError()
+        return start, available
+
+    # REMOVE_AFTER 2027-03-31: retire duplicate Python suffix selection after
+    # compiled bounded-context parity and the existing native core cutover.
+    metadata_tokens = [_estimated_tokens(value) for value in metadata]
+    start = 0
+    def list_tokens() -> int:
+        return _estimated_tokens("[" + "," * max(0, len(metadata_tokens) - 1) + "]")
+    while metadata_tokens and sum(metadata_tokens) + list_tokens() >= token_limit:
+        metadata_tokens.pop(0)
+        start += 1
+    if not metadata_tokens:
+        return start, 0
+    return start, token_limit - sum(metadata_tokens) - list_tokens()
+
+
 def _allocate_context_tokens(needs: list[int], available: int, *, evaluator=None) -> list[int]:
     """Preserve the existing ordered equal-share allocation and remainder rule."""
     if evaluator is not None and available > 0 and needs:
@@ -277,6 +309,10 @@ class SQLiteUserIOStore:
             for name, definition in (("provider_read", "INTEGER"), ("deleted_at", "REAL"), ("outbox_receipt", "TEXT NOT NULL DEFAULT ''")):
                 if name not in message_columns:
                     self._connection.execute(f"ALTER TABLE messages ADD COLUMN {name} {definition}")
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS messages_unread_conversation_idx "
+                "ON messages(user_id,conversation_id,deleted_at,seen_at)"
+            )
             self._connection.execute("""CREATE TABLE IF NOT EXISTS telegram_read_state (
                 user_id TEXT NOT NULL, account_ref TEXT NOT NULL, peer_id TEXT NOT NULL,
                 inbox_max INTEGER NOT NULL DEFAULT 0, outbox_max INTEGER NOT NULL DEFAULT 0,
@@ -2878,7 +2914,7 @@ class SQLiteUserIOStore:
                     raise ValueError('route is not assigned to user')
                 self.ingest(message, conversation_id=conversation['id'], policy=policy,
                     user_id=user_id, conversation_key=peer_conversation_key(message.source, account_ref,
-                        message.peer_id, message.sender),
+                        message.peer_id, message.sender,evaluator=store_read_evaluator(self)),
                     account_ref=account_ref, passive=True, _in_transaction=True)
 
     def telegram_mirror_state(
@@ -3112,7 +3148,8 @@ class SQLiteUserIOStore:
         if not source or not sender:
             raise ValueError("source and sender are required")
         message_key = peer_conversation_key(
-            source, account_ref, peer_id, sender, native_sms=native_sms)
+            source, account_ref, peer_id, sender, native_sms=native_sms,
+            evaluator=store_read_evaluator(self))
         existing = self.conversation_id_for_key(message_key, user_id=user_id)
         conversation_id = existing or peer_conversation_id(user_id, message_key)
         with self._lock, self._connection:
@@ -5248,22 +5285,17 @@ class SQLiteUserIOStore:
             candidates.append(candidate)
         candidates = candidates[-message_limit:]
         evaluator = store_read_evaluator(self)
-        metadata_tokens = [
-            _estimated_tokens(json.dumps(
+        metadata = [
+            json.dumps(
                 item | {"body": "", "body_truncated": False},
                 ensure_ascii=False, separators=(",", ":"),
-            ), evaluator=evaluator)
+            )
             for item in candidates
         ]
-        def list_tokens() -> int:
-            return _estimated_tokens("[" + "," * max(0, len(candidates) - 1) + "]", evaluator=evaluator)
-
-        while candidates and sum(metadata_tokens) + list_tokens() >= token_limit:
-            candidates.pop(0)
-            metadata_tokens.pop(0)
+        start, available = _select_context_suffix(metadata, token_limit, evaluator=evaluator)
+        candidates = candidates[start:]
         if not candidates:
             return []
-        available = token_limit - sum(metadata_tokens) - list_tokens()
         needs = [_estimated_tokens(str(item["body"]), evaluator=evaluator) for item in candidates]
         allocations = _allocate_context_tokens(needs, available, evaluator=evaluator)
         return [

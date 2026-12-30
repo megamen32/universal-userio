@@ -1,7 +1,7 @@
 name: Telegram Rust stored-read connector
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['**', '!archive/**']
     paths:
       - 'connectors/telegram-grammers/**'
@@ -32,6 +32,9 @@ on:
       - 'deploy/telegram-qr-connector/contact-resolve*.mjs'
 permissions:
   contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:
     runs-on: ubuntu-latest
@@ -89,6 +92,7 @@ jobs:
           python tests/provider_failure_lifetime_http.py
           python tests/contact_resolve_mcp.py
           python tests/group_create_mcp.py
+          python tests/forum_topics_mcp.py
           python tests/poll_public_mcp.py
           python tests/combined_download.py
 

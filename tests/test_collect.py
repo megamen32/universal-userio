@@ -114,3 +114,148 @@ def test_collect_broken_tasks_file_returns_server_error(tmp_path, monkeypatch) -
         assert error.code == 500
     else:
         raise AssertionError("malformed tasks file was not reported")
+
+
+def test_collect_results_ignores_valid_json_nonobjects_and_broken_lines(tmp_path, monkeypatch):
+    base = _server(tmp_path, monkeypatch)
+    old = {"task_id":"fixture", "status":"ok", "data":{"name":"old"}}
+    new = {"task_id":"fixture", "status":"error", "error":"new"}
+    (tmp_path / "collect-results.jsonl").write_text(
+        "\n".join([json.dumps(old), "null", "[1,2]", "{broken", json.dumps(new), '"scalar"'])+"\n",
+        encoding="utf-8",
+    )
+    assert _get(base, "/v1/collect/results")[1] == {"results":[new, old]}
+    assert _get(base, "/v1/collect/results?task_id=fixture")[1] == {"results":[new, old]}
+
+
+def check_collect_result_page(tmp_path, monkeypatch, evaluator):
+    import sys
+    from types import SimpleNamespace
+    import pytest
+
+    calls = []
+    def evaluate(raw):
+        request = json.loads(raw)
+        assert request["operation"] == "collect.select_result_page"
+        assert set(request["input"]) == {"task_ids", "task_id", "limit"}
+        assert len(request["input"]["task_ids"]) <= 256
+        calls.append(request["input"])
+        return evaluator(raw)
+
+    monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "rust")
+    monkeypatch.setenv("USERIO_CONNECTORS_V1", "[]")
+    monkeypatch.setitem(sys.modules, "_userio_core", SimpleNamespace(evaluate=evaluate))
+    monkeypatch.setattr(collect, "RESULTS_FILE", tmp_path / "collect-results.jsonl")
+    store = SQLiteUserIOStore(tmp_path / "fixture.sqlite")
+    service = UserIOService(store, Generator(), Outbox())
+    assert service.connector_registry.read_evaluator is evaluate
+    old = {"task_id":"fixture", "status":"ok", "data":{"private":"old"}}
+    new = {"task_id":"fixture", "status":"error", "error":"private-new"}
+    other = {"task_id":"Fixture", "status":"ok", "data":{"private":"other"}}
+    records = [old, new] + [other] * 257
+    contents = "\n".join([json.dumps(records[0]), "null", json.dumps(records[1]), "{broken",
+                           *(json.dumps(row) for row in records[2:]), "[1,2]"])+"\n"
+    collect.RESULTS_FILE.write_text(contents, encoding="utf-8")
+    server = ThreadingHTTPServer(("127.0.0.1",0), handler(service, token="test-token"))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with pytest.raises(HTTPError) as denied:
+            _get(base, "/v1/collect/results?task_id=fixture", token="wrong")
+        assert denied.value.code == 401 and calls == []
+        assert _get(base, "/v1/collect/results?task_id=fixture&limit=2")[1] == {"results":[new,old]}
+        assert len(calls) == 2
+        assert calls[0]["task_ids"] == ["Fixture"] * 256
+        assert calls[1]["task_ids"] == ["Fixture","fixture","fixture"]
+        assert all(x["task_id"] == "fixture" and x["limit"] == 2 for x in calls)
+        before = len(calls)
+        assert _get(base, "/v1/collect/results?limit=0")[1] == {"results":[other]}
+        assert len(calls) == before+1 and calls[-1]["limit"] == 1
+        assert calls[-1]["task_ids"] == [None] * 256
+        assert collect.RESULTS_FILE.read_text(encoding="utf-8") == contents
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        store.close()
+
+
+def reference_collect_page(raw):
+    request = json.loads(raw)
+    inp = request["input"]
+    indices = [i for i, task_id in enumerate(inp["task_ids"])
+               if inp["task_id"] is None or task_id == inp["task_id"]][:inp["limit"]]
+    return json.dumps({"version":1,"request_id":request["request_id"],
+                       "ok":True,"result":{"indices":indices}}).encode()
+
+
+def test_collect_results_public_consumer_uses_selected_core(tmp_path, monkeypatch):
+    check_collect_result_page(tmp_path, monkeypatch, reference_collect_page)
+
+def test_collect_page_caps_and_keeps_newest_objects(tmp_path, monkeypatch):
+    import pytest
+    path = tmp_path / "fixture.jsonl"
+    monkeypatch.setattr(collect, "RESULTS_FILE", path)
+    assert collect.read_results() == {"results":[]}
+    rows = [{"task_id":"fixture", "n":n} for n in range(520)]
+    rows.insert(517, {"task_id":7, "n":"legacy"})
+    path.write_text("\n".join(json.dumps(row) for row in rows)+"\n", encoding="utf-8")
+    expected = list(reversed(rows))[:500]
+    assert collect.read_results(limit="999") == {"results":expected}
+    assert collect.read_results(limit="999", evaluator=reference_collect_page) == {"results":expected}
+    assert collect.read_results("fixture", limit="-2", evaluator=reference_collect_page) == {"results":[rows[-1]]}
+    with pytest.raises(ValueError, match="limit must be an integer"):
+        collect.read_results(limit="not-an-int", evaluator=reference_collect_page)
+
+
+def test_collect_selected_invalid_indices_fail_closed_without_fallback(tmp_path, monkeypatch):
+    import pytest
+    from universal_userio.rust_core_binding import CoreBindingError
+    path = tmp_path / "fixture.jsonl"
+    monkeypatch.setattr(collect, "RESULTS_FILE", path)
+    # Newest index0 belongs to another task; violating the filter would expose
+    # an unrelated result instead of preserving the requested exact task.
+    rows = [{"task_id":"fixture","data":"private-old"},
+            {"task_id":"fixture","data":"private-new"},
+            {"task_id":"other","data":"private-other"}]
+    contents = "\n".join(json.dumps(row) for row in rows)+"\n"
+    path.write_text(contents, encoding="utf-8")
+    for bad in [[0], [True], [-1], [3], [1,1], [2,1], {"index":1}]:
+        def evaluate(raw):
+            request = json.loads(raw)
+            return json.dumps({"version":1,"request_id":request["request_id"],
+                               "ok":True,"result":{"indices":bad}}).encode()
+        with pytest.raises(CoreBindingError):
+            collect.read_results("fixture", limit="2", evaluator=evaluate)
+    assert path.read_text(encoding="utf-8") == contents
+
+
+def test_collect_filtered_lone_surrogate_descriptor_does_not_poison_valid_page(tmp_path, monkeypatch):
+    path = tmp_path / "external-fixture.jsonl"
+    monkeypatch.setattr(collect, "RESULTS_FILE", path)
+    matching = {"task_id":"fixture", "status":"ok", "data":"synthetic"}
+    malformed = {"task_id":"\ud800", "status":"ok", "data":"unrelated fixture"}
+    unicode_row = {"task_id":"ключ😀", "status":"ok", "data":"unicode fixture"}
+    # An external JSONL producer can write an escaped lone surrogate while the
+    # file itself remains valid UTF-8. It cannot match a valid query.
+    contents = "\n".join(json.dumps(row, ensure_ascii=True) for row in
+                         [matching, malformed, unicode_row])+"\n"
+    path.write_text(contents, encoding="utf-8")
+    seen = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        seen.append(request["input"])
+        return reference_collect_page(raw)
+
+    assert collect.read_results("fixture") == {"results":[matching]}
+    assert collect.read_results("fixture", evaluator=evaluate) == {"results":[matching]}
+    assert seen[-1]["task_ids"] == ["ключ😀", None, "fixture"]
+    assert collect.read_results("ключ😀", evaluator=evaluate) == collect.read_results("ключ😀")
+    # No-filter reads keep the original payload as before; only descriptor
+    # crossing is restricted, never the returned record or underlying file.
+    assert collect.read_results(evaluator=evaluate) == collect.read_results() == {
+        "results":[unicode_row, malformed, matching]}
+    assert seen[-1]["task_ids"] == [None, None, None]
+    assert path.read_text(encoding="utf-8") == contents

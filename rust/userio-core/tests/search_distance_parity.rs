@@ -31,3 +31,57 @@ fn invalid_distance_wire_values_are_not_ranked() {
             "error":{"code":"invalid_request"}}));
     }
 }
+
+#[test]
+fn fuzzy_candidate_matches_python_reference() {
+    let rows: Value = serde_json::from_str(include_str!("fixtures/search_fuzzy_score_v1.json")).unwrap();
+    for row in rows.as_array().unwrap() {
+        let id = format!("fuzzy-{}", row["id"]);
+        let text = row["text"].as_str().unwrap();
+        let exact: Vec<_> = row["tokens"].as_array().unwrap().iter()
+            .map(|token| text.contains(token.as_str().unwrap())).collect();
+        let request = json!({"version":1,"request_id":id,"operation":"search.fuzzy_score",
+            "input":{"tokens":row["tokens"],"exact":exact,"words":row["words"]}});
+        assert_eq!(execute_pure(&request), json!({"version":1,"request_id":id,"ok":true,
+            "result":{"score":row["score"]}}), "{id}");
+    }
+}
+
+#[test]
+fn invalid_candidate_score_wire_is_not_ranked() {
+    for input in [
+        json!({"tokens":["alpha"],"exact":[],"words":["alpah"]}),
+        json!({"tokens":[1],"exact":[false],"words":["alpah"]}),
+        json!({"tokens":["alpha"],"exact":[0],"words":["alpah"]}),
+        json!({"tokens":["alpha"],"exact":[false],"words":[null]}),
+        json!({"tokens":["alpha"],"exact":[false],"words":["alpah"],"extra":0}),
+    ] {
+        let request = json!({"version":1,"request_id":"invalid","operation":"search.fuzzy_score","input":input});
+        assert_eq!(execute_pure(&request), json!({"version":1,"request_id":"invalid","ok":false,
+            "error":{"code":"invalid_request"}}));
+    }
+}
+
+#[test]
+fn fts_terms_match_frozen_python_parameters() {
+    let rows: Value = serde_json::from_str(include_str!("fixtures/search_fts_terms_v1.json")).unwrap();
+    for row in rows.as_array().unwrap() {
+        let id = format!("fts-{}", row["id"]);
+        let request = json!({"version":1,"request_id":id,"operation":"search.fts_terms",
+            "input":{"tokens":row["tokens"]}});
+        assert_eq!(execute_pure(&request), json!({"version":1,"request_id":id,"ok":true,
+            "result":{"exact":row["exact"],"fuzzy":row["fuzzy"]}}), "{id}");
+    }
+}
+
+#[test]
+fn fts_terms_reject_invalid_wire_values() {
+    for input in [
+        json!({"tokens":"abc"}), json!({"tokens":[null]}),
+        json!({"tokens":[true]}), json!({"tokens":["abc"],"extra":false}), json!({}),
+    ] {
+        let request = json!({"version":1,"request_id":"invalid","operation":"search.fts_terms","input":input});
+        assert_eq!(execute_pure(&request), json!({"version":1,"request_id":"invalid","ok":false,
+            "error":{"code":"invalid_request"}}));
+    }
+}

@@ -7,11 +7,12 @@ import hashlib
 from typing import Any
 
 from .adapters import AdapterNotSupported, UnifiedChannels
-from .contracts import InboxMessage, UserPrincipal
+from .contracts import DeliveryNotSubmittedError, InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
 from .rust_core_binding import store_read_evaluator
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
 from .mcp_catalog import TOOL_CAPABILITIES
+from .error_formatting import format_tool_error
 from .service import UserIOService
 from .store import SQLiteUserIOStore
 
@@ -288,7 +289,7 @@ class UserIOToolDispatcher:
                 mode=arguments.get('mode','base64')
                 from .mcp_files import max_mcp_file_bytes
                 from .connector_download import configured_download
-                max_bytes = max_mcp_file_bytes()
+                max_bytes = max_mcp_file_bytes(store=self._store)
                 def fetch():
                     file = configured_download(self._store, self._service, principal, file_ref, attachment_index, max_bytes)
                     if file is not None:
@@ -533,24 +534,46 @@ class UserIOToolDispatcher:
             if name == "userio.ai.propose":
                 return self._propose(arguments, principal)
         except PermissionError as error:
-            return {"ok": False, "error": str(error)}
+            return self._failure(str(error), retry_allowed=False,
+                                 next_step="Use an account or token with the required permission.")
         except AdapterNotSupported as error:
-            return {"ok": False, "error": str(error)}
+            return self._failure(str(error), retry_allowed=False,
+                                 next_step="Choose an account that supports this channel or operation.")
+        except DeliveryNotSubmittedError as error:
+            return self._failure(str(error), retry_allowed=True,
+                                 next_step="Fix the reported pre-submission condition, then call again.")
         except RuntimeError as error:
-            return {"ok": False, "error": str(error)}
+            return self._failure(str(error), retry_allowed=False,
+                                 next_step="Read the error, fix the reported condition, then call again.")
         except (KeyError, TypeError, ValueError) as error:
-            payload = {
-                "ok": False,
-                "error": str(error).strip("'") or "invalid_arguments",
-            }
+            message = format_tool_error(error)
+            payload = self._failure(message, retry_allowed=True)
             code = getattr(error, "code", "")
             if code:
-                # A stable machine-readable reason. A consumer must branch on
-                # the code, never on the localized message text.
                 payload["code"] = str(code)
                 payload["retry_allowed"] = False
             return payload
         return {"ok": False, "error": "unknown_tool"}
+
+    @staticmethod
+    def _failure(
+        message: str, *, retry_allowed: bool = True, next_step: str | None = None
+    ) -> dict[str, Any]:
+        """Return one agent-sized failure shape with a safe next step."""
+        clean = message.strip("'") or "unknown_error"
+        if clean == "unknown":
+            return {"ok": False, "error": clean}
+        if next_step is None:
+            if clean.endswith(" is required"):
+                next_step = "Provide the named field and call the same tool again."
+            else:
+                next_step = "Fix the reported argument and call the same tool again."
+        return {
+            "ok": False,
+            "error": clean,
+            "next_step": next_step,
+            "retry_allowed": retry_allowed,
+        }
 
     @staticmethod
     def _snapshot(arguments: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
