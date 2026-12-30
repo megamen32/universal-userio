@@ -5,6 +5,8 @@ import math
 import re
 from typing import Any, Mapping
 
+from .rust_core_binding import CoreBindingError
+
 
 _MISSING = object()
 
@@ -18,6 +20,9 @@ class ToolValidationError(ValueError):
         self.got = got
         self.allowed = allowed
         super().__init__(field)
+
+    def __str__(self) -> str:
+        return format_tool_error(self)
 
 
 def _type_name(value: Any) -> str:
@@ -163,12 +168,22 @@ _LEGACY_FAULTS = {
 }
 
 
+# Preserve stable attachment codes, not arbitrary provider exception text.
+_PUBLIC_ATTACHMENT_CODES = frozenset({
+    "attachment_empty", "invalid_pdf_signature", "invalid_rtf_signature",
+    "unsupported_mcp_document_type", "video_media_unavailable",
+    "invalid_video_duration", "video_duration_out_of_range",
+})
+
+
 def format_tool_error(error: Exception) -> str:
     # Only trusted schema labels and input types are rendered. Free-form
     # exception text and caller-provided property names are not safe to echo.
+    if isinstance(error, CoreBindingError):
+        return "unknown"
     if not isinstance(error, ToolValidationError):
         raw = str(error).strip("'")
-        if raw == "draft_snapshot_conflict":
+        if raw == "draft_snapshot_conflict" or raw in _PUBLIC_ATTACHMENT_CODES:
             return raw
         if raw.startswith("invalid token"):
             return "invalid arguments: invalid token"
