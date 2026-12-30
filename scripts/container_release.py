@@ -95,6 +95,7 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/source_projection_command.rs', 'rust/userio-core/src/telegram_member_readback.rs',
     'rust/userio-core-python/Cargo.toml', 'rust/userio-core-python/Cargo.lock',
     'rust/userio-core-python/src/lib.rs',
+    'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core-python/src/message_projection.rs',
 )
 
@@ -123,6 +124,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
 # replacement always hashes the entire current manifest; recovery selects
 # these additions only when the original immutable Git tree actually has them.
 BACKEND_REVISION_ADDED_SOURCES = (
+    'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core-python/src/message_projection.rs',
     'connectors/telegram-grammers/src/history_page.rs',
     'connectors/telegram-grammers/src/contact_resolve.rs',
