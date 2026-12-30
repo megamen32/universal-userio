@@ -255,7 +255,7 @@ fn project_committed_fixture_identity(
 
 #[test]
 fn actual_owned_committed_challenge_only_projects_current_exact_identity() {
-    use crate::login_challenge_plan::transaction_fixture_tests::{FixtureFailure, FixtureOutcome, OwnedChallengeFixture};
+    use super::transaction_fixture_tests::{FixtureFailure, FixtureOutcome, OwnedChallengeFixture};
     for (scenario, orphan, unbound, expected) in [
         (Scenario::Normal, false, false, Lookup::Projected(CurrentUser {
             id: "fictional-owner".into(), username: "fictional-owner-name".into(), role: "owner".into(),
@@ -295,7 +295,7 @@ fn actual_owned_committed_challenge_only_projects_current_exact_identity() {
 
 #[test]
 fn wrong_proof_and_rollback_never_invoke_same_store_observer() {
-    use crate::login_challenge_plan::transaction_fixture_tests::{FixtureFailure, FixtureOutcome, OwnedChallengeFixture};
+    use super::transaction_fixture_tests::{FixtureFailure, FixtureOutcome, OwnedChallengeFixture};
     for (failure, code, expected) in [
         (FixtureFailure::None, "000000", FixtureOutcome::AttemptsCommitted),
         (FixtureFailure::Consume, "123456", FixtureOutcome::Unavailable),

@@ -219,4 +219,8 @@ mod tests;
 
 #[cfg(test)]
 #[path = "login_challenge_transaction_fixture_tests.rs"]
-pub(crate) mod transaction_fixture_tests;
+mod transaction_fixture_tests;
+
+#[cfg(test)]
+#[path = "login_identity_lookup.rs"]
+mod identity_fixture_tests;

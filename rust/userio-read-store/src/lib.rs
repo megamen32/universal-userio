@@ -235,9 +235,6 @@ mod tests {
     }
 }
 
-// Disposable read-only fictional identity lookup; no production access.
-#[cfg(test)]
-mod login_identity_lookup;
 // Private login challenge plan; no verification effect or route activation.
 #[allow(dead_code)]
 mod login_challenge_plan;
