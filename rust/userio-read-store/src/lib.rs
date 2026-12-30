@@ -238,3 +238,7 @@ mod tests {
 // Disposable read-only fictional identity lookup; no production access.
 #[cfg(test)]
 mod login_identity_lookup;
+
+// Legacy no-snapshot HTTP approval preflight only.
+#[cfg(test)]
+mod http_draft_approve_prerequisite;
