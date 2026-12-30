@@ -175,7 +175,7 @@ class CoreContainerPackaging(unittest.TestCase):
 
     def test_next_adapter_sources_are_revision_added_provenance(self):
         names = (
-            'adapter_read_sdk', 'dion_history_adapter', 'dion_history_connector_v1',
+            'adapter_read_sdk', 'chatgpt_body_projection', 'dion_history_adapter', 'dion_history_connector_v1',
             'email_read_adapter', 'gmail_poll_adapter', 'mail_read_sdk_bridge',
             'matrix_adapter_core', 'matrix_yandex_adapter_commands', 'max_catalog_projection',
             'telegram_sdk_read', 'telegram_whatsapp_projection_commands', 'telegram_whatsapp_sdk',
