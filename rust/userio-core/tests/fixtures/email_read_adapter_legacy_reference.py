@@ -51,7 +51,7 @@ class Fake:
 
 async def main():
     fake = Fake()
-    channel = mail.EmailChannel(fake)
+    channel = mail.EmailChannel(fake, projection_evaluator=None)
     chats = await channel.list_chats()
     assert [r.id for r in chats] == ["first@example.invalid", "second@example.invalid"]
     assert all(r.id == r.title and r.kind == "dm" and r.unread_count == 0

@@ -66,6 +66,72 @@ pub(crate) fn read_gmail_poll<E: GmailPollEffects>(
     gmail_poll_adapter::poll(effects, request, monotonic).map_err(GmailSdkPollError::Poll)
 }
 
+/// Pure local command for one already-decoded EmailChannel row. Unlike the
+/// SDK effect wrapper above, this receives no transport and never fetches.
+pub(crate) fn project_email_read_message(input: &Value) -> Result<Value, &'static str> {
+    use crate::{
+        command::keys,
+        email_read_adapter::{AttachmentDisplay, EmailHistoryRow},
+    };
+    if !keys(
+        input,
+        &[
+            "uid",
+            "sender",
+            "body",
+            "message_id",
+            "reply_to_message_id",
+            "date",
+            "attachment",
+        ],
+    ) {
+        return Err("invalid_request");
+    }
+    let text = |key| {
+        input[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or("invalid_request")
+    };
+    let optional = |key| match &input[key] {
+        Value::Null => Ok(None),
+        Value::String(value) => Ok(Some(value.clone())),
+        _ => Err("invalid_request"),
+    };
+    let uid = input["uid"]
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or("invalid_request")?;
+    let attachments = if input["attachment"].is_null() {
+        Vec::new()
+    } else {
+        let attachment = &input["attachment"];
+        if !keys(attachment, &["filename", "media_type"]) {
+            return Err("invalid_request");
+        }
+        vec![AttachmentDisplay {
+            filename: attachment["filename"]
+                .as_str()
+                .ok_or("invalid_request")?
+                .to_owned(),
+            media_type: attachment["media_type"]
+                .as_str()
+                .ok_or("invalid_request")?
+                .to_owned(),
+        }]
+    };
+    let row = EmailHistoryRow {
+        uid,
+        sender: text("sender")?,
+        body: text("body")?,
+        message_id: text("message_id")?,
+        reply_to_message_id: optional("reply_to_message_id")?,
+        date: optional("date")?,
+        attachments,
+    };
+    Ok(email_sdk_message(&email_read_adapter::project_message(row)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +312,53 @@ mod tests {
         assert_eq!(page.cursor.as_deref(), Some("fixture"));
         assert_eq!(page.messages[0].body, "fictional body");
         assert_eq!(f.calls, ["snapshot", "envelopes", "body"]);
+    }
+
+    #[test]
+    fn decoded_email_message_command_uses_shared_sdk_projection() {
+        use serde_json::json;
+        let payload = json!({
+            "uid":7,"sender":"fictional@example.invalid","body":"sample",
+            "message_id":" <fixture@example.invalid> ",
+            "reply_to_message_id":"<parent@example.invalid>",
+            "date":"2026-01-01T12:30:00+00:00",
+            "attachment":{"filename":"file.txt","media_type":"text/plain"},
+        });
+        let result = project_email_read_message(&payload).unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "chat_id":"fictional@example.invalid","id":7,"text":"sample",
+                "sender_id":"fictional@example.invalid","date":"2026-01-01T12:30:00+00:00",
+                "media_type":"text/plain","filename":"file.txt","caption":null,
+                "buttons":[],"out":false,"reply_to_msg_id":null,
+                "provider_message_id":"<fixture@example.invalid>",
+                "provider_reply_to_message_id":"<parent@example.invalid>",
+            })
+        );
+        let command = json!({"version":1,"request_id":"fixture","operation":"adapter.email.read_message","input":payload.clone()});
+        let wire = crate::command::execute_pure(&command);
+        assert_eq!(
+            wire,
+            json!({"version":1,"request_id":"fixture","ok":true,"result":result})
+        );
+        let mut malformed = payload.clone();
+        malformed["attachment"]["bytes"] = json!("not a display field");
+        assert_eq!(
+            project_email_read_message(&malformed),
+            Err("invalid_request")
+        );
+        let mut absent = payload.clone();
+        absent["attachment"] = Value::Null;
+        absent["date"] = Value::Null;
+        absent["reply_to_message_id"] = Value::Null;
+        absent["message_id"] = json!("<one> <two>");
+        let projected = project_email_read_message(&absent).unwrap();
+        assert!(
+            projected["filename"].is_null()
+                && projected["media_type"].is_null()
+                && projected["provider_message_id"].is_null()
+                && projected["date"].is_null()
+        );
     }
 }

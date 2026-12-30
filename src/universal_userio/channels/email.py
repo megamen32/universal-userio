@@ -408,6 +408,53 @@ class EmailOperatorReceipt:
     out: bool = True
 
 
+_CONFIGURED_PROJECTION = object()
+
+
+def _native_email_read_message(row, first_attachment, evaluator) -> ChatMessage:
+    """Project one decoded row after the existing transport read.
+
+    Attachment bytes, account selection and transport objects never enter
+    this local pure command. Retain the already parsed datetime on the SDK
+    object rather than reconstructing it from display JSON.
+    """
+    from universal_userio.rust_core_binding import CoreBindingError, evaluate_result
+
+    date = row.get("date")
+    try:
+        date_wire = date.isoformat() if date is not None else None
+        attachment = (
+            {"filename": first_attachment[0], "media_type": first_attachment[1]}
+            if first_attachment is not None else None
+        )
+        payload = dict(
+            uid=int(row["uid"]), sender=str(row["sender"]),
+            body=str(row.get("body") or ""),
+            message_id=str(row.get("message_id") or ""),
+            reply_to_message_id=row.get("in_reply_to"),
+            date=date_wire, attachment=attachment,
+        )
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+        raise CoreBindingError() from None
+    result = evaluate_result(evaluator, "adapter.email.read_message", payload)
+    expected = dict(
+        chat_id=payload["sender"], id=payload["uid"], text=payload["body"],
+        sender_id=payload["sender"], date=date_wire,
+        media_type=attachment["media_type"] if attachment else None,
+        filename=attachment["filename"] if attachment else None,
+        caption=None, buttons=[], out=False, reply_to_msg_id=None,
+        provider_reply_to_message_id=payload["reply_to_message_id"],
+    )
+    if (type(result) is not dict or set(result) != set(expected) | {"provider_message_id"}
+            or any(result[key] != value for key, value in expected.items())
+            or type(result["id"]) is not int or result["out"] is not False
+            or type(result["buttons"]) is not list
+            or (result["provider_message_id"] is not None
+                and type(result["provider_message_id"]) is not str)):
+        raise CoreBindingError()
+    return ChatMessage(**{**result, "date": date})
+
+
 # REMOVE_AFTER 2027-02-28: retire the Python direct email channel/account config path after
 # registered Rust mail capabilities preserve stable operator IDs, native readback and media parity.
 class EmailChannel:
@@ -416,8 +463,12 @@ class EmailChannel:
     platform = "email"
     capabilities = frozenset({"read", "send", "media", "download"})
 
-    def __init__(self, transport: SmtpImapTransport) -> None:
+    def __init__(self, transport: SmtpImapTransport, *, projection_evaluator=_CONFIGURED_PROJECTION) -> None:
         self._transport = transport
+        # Select lazily only for ordinary SDK reads. Send/download and the
+        # existing transport construction remain untouched. Explicit None
+        # retains the existing selected Python rollback mode.
+        self._projection_evaluator = projection_evaluator
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "EmailChannel":
@@ -491,6 +542,13 @@ class EmailChannel:
     def _to_message(self, row: dict[str, Any]) -> ChatMessage:
         attachments = row.get("attachments") or []
         first = attachments[0] if attachments else None
+        if self._projection_evaluator is _CONFIGURED_PROJECTION:
+            from universal_userio.rust_core_binding import configured_read_evaluator
+            self._projection_evaluator = configured_read_evaluator()
+        if self._projection_evaluator is not None:
+            return _native_email_read_message(row, first, self._projection_evaluator)
+        # REMOVE_AFTER 2027-03-31: retain explicit Python read projection
+        # rollback until the selected compiled adapter parity is accepted.
         return ChatMessage(
             chat_id=str(row["sender"]),
             id=int(row["uid"]),

@@ -58,6 +58,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("adapter.email.read_message") => match crate::mail_read_sdk_bridge::project_email_read_message(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("read.normalize_error") => {
             if !keys(input, &["code", "effect"]) {
                 return error(id, "invalid_request");
