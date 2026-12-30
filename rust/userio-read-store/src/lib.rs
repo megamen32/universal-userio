@@ -93,6 +93,9 @@ mod configured_auth_match;
 // Startup policy selection only; no authority or listener activation.
 #[allow(dead_code)]
 mod auth_startup_config;
+// Private credential stage composition, not admission.
+#[allow(dead_code)]
+mod http_credential_dispatch;
 // Private planning only; no verified visitor adapter or admission.
 #[allow(dead_code)]
 mod anonymous_visitor_plan;

@@ -567,3 +567,48 @@ mod request_credential_selection {
         assert!(!f.called.contains(&PrincipalOrigin::TrustedProxy));
     }
 }
+
+#[test]
+fn actual_private_http_dispatch_preserves_existing_facts_and_denials() {
+    use crate::{
+        auth_startup_config::fictional_auth_startup,
+        http_credential_dispatch::{HttpCredentialError, ObservedHttpCredential},
+        ReadStore,
+    };
+    let store = ReadStore { connection: database(Scenario::Normal).connection };
+    let policy = fictional_auth_startup(SERVICE, "visitor.invalid").unwrap();
+    let service = format!("Bearer {SERVICE}");
+    let stored = format!("Bearer {STORED}");
+    let cookie = format!("userio_web_session={}", fictional_cookie());
+    let denied = Some(ProxyRouteEligibility::Denied);
+    let resolve = |headers: &[(&str, &str)], route| {
+        store.observe_http_credentials(&policy, headers, 10.0, route)
+    };
+
+    let matched = resolve(&[("authorization",&service),("cookie","userio_web_session=invalid")], denied).unwrap().unwrap();
+    assert_eq!(matched.origin(), PrincipalOrigin::ConfiguredService);
+    assert!(matches!(matched.principal(), ObservedHttpCredential::Configured(_)));
+
+    let matched = resolve(&[("authorization",&stored),("cookie","userio_web_session=invalid")], denied).unwrap().unwrap();
+    assert_eq!(matched.origin(), PrincipalOrigin::StoredBearer);
+    let ObservedHttpCredential::Stored(receipt) = matched.principal() else { panic!("wrong observed origin") };
+    assert_eq!(receipt.metadata().owner_id(), "fictional-stored-user");
+    assert!(matches!(receipt.metadata().scope(), Scope::PersonalReadOnly));
+
+    let matched = resolve(&[("authorization","Bearer fictional-foreign"),("cookie",&cookie)], denied).unwrap().unwrap();
+    assert_eq!(matched.origin(), PrincipalOrigin::WebSession);
+    assert!(matches!(matched.principal(), ObservedHttpCredential::Web(CookieStage::Projected { .. })));
+
+    assert!(matches!(resolve(&[("authorization",&stored),("Authorization",&service),("cookie",&cookie)], denied), Err(HttpCredentialError::Header(_))));
+    assert!(matches!(resolve(&[("cookie","userio_web_session=invalid")], denied), Err(HttpCredentialError::Web(WebSessionStageError::Refused))));
+    assert!(matches!(resolve(&[("authorization","Bearer fictional-foreign")], denied), Ok(None)));
+    assert!(matches!(resolve(&[], None), Err(HttpCredentialError::ProxyUnavailable)));
+    assert!(matches!(resolve(&[("host","visitor.invalid")], denied), Err(HttpCredentialError::VisitorUnavailable)));
+
+    for scenario in [Scenario::ExpiredWeb, Scenario::OrphanWeb] {
+        let other = ReadStore { connection: database(scenario).connection };
+        assert!(matches!(other.observe_http_credentials(&policy,&[("cookie",&cookie)],10.0,denied), Ok(None)));
+    }
+    let missing = ReadStore { connection: database(Scenario::MissingStoredTable).connection };
+    assert!(matches!(missing.observe_http_credentials(&policy,&[("authorization","Bearer fictional-foreign"),("cookie",&cookie)],10.0,denied), Err(HttpCredentialError::Stored(_))));
+}

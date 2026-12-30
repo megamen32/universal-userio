@@ -94,6 +94,21 @@ fn select_auth_startup(
 }
 
 #[cfg(test)]
+pub(crate) fn fictional_auth_startup(
+    service: &str,
+    visitors: &str,
+) -> Result<SelectedAuthStartup, AuthStartupError> {
+    select_auth_startup(|name| {
+        Ok(match name {
+            SERVICE => Some(OsString::from(service)),
+            VISITORS => Some(OsString::from(visitors)),
+            PROXY => None,
+            _ => unreachable!(),
+        })
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
