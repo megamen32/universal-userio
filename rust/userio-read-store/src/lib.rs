@@ -11,6 +11,7 @@ mod conversation_identity;
 mod conversations;
 mod cursor_reads;
 mod message_history;
+mod message_reads;
 mod owner_read_service;
 mod phone_history_response;
 mod read_contract;
