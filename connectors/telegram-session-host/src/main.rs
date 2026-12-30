@@ -27,7 +27,7 @@ mod notices;
 mod page;
 mod profile;
 
-struct App {
+struct AccountApp {
     client: Client,
     host: String,
     host_token: String,
@@ -67,7 +67,7 @@ fn id(v: &V) -> Result<i64> {
         .context("message id")
 }
 
-impl App {
+impl AccountApp {
     fn refresh(&self, stale: Option<&V>) -> Result<V> {
         let mut g = self.grant.lock().unwrap();
         ensure!(!self.stopped.load(SeqCst), "stopped");
@@ -311,6 +311,27 @@ impl App {
     }
 }
 
+struct App {
+    accounts: std::collections::HashMap<String, Arc<AccountApp>>,
+    default: String,
+}
+
+impl App {
+    fn answer(&self, req: &mut Request, path: &str) -> (u16, V) {
+        if req.method() == &Method::Post && path == "/v1/execute" {
+            if !req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == self.accounts[&self.default].auth) {
+                return (401, V::Null);
+            }
+            let input: V = serde_json::from_reader(req.as_reader()).unwrap_or_default();
+            let Some(account) = input["account_ref"].as_str().and_then(|r| self.accounts.get(r)) else {
+                return (200, json!({"version":1,"request_id":input["request_id"],"ok":false,"error":{"code":"unknown","effect":"none"}}));
+            };
+            return (200, account.execute(input));
+        }
+        self.accounts[&self.default].answer(req, path)
+    }
+}
+
 fn reply(req: Request, status: u16, body: V) {
     let _ = req.respond(
         Response::from_string(body.to_string())
@@ -345,7 +366,7 @@ fn main() -> Result<()> {
         return links::run(server);
     }
     let (db, notices) = database(Path::new(&var("CLAIMS")?))?;
-    let app = Arc::new(App {
+    let account_app = Arc::new(AccountApp {
         client: http_client()?,
         host: format!("{}/v1/cloud", var("HOST_URL")?.trim_end_matches('/')),
         host_token: secret("HOST_TOKEN_FILE")?,
@@ -360,21 +381,25 @@ fn main() -> Result<()> {
         linked: false,
         stopped: AtomicBool::new(false),
     });
-    app.refresh(None)?;
-    let renewal = app.clone();
+    account_app.refresh(None)?;
+    let renewal = account_app.clone();
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(10));
         if renewal.refresh(None).is_err() {
             eprintln!("grant renewal unavailable");
         }
     });
-    let stream = app.clone();
+    let stream = account_app.clone();
     thread::spawn(move || loop {
         if stream.poll().is_err() {
             eprintln!("stream paused; cursor retained");
             thread::sleep(Duration::from_secs(1));
         }
     });
+    let app = App {
+        accounts: [(account_app.account.clone(), account_app.clone())].into_iter().collect(),
+        default: account_app.account.clone(),
+    };
     for mut req in server.incoming_requests() {
         let path = req.url().to_owned();
         let (status, body) = app.answer(&mut req, &path);
