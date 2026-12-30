@@ -77,6 +77,8 @@ def native_core_source(path: str) -> bool:
     """Private ABI3 inputs, including exact Unicode attribution, not test outputs."""
     if path in {
         "rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt",
+        "rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.part2.txt",
+        "rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.part3.txt",
         "rust/userio-core/tests/fixtures/unicode-15.0.0/LICENSE",
         "rust/userio-core/tests/fixtures/unicode-15.0.0/PROVENANCE.md",
     }:

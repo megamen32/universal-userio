@@ -20,7 +20,7 @@ MARKER = 'deploy/containers/check_userio_core.py'
 PACKAGE_PATHS = ('setup.cfg', 'MANIFEST.in')
 UNICODE_ATTRIBUTION_PATHS = tuple(
     f'rust/userio-core/tests/fixtures/unicode-15.0.0/{name}'
-    for name in ('CaseFolding.txt', 'LICENSE', 'PROVENANCE.md')
+    for name in ('CaseFolding.txt', 'LICENSE', 'PROVENANCE.md', 'CaseFolding.part2.txt', 'CaseFolding.part3.txt')
 )
 CRATE_PATHS = ('rust/userio-core/Cargo.toml', 'rust/userio-core/Cargo.lock',
                'rust/userio-core/src/lib.rs',
@@ -371,6 +371,9 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertIn('COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /build/rust/userio-core/tests/fixtures/unicode-15.0.0', docker)
         self.assertIn('/opt/universal-userio/native-core-source/rust/userio-core/tests/fixtures/unicode-15.0.0', docker)
         for path in ('rust/userio-core/src/search_casefold_table.rs',
+                     'rust/userio-core/src/search_casefold_table_part1.rs',
+                     'rust/userio-core/src/search_casefold_table_part2.rs',
+                     'rust/userio-core/src/search_casefold_table_part3.rs',
                      'rust/userio-core/src/search_raw_normalize.rs', *UNICODE_ATTRIBUTION_PATHS):
             self.assertTrue(runtime_release.native_core_source(path))
             self.assertIn(path, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
@@ -379,6 +382,25 @@ class CoreContainerPackaging(unittest.TestCase):
                 self.assertNotIn(path, container_release.backend_recovery_hash_paths('before-unicode15', {}))
             with patch.object(container_release, 'output', return_value='\n'.join([MARKER, path])):
                 self.assertIn(path, container_release.backend_recovery_hash_paths('with-unicode15', {}))
+
+    def test_split_unicode_source_recovers_old_and_new_revision_hash_sets(self):
+        original = ('rust/userio-core/src/search_casefold_table.rs',
+                    UNICODE_ATTRIBUTION_PATHS[0])
+        parts = (
+            *(f'rust/userio-core/src/search_casefold_table_part{i}.rs' for i in range(1, 4)),
+            *UNICODE_ATTRIBUTION_PATHS[3:],
+        )
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, *original])):
+            old = container_release.backend_recovery_hash_paths('before-split', {})
+        self.assertTrue(set(original) <= set(old))
+        self.assertFalse(set(parts) & set(old))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, *original, *parts])):
+            new = container_release.backend_recovery_hash_paths('after-split', {})
+        self.assertTrue(set((*original, *parts)) <= set(new))
+        for path in parts:
+            self.assertIn(path, container_release.BACKEND_SOURCE_HASH_PATHS)
+            self.assertEqual(container_release.backend_source_target(path),
+                             '/opt/universal-userio/native-core-source/' + path)
 
     def test_search_lexical_tail_source_is_revision_added_provenance(self):
         path = 'rust/userio-core/src/search_lexical_tail.rs'

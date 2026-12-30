@@ -12,7 +12,8 @@ from types import SimpleNamespace
 from universal_userio.search import _typo_score, _distance, FUZZY_PAGE
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "rust/userio-core/tests/fixtures/search_fuzzy_coordinator.json"
+FIXTURE = ROOT / "rust/userio-core/tests/fixtures"
+FIXTURE_NAMES = ('search_fuzzy_coordinator.json', 'search_fuzzy_coordinator_budget.json')
 
 
 def old_loop():
@@ -90,8 +91,15 @@ def cases():
 
 
 def test_native_fuzzy_scoped_coordinator_reference():
-    assert json.loads(FIXTURE.read_text())==cases()
+    assert [case for name in FIXTURE_NAMES for case in json.loads((FIXTURE / name).read_text())]==cases()
 
 
 if __name__=="__main__":
-    print(json.dumps(cases(),ensure_ascii=False,indent=2))
+    import sys
+    if sys.argv[1:] == ["--write-fixtures"]:
+        generated = cases()
+        cutoffs = [0, 7, None]
+        for name, start, end in zip(FIXTURE_NAMES, cutoffs, cutoffs[1:]):
+            (FIXTURE / name).write_text(json.dumps(generated[start:end], ensure_ascii=False, indent=2) + "\n")
+    else:
+        print(json.dumps(cases(),ensure_ascii=False,indent=2))

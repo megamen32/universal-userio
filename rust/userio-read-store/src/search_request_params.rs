@@ -229,8 +229,14 @@ mod tests {
     #[test]
     fn exact_existing_supported_parser_and_explicit_refusals() {
         let cases: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/search_request_params.json"))
-                .unwrap();
+            Value::Array([
+                include_str!("../tests/fixtures/search_request_params.json"),
+                include_str!("../tests/fixtures/search_request_params_pagination.json"),
+                include_str!("../tests/fixtures/search_request_params_scope.json"),
+            ]
+            .into_iter()
+            .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
+            .collect());
         let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
         for case in cases.as_array().unwrap() {
             let query: Vec<_> = case["pairs"]

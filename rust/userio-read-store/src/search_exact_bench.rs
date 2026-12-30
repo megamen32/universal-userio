@@ -35,10 +35,13 @@ fn hosted_exact_text_search_process() {
     ))
     .unwrap();
     let cases: Value = match workload.as_str() {
-        "reference" | "reference-differences" => serde_json::from_str(include_str!(
-            "../tests/fixtures/search_exact_composition.json"
-        ))
-        .unwrap(),
+        "reference" | "reference-differences" => Value::Array([
+            include_str!("../tests/fixtures/search_exact_composition.json"),
+            include_str!("../tests/fixtures/search_exact_composition_filters.json"),
+        ]
+        .into_iter()
+        .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
+        .collect()),
         "scaled" => {
             db.execute_batch(include_str!(
                 "../tests/fixtures/search_exact_bench_scale.sql"

@@ -118,10 +118,13 @@ mod tests {
 
     #[test]
     fn exact_old_scoped_budget_and_rank_over_complete_pages() {
-        let cases: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/search_fuzzy_coordinator.json"
-        ))
-        .unwrap();
+        let cases: Value = Value::Array([
+            include_str!("../tests/fixtures/search_fuzzy_coordinator.json"),
+            include_str!("../tests/fixtures/search_fuzzy_coordinator_budget.json"),
+        ]
+        .into_iter()
+        .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
+        .collect());
         for case in cases.as_array().unwrap() {
             let tokens: Vec<_> = case["tokens"]
                 .as_array()

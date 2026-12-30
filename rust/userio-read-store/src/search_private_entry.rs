@@ -250,10 +250,13 @@ mod tests {
     #[test]
     fn actual_exact_page_keeps_verified_owner_filters_and_result_shape() {
         let db = fixture();
-        let cases: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/search_exact_composition.json"
-        ))
-        .unwrap();
+        let cases: Value = Value::Array([
+            include_str!("../tests/fixtures/search_exact_composition.json"),
+            include_str!("../tests/fixtures/search_exact_composition_filters.json"),
+        ]
+        .into_iter()
+        .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
+        .collect());
         for case in cases.as_array().unwrap() {
             let owner = AdmittedOwner::from_admission(text(case, "owner")).unwrap();
             let limit = case["limit"].as_i64().unwrap().to_string();

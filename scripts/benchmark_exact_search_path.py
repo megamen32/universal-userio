@@ -55,8 +55,10 @@ def comparable(case):
 
 
 def select_cases(workload):
-    file = "search_exact_bench_cases.json" if workload == "scaled" else "search_exact_composition.json"
-    cases = json.loads((FIXTURES / file).read_text())
+    files = ("search_exact_bench_cases.json",) if workload == "scaled" else (
+        "search_exact_composition.json", "search_exact_composition_filters.json",
+    )
+    cases = [case for file in files for case in json.loads((FIXTURES / file).read_text())]
     if workload == "reference":
         cases = [case for case in cases if comparable(case)]
     elif workload == "reference-differences":
@@ -262,6 +264,7 @@ def benchmark(binary):
     require(sha(binary) == binary_sha, "compiled native benchmark binary changed")
     source_revision = subprocess.check_output(["git","-C",str(ROOT),"rev-parse","HEAD"],text=True).strip()
     fixture_names = ("search_exact_composition.sql","search_exact_composition.json",
+                     "search_exact_composition_filters.json",
                      "search_exact_bench_scale.sql","search_exact_bench_cases.json")
     print(canonical({"source_revision":source_revision,"native_binary_sha256":binary_sha,
                      "runner_sha256":sha(__file__),"python_version":sys.version,

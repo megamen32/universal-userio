@@ -42,7 +42,8 @@ def test_native_exact_search_composition_reference():
         for row in store._connection.execute("SELECT d.id,d.text,m.body,m.sender FROM search_documents d JOIN messages m ON m.rowid=d.message_rowid"):
             expected = normalize(row["body"] + " " + row["sender"])
             assert (row["text"] != expected) if row["id"] == 105 else (row["text"] == expected)
-        for case in json.loads((FIXTURE / "search_exact_composition.json").read_text()):
+        for case in [case for filename in ("search_exact_composition.json", "search_exact_composition_filters.json")
+                     for case in json.loads((FIXTURE / filename).read_text())]:
             assert json.dumps(reference(store,case),sort_keys=True,ensure_ascii=False) == json.dumps(case["expected_python"],sort_keys=True,ensure_ascii=False),case["name"]
     finally:
         store._connection.close()

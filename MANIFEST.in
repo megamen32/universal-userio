@@ -4,6 +4,8 @@ include rust/userio-core-python/Cargo.toml rust/userio-core-python/Cargo.lock
 recursive-include rust/userio-core-python/src *.rs
 include LICENSE
 include rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt
+include rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.part2.txt
+include rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.part3.txt
 include rust/userio-core/tests/fixtures/unicode-15.0.0/LICENSE
 include rust/userio-core/tests/fixtures/unicode-15.0.0/PROVENANCE.md
 include tests/test_rust_search_raw_normalize_reference.py

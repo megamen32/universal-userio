@@ -28,7 +28,8 @@ def test_native_private_exact_entry_reference():
         # rather than silently presenting an exact-only page (Rust test).
     store = search.fixture()
     try:
-        for case in json.loads((FIXTURE / "search_exact_composition.json").read_text()):
+        for case in [case for filename in ("search_exact_composition.json", "search_exact_composition_filters.json")
+                     for case in json.loads((FIXTURE / filename).read_text())]:
             pairs = [("scope","message"),("mode","text"),("match_type","exact"),("q",case["query"]),
                      ("limit",str(case["limit"])),("offset",str(case["offset"]))]
             for k in ("source","account_ref"):

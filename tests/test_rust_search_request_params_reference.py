@@ -10,7 +10,8 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "rust/userio-read-store/tests/fixtures/search_request_params.json"
+FIXTURE = ROOT / "rust/userio-read-store/tests/fixtures"
+FIXTURE_NAMES = ('search_request_params.json', 'search_request_params_pagination.json', 'search_request_params_scope.json')
 
 
 def old_params():
@@ -96,8 +97,15 @@ def cases():
 
 def test_native_search_request_params_reference():
     # JSON roundtrip normalizes the synthetic tuple pair representation.
-    assert json.loads(FIXTURE.read_text()) == json.loads(json.dumps(cases()))
+    assert [case for name in FIXTURE_NAMES for case in json.loads((FIXTURE / name).read_text())] == json.loads(json.dumps(cases()))
 
 
 if __name__ == "__main__":
-    print(json.dumps(cases(), ensure_ascii=False, indent=2))
+    import sys
+    if sys.argv[1:] == ["--write-fixtures"]:
+        generated = cases()
+        cutoffs = [0, 14, 25, None]
+        for name, start, end in zip(FIXTURE_NAMES, cutoffs, cutoffs[1:]):
+            (FIXTURE / name).write_text(json.dumps(generated[start:end], ensure_ascii=False, indent=2) + "\n")
+    else:
+        print(json.dumps(cases(), ensure_ascii=False, indent=2))

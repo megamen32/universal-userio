@@ -185,10 +185,13 @@ mod tests {
         ))
         .unwrap();
         db.execute_batch("PRAGMA query_only=ON;").unwrap();
-        let cases: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/search_exact_composition.json"
-        ))
-        .unwrap();
+        let cases: Value = Value::Array([
+            include_str!("../tests/fixtures/search_exact_composition.json"),
+            include_str!("../tests/fixtures/search_exact_composition_filters.json"),
+        ]
+        .into_iter()
+        .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
+        .collect());
         (ReadStore { connection: db }, cases)
     }
     fn text<'a>(v: &'a Value, k: &str) -> &'a str {
