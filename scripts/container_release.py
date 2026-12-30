@@ -79,6 +79,8 @@ NATIVE_READ_STORE_MARKER = 'rust/userio-native-server/src/read_store_startup.rs'
 BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/Cargo.lock',
     'rust/userio-read-store/Cargo.toml',
+    'rust/userio-read-store/src/account_preference_base_schema.rs',
+    'rust/userio-read-store/src/account_preference_base_schema_tests.rs',
     'rust/userio-read-store/src/accounts.rs',
     'rust/userio-read-store/src/anonymous_visitor_plan.rs',
     'rust/userio-read-store/src/anonymous_visitor_plan_tests.rs',
@@ -336,6 +338,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/workspace_events_head.sql',
     'rust/userio-read-store/src/workspace_events_page.sql',
     'rust/userio-read-store/src/workspace_events_read.rs',
+    'rust/userio-read-store/src/workspace_secretary_base_schema.rs',
+    'rust/userio-read-store/src/workspace_secretary_base_schema_tests.rs',
 )
 BACKEND_NATIVE_SERVER_HASH_PATHS = (
     NATIVE_SERVER_PACKAGING_MARKER,
