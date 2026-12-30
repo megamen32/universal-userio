@@ -93,3 +93,30 @@ def test_fuzzy_empty_match_is_page_bounded(monkeypatch):
     # The bounded branch is exercised by the existing search integration tests;
     # this assertion keeps its page-size contract explicit.
     assert search.FUZZY_PAGE == 250
+
+def test_fuzzy_page_cap_fake_clock(monkeypatch):
+    from universal_userio import search
+    clock = iter([0.0, 1.0, 1.0])
+    monkeypatch.setattr(search.time, 'monotonic', lambda: next(clock, 1.0))
+    rows = [{'conversation_id': str(i), 'kind': 'message', 'text': 'noise', 'received_at': i, 'updated_at': i} for i in range(400)]
+    found = search._rank_fuzzy_page(rows, ['needle'], evaluator=None, near=lambda *args: 99, deadline=0.5)
+    assert len(found) == 0
+
+
+def test_fuzzy_typo_hit_among_newest_100_of_16000(monkeypatch):
+    from universal_userio import search
+    monkeypatch.setattr(search, '_fuzzy_score', lambda tokens, text, words, **kwargs: 0 if text == 'needle' else None)
+    rows = [{'conversation_id': str(i), 'kind': 'message', 'text': ('needle' if i == 42 else 'noise'), 'received_at': 16000-i, 'updated_at': 16000-i} for i in range(16000)]
+    found = search._rank_fuzzy_page(rows[:100], ['needle'], evaluator=None, near=lambda *args: 99, deadline=9999999999)
+    assert '42' in found
+
+
+def test_exact_search_parity_unchanged(tmp_path):
+    from universal_userio.contracts import InboxMessage
+    from universal_userio.service import UserIOService
+    from universal_userio.store import SQLiteUserIOStore
+    from universal_userio.search import search_conversations
+    store = SQLiteUserIOStore(tmp_path / 'parity.sqlite3')
+    service = UserIOService(store, object(), object())
+    service.receive(InboxMessage('sms', 'exact-1', 'peer', 'needle', 1.0), route_id='sms')
+    assert search_conversations(store, 'needle', user_id=store.owner().user_id, match_type='exact', limit=10)

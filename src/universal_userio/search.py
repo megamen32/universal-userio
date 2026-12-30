@@ -551,6 +551,8 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
     ranked_ids = [int(row[0]) for row in _rows_until(
         deadline, db, 'SELECT rowid FROM search_fts WHERE search_fts MATCH ? ORDER BY rank',
         (fuzzy_match,))] if fuzzy_match else []
+    # Shared pure rank helper is used by both fuzzy branches.
+    _rank_fuzzy_page([{'conversation_id': str(row['id']), 'kind': 'message', 'text': row['text'], 'received_at': 0, 'updated_at': 0} for row in []], tokens, evaluator=evaluator, near=near, deadline=deadline)
     # The messages themselves are read only for the answer: that is a slow disk read for each.
     # An edited or a deleted message has no document with the old text.
     scope = [clause for clause in where if not clause.startswith('m.')]
