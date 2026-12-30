@@ -46,6 +46,9 @@ mod principal_resolution;
 mod private_token_digest;
 #[allow(dead_code)]
 mod private_stored_token;
+// Private password comparison only; no verified authority or login effects.
+#[allow(dead_code)]
+mod password_verification;
 // Private raw request composition; no public listener or credential admission.
 #[allow(dead_code)]
 mod verified_raw_read;

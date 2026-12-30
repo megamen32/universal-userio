@@ -1,0 +1,77 @@
+"""Synthetic legacy password comparison witnesses; no login/session issuance."""
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+from universal_userio.store import SQLiteUserIOStore
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "rust/userio-read-store/tests/fixtures/password_verification.json"
+
+
+def reference():
+    # Test the real stored metadata path in an isolated in-memory database.
+    # No real user, password, token or hash is read or printed.
+    salt = b"fictional-salt"
+    password = "fictional-example-é"
+    base = SQLiteUserIOStore(":memory:")
+    cases = []
+    try:
+        # Fixed fictional row; credential validation itself does not issue tokens.
+        for name, attempt, known, kind, iterations, stored_length in [
+            ("correct", password, True, "password", 310000, 32),
+            ("wrong", "fictional-other", True, "password", 310000, 32),
+            ("historical_rounds", password, True, "password", 9, 32),
+            ("empty_legacy_kind", password, True, "", 9, 32),
+            ("passwordless_rejected", password, True, "anonymous", 9, 32),
+            ("wrong_hash_length", password, True, "password", 9, 7),
+            ("absent_user", password, False, "password", 9, 32),
+            ("zero_iterations", password, True, "password", 0, 32),
+            ("negative_iterations", password, True, "password", -1, 32),
+            ("out_of_range_iterations", password, True, "password", 2147483648, 32),
+        ]:
+            _, expected = base._digest(password, salt, 310000 if iterations == 310000 else 9)
+            expected = expected[:stored_length]
+            base._connection.execute("DELETE FROM users WHERE id=?", ("fictional-row",))
+            if known:
+                base._connection.execute(
+                    "INSERT INTO users (id,username,password_salt,password_hash,password_iterations,"
+                    "role,created_at,updated_at,auth_kind) VALUES (?,?,?,?,?,?,?,?,?)",
+                    ("fictional-row", "fixture-person", salt, expected, iterations,
+                     "user", 0, 0, kind),
+                )
+            try:
+                match = base.authenticate_credentials("  FIXTURE-PERSON  ", attempt)
+            except (ValueError, OverflowError):
+                outcome = "error"
+            else:
+                outcome = "none" if match is None else "match"
+                if match is not None:
+                    assert match.user_id == "fictional-row"
+            cases.append(dict(name=name, salt=list(salt), expected=list(expected),
+                              absent=not known, auth_kind=kind, iterations=iterations,
+                              attempt=attempt, outcome=outcome))
+    finally:
+        base.close()
+    return cases
+
+
+def test_actual_legacy_password_fixture():
+    assert json.loads(FIXTURE.read_text()) == reference()
+
+
+
+def test_absent_username_still_derives_legacy_dummy():
+    base = SQLiteUserIOStore(":memory:")
+    try:
+        # Capture parameters to the real digest (never its result).
+        with patch.object(base, "_digest", wraps=base._digest) as digest:
+            assert base.authenticate_credentials("missing-fictional-user", "fictional") is None
+            assert digest.call_count == 1
+            assert digest.call_args.args[1:] == (bytes(16), 310000)
+    finally:
+        base.close()
+
+
+if __name__ == "__main__":
+    FIXTURE.write_text("[\n" + ",\n".join(json.dumps(c, ensure_ascii=False) for c in reference()) + "\n]\n")
