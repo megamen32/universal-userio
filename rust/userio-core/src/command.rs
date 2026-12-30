@@ -66,6 +66,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("max.project_catalog_titles") => match crate::max_catalog_projection::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("telemost.order_metadata_times") => match crate::telemost_metadata_adapter::order_times_input(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),
