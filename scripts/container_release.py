@@ -280,6 +280,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_routing.rs',
     'rust/userio-read-store/src/secretary_store_get.sql',
     'rust/userio-read-store/src/secretary_store_list.sql',
+    'rust/userio-read-store/src/secretary_schema_migration.rs',
+    'rust/userio-read-store/src/secretary_schema_migration_tests.rs',
     'rust/userio-read-store/src/secretary_store_read.rs',
     'rust/userio-read-store/src/sms_read_adapter.rs',
     'rust/userio-read-store/src/sqlite_index_overhead_migration.rs',
