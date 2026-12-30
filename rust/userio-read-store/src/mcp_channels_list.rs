@@ -194,6 +194,23 @@ impl ReadStore {
         if &selection != verified.selection {
             return Err(Unavailable);
         }
+        // Production must use a genuinely read-only SQLite handle. A
+        // disposable in-memory fixture may instead explicitly freeze its
+        // connection query-only; that exception is absent from runtime builds.
+        let readonly = self
+            .connection
+            .is_readonly("main")
+            .map_err(|_| Unavailable)?;
+        #[cfg(test)]
+        let readonly = readonly
+            || self
+                .connection
+                .query_row("PRAGMA query_only", [], |row| row.get::<_, i64>(0))
+                .map_err(|_| Unavailable)?
+                == 1;
+        if !readonly {
+            return Err(Unavailable);
+        }
         let snapshot = self
             .connection
             .unchecked_transaction()

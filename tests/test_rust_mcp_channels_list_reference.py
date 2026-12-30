@@ -83,3 +83,19 @@ def test_actual_primary_list_filters_after_page_not_before():
     # Account filter is not implemented by legacy plain list; native does not
     # claim narrowed access or silently remove this selection.
     assert reference({"channel":"telegram","limit":1,"account_ref":"telegram:10"})["body"] == first
+
+def test_primary_list_requires_actual_readonly_or_test_only_query_only_before_rows():
+    store = fixture()
+    try:
+        assert store._connection.execute("PRAGMA query_only").fetchone()[0] == 1
+        # The disposable in-memory fixture is writable if its test-only
+        # query_only guard is removed; this must not be a runtime exception.
+        store._connection.execute("PRAGMA query_only=OFF")
+        assert store._connection.execute("PRAGMA query_only").fetchone()[0] == 0
+    finally:
+        store._connection.close()
+    source = SOURCE.read_text()
+    body = source.split("fn project_private_mcp_channels_list", 1)[1].split("#[cfg(test)]\n#[path", 1)[0]
+    assert body.index('is_readonly("main")') < body.index("unchecked_transaction()")
+    assert body.index("#[cfg(test)]") < body.index('"PRAGMA query_only"') < body.index("unchecked_transaction()")
+    assert body.index("if !readonly") < body.index("unchecked_transaction()") < body.index(".conversations(")

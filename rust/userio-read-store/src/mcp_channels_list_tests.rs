@@ -166,3 +166,35 @@ fn unsupported_adapter_and_search_routes_never_read_stored_fallback() {
         );
     }
 }
+
+#[test]
+fn writable_fixture_without_query_only_cannot_project_even_exact_fact() {
+    let store = fixture();
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let args = json!({"channel":"telegram","limit":1});
+    let selected = ListSelection {
+        source: Some("telegram".to_owned()),
+        limit: 1,
+        ignored: BTreeSet::new(),
+        allowed: None,
+    };
+    let fact = VerifiedPrimaryMcpList {
+        store: &store,
+        owner: &owner,
+        arguments: &args,
+        read: ReadCapabilityFact::Enabled,
+        selection: &selected,
+    };
+    assert!(store
+        .project_private_mcp_channels_list(TOOL, &args, Some(&fact))
+        .is_ok());
+    store
+        .connection
+        .execute_batch("PRAGMA query_only=OFF;")
+        .unwrap();
+    assert!(!store.connection.is_readonly("main").unwrap());
+    assert_eq!(
+        store.project_private_mcp_channels_list(TOOL, &args, Some(&fact)),
+        Err(McpListError::Unavailable)
+    );
+}
