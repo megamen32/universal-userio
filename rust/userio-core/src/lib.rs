@@ -98,6 +98,7 @@ mod dion_history_connector_v1;
 mod matrix_yandex_adapter_commands;
 #[allow(dead_code)]
 mod mail_read_sdk_bridge;
+pub mod native_email_read;
 pub mod draft_edit_transition;
 pub mod draft_rejection_transition;
 mod delivery_command;

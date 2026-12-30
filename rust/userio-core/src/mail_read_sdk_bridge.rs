@@ -16,14 +16,14 @@ use serde_json::Value;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum EmailSdkRead<'a> {
+pub enum EmailSdkRead<'a> {
     ListChats,
     History { peer: &'a str, limit: Option<i64> },
     Message { peer: &'a str, uid: u32 },
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum EmailSdkError<E> {
+pub enum EmailSdkError<E> {
     Unbound,
     Effect(E),
 }
