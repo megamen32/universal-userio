@@ -73,6 +73,7 @@ def cases():
         ("invalid_mode",[("scope","message"),("mode","bad")], True),
         ("semantic_explicit",[("scope","message"),("mode","semantic")], True),
         ("nonascii_source",common+[("source","ПРИМЕР")], True),
+        ("nonascii_source_folds_ascii",common+[("source","K")], True),
         ("source_too_long",common+[("source","a"*257)], True),
         ("account_nul",common+[("account_ref","fixture\0ref")], True),
         ("q_trim_control",common+[("q","\x1c fixture \x1f")], True),
@@ -80,11 +81,12 @@ def cases():
     result = []
     for name,pairs,read in seeds:
         old = reference(pairs,read)
+        raw_source = parse_qs(urlencode(pairs)).get("source", [""])[0].strip()
         expected = old
         if "status" not in old and (
             old["scope"] != "message" or old["mode"] != "text"
             or old["offset"] > 2**63-1
-            or (old["source"] is not None and (not old["source"].isascii() or len(old["source"])>256 or "\0" in old["source"]))
+            or (old["source"] is not None and (not raw_source.isascii() or len(old["source"])>256 or "\0" in old["source"]))
             or (old["account_ref"] is not None and "\0" in old["account_ref"])
         ):
             expected = {"status":503,"error":"search scope or mode unavailable"}

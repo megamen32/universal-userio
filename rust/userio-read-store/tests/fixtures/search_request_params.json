@@ -1070,6 +1070,39 @@
     }
   },
   {
+    "name": "nonascii_source_folds_ascii",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "source",
+        "K"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": "k",
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "status": 503,
+      "error": "search scope or mode unavailable"
+    }
+  },
+  {
     "name": "source_too_long",
     "pairs": [
       [
