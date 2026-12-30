@@ -8,7 +8,7 @@ fn reference() -> Value {
 /// Build the exact fictional post-expiry state observed by the Python
 /// reference. Only fixture setup writes; the read is then query-only.
 /// This does not claim that Rust performed or verified a runtime expiry.
-fn fixture(reference: &Value) -> ReadStore {
+pub(super) fn fixture(reference: &Value) -> ReadStore {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(include_str!("../tests/fixtures/pending_draft_list_seed.sql")).unwrap();
     db.execute("DELETE FROM drafts", []).unwrap();
