@@ -191,6 +191,18 @@ class CoreContainerPackaging(unittest.TestCase):
         with patch.object(container_release, 'output', return_value=present):
             self.assertTrue(added <= set(container_release.backend_recovery_hash_paths('with-group', {})))
 
+    def test_mcp_compaction_provenance_follows_revision_presence(self):
+        module = 'rust/userio-core/src/mcp_compaction.rs'
+        self.assertIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertIn(module, container_release.BACKEND_REVISION_ADDED_SOURCES)
+        self.assertTrue(runtime_release.native_core_source(module))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertNotIn(module, container_release.backend_recovery_hash_paths('before-mcp-compaction', {}))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, module])):
+            self.assertIn(module, container_release.backend_recovery_hash_paths('with-mcp-compaction', {}))
+        self.assertEqual(container_release.backend_source_target(module),
+                         '/opt/universal-userio/native-core-source/' + module)
+
     def test_member_readback_sources_are_revision_added_provenance(self):
         added = {'rust/userio-core/src/telegram_member_readback.rs',
                  'src/universal_userio/telegram_member_readback.py'}

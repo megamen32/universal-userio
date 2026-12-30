@@ -93,6 +93,7 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/read_contract.rs', 'rust/userio-core/src/scheduling.rs', 'rust/userio-core/src/search_distance.rs', 'rust/userio-core/src/semantic_chunk.rs',
     'rust/userio-core/src/source_projection.rs',
     'rust/userio-core/src/source_projection_command.rs', 'rust/userio-core/src/telegram_member_readback.rs',
+    'rust/userio-core/src/mcp_compaction.rs',
     'rust/userio-core-python/Cargo.toml', 'rust/userio-core-python/Cargo.lock',
     'rust/userio-core-python/src/lib.rs',
 )
@@ -147,6 +148,7 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/group_create_receipt.rs',
     'src/universal_userio/telegram_member_readback.py',
     'rust/userio-core/src/telegram_member_readback.rs',
+    'rust/userio-core/src/mcp_compaction.rs',
 )
 # These existing sources become mandatory provenance checks only in the
 # immutable revisions that introduce their corresponding native capabilities.
