@@ -73,7 +73,7 @@ fn any_structure(db: &Connection) -> Result<bool, SearchDocumentBaseError> {
     Ok(false)
 }
 
-fn validate(db: &Connection) -> Result<(), SearchDocumentBaseError> {
+pub(crate) fn validate(db: &Connection) -> Result<(), SearchDocumentBaseError> {
     for &(name, kind, ddl) in OBJECTS {
         let stored: Option<String> = db
             .query_row(

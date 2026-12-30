@@ -30,6 +30,9 @@ mod ordinary_schema_prefix;
 // Unactivated deterministic SQLite text scalar for isolated fixtures.
 #[allow(dead_code)]
 mod search_text_udf;
+// Unactivated fixed derived message trigger schema block.
+#[allow(dead_code)]
+mod search_message_triggers;
 // Unactivated fixed ordinary base table creation; no writable initializer.
 #[allow(dead_code)]
 mod ordinary_message_base_schema;
