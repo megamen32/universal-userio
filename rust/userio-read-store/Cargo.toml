@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
+cookie = { version = "=0.18.4", default-features = false }
 rusqlite = { version = "=0.37.0", features = ["hooks"] }
 sha2 = "=0.10.9"
 serde = { version = "=1.0.230", features = ["derive"] }

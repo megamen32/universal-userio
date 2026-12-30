@@ -32,6 +32,9 @@ mod private_read_target;
 // Pure post-verification web-session projection; no parser, hash or admission.
 #[allow(dead_code)]
 mod web_session_projection;
+// Synthetic parser candidate only; native verification pending.
+#[cfg(test)]
+mod web_session_cookie;
 // Private verified direct owner facts; no credential boundary or listener.
 #[allow(dead_code)]
 mod verified_read_admission;

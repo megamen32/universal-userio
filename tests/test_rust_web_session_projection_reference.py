@@ -1,5 +1,6 @@
 """Fictional legacy web-session reference. No runtime admission or sockets."""
 import ast
+import json
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from types import SimpleNamespace
@@ -84,3 +85,37 @@ def test_projection_has_no_production_constructor_or_admission():
     assert "ReadStore::" not in production
     assert "AdmittedOwner::" not in production
     assert "WebSessionProjection::Unavailable" in production
+
+
+def test_cookie_parser_contract_records_legacy_and_proposed_refusals():
+    fixture = json.loads((ROOT / "rust/userio-read-store/tests/fixtures/"
+                          "web_session_cookie_contract.json").read_text())
+    token = "fictional_" + "x" * 33
+    other = "fictional_" + "y" * 33
+    for case in fixture:
+        headers = [header.replace("$TOKEN", token).replace("$OTHER", other)
+                   for header in case["headers"]]
+        if len(headers) > 1:
+            # Legacy single-header selection is not a full cardinality check.
+            assert case["legacy"] == "not-single"
+            assert case["candidate"] == "refused"
+            continue
+        cookie = SimpleCookie()
+        try:
+            cookie.load(headers[0] if headers else "")
+            morsel = cookie.get("userio_web_session")
+            if morsel is None:
+                actual = "missing"
+            else:
+                actual = {token: "token", other: "other", "": "empty"}.get(
+                    morsel.value, "other-value"
+                )
+        except (CookieError, ValueError):
+            actual = "error"
+        assert actual == case["legacy"], case["name"]
+        if case["candidate"] == "parsed":
+            assert actual == "token", case["name"]
+        elif case["candidate"] == "missing":
+            assert actual == "missing", case["name"]
+        else:
+            assert case["candidate"] == "refused"
