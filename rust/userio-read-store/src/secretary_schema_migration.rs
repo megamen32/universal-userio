@@ -559,3 +559,6 @@ pub(crate) fn stage_secretary_schema(
 #[cfg(test)]
 #[path = "secretary_schema_migration_tests.rs"]
 mod tests;
+
+#[path = "workspace_secretary_base_schema.rs"]
+pub(crate) mod workspace_secretary_base_schema;
