@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ProjectionError {
+pub enum ProjectionError {
     MalformedDrain,
     MalformedMessage,
     UnsupportedProviderValue,
@@ -180,6 +180,53 @@ where
     })
 }
 
+
+fn project_captured_batch<F>(response: &Value, stable_ref_id: &F)
+    -> Result<Vec<ChatMessage>, ProjectionError>
+where
+    F: Fn(&str) -> Option<u64>,
+{
+    let rows = if !truthy(response) {
+        &[][..]
+    } else {
+        response.as_array().ok_or(ProjectionError::MalformedDrain)?
+    };
+    rows.iter().map(|row| project_message(row, stable_ref_id)).collect()
+}
+
+fn select_history(inbox: &[ChatMessage], chat: &str, limit: Option<i64>) -> Vec<ChatMessage> {
+    let mut matching: Vec<_> = inbox
+        .iter()
+        .filter(|message| message.chat_id == chat)
+        .cloned()
+        .collect();
+    // Python matches[: limit or 100] preserves arrival order, with
+    // None/zero taking 100, negative limits dropping that many from tail.
+    let limit = limit.filter(|limit| *limit != 0).unwrap_or(100);
+    let count = if limit < 0 {
+        matching.len().saturating_sub(usize::try_from(limit.unsigned_abs()).unwrap_or(usize::MAX))
+    } else {
+        usize::try_from(limit).unwrap_or(usize::MAX)
+    };
+    matching.truncate(count);
+    matching
+}
+
+/// Recent history from previously captured JSON rows only. The caller owns
+/// the complete admitted inbox evidence and supplies the existing SDK
+/// reference resolver. This operation never drains a queue or accesses a
+/// provider, store or account.
+pub fn project_captured_whatsapp_history<F>(
+    captured: &Value, chat: &str, limit: Option<i64>, stable_ref_id: &F,
+) -> Result<Vec<Value>, ProjectionError>
+where
+    F: Fn(&str) -> Option<u64>,
+{
+    let inbox = project_captured_batch(captured, stable_ref_id)?;
+    let chat = normalize_chat_id(ChatRef::Text(chat));
+    Ok(select_history(&inbox, &chat, limit).iter().map(ChatMessage::to_sdk_value).collect())
+}
+
 pub(crate) struct ReadChannel<T, F> {
     transport: T,
     stable_ref_id: F,
@@ -205,17 +252,8 @@ where
     /// complete batch has been projected.
     pub(crate) fn poll(&mut self) -> Result<Vec<ChatMessage>, ReadError<T::Error>> {
         let response = self.transport.drain_once().map_err(ReadError::Transport)?;
-        let rows = if !truthy(&response) {
-            &[][..]
-        } else {
-            response
-                .as_array()
-                .ok_or(ReadError::Projection(ProjectionError::MalformedDrain))?
-        };
-        let incoming = rows
-            .iter()
-            .map(|row| project_message(row, &self.stable_ref_id).map_err(ReadError::Projection))
-            .collect::<Result<Vec<_>, _>>()?;
+        let incoming = project_captured_batch(&response, &self.stable_ref_id)
+            .map_err(ReadError::Projection)?;
         self.inbox.extend(incoming.iter().cloned());
         Ok(incoming)
     }
@@ -234,24 +272,7 @@ where
     ) -> Result<Vec<ChatMessage>, ReadError<T::Error>> {
         let chat = normalize_chat_id(chat);
         self.poll()?;
-        let mut matching: Vec<_> = self
-            .inbox
-            .iter()
-            .filter(|message| message.chat_id == chat)
-            .cloned()
-            .collect();
-        // Python matches[: limit or 100] preserves arrival order, with
-        // None/zero taking 100, negative limits dropping that many from tail.
-        let limit = limit.filter(|limit| *limit != 0).unwrap_or(100);
-        let count = if limit < 0 {
-            matching
-                .len()
-                .saturating_sub(usize::try_from(limit.unsigned_abs()).unwrap_or(usize::MAX))
-        } else {
-            usize::try_from(limit).unwrap_or(usize::MAX)
-        };
-        matching.truncate(count);
-        Ok(matching)
+        Ok(select_history(&self.inbox, &chat, limit))
     }
 
     pub(crate) fn read_message(
