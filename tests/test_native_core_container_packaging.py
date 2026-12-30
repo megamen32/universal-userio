@@ -250,6 +250,40 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertEqual(container_release.backend_source_target(module),
                          '/opt/universal-userio/native-core-source/' + module)
 
+    def test_mcp_search_boundary_recovery_preserves_historical_manifest_membership(self):
+        paths = ('rust/userio-core/src/mcp_search_boundary.rs',
+                 'rust/userio-core/src/mcp_search_boundary_tests.rs')
+        for path in paths:
+            self.assertIn(path, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+            self.assertIn(path, container_release.BACKEND_REVISION_ADDED_SOURCES)
+            self.assertTrue(runtime_release.native_core_source(path))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            git(root, 'init', '-q', '-b', 'main')
+            git(root, 'config', 'user.email', 'fixture@example.invalid')
+            git(root, 'config', 'user.name', 'Fixture')
+            for relative in (*paths, MARKER):
+                file = root / relative
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text('fictional source already present')
+            manifest = root / 'scripts/container_release.py'
+            manifest.parent.mkdir(exist_ok=True)
+            manifest.write_text('BACKEND_NATIVE_CORE_HASH_PATHS = ()')
+            git(root, 'add', '-A')
+            git(root, 'commit', '-qm', 'sources existed before hashing')
+            old = git(root, 'rev-parse', 'HEAD')
+            manifest.write_text('BACKEND_NATIVE_CORE_HASH_PATHS = ' + repr(paths))
+            git(root, 'add', '-A')
+            git(root, 'commit', '-qm', 'begin hashing unchanged sources')
+            new = git(root, 'rev-parse', 'HEAD')
+            with patch.object(container_release, 'ROOT', root):
+                self.assertFalse(set(paths) & set(container_release.backend_recovery_hash_paths(old, {})))
+                self.assertTrue(set(paths) <= set(container_release.backend_recovery_hash_paths(new, {})))
+                for path in paths:
+                    self.assertEqual(container_release.backend_source_target(path),
+                                     '/opt/universal-userio/native-core-source/' + path)
+
     def test_configured_auth_match_provenance_follows_revision_presence(self):
         module = 'rust/userio-core/src/configured_auth_match.rs'
         self.assertNotIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)

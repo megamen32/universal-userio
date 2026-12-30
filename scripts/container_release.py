@@ -89,6 +89,8 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/draft_rejection_transition.rs',
     'rust/userio-core/src/restricted_route_policy.rs',
     'rust/userio-core/src/restricted_route_policy_tests.rs',
+    'rust/userio-core/src/mcp_search_boundary.rs',
+    'rust/userio-core/src/mcp_search_boundary_tests.rs',
     'rust/userio-core/src/ascii_compare.rs',
     'rust/userio-core/src/anonymous_visitor_plan.rs',
     'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
@@ -171,6 +173,12 @@ BACKEND_AUTH_TEST_HASH_ADDITIONS = (
     'rust/userio-core/src/login_challenge_plan_tests.rs',
 )
 BACKEND_AUTH_COMPARE_MARKER = 'rust/userio-core/src/ascii_compare.rs'
+# These files existed on the local search chain before the hash manifest
+# began covering them. Exact historical declarations control recovery.
+BACKEND_MCP_SEARCH_HASH_ADDITIONS = (
+    'rust/userio-core/src/mcp_search_boundary.rs',
+    'rust/userio-core/src/mcp_search_boundary_tests.rs',
+)
 
 # These sources did not exist in older completed-release receipts. The
 # replacement always hashes the entire current manifest; recovery selects
@@ -221,6 +229,8 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/draft_rejection_transition.rs',
     'rust/userio-core/src/restricted_route_policy.rs',
     'rust/userio-core/src/restricted_route_policy_tests.rs',
+    'rust/userio-core/src/mcp_search_boundary.rs',
+    'rust/userio-core/src/mcp_search_boundary_tests.rs',
     'rust/userio-core/src/configured_auth_match.rs',
     'rust/userio-core/src/ascii_compare.rs',
     'rust/userio-core/src/anonymous_visitor_plan.rs',
@@ -306,10 +316,9 @@ def _historical_button_prepare_hash_path(tree):
     return any(item.value == 'src/button_prepare.rs' for item in items.elts)
 
 
-def _historical_login_test_hash_path(tree, path):
-    # The comparator's presence no longer uniquely marks this later addition:
-    # some immutable receipts have the test file and comparator, but did not
-    # hash the test. Its own static historical declaration is authoritative.
+def _historical_native_hash_path(tree, path):
+    # Source presence does not establish historical manifest membership.
+    # Preserve the exact old immutable declaration, never receipt assertions.
     items = _historical_manifest_assignment(tree, 'BACKEND_NATIVE_CORE_HASH_PATHS')
     if not isinstance(items, ast.Tuple) or not all(
             isinstance(item, ast.Constant) and isinstance(item.value, str)
@@ -340,12 +349,16 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
     button = 'connectors/telegram-grammers/src/button_prepare.rs'
     login_test = 'rust/userio-core/src/login_challenge_plan_tests.rs'
     check_login = login_test in present and BACKEND_AUTH_COMPARE_MARKER in present
-    if button in present or check_login:
+    check_mcp = set(BACKEND_MCP_SEARCH_HASH_ADDITIONS) & present
+    if button in present or check_login or check_mcp:
         historical = _historical_manifest_tree(revision)
         if button in present and not _historical_button_prepare_hash_path(historical):
             present.remove(button)
-        if check_login and not _historical_login_test_hash_path(historical, login_test):
+        if check_login and not _historical_native_hash_path(historical, login_test):
             present.remove(login_test)
+        for path in check_mcp:
+            if not _historical_native_hash_path(historical, path):
+                present.remove(path)
     return tuple(path for path in sources
                  if (path not in additions or path in present)
                  and (path not in BACKEND_EXISTING_HASH_GATES
