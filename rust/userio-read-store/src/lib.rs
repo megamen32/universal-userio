@@ -98,6 +98,9 @@ mod owner_context_preference;
 mod context_model_labels;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
+// Private disposable draft edit composition; no writable runtime adapter.
+#[allow(dead_code)]
+mod draft_edit_effect;
 // Private poll observation effect; no writable runtime composition.
 #[allow(dead_code)]
 mod poll_observation_effect;
