@@ -149,3 +149,6 @@ fn same_snapshot_base_metadata_and_association_without_content() {
         .execute("UPDATE messages SET body='forbidden'", [])
         .is_err());
 }
+
+#[path = "max_mcp_media_fixture.rs"]
+mod media_finalizer;

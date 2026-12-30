@@ -16,13 +16,15 @@ ROOT=Path(__file__).resolve().parents[1]
 FIXTURE=ROOT/"rust/userio-read-store/tests/fixtures/max_message_projection.json"
 
 
-def stored_projection(store,db,scope):
+def stored_projection(store,db,scope,*,augment=None,finalize=None):
     db.execute("""UPDATE messages SET sender='fixture',body='reply',received_at=123,
                provider_read=0,provider_thread_id='' WHERE user_id='fixture-owner' AND message_id='fixture-in'""")
     db.execute("""INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,size,provider_media_id)
                VALUES ('fixture-owner','max','fixture-in',4,'file','application/pdf','fictional.pdf',123,'fixture-media'),
                ('fixture-owner','max','fixture-in',1,'image','image/png','picture.png',0,NULL),
                ('foreign-owner','max','fixture-in',2,'file','application/pdf','foreign.pdf',100,NULL)""")
+    if augment is not None:
+        augment(db)
     db.commit()
     db.execute("PRAGMA query_only=ON")
     db.execute("BEGIN")
@@ -42,6 +44,8 @@ def stored_projection(store,db,scope):
                  arguments=dict(channel="max",message_id=scope["message_id"]),user_id=scope["user_id"])
     exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper],type_ignores=[])), "<existing MAX fallback>", "exec"),context)
     result=context["route"]()
+    if finalize is not None:
+        result=finalize(store,service,scope,result)
     db.commit()
     return result
 
