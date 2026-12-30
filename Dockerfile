@@ -48,20 +48,26 @@ COPY rust/userio-native-server/src /build/src
 COPY rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock /userio-core/
 COPY rust/userio-core/src /userio-core/src
 COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /userio-core/tests/fixtures/unicode-15.0.0
+COPY rust/userio-read-store/Cargo.toml rust/userio-read-store/Cargo.lock /userio-read-store/
+COPY rust/userio-read-store/src /userio-read-store/src
+RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev pkg-config && rm -rf /var/lib/apt/lists/*
 RUN cargo build --release --locked --bin userio-native-server
 
 # Explicit fixture-only native runtime image. Neither the Python backend nor
 # the default final image is changed. The native CLI requires its own port.
 FROM debian:trixie-slim AS native-server
+RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 && rm -rf /var/lib/apt/lists/*
 COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
 COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
+COPY --from=native-server-build --chmod=0644 /userio-read-store/Cargo.toml /userio-read-store/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-read-store/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-read-store/src /opt/universal-userio/native-core-source/rust/userio-read-store/src
 COPY --from=native-server-build --chmod=0644 /userio-core/Cargo.toml /userio-core/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/src /opt/universal-userio/native-core-source/rust/userio-core/src
 COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/tests/fixtures/unicode-15.0.0 /opt/universal-userio/native-core-source/rust/userio-core/tests/fixtures/unicode-15.0.0
 RUN test -x /usr/local/bin/userio-native-server \
     && sha256sum /usr/local/bin/userio-native-server > /opt/universal-userio/native-core-source/native-server.sha256 \
-    && find /opt/universal-userio/native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
+    && find /opt/universal-userio/native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
     && test -s /opt/universal-userio/native-core-source/native-server-sources.sha256
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/userio-native-server"]
@@ -84,7 +90,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/opt/universal-userio/src \
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    age ca-certificates openssh-client util-linux git libatomic1 libstdc++6 \
+    age ca-certificates openssh-client util-linux git libatomic1 libstdc++6 libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 1000 roomhacker && useradd -u 1000 -g 1000 -m roomhacker
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -103,6 +109,8 @@ COPY --from=telegram-rust-build /build/src /opt/userio-telegram-grammers/src
 COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
 COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
+COPY --from=native-server-build --chmod=0644 /userio-read-store/Cargo.toml /userio-read-store/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-read-store/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-read-store/src /opt/universal-userio/native-core-source/rust/userio-read-store/src
 COPY --chmod=0644 deploy/containers/check_userio_native_server.py /opt/universal-userio/native-core-source/check_userio_native_server.py
 RUN python -I /opt/universal-userio/native-core-source/check_userio_native_server.py
 COPY deploy/containers/requirements.txt /tmp/userio-requirements.txt

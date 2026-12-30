@@ -75,9 +75,9 @@ def test_process_selection_uses_actual_legacy_nonsecret_source_only():
     store = store.split("#[cfg(test)]\nmod tests", 1)[0]
     assert "select_read_startup_paths(select)" in store
     assert "ReadDependencyState::Unverified" in store
-    server = (ROOT / "rust/userio-native-server/src/lib.rs").read_text()
+    server = (ROOT / "rust/userio-native-server/src/read_store_startup.rs").read_text()
     server = server.split("#[cfg(test)]", 1)[0]
-    assert "select_current_process_read_paths()" in server
+    assert "read_current_process_startup()" in server
     assert all("AdmittedOwner::" not in s and "ReadStore::" not in s
                for s in (production, store, server))
 

@@ -143,6 +143,7 @@ mod read_startup_config;
 // Uncalled process-selected non-secret startup inputs, not authority.
 #[allow(dead_code)]
 mod read_process_startup;
+pub use read_process_startup::{read_current_process_startup, ProcessSelectedReadStartup};
 // Pure reported read-core prerequisites; never a readiness transition.
 #[allow(dead_code)]
 mod core_read_dependency_plan;

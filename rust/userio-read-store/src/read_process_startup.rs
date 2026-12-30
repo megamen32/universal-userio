@@ -1,9 +1,9 @@
-//! Private selection of the two existing non-secret process startup paths.
+//! Selection of the two existing non-secret process startup paths.
 //! The legacy systemd unit or container supervisor supplies this environment.
 //! No request can supply the process selection through this interface.
 //! This is **not** evidence of deployment identity, trusted path ancestry,
 //! owner selection, credential verification, route origin, or readiness.
-//! There is no production caller, file access, DB open, listener or grant.
+//! This selects configuration only; no file access, DB open, listener or grant.
 //! In particular do not inspect the whole environment or private launch file.
 
 use crate::read_startup_config::{ReadDependencyState, ReadStartupConfig, ReadStartupError};
@@ -18,7 +18,7 @@ const RELEASE: &str = "USERIO_RELEASE_FILE";
 /// This only records the configured path selection performed by the current
 /// process. A separate trusted startup adapter must establish path/connection
 /// provenance and actual verified authority before composing any read service.
-pub(crate) struct ProcessSelectedReadStartup {
+pub struct ProcessSelectedReadStartup {
     config: ReadStartupConfig,
 }
 
@@ -32,10 +32,10 @@ impl ProcessSelectedReadStartup {
     }
 }
 
-/// Actual source adapter, deliberately uncalled at runtime. Select only the
+/// Actual process source adapter. Select only the
 /// exact existing non-secret names; never enumerate environment entries.
-pub(crate) fn read_current_process_startup() -> Result<ProcessSelectedReadStartup, ReadStartupError>
-{
+pub fn read_current_process_startup(
+) -> Result<ProcessSelectedReadStartup, userio_core::read_startup_paths::ReadStartupPathError> {
     select_startup(|name| std::env::var_os(name))
 }
 

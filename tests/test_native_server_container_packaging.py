@@ -114,8 +114,9 @@ def test_native_core_path_dependency_and_receipt_closure():
         assert f"COPY rust/userio-core/{source} /userio-core/{dest}" in build
     for path in ("Cargo.toml", "Cargo.lock", "src", "tests/fixtures/unicode-15.0.0"):
         assert f"/userio-core/{path}" in target
-    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core -type f" in target
-    assert "COPY rust/userio-read-store" not in build  # still not linked
+    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store -type f" in target
+    assert "COPY rust/userio-read-store/src /userio-read-store/src" in build
+    assert "libsqlite3-dev pkg-config" in build and "libsqlite3-0" in target
     for relative in ("Cargo.toml", "Cargo.lock", "src/lib.rs",
                      "tests/fixtures/unicode-15.0.0/CaseFolding.txt"):
         path = "rust/userio-core/" + relative
@@ -224,7 +225,7 @@ def test_marker_gates_historical_manifest_context_and_source_hash_order(tmp_path
             before, {"/opt/userio-telegram-qr/server.mjs": "fictional"}) == legacy_paths
         assert tuple(p for p in current_paths if p not in (*SOURCES, MARKER)) == old_paths
         assert current_paths[-len(SOURCES)-1:] == (MARKER, *SOURCES)
-        assert container_release.BACKEND_NATIVE_SERVER_HASH_PATHS == (MARKER, *SOURCES)
+        assert container_release.BACKEND_NATIVE_SERVER_HASH_PATHS[:len(SOURCES)+1] == (MARKER, *SOURCES)
         for path in SOURCES:
             assert container_release.backend_source_target(path) == "/opt/universal-userio/native-core-source/" + path
         assert container_release.backend_source_target(MARKER) == "/opt/universal-userio/native-core-source/check_userio_native_server.py"
@@ -273,3 +274,34 @@ def test_installed_inactive_executable_checker_never_runs_artifact(tmp_path):
     artifact.write_bytes(b"not ELF")
     with pytest.raises(RuntimeError):
         checker["check"](artifact)
+
+
+def test_linked_read_store_compile_sources_are_exact_and_revision_gated(tmp_path):
+    paths = set(git(ROOT, "ls-files", "rust/userio-read-store/Cargo.toml", "rust/userio-read-store/Cargo.lock", "rust/userio-read-store/src").splitlines())
+    assert paths == set(container_release.BACKEND_NATIVE_READ_STORE_HASH_PATHS)
+    marker = runtime_release.NATIVE_READ_STORE_MARKER
+    assert marker in container_release.BACKEND_NATIVE_SERVER_HASH_PATHS
+    for path in paths:
+        assert runtime_release.native_read_store_source(path)
+        assert container_release.BACKEND_EXISTING_HASH_GATES[path] == marker
+        assert select_image_targets.select([path]) == ("backend", "voice", "native-server")
+        assert container_release.backend_source_target(path) == "/opt/universal-userio/native-core-source/" + path
+    assert not runtime_release.native_read_store_source("rust/userio-read-store/tests/fixtures/test.sql")
+    with patch.object(container_release, "output", return_value="\n".join([MARKER, *sorted(paths)])):
+        assert not paths.intersection(container_release.backend_recovery_hash_paths("old", {}))
+    with patch.object(container_release, "output", return_value="\n".join([MARKER, marker, *sorted(paths)])):
+        assert paths <= set(container_release.backend_recovery_hash_paths("new", {}))
+
+
+def test_linked_lock_preserves_both_existing_dependency_graphs():
+    import re
+    def records(path):
+        text = (ROOT / path).read_text()
+        return {re.search(r'^name = "([^"]+)"', block, re.M)[1]: block.strip()
+                for block in text.split("[[package]]")[1:]}
+    native = records("rust/userio-native-server/Cargo.lock")
+    store = records("rust/userio-read-store/Cargo.lock")
+    assert all(native[name] == block for name, block in store.items())
+    assert '"userio-read-store"' in native['userio-native-server']
+    for name in ('tiny_http', 'httpdate', 'ascii', 'chunked_transfer', 'libc'):
+        assert name in native
