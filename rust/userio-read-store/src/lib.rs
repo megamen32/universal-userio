@@ -166,6 +166,9 @@ mod core_read_dependency_plan;
 // Metadata-only required core read schema facts on a read-only connection.
 #[allow(dead_code)]
 mod core_read_schema;
+// Unactivated fixed contact name migration; caller-owned isolated transaction only.
+#[allow(dead_code)]
+mod contact_names_schema_migration;
 // Private startup dependency opening; no readiness or listener transition.
 #[allow(dead_code)]
 mod read_startup_dependencies;
