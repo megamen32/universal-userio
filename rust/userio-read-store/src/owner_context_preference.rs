@@ -7,6 +7,10 @@ use rusqlite::params;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+#[path = "context_order_wire.rs"]
+mod context_order_wire;
+use context_order_wire::ordered_context_wire;
+
 #[derive(Debug)]
 pub(crate) enum ContextPreferenceError {
     Storage(rusqlite::Error),
@@ -89,6 +93,14 @@ fn flags(
     Ok(Value::Object(projected))
 }
 
+const CACHE_CHANNELS: &[(&str, bool)] = &[
+    ("telegram", true), ("gmail", false), ("whatsapp", false),
+    ("max", false), ("sms", false), ("chatgpt", false), ("vk", false),
+];
+const CACHE_KINDS: &[(&str, bool)] = &[
+    ("direct", true), ("group", false), ("channel", false), ("unknown", false),
+];
+
 type Preferences = BTreeMap<String, String>;
 
 fn project_context(
@@ -105,13 +117,8 @@ fn project_context(
     let summary = clamped_integer(field("summary_token_budget"), 1_200, 4_096)?;
     let summary = if summary < 64 { 1_200 } else { summary };
     let retention = clamped_integer(field("summary_retention_days"), 90, 3_650)?;
-    let channels = flags(field("summary_cache_channels"), &[
-        ("telegram", true), ("gmail", false), ("whatsapp", false),
-        ("max", false), ("sms", false), ("chatgpt", false), ("vk", false),
-    ])?;
-    let kinds = flags(field("summary_cache_conversation_kinds"), &[
-        ("direct", true), ("group", false), ("channel", false), ("unknown", false),
-    ])?;
+    let channels = flags(field("summary_cache_channels"), CACHE_CHANNELS)?;
+    let kinds = flags(field("summary_cache_conversation_kinds"), CACHE_KINDS)?;
     Ok(json!({
         "context": {
             "message_count": count,
@@ -139,6 +146,20 @@ impl ReadStore {
         owner: &AdmittedOwner<'_>,
         models: &PublicContextModelLabels,
     ) -> Result<Value, ContextPreferenceError> {
+        project_context(&self.read_context_rows(owner)?, models)
+    }
+
+    /// The same single owner-scoped snapshot supplies both exact values and
+    /// order. No second query or reconstructed order from a Value map.
+    pub(crate) fn owner_context_wire_body(
+        &self, owner: &AdmittedOwner<'_>, models: &PublicContextModelLabels,
+    ) -> Result<Vec<u8>, ContextPreferenceError> {
+        let raw = self.read_context_rows(owner)?;
+        let body = project_context(&raw, models)?;
+        ordered_context_wire(&raw, &body)
+    }
+
+    fn read_context_rows(&self, owner: &AdmittedOwner<'_>) -> Result<Preferences, ContextPreferenceError> {
         let mut stmt = self.connection.prepare(
             "SELECT key,value FROM user_preferences WHERE user_id=?1 AND key IN (
                 'context_message_count','context_token_budget','context_max_message_count',
@@ -154,7 +175,7 @@ impl ReadStore {
             let (key, value) = row?;
             raw.insert(key, value);
         }
-        project_context(&raw, models)
+        Ok(raw)
     }
 }
 

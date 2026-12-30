@@ -128,6 +128,19 @@ where
     }
 }
 
+/// Exact context-only wire projection through the same canonical route gate
+/// and same opened dependencies. No generic reply serialization or fallback.
+pub(crate) fn serve_private_context_wire<'a, A: OwnerGetAdmission<'a>>(
+    request: CanonicalReadRequest<'_>,
+    admission: &A,
+    context: Option<&OpenedReadDependencies>,
+) -> Result<Vec<u8>, OwnerGetReply> {
+    if request.method != "GET" || request.path != "/v1/preferences/context" {
+        return Err(error(403, "forbidden"));
+    }
+    private_context_route::route_context_wire(admission, context, request.decoded_query)
+}
+
 #[cfg(test)]
 #[path = "private_read_http_tests.rs"]
 mod tests;
