@@ -15,6 +15,9 @@ mod conversations;
 // Private existing secretary stored job read; no service admission or dispatch.
 #[allow(dead_code)]
 mod secretary_store_read;
+// Private fixed secretary startup migration, no active writable runtime.
+#[allow(dead_code)]
+mod secretary_schema_migration;
 // Private primary MCP stored list body, no authority or route activation.
 #[allow(dead_code)]
 mod mcp_channels_list;
