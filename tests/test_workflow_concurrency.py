@@ -79,9 +79,20 @@ def _draft_reference_offenders(workflow_text):
     # The existing step has one explicit reference pytest invocation.
     # Parse its shell words, not substrings or paths in comments/other steps.
     commands = []
-    for line in named[0].get("run", "").splitlines():
+    lines = iter(named[0].get("run", "").splitlines())
+    for line in lines:
         if line.lstrip().startswith("python -m pytest -q "):
-            words = shlex.split(line, comments=True)
+            # POSIX escaped newline joins the existing formatted pytest
+            # command; count logical arguments rather than physical lines.
+            while line.endswith("\\"):
+                continuation = next(lines, None)
+                if continuation is None:
+                    return [f"{STANDALONE_READ_STORE_STEP}: unterminated pytest command continuation"]
+                line = line[:-1] + continuation
+            try:
+                words = shlex.split(line, comments=True)
+            except ValueError as error:
+                return [f"{STANDALONE_READ_STORE_STEP}: invalid pytest command: {error}"]
             commands.append(words[4:])
     if len(commands) != 1:
         return [f"{STANDALONE_READ_STORE_STEP}: expected one reference pytest invocation, found {len(commands)}"]
