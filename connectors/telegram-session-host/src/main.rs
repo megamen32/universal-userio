@@ -18,6 +18,7 @@ use std::{
 use tiny_http::{Header, Method, Request, Response, Server};
 
 mod account;
+mod claim;
 mod accounts;
 mod events;
 mod format;
