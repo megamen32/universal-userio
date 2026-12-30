@@ -36,8 +36,38 @@ def _own_id(client: MaxClient) -> str:
     return str(((getattr(client, "profile", None) or {}).get("profile") or {}).get("contact", {}).get("id") or "")
 
 
+def _attachment_display(typ, item, evaluator):
+    # Only ordinary display-field presence crosses the pure ABI. Opaque
+    # values, provider identity, attachment tokens and URLs stay in Python.
+    if evaluator is None:
+        display = {"kind": typ or "unknown"}
+        for src, dst in (("name", "filename"), ("fileName", "filename"),
+                         ("mimeType", "content_type"), ("size", "size")):
+            if src in item:
+                display[dst] = item[src]
+        return display
+    present = [key for key in ("name", "fileName", "mimeType", "size") if key in item]
+    result = evaluate_result(evaluator, "max.project_attachment_display",
+                             {"kind": typ, "present": present})
+    fields = result.get("fields") if type(result) is dict else None
+    expected = ({"filename"} if "name" in present or "fileName" in present else set())
+    expected |= ({"content_type"} if "mimeType" in present else set())
+    expected |= ({"size"} if "size" in present else set())
+    allowed = {"filename": {"name", "fileName"}, "content_type": {"mimeType"}, "size": {"size"}}
+    if (type(result) is not dict or set(result) != {"kind", "fields"}
+            or result["kind"] != (typ or "unknown")
+            or type(fields) is not dict or set(fields) != expected
+            or any(type(src) is not str or src not in allowed[dst] or src not in present
+                   for dst, src in fields.items())
+            or (fields.get("filename") == "name" and "fileName" in present)):
+        raise CoreBindingError()
+    return {"kind": result["kind"], **{dst: item[fields[dst]]
+            for dst in ("filename", "content_type", "size") if dst in fields}}
+
+
 def message_envelope(row: dict, *, chat_id: str, own_id: str, kind: str = "direct",
-                     reconciliation: bool = False, title: str = "") -> dict | None:
+                     reconciliation: bool = False, title: str = "",
+                     attachment_evaluator=None) -> dict | None:
     """Retain the provider origin; attachment tokens are never projected."""
     if row.get("id") is None:
         return None
@@ -50,11 +80,10 @@ def message_envelope(row: dict, *, chat_id: str, own_id: str, kind: str = "direc
             "chat_id": chat_id, "message_id": str(row["id"]),
         }}
         for src, dst in [("fileId", "attachment_id"), ("photoId", "attachment_id"),
-                         ("videoId", "attachment_id"), ("audioId", "attachment_id"), ("stickerId", "attachment_id"),
-                         ("name", "filename"), ("fileName", "filename"),
-                         ("mimeType", "content_type"), ("size", "size")]:
+                         ("videoId", "attachment_id"), ("audioId", "attachment_id"), ("stickerId", "attachment_id")]:
             if src in item:
                 att[dst] = item[src]
+        att.update(_attachment_display(typ, item, attachment_evaluator))
         if typ == "sticker":
             # This is the public sticker thumbnail, not a signed file token.
             url = str(item.get("url") or "")
@@ -189,7 +218,7 @@ def group_sender_names(client: MaxClient, rows: list[dict], cache: dict[str, str
 def backfill(sink: MaxIngressClient, client: MaxClient, *, depth: int = 30,
              route_id: str = "max", account_id: str = "max",
              stop: threading.Event | None = None, author_names: dict[str, str] | None = None,
-             author_retry: dict[str, float] | None = None) -> int:
+             author_retry: dict[str, float] | None = None, attachment_evaluator=None) -> int:
     delivered = 0
     own = _own_id(client)
     chats, titles = chat_catalog(client)
@@ -208,7 +237,8 @@ def backfill(sink: MaxIngressClient, client: MaxClient, *, depth: int = 30,
             group_sender_names(client, rows, author_names, author_retry)
         for row in rows:
             envelope = message_envelope(row, chat_id=chat_id, own_id=own, kind=kind,
-                                        reconciliation=True, title=titles.get(chat_id, ""))
+                                        reconciliation=True, title=titles.get(chat_id, ""),
+                                        attachment_evaluator=attachment_evaluator)
             if envelope is not None:
                 if kind in {'group','channel'}:
                     envelope['sender_name'] = author_names.get(str(row.get('sender')), '')
@@ -218,7 +248,8 @@ def backfill(sink: MaxIngressClient, client: MaxClient, *, depth: int = 30,
 
 
 def run_loop(sink: MaxIngressClient, client: MaxClient, *, route_id: str = "max",
-             account_id: str = "max", depth: int = 30, stop: threading.Event | None = None) -> None:
+             account_id: str = "max", depth: int = 30, stop: threading.Event | None = None,
+             attachment_evaluator=None) -> None:
     stop = stop or threading.Event()
     delay = 3
     ready = False
@@ -244,7 +275,7 @@ def run_loop(sink: MaxIngressClient, client: MaxClient, *, route_id: str = "max"
                          for c in login.get("chats", []) if c.get("id") is not None}
                 _, titles = chat_catalog(client)
                 if depth:
-                    backfill(sink, client, depth=depth, route_id=route_id, account_id=account_id, stop=stop, author_names=author_names, author_retry=author_retry)
+                    backfill(sink, client, depth=depth, route_id=route_id, account_id=account_id, stop=stop, author_names=author_names, author_retry=author_retry, attachment_evaluator=attachment_evaluator)
                 ready, delay = True, 3
                 address_unreachable = False
                 log.info("MAX identity and history ready")
@@ -266,7 +297,8 @@ def run_loop(sink: MaxIngressClient, client: MaxClient, *, route_id: str = "max"
             row = dict((payload or {}).get("message") or payload)
             envelope = message_envelope(row, chat_id=message["chat_id"], own_id=_own_id(client),
                                         kind=kinds.get(message["chat_id"], "unknown"),
-                                        title=titles.get(message["chat_id"], ""))
+                                        title=titles.get(message["chat_id"], ""),
+                                        attachment_evaluator=attachment_evaluator)
             if envelope is not None:
                 if kinds.get(chat_id) in {'group','channel'}:
                     if len(author_names) + len(author_retry) > 2000:
@@ -300,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=os.environ.get("USERIO_LOG_LEVEL", "INFO"))
     route = os.environ.get("USERIO_MAX_ROUTE_ID", "max").strip() or "max"
     account = os.environ.get("USERIO_MAX_ACCOUNT_ID", "max").strip() or "max"
+    attachment_evaluator = configured_read_evaluator()
     client = _client_from_env(None)
     sink = MaxIngressClient(os.environ.get("USERIO_INGRESS_URL", "http://127.0.0.1:18093"),
                             os.environ["USERIO_API_TOKEN"])
@@ -309,9 +342,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.once:
             client.connect()
-            backfill(sink, client, depth=args.backfill, route_id=route, account_id=account, stop=stop)
+            backfill(sink, client, depth=args.backfill, route_id=route, account_id=account, stop=stop, attachment_evaluator=attachment_evaluator)
         else:
-            run_loop(sink, client, route_id=route, account_id=account, depth=args.backfill, stop=stop)
+            run_loop(sink, client, route_id=route, account_id=account, depth=args.backfill, stop=stop, attachment_evaluator=attachment_evaluator)
     finally:
         client.close()
     return 0
