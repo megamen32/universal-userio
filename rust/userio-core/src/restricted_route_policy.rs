@@ -206,3 +206,7 @@ pub(crate) fn restrict_mcp_tail(p: &PrincipalRestrictions, name: &str) -> Option
 #[cfg(test)]
 #[path = "restricted_route_policy_tests.rs"]
 mod tests;
+
+// Private descriptor slice, never an advertised MCP route.
+#[path = "mcp_read_catalog.rs"]
+mod mcp_read_catalog;
