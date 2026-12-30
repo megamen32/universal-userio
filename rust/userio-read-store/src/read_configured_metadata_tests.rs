@@ -4,7 +4,10 @@ use super::*;
 use crate::auth_startup_config::{fictional_auth_startup, fictional_auth_startup_with_inbound};
 
 const HEADER: [(&str, &str); 1] = [("authorization", "Bearer fictional-configured-reading")];
-const ROUTE: &str = "/v1/preferences/reading";
+const READING_ROUTE: &str = "/v1/preferences/reading";
+const AI_ROUTE: &str = "/v1/preferences/ai";
+const CAPABILITIES_ROUTE: &str = "/v1/preferences/capabilities";
+const SEND_ROUTE: &str = "/v1/preferences/send";
 
 fn configured_fixture(fixture: &Fixture, name: &str) -> PathBuf {
     fixture.schema_database(
@@ -19,15 +22,18 @@ fn configured_fixture(fixture: &Fixture, name: &str) -> PathBuf {
          INSERT INTO settings VALUES('service_owner_user_id','fictional-configured-owner');
          INSERT INTO user_preferences VALUES
              ('fictional-configured-owner','auto_read','false',0),
+             ('fictional-configured-owner','automatic_ai_paused','1',0),
              ('fictional-configured-owner','capability:read','0',0),
              ('fictional-configured-owner','capability:send','0',0),
              ('fictional-configured-owner','capability:download','1',0),
-             ('fictional-other-owner','auto_read','true',0);",
+             ('fictional-other-owner','auto_read','true',0),
+             ('fictional-other-owner','automatic_ai_paused','0',0),
+             ('fictional-other-owner','capability:send','1',0);",
     )
 }
 
 #[test]
-fn actual_configured_reading_requires_verified_identity_and_keeps_read_disabled_metadata() {
+fn actual_configured_metadata_requires_verified_identity_and_keeps_read_disabled_metadata() {
     let fixture = Fixture::new();
     let path = configured_fixture(&fixture, "configured-reading.sqlite");
     let before = fs::read(&path).unwrap();
@@ -36,53 +42,85 @@ fn actual_configured_reading_requires_verified_identity_and_keeps_read_disabled_
         compose_read_runtime(&selection, Some(proof(&selection, &path, None, None))).unwrap();
     let policy = fictional_auth_startup("fictional-configured-reading", "").unwrap();
 
-    let ticket = runtime
-        .verify_private_configured_reading(&policy, "GET", ROUTE, &HEADER, 10.0)
-        .unwrap();
-    assert_eq!(
-        runtime.serve_private_configured_reading(ticket),
-        NativeReadReply {
-            status: 200,
-            body: json!({"auto_read":false})
-        }
-    );
-
-    for (method, raw_target) in [
-        ("POST", ROUTE),
-        ("GET", "/v1/preferences/send"),
+    let cases = [
+        (READING_ROUTE, json!({"auto_read":false})),
+        (AI_ROUTE, json!({"paused":true})),
         (
-            "GET",
-            "/v1/preferences/reading?user_id=fictional-other-owner",
+            CAPABILITIES_ROUTE,
+            json!({"capabilities":{"read":false,"subscribe":true,"send":false,"download":true}}),
         ),
-        ("GET", "/v1/preferences/reading?"),
+        (SEND_ROUTE, json!({"send_enabled":false})),
+    ];
+    let unknown_inbound =
+        fictional_auth_startup_with_inbound("fictional-configured-reading", Some("[{}]")).unwrap();
+    for (route, expected) in cases {
+        let ticket = runtime
+            .verify_private_configured_metadata(&policy, "GET", route, &HEADER, 10.0)
+            .unwrap();
+        assert_eq!(
+            runtime.serve_private_configured_metadata(ticket),
+            NativeReadReply {
+                status: 200,
+                body: expected
+            }
+        );
+        let with_query = format!("{route}?user_id=fictional-other-owner");
+        let empty_query = format!("{route}?");
+        for (method, raw_target) in [
+            ("POST", route),
+            ("GET", with_query.as_str()),
+            ("GET", empty_query.as_str()),
+        ] {
+            let reply = runtime
+                .verify_private_configured_metadata(&policy, method, raw_target, &HEADER, 10.0)
+                .err()
+                .unwrap();
+            assert_eq!(reply.status, 403);
+        }
+        for headers in [
+            &[][..],
+            &[("authorization", "Bearer fictional-wrong")][..],
+            &[HEADER[0], ("authorization", "Bearer fictional-other")][..],
+        ] {
+            let reply = runtime
+                .verify_private_configured_metadata(&policy, "GET", route, headers, 10.0)
+                .err()
+                .unwrap();
+            assert_eq!(reply.status, 503);
+        }
+        assert_eq!(
+            runtime
+                .verify_private_configured_metadata(&policy, "GET", route, &HEADER, f64::NAN)
+                .err()
+                .unwrap()
+                .status,
+            503
+        );
+        assert_eq!(
+            runtime
+                .verify_private_configured_metadata(&unknown_inbound, "GET", route, &HEADER, 10.0)
+                .err()
+                .unwrap()
+                .status,
+            503
+        );
+    }
+    for raw_target in [
+        "/v1/preferences/context",
+        "/v1/preferences/reading/",
+        "/v1/preferences/READING",
+        "/v1/preferences/%72eading",
+        "/v1/preferences/unknown",
+        "/v1/workspace/events",
+        "/v1/conversations",
+        "/v1/accounts",
     ] {
         let reply = runtime
-            .verify_private_configured_reading(&policy, method, raw_target, &HEADER, 10.0)
+            .verify_private_configured_metadata(&policy, "GET", raw_target, &HEADER, 10.0)
             .err()
             .unwrap();
         assert_eq!(reply.status, 403);
     }
-    for headers in [
-        &[][..],
-        &[("authorization", "Bearer fictional-wrong")][..],
-        &[HEADER[0], ("authorization", "Bearer fictional-other")][..],
-    ] {
-        let reply = runtime
-            .verify_private_configured_reading(&policy, "GET", ROUTE, headers, 10.0)
-            .err()
-            .unwrap();
-        assert_eq!(reply.status, 503);
-    }
-    let unknown_inbound =
-        fictional_auth_startup_with_inbound("fictional-configured-reading", Some("[{}]")).unwrap();
-    assert_eq!(
-        runtime
-            .verify_private_configured_reading(&unknown_inbound, "GET", ROUTE, &HEADER, 10.0)
-            .err()
-            .unwrap()
-            .status,
-        503
-    );
     assert!(
         fictional_auth_startup_with_inbound("fictional-configured-reading", Some("{")).is_err()
     );
@@ -97,7 +135,7 @@ fn actual_configured_reading_requires_verified_identity_and_keeps_read_disabled_
 }
 
 #[test]
-fn configured_reading_proof_rechecks_identity_capabilities_and_exact_runtime() {
+fn configured_metadata_proof_rechecks_identity_capabilities_and_exact_runtime() {
     let fixture = Fixture::new();
     let path = configured_fixture(&fixture, "configured-reading-stale.sqlite");
     let selection = selected(path.to_str().unwrap(), None);
@@ -108,12 +146,12 @@ fn configured_reading_proof_rechecks_identity_capabilities_and_exact_runtime() {
     let policy = fictional_auth_startup("fictional-configured-reading", "").unwrap();
 
     let ticket = runtime
-        .verify_private_configured_reading(&policy, "GET", ROUTE, &HEADER, 10.0)
+        .verify_private_configured_metadata(&policy, "GET", AI_ROUTE, &HEADER, 10.0)
         .unwrap();
-    assert_eq!(other.serve_private_configured_reading(ticket).status, 403);
+    assert_eq!(other.serve_private_configured_metadata(ticket).status, 403);
 
     let ticket = runtime
-        .verify_private_configured_reading(&policy, "GET", ROUTE, &HEADER, 10.0)
+        .verify_private_configured_metadata(&policy, "GET", CAPABILITIES_ROUTE, &HEADER, 10.0)
         .unwrap();
     // Separate connection modifies only the disposable fixture, to exercise
     // real same-store stale-observation refusal without any live database.
@@ -126,11 +164,14 @@ fn configured_reading_proof_rechecks_identity_capabilities_and_exact_runtime() {
         .unwrap();
     drop(mutation);
     let before = fs::read(&path).unwrap();
-    assert_eq!(runtime.serve_private_configured_reading(ticket).status, 503);
+    assert_eq!(
+        runtime.serve_private_configured_metadata(ticket).status,
+        503
+    );
     assert_eq!(fs::read(&path).unwrap(), before);
 
     let ticket = runtime
-        .verify_private_configured_reading(&policy, "GET", ROUTE, &HEADER, 10.0)
+        .verify_private_configured_metadata(&policy, "GET", SEND_ROUTE, &HEADER, 10.0)
         .unwrap();
     let mutation = Connection::open(&path).unwrap();
     mutation.execute(
@@ -139,7 +180,10 @@ fn configured_reading_proof_rechecks_identity_capabilities_and_exact_runtime() {
     ).unwrap();
     drop(mutation);
     let before = fs::read(&path).unwrap();
-    assert_eq!(runtime.serve_private_configured_reading(ticket).status, 503);
+    assert_eq!(
+        runtime.serve_private_configured_metadata(ticket).status,
+        503
+    );
     assert_eq!(fs::read(&path).unwrap(), before);
 
     let mutation = Connection::open(&path).unwrap();
@@ -150,7 +194,7 @@ fn configured_reading_proof_rechecks_identity_capabilities_and_exact_runtime() {
     let before = fs::read(&path).unwrap();
     assert_eq!(
         runtime
-            .verify_private_configured_reading(&policy, "GET", ROUTE, &HEADER, 10.0)
+            .verify_private_configured_metadata(&policy, "GET", READING_ROUTE, &HEADER, 10.0)
             .err()
             .unwrap()
             .status,

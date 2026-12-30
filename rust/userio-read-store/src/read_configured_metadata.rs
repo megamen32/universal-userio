@@ -1,7 +1,7 @@
-//! Private positive proof for just the existing configured-service ordinary
-//! reading-preference GET. No public receiver, other target, or fallback
-//! principal. The request proof is minted by actual verification, not by
-//! caller identity, inferred scope, or lack of a refusal.
+//! Private proof for four existing configured-service ordinary owner metadata
+//! GET paths only. No public receiver, other target, or fallback principal.
+//! The request proof is minted by actual verification, not by caller identity,
+//! inferred scope, or lack of a refusal.
 use super::{NativeReadReply, NativeReadRuntimeHandle, VerifiedRawReadFact};
 use crate::{
     auth_startup_config::{EmptyInboundRegistrationWitness, SelectedAuthStartup},
@@ -15,7 +15,45 @@ use crate::{
 };
 use serde_json::json;
 
-const READING_TARGET: &str = "/v1/preferences/reading";
+/// Closed exact origin-form metadata target; no path/query/caller-supplied
+/// owner or scope can select another operation.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ConfiguredMetadataTarget {
+    Reading,
+    Ai,
+    Capabilities,
+    Send,
+}
+
+impl ConfiguredMetadataTarget {
+    fn from_raw(raw_target: &str) -> Option<Self> {
+        match raw_target {
+            "/v1/preferences/reading" => Some(Self::Reading),
+            "/v1/preferences/ai" => Some(Self::Ai),
+            "/v1/preferences/capabilities" => Some(Self::Capabilities),
+            "/v1/preferences/send" => Some(Self::Send),
+            _ => None,
+        }
+    }
+
+    fn raw_target(self) -> &'static str {
+        match self {
+            Self::Reading => "/v1/preferences/reading",
+            Self::Ai => "/v1/preferences/ai",
+            Self::Capabilities => "/v1/preferences/capabilities",
+            Self::Send => "/v1/preferences/send",
+        }
+    }
+
+    fn verified_owner_target(self) -> VerifiedOwnerTarget<'static> {
+        match self {
+            Self::Reading => VerifiedOwnerTarget::ReadingPreference { query: &[] },
+            Self::Ai => VerifiedOwnerTarget::AiPreference { query: &[] },
+            Self::Capabilities => VerifiedOwnerTarget::CapabilityPreferences { query: &[] },
+            Self::Send => VerifiedOwnerTarget::SendPreference { query: &[] },
+        }
+    }
+}
 
 #[derive(Eq, PartialEq)]
 struct ObservedMetadataCapabilities {
@@ -29,7 +67,7 @@ struct ObservedMetadataCapabilities {
 /// from the two existing configured verification stages, a witnessed inbound
 /// configuration, and observed capability values. No caller-supplied owner or
 /// permission mask, and no public constructor or transport activation.
-pub(super) struct BoundConfiguredReading<'s, 'r> {
+pub(super) struct BoundConfiguredMetadata<'s, 'r> {
     runtime: &'s NativeReadRuntimeHandle,
     policy: &'s SelectedAuthStartup,
     inbound: EmptyInboundRegistrationWitness<'s>,
@@ -37,6 +75,7 @@ pub(super) struct BoundConfiguredReading<'s, 'r> {
     inner: ResolvedPrincipal<ObservedHttpCredential<'s>>,
     capabilities: ObservedMetadataCapabilities,
     raw_target: &'r str,
+    target: ConfiguredMetadataTarget,
 }
 
 fn unavailable() -> NativeReadReply {
@@ -84,22 +123,23 @@ fn current_capabilities<'store>(
 }
 
 impl NativeReadRuntimeHandle {
-    pub(super) fn verify_private_configured_reading<'s, 'r>(
+    pub(super) fn verify_private_configured_metadata<'s, 'r>(
         &'s self,
         policy: &'s SelectedAuthStartup,
         method: &str,
         raw_target: &'r str,
         headers: &[(&str, &str)],
         now: f64,
-    ) -> Result<BoundConfiguredReading<'s, 'r>, NativeReadReply> {
+    ) -> Result<BoundConfiguredMetadata<'s, 'r>, NativeReadReply> {
         // This is a conservative exact ordinary origin-form subset: no
         // alternative route, query, path alias, or capability inferred from
         // externally selected data.
-        if method != "GET" || raw_target != READING_TARGET {
+        if method != "GET" {
             return Err(forbidden());
         }
-        let target = parse_read_target(raw_target).map_err(|_| forbidden())?;
-        if target.path != READING_TARGET || !target.decoded_query.is_empty() {
+        let target = ConfiguredMetadataTarget::from_raw(raw_target).ok_or_else(forbidden)?;
+        let parsed = parse_read_target(raw_target).map_err(|_| forbidden())?;
+        if parsed.path != target.raw_target() || !parsed.decoded_query.is_empty() {
             return Err(forbidden());
         }
         if !now.is_finite() {
@@ -157,7 +197,7 @@ impl NativeReadRuntimeHandle {
             }
             current_capabilities(store, inner_receipt)?
         };
-        Ok(BoundConfiguredReading {
+        Ok(BoundConfiguredMetadata {
             runtime: self,
             policy,
             inbound,
@@ -165,23 +205,24 @@ impl NativeReadRuntimeHandle {
             inner,
             capabilities,
             raw_target,
+            target,
         })
     }
 
-    pub(super) fn serve_private_configured_reading(
+    pub(super) fn serve_private_configured_metadata(
         &self,
-        bound: BoundConfiguredReading<'_, '_>,
+        bound: BoundConfiguredMetadata<'_, '_>,
     ) -> NativeReadReply {
-        match self.finish_private_configured_reading(bound) {
+        match self.finish_private_configured_metadata(bound) {
             Ok(reply) | Err(reply) => reply,
         }
     }
 
-    fn finish_private_configured_reading(
+    fn finish_private_configured_metadata(
         &self,
-        bound: BoundConfiguredReading<'_, '_>,
+        bound: BoundConfiguredMetadata<'_, '_>,
     ) -> Result<NativeReadReply, NativeReadReply> {
-        if !std::ptr::eq(self, bound.runtime) || bound.raw_target != READING_TARGET {
+        if !std::ptr::eq(self, bound.runtime) || bound.raw_target != bound.target.raw_target() {
             return Err(forbidden());
         }
         if !bound.inbound.proves_no_inbound_match_for(bound.policy) {
@@ -202,9 +243,10 @@ impl NativeReadRuntimeHandle {
 
         // Positive same-store configured verification, observed capability
         // facts, and exact target are all required before creating the
-        // existing crate-private admitted owner. This one metadata route
-        // deliberately preserves the legacy read-disabled response; other
-        // routes cannot reuse this target or substitute another owner/mask.
+        // existing crate-private admitted owner. Only these four exact
+        // existing metadata routes preserve the legacy read-disabled
+        // response; no other route can reuse the bound target or substitute
+        // another owner/mask.
         let owner = AdmittedOwner::from_admission(inner_facts.user_id()).ok_or_else(unavailable)?;
         let fact = VerifiedRawReadFact::from_existing_authority(
             "GET",
@@ -216,7 +258,7 @@ impl NativeReadRuntimeHandle {
                     send: capabilities.send,
                     download: capabilities.download,
                 },
-                target: VerifiedOwnerTarget::ReadingPreference { query: &[] },
+                target: bound.target.verified_owner_target(),
             },
         );
         Ok(self.serve_verified(Some(self.bind_verified_request(fact))))

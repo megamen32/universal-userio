@@ -1,5 +1,6 @@
 """Source linkage only; actual verified receipt/handle fixtures are Rust tests."""
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -7,8 +8,24 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_exact_private_configured_metadata_path_requires_positive_legacy_facts():
     path = ROOT / "rust/userio-read-store/src/read_configured_metadata.rs"
     source = path.read_text()
-    assert 'const READING_TARGET: &str = "/v1/preferences/reading"' in source
-    assert 'method != "GET" || raw_target != READING_TARGET' in source
+    expected = {
+        "/v1/preferences/reading": ("Reading", "ReadingPreference"),
+        "/v1/preferences/ai": ("Ai", "AiPreference"),
+        "/v1/preferences/capabilities": ("Capabilities", "CapabilityPreferences"),
+        "/v1/preferences/send": ("Send", "SendPreference"),
+    }
+    assert set(re.findall(r'"(/v1/preferences/[^"]+)"', source)) == set(expected)
+    for route, (variant, verified) in expected.items():
+        assert f'"{route}" => Some(Self::{variant})' in source
+        assert f'Self::{variant} => "{route}"' in source
+        assert f'Self::{variant} => VerifiedOwnerTarget::{verified} {{ query: &[] }}' in source
+    assert '_ => None,' in source
+    assert 'method != "GET"' in source
+    assert 'ConfiguredMetadataTarget::from_raw(raw_target).ok_or_else(forbidden)?' in source
+    assert 'parsed.path != target.raw_target() || !parsed.decoded_query.is_empty()' in source
+    assert 'bound.raw_target != bound.target.raw_target()' in source
+    assert ': ConfiguredMetadataTarget,' in source
+    assert 'target: bound.target.verified_owner_target()' in source
     assert "empty_inbound_registration_witness()" in source
     assert "proves_no_inbound_match_for" in source
     assert source.count(".observe_http_credentials(") == 2
@@ -17,8 +34,15 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
     assert "capabilities != bound.capabilities" in source
     assert "std::ptr::eq(self, bound.runtime)" in source
     assert "AdmittedOwner::from_admission(inner_facts.user_id())" in source
-    assert "VerifiedOwnerTarget::ReadingPreference { query: &[] }" in source
+    assert source.count("AdmittedOwner::from_admission(") == 1
+    assert source.count("VerifiedCapabilityMask {") == 1
+    assert 'inner_facts.role() != "owner"' in source
     assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in source
     assert "pub fn " not in source
+    assert "pub(crate) fn verify_private_configured_metadata" not in source
+    assert "pub(super) fn verify_private_configured_metadata" in source
+    assert "pub(super) struct BoundConfiguredMetadata" in source
     native = (ROOT / "rust/userio-native-server/src/main.rs").read_text()
     assert "verify_private_configured_reading" not in native
+    assert "verify_private_configured_metadata" not in native
+    assert "serve_private_configured_metadata" not in native
