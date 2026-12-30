@@ -93,3 +93,64 @@ def test_legacy_stale_index_is_an_explicit_native_parity_boundary():
     # revalidation deliberately omits it; the private envelope must not restore
     # it to match stale data or claim complete broad exact-search parity.
     assert "telegram:a|42:stale" in [row["message_id"] for row in value["results"]]
+
+
+def combined_envelope_reference():
+    cases = []
+    store = SQLiteUserIOStore.__new__(SQLiteUserIOStore)
+    store._lock = RLock()
+    store._in_memory = True
+    store._core_read_evaluator = None
+    store._connection = sqlite3.connect(":memory:")
+    store._connection.row_factory = sqlite3.Row
+    store.owner = lambda: SimpleNamespace(user_id="fixture-owner")
+    try:
+        for name in (SQL[0], SQL[1], "search_combined_final.sql"):
+            store._connection.executescript((FIXTURE / name).read_text())
+        store._connection.execute("UPDATE user_preferences SET value='1' WHERE user_id='fixture-owner' AND key='capability:download'")
+        store._connection.execute("PRAGMA query_only=ON")
+        assert store.capability_enabled("read", user_id="fixture-owner")
+        assert store.capability_enabled("download", user_id="fixture-owner")
+        with patch.dict(os.environ, {}, clear=True):
+            for offset, expected in [(1, ["telegram:b|43:3"]), (3, ["telegram:a|42:1"]), (4, [])]:
+                found = search_messages(store, "alpha beta", source="telegram", limit=1, offset=offset,
+                    user_id="fixture-owner", match_type="exact", mode="text", base_url=PUBLIC_WEB_URL)
+                mcp = search_tool_response(store, {"query":"alpha beta","scope":"message","mode":"text",
+                    "match_type":"exact","limit":1,"offset":offset}, user_id="fixture-owner", source="telegram", ignored=[])
+                assert [hit["message_id"] for hit in found["results"]] == expected
+                assert mcp["results"] == found["results"]
+                assert mcp["next_offset"] == offset + len(expected)
+                assert set(mcp) == {"ok","scope","results","coverage","semantic","mode_used","offset","limit","next_offset"}
+                assert {k:v for k,v in mcp["coverage"]["text"].items() if k != "age_seconds"} == {k:v for k,v in found["coverage"]["text"].items() if k != "age_seconds"}
+                for hit in found["results"]:
+                    hit["analysis_policy"] = store.evaluate_workspace_chat(conversation_id=hit["conversation_id"], user_id="fixture-owner")
+                http = {"results":found["results"],"scope":"message","coverage":found["coverage"],
+                        "semantic":found["semantic"],"mode_used":found["mode_used"]}
+                assert all("analysis_policy" in hit for hit in http["results"])
+                assert all("analysis_policy" not in hit for hit in mcp["results"])
+                assert "next_offset" not in http
+                # Actual independent observations may carry cache age; the
+                # golden Rust fixture supplies fresh coverage, not cache age.
+                http["coverage"]["text"].pop("age_seconds", None)
+                mcp["coverage"]["text"].pop("age_seconds", None)
+                cases.append({"offset":offset,"http":http,"mcp":mcp})
+        return cases
+    finally:
+        store._connection.close()
+
+
+def test_combined_legacy_http_and_mcp_synthetic_complete_page():
+    assert combined_envelope_reference() == json.loads((FIXTURE / "search_combined_private_envelopes.json").read_text())
+
+
+def test_combined_http_source_requires_actual_complete_bound_page_and_coverage():
+    source = (FIXTURE.parent.parent / "src/search_combined_final.rs").read_text()
+    body = source[source.index("fn compose_private_combined_http"):]
+    assert "page.matches(self, fact)" in body
+    assert "CombinedPageOutcome::Complete" in body
+    assert "SearchDownloadCapability::Enabled" in body
+    assert "prepare_exact_search" in body
+    assert "project_search_coverage" in body
+    assert "finish_exact_http_envelope" in body
+    assert "complete_private_combined_exact_page(fact)" in body
+    assert "current_results != results" in body

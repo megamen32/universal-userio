@@ -194,3 +194,157 @@ fn incomplete_authority_has_no_private_envelope() {
         ))
     ));
 }
+
+#[test]
+fn combined_private_http_exact_fixture_and_mcp_shape_only() {
+    use crate::search_coverage_projection::{
+        project_search_coverage, CoverageAge, CoverageConfiguration, TextCoverageFacts,
+    };
+    use crate::search_private_entry::{
+        PrivateExactSearchHttpReply, SearchDownloadCapability, VerifiedSearchResponseFacts,
+    };
+    use crate::search_request_params::VerifiedSearchQuery;
+    let store = fixture();
+    store
+        .connection
+        .execute_batch(include_str!(
+            "../tests/fixtures/search_private_http_envelope.sql"
+        ))
+        .unwrap();
+    store.connection.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='fixture-owner' AND key='capability:download'; PRAGMA query_only=ON;").unwrap();
+    let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
+    let text = TextCoverageFacts {
+        owner: owner.user_id(), fingerprint: None, age: CoverageAge::Fresh,
+        messages: store.connection.query_row("SELECT COUNT(*) FROM messages WHERE user_id=?1 AND deleted_at IS NULL AND length(trim(coalesce(body,'')))>0", params![owner.user_id()], |row| row.get::<_, u64>(0)).unwrap(),
+        conversations: store.connection.query_row("SELECT COUNT(*) FROM conversations WHERE user_id=?1", params![owner.user_id()], |row| row.get::<_, u64>(0)).unwrap(),
+    };
+    let cases: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/search_combined_private_envelopes.json"
+    ))
+    .unwrap();
+    for offset in 0..=4 {
+        let mut admitted = fact(&owner, true, true);
+        admitted.limit = 1;
+        admitted.offset = offset;
+        let offset_text = offset.to_string();
+        let query = [
+            ("q", "alpha beta"),
+            ("scope", "message"),
+            ("mode", "text"),
+            ("match_type", "exact"),
+            ("limit", "1"),
+            ("offset", offset_text.as_str()),
+            ("source", "telegram"),
+        ];
+        let request = || VerifiedSearchQuery {
+            owner: &owner,
+            read: true,
+            decoded_query: &query,
+        };
+        let response = || VerifiedSearchResponseFacts {
+            store: &store,
+            owner: &owner,
+            decoded_query: &query,
+            download: SearchDownloadCapability::Enabled,
+            configuration: CoverageConfiguration::NotConfigured,
+            text: Some(&text),
+            semantic: None,
+            scoped: None,
+        };
+        let page = store
+            .complete_private_combined_exact_page(&admitted)
+            .unwrap();
+        let expected = cases
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["offset"] == offset);
+        let same_values = VerifiedAttachmentRead {
+            limit: 1,
+            offset,
+            ..fact(&owner, true, true)
+        };
+        let refused = |reply| match reply {
+            PrivateExactSearchHttpReply::Refused { status, body } => {
+                assert_eq!(status, 503);
+                assert_eq!(body, json!({"error":"search unavailable"}));
+            }
+            _ => panic!("unexpected success"),
+        };
+        refused(store.compose_private_combined_http(&admitted, &page, request(), &query, None));
+        refused(store.compose_private_combined_http(
+            &same_values,
+            &page,
+            request(),
+            &query,
+            Some(response()),
+        ));
+        let reply = store.compose_private_combined_http(
+            &admitted,
+            &page,
+            request(),
+            &query,
+            Some(response()),
+        );
+        if let Some(expected) = expected {
+            match reply {
+                PrivateExactSearchHttpReply::Envelope { body } => {
+                    assert_eq!(body, expected["http"])
+                }
+                _ => panic!("complete fixture must produce private HTTP envelope"),
+            }
+            // Fixture-only MCP shape: the synthetic test independently knows
+            // ignored=[] and exact mode. A GET receipt is NOT an MCP admission.
+            let CombinedPageOutcome::Complete {
+                results,
+                next_offset,
+            } = page.outcome()
+            else {
+                panic!("complete fixture");
+            };
+            let coverage = project_search_coverage(
+                &owner,
+                CoverageConfiguration::NotConfigured,
+                &[],
+                Some(&text),
+                None,
+                None,
+            )
+            .unwrap();
+            let mcp = json!({"ok":true,"scope":"message","results":results,"coverage":coverage,"semantic":{"available":false,"reason":"not_requested"},"mode_used":"text","offset":offset,"limit":1,"next_offset":next_offset});
+            assert_eq!(mcp, expected["mcp"]);
+            if offset == 3 {
+                // A fixture-owned edit between the approved page and envelope
+                // must not make an old body projection a current result.
+                let old: String = store
+                    .connection
+                    .query_row("SELECT body FROM messages WHERE rowid=10", [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE messages SET body=NULL WHERE rowid=10; PRAGMA query_only=ON;").unwrap();
+                refused(store.compose_private_combined_http(
+                    &admitted,
+                    &page,
+                    request(),
+                    &query,
+                    Some(response()),
+                ));
+                store
+                    .connection
+                    .execute_batch("PRAGMA query_only=OFF;")
+                    .unwrap();
+                store
+                    .connection
+                    .execute("UPDATE messages SET body=?1 WHERE rowid=10", params![old])
+                    .unwrap();
+                store
+                    .connection
+                    .execute_batch("PRAGMA query_only=ON;")
+                    .unwrap();
+            }
+        } else {
+            refused(reply);
+        }
+    }
+}

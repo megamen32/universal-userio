@@ -316,6 +316,98 @@ impl ReadStore {
         })
     }
 
+    /// Private GET projection only: both existing trusted GET admission and
+    /// existing combined fact must bind this exact store, owner, query and
+    /// page. A stored pending locator is never a successful response.
+    /// MCP has distinct admission, ignored-chat and argument observations;
+    /// neither this GET fact nor its coverage receipt proves those effects.
+    pub(crate) fn compose_private_combined_http<'s, 'f, 'a, 'r, 'c>(
+        &'s self,
+        fact: &'f VerifiedAttachmentRead<'a, 'r>,
+        page: &CombinedPrivatePage<'s, 'f, 'a, 'r>,
+        request: crate::search_request_params::VerifiedSearchQuery<'a, 'r>,
+        decoded_query: &'r [(&'r str, &'r str)],
+        response: Option<crate::search_private_entry::VerifiedSearchResponseFacts<'s, 'a, 'r, 'c>>,
+    ) -> crate::search_private_entry::PrivateExactSearchHttpReply {
+        use crate::search_coverage_projection::project_search_coverage;
+        use crate::search_private_entry::{
+            finish_exact_http_envelope, http_request_error, http_unavailable, prepare_exact_search,
+            SearchDownloadCapability,
+        };
+        use crate::workspace_chat_policy::ReadCapabilityFact;
+
+        let prepared = match prepare_exact_search(request, decoded_query) {
+            Ok(prepared) => prepared,
+            Err(error) => return http_request_error(error),
+        };
+        let Some(response) = response else {
+            return http_unavailable();
+        };
+        if !page.matches(self, fact)
+            || !fact.capabilities.read
+            || !fact.capabilities.download
+            || !std::ptr::eq(fact.owner, prepared.owner)
+            || !std::ptr::eq(self, response.store)
+            || !std::ptr::eq(fact.owner, response.owner)
+            || decoded_query != response.decoded_query
+            || response.download != SearchDownloadCapability::Enabled
+            || prepared.text != fact.query
+            || prepared.source.as_deref() != fact.scope.source
+            || prepared.account_ref != fact.scope.account_ref
+            || prepared.conversation_ids.as_deref() != fact.scope.conversation_ids
+            || i64::from(prepared.limit) != fact.limit
+            || prepared.offset != fact.offset
+        {
+            return http_unavailable();
+        }
+        let CombinedPageOutcome::Complete { results, .. } = page.outcome() else {
+            return http_unavailable();
+        };
+        let normalized = normalize_search_text(prepared.text);
+        // Existing combined indexed page rejects unindexed and empty terms;
+        // never guess a response mode from a missing/invalid query.
+        if !matches!(prepare_normalized_query(&normalized), Ok(Some(terms)) if !terms.requires_unindexed())
+        {
+            return http_unavailable();
+        }
+        let coverage = match project_search_coverage(
+            prepared.owner,
+            response.configuration,
+            prepared.conversation_ids.as_deref().unwrap_or(&[]),
+            response.text,
+            response.semantic,
+            response.scoped,
+        ) {
+            Ok(coverage) => coverage,
+            Err(_) => return http_unavailable(),
+        };
+        // The original page's read transaction already ended. Reject a
+        // changed page before composing rather than treating an old receipt
+        // as a durable current snapshot. Never silently substitute new hits.
+        let current = match self.complete_private_combined_exact_page(fact) {
+            Ok(current) => current,
+            Err(_) => return http_unavailable(),
+        };
+        let CombinedPageOutcome::Complete {
+            results: current_results,
+            ..
+        } = current.outcome()
+        else {
+            return http_unavailable();
+        };
+        if current_results != results {
+            return http_unavailable();
+        }
+        finish_exact_http_envelope(
+            self,
+            prepared.owner,
+            current_results.clone(),
+            ReadCapabilityFact::Enabled,
+            coverage,
+            true,
+        )
+    }
+
     /// One metadata-only indexed attachment recheck, bounded by the selected
     /// page (not independently paginated). It returns document IDs only. The
     /// immutable candidate list was produced in this same snapshot; reject

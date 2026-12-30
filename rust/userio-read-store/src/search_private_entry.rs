@@ -70,7 +70,7 @@ pub(crate) fn handle_verified_exact_search<'a, 'r>(
     execute_prepared_page(store, prepared, query, trusted_base_url)
 }
 
-fn prepare_exact_search<'a, 'r>(
+pub(crate) fn prepare_exact_search<'a, 'r>(
     fact: VerifiedSearchQuery<'a, 'r>,
     query: &'r [(&'r str, &'r str)],
 ) -> Result<PreparedTextMessageSearch<'a, 'r>, SearchRequestError> {
@@ -163,12 +163,12 @@ fn http_refused(status: u16, reason: &str) -> PrivateExactSearchHttpReply {
     }
 }
 
-fn http_request_error(error: SearchRequestError) -> PrivateExactSearchHttpReply {
+pub(crate) fn http_request_error(error: SearchRequestError) -> PrivateExactSearchHttpReply {
     let (status, reason) = error.response();
     http_refused(status, reason)
 }
 
-fn http_unavailable() -> PrivateExactSearchHttpReply {
+pub(crate) fn http_unavailable() -> PrivateExactSearchHttpReply {
     http_refused(503, "search unavailable")
 }
 
@@ -237,7 +237,26 @@ pub(crate) fn handle_verified_exact_search_http<'s, 'a, 'r, 'c>(
             return PrivateExactSearchHttpReply::Refused { status, body };
         }
     };
-    let mut results = pending.results;
+    finish_exact_http_envelope(
+        store,
+        pending.owner,
+        pending.results,
+        policy_read,
+        coverage,
+        has_query,
+    )
+}
+
+/// Shared existing private HTTP response projection. Only the already verified
+/// private entry paths call this; it does not admit a request or read a page.
+pub(super) fn finish_exact_http_envelope(
+    store: &ReadStore,
+    owner: &AdmittedOwner<'_>,
+    mut results: Vec<Value>,
+    policy_read: ReadCapabilityFact,
+    coverage: Value,
+    has_query: bool,
+) -> PrivateExactSearchHttpReply {
     for entry in &mut results {
         let Some(conversation_id) = entry.get("conversation_id").and_then(Value::as_str) else {
             return http_unavailable();
@@ -245,14 +264,11 @@ pub(crate) fn handle_verified_exact_search_http<'s, 'a, 'r, 'c>(
         // A successful prepare_exact_search already checked the trusted read
         // capability. The policy read is from this same opened store and
         // exact admitted owner, never a request-supplied policy or principal.
-        let policy = match store.workspace_policy_for_conversation_id(
-            pending.owner,
-            conversation_id,
-            policy_read,
-        ) {
-            Ok(policy) => policy,
-            Err(_) => return http_unavailable(),
-        };
+        let policy =
+            match store.workspace_policy_for_conversation_id(owner, conversation_id, policy_read) {
+                Ok(policy) => policy,
+                Err(_) => return http_unavailable(),
+            };
         // If a conversation changes between page and policy snapshots, do not
         // attach another conversation/account's policy to these live hits.
         if [
