@@ -134,7 +134,13 @@ fn execute(st: &State, req: &Value) -> Value {
                         sent.entry(key.into()).or_insert_with(||format!("{}-1",st.label));
                     }
                     match sent.get(key) {
-                        Some(m) => ok(json!({"status":"sent","chat_id":input["chat_id"],"request_id":rid,"message_ref":m})),
+                        Some(m) => {
+                            let mut result = json!({"status":"sent","chat_id":input["chat_id"],"request_id":rid,"message_ref":m});
+                            if key != "bad-peer" || input["mode"] == "status" {
+                                result["peer_ref"] = json!("peer-buttons");
+                            }
+                            ok(result)
+                        },
                         None => ok(json!({"status":"not_sent","chat_id":input["chat_id"],"request_id":rid})),
                     }
                 }

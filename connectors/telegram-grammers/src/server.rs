@@ -171,6 +171,9 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
             Ok(result) => json!({"version":1,"request_id":id,"ok":true,
                 "effect":if mode==Some("send") {"accepted"} else {"none"}, "result":result}),
             Err("unknown") => refuse("unknown",if mode==Some("send") {"unknown"} else {"none"}),
+            // A retry can fail while resolving the peer even though its durable
+            // journal says an earlier attempt may have reached Telegram.
+            Err("unavailable") if mode==Some("send") => refuse("unavailable","unknown"),
             Err(code) => refuse(code,"none"),
         };
     }

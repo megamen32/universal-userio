@@ -72,7 +72,7 @@ fn result_matches(result: &e::BotInlineResult, request: &Request) -> bool {
     };
     result.id == request.key
         && result.r#type == "article"
-        && text.message == request.intent.text
+        && text.message == request.intent.text.trim_end()
         && markup_matches(text.reply_markup.as_ref(), request)
 }
 
@@ -206,7 +206,7 @@ fn matched(item: e::Message, peer_id: i64, actor: i64, request: &Request) -> Opt
         && item.id > 0
         && item.fwd_from.is_none()
         && item.via_bot_id == Some(request.bot_id)
-        && item.message == request.intent.text
+        && item.message == request.intent.text.trim_end()
         && markup_matches(item.reply_markup.as_ref(), request))
     .then_some(item.id)
 }

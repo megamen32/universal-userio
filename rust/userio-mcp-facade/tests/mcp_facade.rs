@@ -209,3 +209,19 @@ fn one_interactive_tool_routes_send_readback_and_taps_without_resending() {
     assert_eq!(ex[1]["request_id"], ex[0]["request_id"]);
     assert_eq!(ex[2]["input"], json!({"mode":"poll","chat_id":"isolated","cursor":0}));
 }
+
+
+#[test]
+fn incomplete_button_send_confirmation_reads_status_before_success() {
+    let op = "message.buttons";
+    let p = Provider::start("swift", "tok-swift", &[op]);
+    let mut mcp = Mcp::start(json!({"timeout_ms":400,"connectors":[binding(&p, "acct-ui", &[op])]}));
+    let r = mcp.call("message_buttons", json!({"account_ref":"acct-ui","mode":"send",
+        "chat_id":"isolated","request_id":"bad-peer","text":"Reminder",
+        "buttons":[{"id":"done","text":"Done"}]}));
+    assert_eq!(r["isError"], false, "status confirms the send: {r}");
+    assert_eq!(r["structuredContent"]["result"]["peer_ref"], "peer-buttons");
+    let calls = p.executes();
+    assert_eq!(calls.iter().filter(|c| c["input"]["mode"] == "send").count(), 1);
+    assert_eq!(calls.iter().filter(|c| c["input"]["mode"] == "status").count(), 1);
+}

@@ -141,12 +141,21 @@ impl Facade {
                 "poll" => result["events"].is_array() && result["next_cursor"].as_i64().is_some(),
                 "status" if result["status"] == "not_sent" => result["request_id"] == rid,
                 _ => result["status"] == "sent" && result["request_id"] == rid &&
+                    result["peer_ref"].as_str().is_some_and(|id| !id.is_empty()) &&
                     result["message_ref"].as_str().is_some_and(|id| !id.is_empty()),
             }
         };
-        let unpack = |wire| match outcome::read(&wire,&rid) {
-            Outcome::Done(result) if !valid(&result) => Outcome::Unknown,
-            other => other,
+        let unpack = |wire| {
+            let answer = if mode == "send" {
+                match &wire {
+                    outcome::Wire::NotSent => Outcome::Refused("unavailable".into()),
+                    _ => outcome::send(&wire, &rid, ""),
+                }
+            } else { outcome::read(&wire, &rid) };
+            match answer {
+                Outcome::Done(result) if !valid(&result) => Outcome::Unknown,
+                other => other,
+            }
         };
         let first = unpack(self.exec(seen,i,&rid,account,catalog::BUTTONS,input.clone()));
         let result = if mode == "send" && first == Outcome::Unknown {
