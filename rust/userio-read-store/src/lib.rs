@@ -75,6 +75,9 @@ mod password_lookup;
 // Private consent-binding checks only, no action/route activation.
 #[allow(dead_code)]
 mod question_consent_binding;
+// Private OAuth display/preflight plans, no authorization or effects.
+#[allow(dead_code)]
+mod oauth_consent_preflight;
 // Private raw request composition; no public listener or credential admission.
 #[allow(dead_code)]
 mod verified_raw_read;
