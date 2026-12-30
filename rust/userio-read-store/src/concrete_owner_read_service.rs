@@ -1,4 +1,4 @@
-//! Private concrete assembly for the existing owner list/accounts routes.
+//! Private concrete assembly for existing owner list/accounts and reading metadata.
 //! The opened store and trusted direct-owner decision remain mandatory.
 //! No credential binding, provider, public listener or readiness transition.
 
@@ -34,11 +34,12 @@ impl PrivateReadService {
     /// Construct both actual public read effects from this instance's store.
     /// The capability fact must be supplied by the existing verified owner
     /// decision, never inferred from request fields or database rows.
-    /// Only literal list/accounts paths receive these dependencies. Merely
-    /// recognizing the raw route is not admission; exact verified raw and
-    /// decoded checks still run inside the unchanged service. Unsupported
-    /// paths get absent dependencies, preserving original refusal precedence
-    /// and independent runtime metadata behavior.
+    /// Only existing literal list/accounts and reading preference paths
+    /// receive these dependencies. Reading metadata uses only the same
+    /// opened store; it does not call list or phone effects. Recognizing the
+    /// raw route is not admission: the exact verified raw and decoded checks
+    /// still run inside the unchanged service. Unsupported paths keep absent
+    /// dependencies and independent runtime metadata behavior.
     pub(crate) fn serve_concrete_owner_reads<'a, 'r>(
         &self,
         method: &str,
@@ -49,7 +50,12 @@ impl PrivateReadService {
         let path = raw_target
             .split_once('?')
             .map_or(raw_target, |(path, _)| path);
-        if method != "GET" || !matches!(path, "/v1/conversations" | "/v1/accounts") {
+        if method != "GET"
+            || !matches!(
+                path,
+                "/v1/conversations" | "/v1/accounts" | "/v1/preferences/reading"
+            )
+        {
             return self.serve(
                 method,
                 raw_target,
