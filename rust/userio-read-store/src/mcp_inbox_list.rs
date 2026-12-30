@@ -1,6 +1,6 @@
 //! Private primary MCP unread inbox, distinct from chat/history/search.
 //! No mark-seen/ACK, provider call, attachment read, or authority creation.
-//! Exact non-MAX no-receipt branch only; MAX and unproven scopes remain pending.
+//! Exact proven reply associations only; unproven scopes remain pending.
 use crate::{workspace_chat_policy::ReadCapabilityFact, AdmittedOwner, ReadStore};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue};
 use serde_json::{json, Value};
@@ -377,6 +377,8 @@ impl ReadStore {
     }
 }
 
+#[path = "mcp_inbox_max_association.rs"]
+mod max_association;
 #[path = "mcp_inbox_nonmax_association.rs"]
 mod nonmax_association;
 
