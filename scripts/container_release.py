@@ -112,7 +112,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'relay_account_bridge.py', 'contact_start.py', 'connector_contract.py', 'connector_live_history.py', 'mcp_dispatch.py',
     'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html', 'search.py', 'semantic_index.py')) + tuple(
     'connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'Cargo.lock',
-        'src/account_page.rs', 'src/candidate.rs', 'src/contact_resolve.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
+        'src/button_prepare.rs', 'src/account_page.rs', 'src/candidate.rs', 'src/contact_resolve.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
         'src/history_page.rs', 'src/incoming.rs', 'src/key_session.rs', 'src/lib.rs', 'src/lifecycle.rs',
         'src/main.rs', 'src/native_http.rs', 'src/native.rs', 'src/operations.rs', 'src/poll.rs',
         'src/provider.rs', 'src/read_ack.rs', 'src/server.rs', 'src/store.rs', 'src/typing.rs', 'src/verify.rs', 'src/watchdog.rs')) + (
@@ -130,6 +130,7 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/live_history_identity_plan.rs',
     'rust/userio-core/src/guarded_delivery_resolution.rs',
     'rust/userio-core-python/src/message_projection.rs',
+    'connectors/telegram-grammers/src/button_prepare.rs',
     'connectors/telegram-grammers/src/history_page.rs',
     'connectors/telegram-grammers/src/contact_resolve.rs',
     'connectors/telegram-grammers/src/watchdog.rs',

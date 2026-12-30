@@ -297,6 +297,20 @@ class CoreContainerPackaging(unittest.TestCase):
         with patch.object(container_release, 'output', return_value=present):
             self.assertIn(path, container_release.backend_recovery_hash_paths('with-guarded-delivery-resolution', {}))
 
+    def test_connector_button_prepare_is_revision_added_provenance(self):
+        path = 'connectors/telegram-grammers/src/button_prepare.rs'
+        self.assertIn(path, container_release.BACKEND_SOURCE_HASH_PATHS)
+        self.assertIn(path, container_release.BACKEND_REVISION_ADDED_SOURCES)
+        self.assertEqual(container_release.backend_source_target(path),
+                         '/opt/userio-telegram-grammers/src/button_prepare.rs')
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertNotIn(path, container_release.backend_recovery_hash_paths('before-button-prepare', {}))
+        present = '\n'.join([MARKER, path])
+        with patch.object(container_release, 'output', return_value=present):
+            self.assertIn(path, container_release.backend_recovery_hash_paths('with-button-prepare', {}))
+        self.assertNotIn(path, container_release.backend_recovery_hash_paths(
+            'legacy', {'/opt/userio-telegram-qr/server.mjs': 'fixture'}))
+
     def test_recovery_selection_requires_new_packaging_marker_not_old_rust_source(self):
         self.assertIn(MARKER, container_release.BACKEND_SOURCE_HASH_PATHS)
         for path in CRATE_PATHS:
