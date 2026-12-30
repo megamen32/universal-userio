@@ -34,6 +34,35 @@ pub(crate) struct OrdinaryGetObservations<'r> {
     auto_cookie: CookieObservation,
 }
 
+impl<'r> OrdinaryGetObservations<'r> {
+    #[cfg(test)]
+    pub(crate) fn fictional_complete(raw_target: &'r str) -> Self {
+        Self {
+            raw_target,
+            ordinary_get: true,
+            inbound: GateObservation::NoRefusal,
+            meeting_scope: GateObservation::NoRefusal,
+            messenger_scope: GateObservation::NoRefusal,
+            principal: GateObservation::NoRefusal,
+            read_only: GateObservation::NoRefusal,
+            auto_cookie: CookieObservation::KnownAbsent,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fictional_principal_refusal(raw_target: &'r str) -> Self {
+        let mut result = Self::fictional_complete(raw_target);
+        result.principal = GateObservation::Refused;
+        result
+    }
+
+    pub(crate) fn complete_without_refusal(&self, raw_target: &str) -> bool {
+        self.raw_target == raw_target
+            && matches!(self.auto_cookie, CookieObservation::KnownAbsent)
+            && matches!(project(self), Projection::NoRefusalObserved)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RefusalEnvelope {
     status: u16,
@@ -41,6 +70,20 @@ pub(crate) struct RefusalEnvelope {
     content_length: usize,
     body: String,
     cache_control: Option<&'static str>,
+}
+
+impl RefusalEnvelope {
+    pub(crate) fn into_application_parts(
+        self,
+    ) -> (u16, &'static str, usize, String, Option<&'static str>) {
+        (
+            self.status,
+            self.content_type,
+            self.content_length,
+            self.body,
+            self.cache_control,
+        )
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -201,6 +244,24 @@ mod tests {
         observed.ordinary_get = false;
         assert_eq!(project(&observed), Projection::Unavailable);
     }
+    #[test]
+    fn complete_positive_observation_requires_same_target_and_no_cookie_effect() {
+        let mut observed = report();
+        assert!(observed.complete_without_refusal("/v1/accounts"));
+        assert!(!observed.complete_without_refusal("/v1/accounts?x=1"));
+        observed.auto_cookie = CookieObservation::PendingOrUnavailable;
+        assert!(!observed.complete_without_refusal("/v1/accounts"));
+        observed.auto_cookie = CookieObservation::KnownAbsent;
+        observed.inbound = Unavailable;
+        assert!(!observed.complete_without_refusal("/v1/accounts"));
+        observed.inbound = NoRefusal;
+        observed.principal = Refused;
+        assert!(!observed.complete_without_refusal("/v1/accounts"));
+        observed.principal = NoRefusal;
+        observed.ordinary_get = false;
+        assert!(!observed.complete_without_refusal("/v1/accounts"));
+    }
+
     #[test]
     fn verified_raw_boundary_requires_same_target_reason_and_complete_observation() {
         use crate::verified_raw_read::VerifiedRawReadFact;

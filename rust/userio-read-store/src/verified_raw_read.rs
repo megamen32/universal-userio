@@ -123,6 +123,9 @@ where
     serve_private_read_with_context(request, Some(&admission), owner_dependencies, identity, context)
 }
 
+#[path = "private_read_response_parts.rs"]
+pub(crate) mod private_read_response_parts;
+
 #[cfg(test)]
 #[path = "verified_raw_analysis_policy_tests.rs"]
 mod analysis_policy_tests;

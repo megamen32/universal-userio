@@ -94,7 +94,11 @@ def test_nonrefusal_is_not_a_response_or_permission():
     assert "pub " not in source
     assert [line.strip() for line in source.splitlines() if "pub(crate)" in line] == [
         "pub(crate) struct OrdinaryGetObservations<'r> {",
+        "pub(crate) fn fictional_complete(raw_target: &'r str) -> Self {",
+        "pub(crate) fn fictional_principal_refusal(raw_target: &'r str) -> Self {",
+        "pub(crate) fn complete_without_refusal(&self, raw_target: &str) -> bool {",
         "pub(crate) struct RefusalEnvelope {",
+        "pub(crate) fn into_application_parts(",
         "pub(crate) enum Projection {",
         "pub(crate) fn project_verified(",
     ]
