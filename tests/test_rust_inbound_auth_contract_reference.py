@@ -103,3 +103,18 @@ def test_exact_current_match_and_existing_early_gate(tmp_path):
                                "valid_registration":valid_registration})==denied
     b.write_text("fixture-only-a")
     assert len(authenticate(entries,"Bearer fixture-only-a"))==2
+
+
+def test_current_file_uncertainty_is_deliberately_stricter_than_legacy(tmp_path):
+    a, b, entries = fixture(tmp_path)
+    b.unlink()
+    assert authenticate(entries, "Bearer fixture-only-a") == [entries[0]]
+    assert authenticate(entries, "Bearer fictional-unmatched") == []
+    b.write_text("not a token")
+    assert authenticate(entries, "Bearer fixture-only-a") == [entries[0]]
+    # This fixture documents the conservative Rust departure. Only the
+    # native source tests can actually execute the new classification.
+    source = (ROOT / "rust/userio-core/src/inbound_auth_contract.rs").read_text()
+    classifier = source.split("fn classify", 1)[1]
+    assert classifier.index(".ok_or(InboundError::CredentialUnavailable)?") < classifier.index("InboundGate::NotMatched")
+    assert classifier.index("secret(raw).ok_or(InboundError::CredentialConflict)?") < classifier.index("InboundGate::NotMatched")

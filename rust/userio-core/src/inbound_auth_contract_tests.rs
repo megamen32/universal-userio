@@ -173,3 +173,27 @@ fn exact_matching_never_admits_normal_owner_or_archive_effect() {
         Err(InboundError::ObservationMismatch)
     ));
 }
+
+#[test]
+fn incomplete_current_observations_cannot_classify_or_fall_back() {
+    let entries = entries();
+    let checked = validate_startup(&entries, &startup(&entries), "fixture-service").unwrap();
+    let mut current = current(&entries);
+    for (raw, expected) in [
+        (None, InboundError::CredentialUnavailable),
+        (Some(""), InboundError::CredentialConflict),
+        (Some("not a token"), InboundError::CredentialConflict),
+    ] {
+        current[1].file_text = raw;
+        for header in [
+            None,
+            Some("Bearer fictional-unmatched"),
+            Some("Bearer fixture-only-a"),
+        ] {
+            assert!(matches!(
+                classify(&checked, &current, header, "POST", "/v1/messages"),
+                Err(error) if error == expected
+            ));
+        }
+    }
+}

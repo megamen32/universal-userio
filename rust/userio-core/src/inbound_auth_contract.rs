@@ -211,14 +211,20 @@ fn classify<'a>(
     {
         return Err(InboundError::ObservationMismatch);
     }
+    // Deliberately narrower than legacy authenticate(), which skips
+    // unreadable or malformed current files. A complete current observation
+    // is required before even a no-match can be reported; uncertainty must
+    // never permit a later ordinary-auth fallback or a scoped validation.
     let mut matches = Vec::new();
-    if let Some(header) = header.filter(|h| h.is_ascii()) {
-        for observation in current {
-            if let Some(value) = observation.file_text.and_then(secret) {
-                let expected = format!("Bearer {value}");
-                if compare_ascii(header, &expected).unwrap_or(false) {
-                    matches.push(observation.entry);
-                }
+    for observation in current {
+        let raw = observation
+            .file_text
+            .ok_or(InboundError::CredentialUnavailable)?;
+        let value = secret(raw).ok_or(InboundError::CredentialConflict)?;
+        if let Some(header) = header.filter(|h| h.is_ascii()) {
+            let expected = format!("Bearer {value}");
+            if compare_ascii(header, &expected).unwrap_or(false) {
+                matches.push(observation.entry);
             }
         }
     }
