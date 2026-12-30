@@ -47,6 +47,9 @@ mod principal_resolution;
 // Unactivated stored bearer verification and shared digest.
 #[allow(dead_code)]
 mod private_token_digest;
+// Test-only pure issuance/transaction receipt oracle, no actual write.
+#[cfg(test)]
+mod private_issuance_plan_contract;
 #[allow(dead_code)]
 mod private_stored_token;
 // Private password comparison only; no verified authority or login effects.

@@ -1,0 +1,273 @@
+//! Test-only pure oracle for existing login/access-token and OAuth-session
+//! record projection. No generator, store write, permission construction,
+//! public route, password verifier or returned credential. The future effect
+//! must receive the actual origin-qualified verifier result and trusted
+//! generated opaque value, insert one record transactionally, and expose the
+//! original value only after exact committed receipt. No arbitrary request
+//! owner, lifetime, role, or token type can supply those facts.
+use crate::private_token_digest::credential_digest;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Identity {
+    user_id: String,
+    username: String,
+    role: String,
+}
+enum VerifiedFixtureOrigin {
+    Password,
+    // Existing independently verified session-issuance decision; not valid
+    // for the password-login token operation.
+    InteractiveSession,
+}
+struct VerifiedFixture {
+    origin: VerifiedFixtureOrigin,
+    identity: Identity,
+    // Preserve the actual unscoped password/session issuance prerequisite.
+    // These are synthetic verified observations, never request flags.
+    restricted: bool,
+}
+
+enum SessionLifetime {
+    OAuth,
+    Dashboard,
+}
+impl SessionLifetime {
+    fn seconds(&self) -> f64 {
+        match self {
+            Self::OAuth => 600.0,
+            Self::Dashboard => 12.0 * 60.0 * 60.0,
+        }
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum Record {
+    PersonalAccess {
+        token_id: String,
+        owner_id: String,
+        digest: [u8; 32],
+        created_at_bits: u64,
+        // Existing personal/access row has no expiry, revocation or scope
+        // on initial password login; values are not request parameters.
+        revoked_at: Option<u64>,
+        expires_at: Option<u64>,
+        scope: Option<String>,
+        kind: &'static str,
+        token_type: &'static str,
+    },
+    OAuthSession {
+        owner_id: String,
+        digest: [u8; 32],
+        expires_at_bits: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PlanStatus {
+    Refused,
+    CommitRequired,
+    CommittedExactRecord,
+}
+struct Plan {
+    identity: Identity,
+    record: Record,
+}
+
+fn valid_identity(i: &Identity) -> bool {
+    !i.user_id.is_empty() && !i.username.is_empty() && matches!(i.role.as_str(), "user" | "owner")
+}
+fn valid_fixture_value(value: &str) -> bool {
+    // Canonical opaque generator output of the existing 32-byte generator.
+    // Syntax is not proof of entropy; the actual trusted generator is absent.
+    value.len() == 43
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+fn valid_fixture_id(value: &str) -> bool {
+    value.strip_prefix("token_").is_some_and(|s| {
+        s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn login_plan(
+    checked: Option<&VerifiedFixture>,
+    generated_id: &str,
+    generated_opaque: &str,
+    now: f64,
+) -> Option<Plan> {
+    let verified = checked?;
+    if !matches!(verified.origin, VerifiedFixtureOrigin::Password)
+        || verified.restricted
+        || !valid_identity(&verified.identity)
+        || !valid_fixture_id(generated_id)
+        || !now.is_finite()
+        || !generated_opaque
+            .strip_prefix("uio_")
+            .is_some_and(valid_fixture_value)
+    {
+        return None;
+    }
+    Some(Plan {
+        identity: verified.identity.clone(),
+        record: Record::PersonalAccess {
+            token_id: generated_id.to_owned(),
+            owner_id: verified.identity.user_id.clone(),
+            digest: credential_digest(generated_opaque),
+            created_at_bits: now.to_bits(),
+            revoked_at: None,
+            expires_at: None,
+            scope: None,
+            kind: "personal",
+            token_type: "access",
+        },
+    })
+}
+fn session_plan(
+    checked: Option<&VerifiedFixture>,
+    generated_opaque: &str,
+    now: f64,
+    lifetime: SessionLifetime,
+) -> Option<Plan> {
+    let verified = checked?;
+    let expires = now + lifetime.seconds();
+    if verified.restricted
+        || !valid_identity(&verified.identity)
+        || !now.is_finite()
+        || !expires.is_finite()
+        || expires <= now
+        || !valid_fixture_value(generated_opaque)
+    {
+        return None;
+    }
+    Some(Plan {
+        identity: verified.identity.clone(),
+        record: Record::OAuthSession {
+            owner_id: verified.identity.user_id.clone(),
+            digest: credential_digest(generated_opaque),
+            expires_at_bits: expires.to_bits(),
+        },
+    })
+}
+
+/// Oracle only: the exact transaction commit proof must come from an actual
+/// store effect. A planned insertion or failed/mismatched receipt is not a
+/// successful login or session. The digest record never includes raw value.
+fn status(plan: Option<&Plan>, committed_exact: Option<&Record>) -> PlanStatus {
+    match (plan, committed_exact) {
+        (None, _) => PlanStatus::Refused,
+        (Some(p), Some(actual)) if p.record == *actual => PlanStatus::CommittedExactRecord,
+        _ => PlanStatus::CommitRequired,
+    }
+}
+
+#[test]
+fn login_and_session_records_match_actual_fictional_python_projection() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/private_issuance_plan.json")).unwrap();
+    let identity = Identity {
+        user_id: fixture["identity"]["id"].as_str().unwrap().to_owned(),
+        username: fixture["identity"]["username"].as_str().unwrap().to_owned(),
+        role: fixture["identity"]["role"].as_str().unwrap().to_owned(),
+    };
+    let proof = VerifiedFixture {
+        origin: VerifiedFixtureOrigin::Password,
+        identity: identity.clone(),
+        restricted: false,
+    };
+    let now = fixture["now"].as_f64().unwrap();
+    let login = login_plan(
+        Some(&proof),
+        fixture["token_id"].as_str().unwrap(),
+        fixture["token"].as_str().unwrap(),
+        now,
+    )
+    .unwrap();
+    assert_eq!(login.identity, identity);
+    let Record::PersonalAccess {
+        token_id,
+        owner_id,
+        digest,
+        created_at_bits,
+        revoked_at,
+        expires_at,
+        scope,
+        kind,
+        token_type,
+    } = &login.record
+    else {
+        panic!("wrong record")
+    };
+    assert_eq!(token_id, fixture["token_id"].as_str().unwrap());
+    assert_eq!(owner_id, &identity.user_id);
+    assert_eq!(serde_json::json!(digest), fixture["token_digest"]);
+    assert_eq!(f64::from_bits(*created_at_bits), now);
+    assert!(revoked_at.is_none() && expires_at.is_none() && scope.is_none());
+    assert_eq!((*kind, *token_type), ("personal", "access"));
+    assert_eq!(status(Some(&login), None), PlanStatus::CommitRequired);
+    assert_eq!(
+        status(Some(&login), Some(&login.record)),
+        PlanStatus::CommittedExactRecord
+    );
+
+    for (mode, secs) in [
+        (SessionLifetime::OAuth, 600.0),
+        (SessionLifetime::Dashboard, 43200.0),
+    ] {
+        let session = session_plan(
+            Some(&proof),
+            fixture["session"].as_str().unwrap(),
+            now,
+            mode,
+        )
+        .unwrap();
+        let Record::OAuthSession {
+            owner_id,
+            digest,
+            expires_at_bits,
+        } = &session.record
+        else {
+            panic!("wrong record")
+        };
+        assert_eq!(owner_id, &identity.user_id);
+        assert_eq!(serde_json::json!(digest), fixture["session_digest"]);
+        assert_eq!(f64::from_bits(*expires_at_bits), now + secs);
+        assert_eq!(
+            status(Some(&login), Some(&session.record)),
+            PlanStatus::CommitRequired
+        );
+    }
+}
+#[test]
+fn unverified_or_wrong_origin_cannot_plan_login_and_no_default_owner() {
+    let fixture_id = format!("token_{}", "a".repeat(32));
+    let token = format!("uio_{}", "f".repeat(43));
+    let proof = VerifiedFixture {
+        origin: VerifiedFixtureOrigin::InteractiveSession,
+        identity: Identity {
+            user_id: "fictional".to_owned(),
+            username: "fixture".to_owned(),
+            role: "user".to_owned(),
+        },
+        restricted: false,
+    };
+    assert!(login_plan(None, &fixture_id, &token, 10.0).is_none());
+    assert!(login_plan(Some(&proof), &fixture_id, &token, 10.0).is_none());
+    assert!(session_plan(None, &"s".repeat(43), 10.0, SessionLifetime::OAuth).is_none());
+    let restricted = VerifiedFixture {
+        origin: VerifiedFixtureOrigin::Password,
+        identity: proof.identity.clone(),
+        restricted: true,
+    };
+    assert!(login_plan(Some(&restricted), &fixture_id, &token, 10.0).is_none());
+    assert!(session_plan(
+        Some(&restricted),
+        &"s".repeat(43),
+        10.0,
+        SessionLifetime::OAuth
+    )
+    .is_none());
+    assert_eq!(status(None, None), PlanStatus::Refused);
+}

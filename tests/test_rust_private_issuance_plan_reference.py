@@ -1,0 +1,86 @@
+"""Existing login/session lifecycle on an isolated fictional store.
+
+The generated values are fixed fixture values supplied only by the synthetic
+generator. No real auth state, external provider, account creation request,
+or public route is used. Actual legacy Store methods run in memory.
+"""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import uuid
+from unittest.mock import patch
+
+import pytest
+
+from universal_userio.store import SQLiteUserIOStore
+
+ROOT=Path(__file__).resolve().parents[1]
+F=json.loads((ROOT/"rust/userio-read-store/tests/fixtures/private_issuance_plan.json").read_text())
+ENV={"USERIO_CORE_READ_VALIDATION":"python","USERIO_INBOUND_CONNECTORS":"[]",
+     "USERIO_AUTO_ACCOUNT_HOSTS":""}
+FIXTURE_PASSWORD="fictional-password-only"
+
+
+def synthetic_store():
+    store=SQLiteUserIOStore(":memory:")
+    # Seed only the existing fictional in-memory owner; no real user or
+    # account is created, and no credentials leave the test.
+    principal=store.seed_owner(F["identity"]["username"],FIXTURE_PASSWORD)
+    assert (principal.user_id,principal.username,principal.role)==(
+        F["identity"]["id"],F["identity"]["username"],F["identity"]["role"])
+    return store
+
+
+def test_actual_login_issues_exact_one_committed_access_record_after_verified_password():
+    with patch.dict(os.environ,ENV,clear=True):
+        store=synthetic_store()
+        try:
+            assert store.login(F["identity"]["username"],"fictional-wrong-password") is None
+            assert store._connection.execute("SELECT COUNT(*) FROM api_tokens").fetchone()[0]==0
+            with patch("universal_userio.store.secrets.token_urlsafe",return_value=F["token"][4:]), \
+                 patch("universal_userio.store.uuid.uuid4",return_value=uuid.UUID(hex=F["token_id"][6:])), \
+                 patch("universal_userio.store.time.time",return_value=F["now"]):
+                principal,value=store.login(F["identity"]["username"],FIXTURE_PASSWORD)
+                assert value==F["token"]
+                assert not principal.service_account and not principal.read_only and not principal.meeting_recorder
+                assert principal.messenger_accounts is None and principal.messenger_grants is None and principal.token_id is None
+                row=store._connection.execute(
+                    "SELECT id,user_id,token_hash,created_at,revoked_at,expires_at,scope,kind,token_type FROM api_tokens"
+                ).fetchone()
+                assert tuple(row)==(F["token_id"],principal.user_id,bytes(F["token_digest"]),F["now"],
+                                    None,None,None,"personal","access")
+                assert not store._connection.in_transaction
+                # A fixture uniqueness conflict fails the insertion; it must
+                # not return another successful credential receipt.
+                with pytest.raises(sqlite3.IntegrityError):
+                    store.login(F["identity"]["username"],FIXTURE_PASSWORD)
+                assert store._connection.execute("SELECT COUNT(*) FROM api_tokens").fetchone()[0]==1
+                assert not store._connection.in_transaction
+        finally:
+            store.close()
+
+
+@pytest.mark.parametrize("lifetime",[None,12*60*60])
+def test_actual_session_committed_record_and_exact_expiry(lifetime):
+    with patch.dict(os.environ,ENV,clear=True):
+        store=synthetic_store()
+        try:
+            principal=store.authenticate_credentials(F["identity"]["username"],FIXTURE_PASSWORD)
+            assert principal is not None
+            with patch("universal_userio.store.secrets.token_urlsafe",return_value=F["session"]), \
+                 patch("universal_userio.store.time.time",return_value=F["now"]):
+                kwargs={} if lifetime is None else {"lifetime":lifetime}
+                value=store.create_oauth_session(principal.user_id,**kwargs)
+                assert value==F["session"]
+                row=store._connection.execute("SELECT session_hash,user_id,expires_at FROM oauth_sessions").fetchone()
+                assert tuple(row)==(bytes(F["session_digest"]),principal.user_id,F["now"]+(lifetime or 600))
+                assert not store._connection.in_transaction
+                assert store.oauth_session_user(value)==principal
+                with pytest.raises(sqlite3.IntegrityError):
+                    store.create_oauth_session(principal.user_id,**kwargs)
+                assert not store._connection.in_transaction
+            with patch("universal_userio.store.time.time",return_value=F["now"]+(lifetime or 600)):
+                assert store.oauth_session_user(value) is None
+        finally:
+            store.close()
