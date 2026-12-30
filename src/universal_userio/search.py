@@ -1059,7 +1059,7 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
         selected=[(dict(r),'exact') for r in exact] if match_type!='fuzzy' else []
         if match_type!='exact' and (match_type == 'fuzzy' or len(exact) < limit):
             # Contacts are small and must not be truncated. Message typos use
-            # the global trigram ranking before applying the conversation scope.
+            # the scoped, bounded trigram ranking before fetching full rows.
             deadline = time.monotonic() + FUZZY_SECONDS
             contact_rows = _rows_until(
                 deadline,
