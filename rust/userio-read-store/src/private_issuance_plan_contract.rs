@@ -7,6 +7,11 @@
 //! owner, lifetime, role, or token type can supply those facts.
 use crate::private_token_digest::credential_digest;
 
+// Nest the existing disposable lookup so only its actual observed match
+// can exercise this test-only plan without exporting a match or authority.
+#[path = "password_lookup.rs"]
+mod password_lookup;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Identity {
     user_id: String,

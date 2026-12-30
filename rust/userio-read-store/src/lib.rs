@@ -77,9 +77,6 @@ mod private_stored_token;
 // Private password comparison only; no verified authority or login effects.
 #[allow(dead_code)]
 mod password_verification;
-// Actual lookup on disposable fictional SQLite only; never runtime auth.
-#[cfg(test)]
-mod password_lookup;
 // Private consent-binding checks only, no action/route activation.
 #[allow(dead_code)]
 mod question_consent_binding;
