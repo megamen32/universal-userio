@@ -200,7 +200,7 @@ impl PrivateOpenedStartup {
         &self.diagnostic
     }
 
-    /// Observed schema of the reviewed eleven core tables, not general
+    /// Observed schema of the reviewed core read tables, not general
     /// runtime schema, authority, bound effects, or readiness.
     fn schema(&self) -> Result<&ReadCoreSchemaFacts, ReadSchemaUnavailable> {
         self.schema.as_ref().map_err(|error| *error)
