@@ -5,9 +5,12 @@
 //! the existing mirror. No route, provider binding, or authority construction.
 
 use crate::sms_read_adapter::{
-    self, SmsChatMessage, SmsChatSummary, SmsProjectionError, SmsReadEffects, SmsReadError, UtcDate,
+    self, SmsChatSummary, SmsProjectionError, SmsReadEffects, SmsReadError,
 };
 use serde_json::{json, Value};
+use userio_core::sms_message_projection::sms_sdk_message;
+#[cfg(test)]
+use userio_core::sms_message_projection::{utc_iso, UtcDate};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SmsSdkRead<'a> {
@@ -22,54 +25,6 @@ pub(crate) enum SmsSdkError<E> {
     Read(SmsReadError<E>),
 }
 
-/// Gregorian civil date from UTC days since Unix epoch. This is only
-/// presentation of the timestamp already projected by the SDK adapter.
-fn civil_date(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    (year + if month <= 2 { 1 } else { 0 }, month, day)
-}
-
-fn utc_iso(date: UtcDate) -> Result<String, SmsProjectionError> {
-    const MIN: i64 = -62_135_596_800;
-    const MAX: i64 = 253_402_300_799;
-    if !(MIN..=MAX).contains(&date.unix_seconds) || date.microsecond >= 1_000_000 {
-        return Err(SmsProjectionError::InvalidTimestamp);
-    }
-    let (year, month, day) = civil_date(date.unix_seconds.div_euclid(86_400));
-    let seconds = date.unix_seconds.rem_euclid(86_400);
-    let mut iso = format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
-        seconds / 3_600,
-        (seconds / 60) % 60,
-        seconds % 60
-    );
-    if date.microsecond != 0 {
-        iso.push_str(&format!(".{:06}", date.microsecond));
-    }
-    iso.push_str("+00:00");
-    Ok(iso)
-}
-
-fn sms_sdk_message(message: &SmsChatMessage) -> Result<Value, SmsProjectionError> {
-    let date = message.date.map(utc_iso).transpose()?;
-    Ok(json!({
-        "chat_id": message.chat_id, "id": message.id, "text": message.text,
-        "sender_id": message.sender_id, "date": date,
-        "media_type": message.media_type, "filename": message.filename,
-        "caption": message.caption, "buttons": message.buttons, "out": message.out,
-        "reply_to_msg_id": message.reply_to_msg_id,
-        "provider_message_id": message.provider_message_id,
-        "provider_reply_to_message_id": message.provider_reply_to_message_id,
-    }))
-}
 
 pub(crate) fn read_sms_sdk<E: SmsReadEffects>(
     effects: Option<&mut E>,

@@ -74,6 +74,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("adapter.sms.project_message") => match crate::sms_message_projection::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("adapter.sms.list_chats") => match crate::adapter_read_sdk::project_sms_chat_summaries(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),
