@@ -250,3 +250,7 @@ mod http_draft_approve_prerequisite;
 // Test-only committed historical approval replay metadata.
 #[cfg(test)]
 mod draft_approved_replay_fixture;
+
+// Test-only exact read-only draft counter-read (no expiry effect).
+#[cfg(test)]
+mod draft_status_fixture;
