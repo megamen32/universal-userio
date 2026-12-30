@@ -1,0 +1,34 @@
+{
+  "current": {
+    "saved": {
+      "source": "telegram",
+      "message_id": "anchor",
+      "body": "текст anchor 🧪",
+      "received_at": 100.25,
+      "fingerprint": "d2ae15bf37a8217be466f2413f45447f6bfdda425f1a78820d14b69f6719f2e7"
+    },
+    "reply_to": {
+      "source": "telegram",
+      "message_id": "anchor",
+      "body": "текст anchor 🧪",
+      "received_at": 100.25
+    },
+    "context_status": "current"
+  },
+  "stale": {
+    "saved": {
+      "source": "telegram",
+      "message_id": "anchor",
+      "body": "текст anchor 🧪",
+      "received_at": 100.25,
+      "fingerprint": "d2ae15bf37a8217be466f2413f45447f6bfdda425f1a78820d14b69f6719f2e7"
+    },
+    "reply_to": {
+      "source": "telegram",
+      "message_id": "anchor",
+      "body": "текст anchor 🧪",
+      "received_at": 100.25
+    },
+    "context_status": "stale"
+  }
+}
