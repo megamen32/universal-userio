@@ -60,6 +60,9 @@ mod account_preference_base_schema;
 // Private fixed reconciliation events table/index schema only.
 #[allow(dead_code)]
 mod reconciliation_events_base_schema;
+// Private empty search document/FTS structure; no markers or activation.
+#[allow(dead_code)]
+mod search_document_base_schema;
 mod conversation_schema_migration;
 // Private local reconciliation pagination hint, never delivery evidence.
 #[allow(dead_code)]
