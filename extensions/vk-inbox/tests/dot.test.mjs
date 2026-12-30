@@ -359,3 +359,26 @@ test('an unreadable resource card does not make the whole room unreadable',async
  assert.equal(result.ok,true);assert.equal(result.messages[0].attachment_incomplete,true);
  assert.equal(result.messages[0].attachment_count,1);assert.equal(result.messages[0].attachment_names.length,0);
 });
+
+test('snapshot reads a hidden native reply only from the exact message and flags conflicting links',async()=>{
+ const room='fixture',prefix=room+'~'+room+'~CalpicoMessage~';
+ const make=(key,record,quote)=>({
+  dataset:{messageId:prefix+key},classList:{contains:()=>false},
+  querySelector:selector=>selector.startsWith('[data-action=')&&quote?{dataset:{messageId:quote}}:null,
+  __reactFiberFixture:{memoizedProps:{message:record}},
+ });
+ const rows=[
+  make('answer',{id:prefix+'answer',replyTo:{id:prefix+'private'}}),
+  make('conflict',{id:prefix+'conflict',replyTo:prefix+'private'},prefix+'public'),
+  make('foreign-record',{id:prefix+'different',replyTo:prefix+'private'}),
+  make('root-only',{id:prefix+'root-only',replyRootMessageId:prefix+'public'}),
+ ];
+ const self={};vm.runInNewContext(fs.readFileSync(path.join(root,'lib/dot.js'),'utf8'),{
+  self,location:{href:url},document:{querySelectorAll:selector=>selector.startsWith('article')?rows:[]},
+ });
+ const result=await self.UserIODot.pageAction(url,room,null,null);
+ assert.equal(result.messages[0].reply_to,prefix+'private');
+ assert.equal(result.messages[1].reply_ambiguous,true);
+ assert.equal(result.messages[2].reply_to,null);
+ assert.equal(result.messages[3].reply_ambiguous,true);
+});

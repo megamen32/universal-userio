@@ -1,3 +1,4 @@
+import {privateReplyRoute,scopedGroupReplies} from './dot-group-private.mjs';
 import {DOT_POLICY} from './dot-policy.mjs';
 import {OWNER,ROOM,textHash} from './dot-relay.mjs';
 import {MAX_IMAGES} from './dot-media.mjs';
@@ -185,7 +186,21 @@ export class DotMirror{
     if(sensitiveText(m.text)||(!m.text.trim()&&!imageCount)){
      state.held[m.id]={reason:sensitiveText(m.text)?'sensitive_content':'no_visible_text',hash:c.hash};state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;
     }
-    let reply=resolveMirrorReply(this.relay,m.reply_to);
+    const route=scopedGroupReplies(this.relay)?privateReplyRoute(this.relay,m,rows):null;
+    const holdRoute=reason=>{
+     state.held[m.id]={reason,hash:c.hash,replyTo:m.reply_to??null};
+     state.cursor=m.id;delete state.candidates[m.id];changed=true;this.relay.save();
+    };
+    if(route?.hold){holdRoute(route.hold);continue;}
+    if(route?.private){
+     let allowed=false;
+     try{allowed=this.relay.memberPrivateEnabled&&await this.relay.checkPrivateMember(route.peerId);}
+     catch{holdRoute('private_group_membership_unavailable');continue;}
+     if(!allowed){holdRoute('private_group_member_required');continue;}
+    }
+    const peer=route?.peerId??(this.relay.peerId||OWNER);
+    const peerEvidence=route?.private?{peer_id:peer,private_member:true}:{};
+    let reply=route?{status:route.receipt?'resolved':'none',receipt:route.receipt}:resolveMirrorReply(this.relay,m.reply_to);
     const holdQuestion=(reason,retryQuestion)=>{
      if(state.held[m.id]?.reason!==reason)console.warn('dot mirror: question held for review:',reason);
      state.held[m.id]={reason,hash:c.hash,replyTo:m.reply_to,retryQuestion};
@@ -205,7 +220,7 @@ export class DotMirror{
     if(reply.status==='unresolved'){
      state.held[m.id]={reason:'reply_target_unresolved',hash:c.hash};state.cursor=m.id;delete state.candidates[m.id];changed=true;continue;
     }
-    const topic=mirrorTopic(this.relay,m);let autoChain=false;
+    const topic=route?.private?{known:false}:mirrorTopic(this.relay,route?.anchor?{...m,reply_to:route.anchor}:m);let autoChain=false;
     if(reply.status==='none'&&this.relay.group&&typeof this.relay.groupOptions==='function'){
      const context=this.relay.state.groupContext,topicId=context?.currentTopic??null;
      const previous=context?.lastByTopic?.[topicId??'direct'];
@@ -247,7 +262,7 @@ export class DotMirror{
     }
     const pub={hash:c.hash,format_hash:c.format_hash,role:m.role,reply_to:m.reply_to||null,reply_receipt:reply.receipt,...(topic.known?{topic_id:topic.topicId}:{}),
      receipts:[],media_receipts:[],media_count:imageCount,
-     media_sha256:media?.map(f=>f.sha256)||[],partHashes:parts.map(textHash),partFormats:formatted,status:'sending'};
+     media_sha256:media?.map(f=>f.sha256)||[],partHashes:parts.map(textHash),partFormats:formatted,status:'sending',...peerEvidence};
     if(result){
      const key='mirror:'+m.id+':0';
       const receipt=result.provider_message_id;
@@ -261,24 +276,32 @@ export class DotMirror{
      const key='mirror:'+m.id+':media:0';
      if(this.relay.state.outgoing[key]){state.blocked='delivery_requires_review';this.relay.save();return {status:state.blocked};}
      this.relay.state.outgoing[key]={status:'send_uncertain',source_id:m.id,kind:'media',
-      media_sha256:pub.media_sha256,part:0};this.relay.save();
+      media_sha256:pub.media_sha256,part:0,...peerEvidence};this.relay.save();
      try{
       // No competing claim: propagate the immutable original source identity.
       // Native claim fence integration belongs to the existing UserIO owner.
-      const receipts=await this.relay.sendMedia(this.relay.peerId||OWNER,media,caption,reply.receipt,{source_message_id:m.id},captionEntities);
+      const sendMedia=route?.private?this.relay.sendPrivateMedia:this.relay.sendMedia;
+      const receipts=await sendMedia.call(this.relay,peer,media,caption,reply.receipt,{source_message_id:m.id},captionEntities);
       if(!Array.isArray(receipts)||!receipts.length||receipts.some(id=>!/^[1-9][0-9]*$/.test(String(id))))throw Error('media_provider_receipt_unknown');
       pub.media_receipts=receipts.map(String);pub.receipts.push(...pub.media_receipts);
       if(topic.known)for(const receipt of pub.media_receipts)observeGroupMessage(this.relay.state,{messageId:receipt,topicId:topic.topicId});
-      this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,kind:'media',part:0,receipts:pub.media_receipts};
+      this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,kind:'media',part:0,receipts:pub.media_receipts,...peerEvidence};
       this.relay.save();
      }catch{state.blocked='delivery_unknown';this.relay.save();return {status:state.blocked};}
     }
     for(let n=0;n<parts.length;n++){
      const key='mirror:'+m.id+':'+n;
      if(this.relay.state.outgoing[key]){state.blocked='delivery_requires_review';this.relay.save();return {status:state.blocked};}
-     this.relay.state.outgoing[key]={status:'send_uncertain',source_id:m.id,part:n};this.relay.save();
+     this.relay.state.outgoing[key]={status:'send_uncertain',source_id:m.id,part:n,...peerEvidence};this.relay.save();
      const target=autoChain&&pub.receipts.length?pub.receipts.at(-1):reply.receipt;
-     try{const receipt=await this.relay.send(this.relay.peerId||OWNER,parts[n],target,formatted[n]);pub.receipts.push(String(receipt));if(topic.known)observeGroupMessage(this.relay.state,{messageId:String(receipt),topicId:topic.topicId});this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,part:n,receipt:String(receipt)};this.relay.save();}
+     try{
+      const send=route?.private?this.relay.sendPrivate:this.relay.send;
+      const receipt=String(await send.call(this.relay,peer,parts[n],target,formatted[n]));
+      if(route?.private&&!nativeTelegramMessageId(receipt))throw Error('private_provider_receipt_unknown');
+      pub.receipts.push(receipt);
+      if(topic.known)observeGroupMessage(this.relay.state,{messageId:receipt,topicId:topic.topicId});
+      this.relay.state.outgoing[key]={status:'accepted',source_id:m.id,part:n,receipt,...peerEvidence};this.relay.save();
+     }
      catch{state.blocked='delivery_unknown';this.relay.save();return {status:state.blocked};}
     }
     pub.status='accepted';state.cursor=m.id;delete state.candidates[m.id];changed=true;this.relay.save();
@@ -295,8 +318,15 @@ export class DotMirror{
     if(parts.length!==pub.receipts.length){state.held[m.id]={reason:'edit_part_count_changed',hash:c.hash};continue;}
     if(!Array.isArray(pub.partFormats)||pub.partFormats.length!==parts.length){state.held[m.id]={reason:'edit_original_format_unknown',hash:c.hash};this.relay.save();continue;}
     if(typeof this.relay.edit!=='function'){state.blocked='edit_unavailable';this.relay.save();return {status:state.blocked};}
+    const editPeer=pub.peer_id??(this.relay.peerId||OWNER);
+    if(editPeer!==(this.relay.peerId||OWNER)){
+     const route=privateReplyRoute(this.relay,m,rows);
+     let allowed=false;
+     try{allowed=this.relay.memberPrivateEnabled&&pub.private_member===true&&route.private&&route.peerId===editPeer&&await this.relay.checkPrivateMember(editPeer);}catch{}
+     if(!allowed){state.held[m.id]={reason:'private_edit_requires_review',hash:c.hash};continue;}
+    }
     pub.status='edit_uncertain';this.relay.save();
-    try{for(let n=0;n<parts.length;n++)await this.relay.edit(this.relay.peerId||OWNER,pub.receipts[n],parts[n],pub.partHashes?.[n],formatted[n],pub.partFormats[n]);}
+    try{for(let n=0;n<parts.length;n++)await this.relay.edit(editPeer,pub.receipts[n],parts[n],pub.partHashes?.[n],formatted[n],pub.partFormats[n]);}
     catch{state.blocked='edit_unknown';this.relay.save();return {status:state.blocked};}
     pub.hash=c.hash;pub.format_hash=c.format_hash;pub.partHashes=parts.map(textHash);pub.partFormats=formatted;pub.status='accepted';delete state.held[m.id];delete state.candidates[m.id];changed=true;this.relay.save();
    }

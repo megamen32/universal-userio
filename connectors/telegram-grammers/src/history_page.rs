@@ -160,19 +160,25 @@ fn project(
             media.push(attachment);
         }
     }
-    Ok((
-        id,
-        Some(json!({
-            "source":{"account_ref":request.account,"conversation_id":request.conversation,
-                      "peer_id":request.peer,"channel":"telegram","message_id":mid,
-                      "provider_message_id":id.to_string(),"direction":direction,
-                      "thread_id":meta["provider_thread_id"].as_str().unwrap_or(""),
-                      "reply_to_provider_message_id":meta["provider_reply_to"].as_str().unwrap_or(""),
-                      "invocation":{"mention":false,"reply":false}},
-            "author":{"id":sender,"name":"","role":if out {"owner"} else {"participant"}},
-            "text":body,"at":date,"edited_at":edited_at,"media":media
-        })),
-    ))
+    let mut projection = json!({
+        "source":{"account_ref":request.account,"conversation_id":request.conversation,
+                  "peer_id":request.peer,"channel":"telegram","message_id":mid,
+                  "provider_message_id":id.to_string(),"direction":direction,
+                  "thread_id":meta["provider_thread_id"].as_str().unwrap_or(""),
+                  "reply_to_provider_message_id":meta["provider_reply_to"].as_str().unwrap_or(""),
+                  "invocation":{"mention":false,"reply":false}},
+        "author":{"id":sender,"name":"","role":if out {"owner"} else {"participant"}},
+        "text":body,"at":date,"edited_at":edited_at,"media":media
+    });
+    // The provider page is fresh evidence, unlike the passive stored media
+    // summary. Reuse the exact single-message poll projection, including null
+    // for unknown counts, without adding voter identities or another RPC.
+    if let e::Message::Message(m) = raw {
+        if let Some(poll) = m.media.as_ref().and_then(provider::poll) {
+            projection["poll"] = poll;
+        }
+    }
+    Ok((id, Some(projection)))
 }
 
 // Provider results can be in either order; validate the entire page before
@@ -397,4 +403,75 @@ mod tests {
         assert_eq!(result["messages"], json!([]));
         assert_eq!(result["next_cursor"], request.cursor(17));
     }
+
+    #[test]
+    fn fresh_history_preserves_native_poll_counts_and_unknown_without_voter_identities() {
+        let request = PageRequest {
+            account: "telegram:123".into(),
+            conversation: "synthetic-room".into(),
+            peer: "-1000000000042".into(),
+            limit: 3,
+            before: 0,
+        };
+        let peer = e::Peer::Channel(t::PeerChannel { channel_id: 42 });
+        let scope = provider::Scope {
+            account_ref: request.account.clone(),
+            peer: peer.clone(),
+            input_peer: e::InputPeer::Channel(t::InputPeerChannel {
+                channel_id: 42,
+                access_hash: 123,
+            }),
+        };
+        let message = |id, media| {
+            let e::Message::Message(mut m) = history_test_fixtures::channel_message_id(media, id, 42)
+            else { unreachable!() };
+            // Known owner on the already scoped conversation; no live peer.
+            m.out = true;
+            m.date = 1700000000 + id;
+            e::Message::Message(m)
+        };
+        let e::MessageMedia::Poll(mut known) = history_test_fixtures::acceptance_poll(false)
+        else { unreachable!() };
+        let e::Poll::Poll(ref native) = known.poll;
+        let e::PollAnswer::Answer(first) = &native.answers[0] else { unreachable!() };
+        let e::PollResults::Results(ref mut results) = known.results;
+        let voter = e::Peer::User(t::PeerUser { user_id: 987654321 });
+        results.recent_voters = Some(vec![voter.clone()]);
+        // The baseline deliberately reverses tally rows. Match by opaque option
+        // bytes, not position, while keeping the result order unchanged.
+        let row = results.results.as_mut().unwrap().iter_mut().find_map(|value| {
+            let e::PollAnswerVoters::Voters(row) = value;
+            (row.option == first.option).then_some(row)
+        }).unwrap();
+        // TL shares flag 2 between voters and recent_voters; keep both present.
+        assert_eq!(row.voters, Some(4));
+        row.recent_voters = Some(vec![voter]);
+        let result = page(&request, &scope, vec![
+            message(12, None),
+            message(11, Some(history_test_fixtures::acceptance_poll(true))),
+            message(10, Some(e::MessageMedia::Poll(known))),
+        ]).unwrap();
+        let items = result["messages"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["source"]["provider_message_id"], "10");
+        assert_eq!(items[0]["poll"], json!({
+            "question":"Choose a season?",
+            "options":[{"text":"Spring","votes":4},{"text":"Autumn","votes":5}],
+            "total_voters":9,
+        }));
+        assert_eq!(items[1]["source"]["provider_message_id"], "11");
+        assert_eq!(items[1]["poll"], json!({
+            "question":"Choose a season?",
+            "options":[{"text":"Spring","votes":null},{"text":"Autumn","votes":null}],
+            "total_voters":null,
+        }));
+        // Keep the existing generic media summary for passive storage.
+        assert_eq!(items[0]["media"][0]["kind"], "telegram_media");
+        assert_eq!(items[1]["media"][0]["kind"], "telegram_media");
+        assert!(items[2].get("poll").is_none());
+        let serialized = result.to_string();
+        assert!(!serialized.contains("recent_voters"));
+        assert!(!serialized.contains("987654321"));
+    }
+
 }

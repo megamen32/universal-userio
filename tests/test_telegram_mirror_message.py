@@ -4,6 +4,7 @@ The mirror owns the native session. A stored row is only the projected content
 of a native record the provider still has: a saved row alone must never be
 published as a fresh source.
 """
+from account_bindings import bind_messenger
 import io
 import json
 import urllib.request
@@ -142,7 +143,7 @@ def test_read_acknowledgement_is_never_claimed(case):
 def test_resolve_reads_the_mirror_instead_of_reporting_provider_resolve_unavailable(case):
     store, service, cid, _ = case
     connector = FakeConnector([page()])
-    service.messenger_providers[REF] = provider_for(service, store, connector)
+    bind_messenger(service, REF, provider_for(service, store, connector))
     api = Messenger(store, service, store.owner())
     result = api.resolve(REF, PEER, NATIVE)
     assert result['fresh'] is True and result['provider_read_acknowledged'] is False
@@ -167,7 +168,7 @@ def test_resolve_uses_the_qr_credential_provider_without_a_registered_provider(c
 def test_resolve_of_a_stored_but_dead_id_stays_refused(case):
     store, service, cid, _ = case
     connector = FakeConnector([page(message_ids=[3147], fetched=1, oldest_id=3147)])
-    service.messenger_providers[REF] = provider_for(service, store, connector)
+    bind_messenger(service, REF, provider_for(service, store, connector))
     api = Messenger(store, service, store.owner())
     with pytest.raises(ValueError, match='provider_source_not_live'):
         api.resolve(REF, PEER, NATIVE)
