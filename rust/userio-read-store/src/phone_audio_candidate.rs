@@ -213,9 +213,14 @@ mod tests {
             let mut stale = first.clone();
             stale[field] = value;
             assert!(store
-                .phone_audio_candidates(&owner, "alias", &identity(), &[first.clone(), stale])
+                .phone_audio_candidates(&owner, "alias", &identity(), &[stale])
                 .is_err());
         }
+        let mut stale_second = cases[1]["message"].clone();
+        stale_second["body"] = json!("changed second");
+        assert!(store
+            .phone_audio_candidates(&owner, "alias", &identity(), &[first.clone(), stale_second])
+            .is_err());
         assert!(store
             .phone_audio_candidates(&owner, "alias", &identity(), &[first.clone(), first])
             .is_err());
