@@ -1,0 +1,307 @@
+[
+  {
+    "bits": "0000000000000000",
+    "python": "0.0",
+    "supported": true
+  },
+  {
+    "bits": "8000000000000000",
+    "python": "-0.0",
+    "supported": false
+  },
+  {
+    "bits": "3fd0000000000000",
+    "python": "0.25",
+    "supported": true
+  },
+  {
+    "bits": "bfd0000000000000",
+    "python": "-0.25",
+    "supported": true
+  },
+  {
+    "bits": "3f1a36e2eb1c432d",
+    "python": "0.0001",
+    "supported": false
+  },
+  {
+    "bits": "3ee4f8b588e368f1",
+    "python": "1e-05",
+    "supported": false
+  },
+  {
+    "bits": "3eb0c6f7a0b5ed8d",
+    "python": "1e-06",
+    "supported": false
+  },
+  {
+    "bits": "4341c37937e08000",
+    "python": "1e+16",
+    "supported": false
+  },
+  {
+    "bits": "430c6bf526340000",
+    "python": "1000000000000000.0",
+    "supported": false
+  },
+  {
+    "bits": "4415af1d78b58c40",
+    "python": "1e+20",
+    "supported": false
+  },
+  {
+    "bits": "3ddb7cdfd9d7bdbb",
+    "python": "1e-10",
+    "supported": false
+  },
+  {
+    "bits": "41cdcd6500000000",
+    "python": "1000000000.0",
+    "supported": true
+  },
+  {
+    "bits": "41cdcd6500800000",
+    "python": "1000000001.0",
+    "supported": true
+  },
+  {
+    "bits": "41d954fc40000000",
+    "python": "1700000000.0",
+    "supported": true
+  },
+  {
+    "bits": "41d954fc4007e6b7",
+    "python": "1700000000.1234567",
+    "supported": false
+  },
+  {
+    "bits": "41d954fc40000001",
+    "python": "1700000000.0000002",
+    "supported": false
+  },
+  {
+    "bits": "41d954fc403fffff",
+    "python": "1700000000.9999998",
+    "supported": false
+  },
+  {
+    "bits": "41d954fc401fffff",
+    "python": "1700000000.4999998",
+    "supported": false
+  },
+  {
+    "bits": "41d954fc40200001",
+    "python": "1700000000.5000002",
+    "supported": false
+  },
+  {
+    "bits": "4202a05f1ff80000",
+    "python": "9999999999.0",
+    "supported": true
+  },
+  {
+    "bits": "41d26580b487e6b4",
+    "python": "1234567890.123456",
+    "supported": true
+  },
+  {
+    "bits": "41d26580b4bf35ba",
+    "python": "1234567890.9876542",
+    "supported": false
+  },
+  {
+    "bits": "4202a05f1fffffff",
+    "python": "9999999999.999998",
+    "supported": false
+  },
+  {
+    "bits": "3f1a36e2eb1c432e",
+    "python": "0.00010000000000000002",
+    "supported": false
+  },
+  {
+    "bits": "3f1a36e2eb1c432c",
+    "python": "9.999999999999999e-05",
+    "supported": false
+  },
+  {
+    "bits": "4341c37937e08001",
+    "python": "1.0000000000000002e+16",
+    "supported": false
+  },
+  {
+    "bits": "4341c37937e07fff",
+    "python": "9999999999999998.0",
+    "supported": false
+  },
+  {
+    "bits": "4202a05f20000001",
+    "python": "10000000000.000002",
+    "supported": false
+  },
+  {
+    "bits": "4202a05f1fffffff",
+    "python": "9999999999.999998",
+    "supported": false
+  },
+  {
+    "bits": "41cdcd6500000001",
+    "python": "1000000000.0000001",
+    "supported": false
+  },
+  {
+    "bits": "41cdcd64ffffffff",
+    "python": "999999999.9999999",
+    "supported": false
+  },
+  {
+    "bits": "41d954fc40000001",
+    "python": "1700000000.0000002",
+    "supported": false
+  },
+  {
+    "bits": "41d954fc3fffffff",
+    "python": "1699999999.9999998",
+    "supported": false
+  },
+  {
+    "bits": "41d954fc4007e6b8",
+    "python": "1700000000.123457",
+    "supported": true
+  },
+  {
+    "bits": "41d954fc4007e6b6",
+    "python": "1700000000.1234565",
+    "supported": false
+  },
+  {
+    "bits": "41d954fc40200001",
+    "python": "1700000000.5000002",
+    "supported": false
+  },
+  {
+    "bits": "41d954fc401fffff",
+    "python": "1700000000.4999998",
+    "supported": false
+  },
+  {
+    "bits": "41e2ade35371646c",
+    "python": "2507086491.5435085",
+    "supported": false
+  },
+  {
+    "bits": "41e9d1474972c534",
+    "python": "3465165387.5865726",
+    "supported": false
+  },
+  {
+    "bits": "41d48a7398fc2965",
+    "python": "1378471523.9400265",
+    "supported": false
+  },
+  {
+    "bits": "41e87abc928bcba6",
+    "python": "3285574804.3686094",
+    "supported": false
+  },
+  {
+    "bits": "41f9f4678bf71f8b",
+    "python": "6967163071.445201",
+    "supported": true
+  },
+  {
+    "bits": "4201c258c9ef2030",
+    "python": "9534380349.890717",
+    "supported": false
+  },
+  {
+    "bits": "4200eef749b43014",
+    "python": "9091082550.523476",
+    "supported": false
+  },
+  {
+    "bits": "41fd33857de3aab0",
+    "python": "7838652382.229172",
+    "supported": true
+  },
+  {
+    "bits": "41fac50c07f02def",
+    "python": "7185940607.011214",
+    "supported": true
+  },
+  {
+    "bits": "41d2314dcf7b9f1f",
+    "python": "1220884285.931587",
+    "supported": true
+  },
+  {
+    "bits": "41e78cc75e94f071",
+    "python": "3160816372.6543508",
+    "supported": false
+  },
+  {
+    "bits": "4200c6c1d7f621f1",
+    "python": "9006758654.766573",
+    "supported": false
+  },
+  {
+    "bits": "420103ae9479c590",
+    "python": "9134527119.221466",
+    "supported": false
+  },
+  {
+    "bits": "42026288e0677605",
+    "python": "9870318604.932627",
+    "supported": false
+  },
+  {
+    "bits": "420094260d2ffafa",
+    "python": "8900624805.997547",
+    "supported": false
+  },
+  {
+    "bits": "41facf72c6a34fd8",
+    "python": "7196847210.206993",
+    "supported": true
+  },
+  {
+    "bits": "41e0a30d99472dfc",
+    "python": "2232970442.2243633",
+    "supported": false
+  },
+  {
+    "bits": "41f0e593d6449032",
+    "python": "4535696740.285204",
+    "supported": true
+  },
+  {
+    "bits": "41d587a685b63cb8",
+    "python": "1444846102.847456",
+    "supported": true
+  },
+  {
+    "bits": "41f5b5c29fc1cb20",
+    "python": "5827734012.112091",
+    "supported": true
+  },
+  {
+    "bits": "41f7312c8311418b",
+    "python": "6225578033.078502",
+    "supported": true
+  },
+  {
+    "bits": "42009e9088198808",
+    "python": "8922468611.191422",
+    "supported": false
+  },
+  {
+    "bits": "41fe4452d347a0d2",
+    "python": "8124706100.476763",
+    "supported": true
+  },
+  {
+    "bits": "41f2185442578fca",
+    "python": "4857349157.472605",
+    "supported": true
+  }
+]
