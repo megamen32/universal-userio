@@ -12,7 +12,14 @@ legacy_path = ROOT / "src/universal_userio/telemost/meetings.py"
 tree = ast.parse(legacy_path.read_text())
 meetings_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Meetings")
 method = next(node for node in meetings_class.body if isinstance(node, ast.FunctionDef) and node.name == "list")
-scope = {"json": json}
+def unexpected_native(*args, **kwargs):
+    raise AssertionError("explicit legacy rollback must not call the native evaluator")
+
+
+# The legacy reference deliberately selects the existing explicit rollback;
+# the separate runtime fixture exercises the selected-native branch.
+scope = {"json": json, "configured_read_evaluator": lambda: None,
+         "evaluate_result": unexpected_native}
 exec(compile(ast.Module(body=[method], type_ignores=[]), str(legacy_path), "exec"), scope)
 legacy_list = scope["list"]
 
