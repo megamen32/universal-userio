@@ -135,6 +135,10 @@ impl DraftEditEffect<'_> {
     }
 }
 
+// Test-only standalone HTTP request/envelope glue; no actual router.
+#[path = "draft_edit_patch.rs"]
+mod patch;
+
 #[cfg(test)]
 #[path = "draft_edit_effect_tests.rs"]
 mod tests;
