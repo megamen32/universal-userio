@@ -86,24 +86,24 @@ fn request_key(host_headers: &[&str]) -> Option<String> {
 
 /// Trusted deployment-supplied comma-separated allowlist. No built-in hosts,
 /// wildcard, suffix matching, URL-derived entries or mutable global config.
-pub struct AutoAccountHosts {
+pub(crate) struct AutoAccountHosts {
     hosts: BTreeSet<String>,
 }
 impl AutoAccountHosts {
-    pub fn from_explicit_config(config: &str) -> Self {
+    pub(crate) fn from_explicit_config(config: &str) -> Self {
         Self {
             hosts: config.split(',').filter_map(configured_key).collect(),
         }
     }
 
-    pub fn allows(&self, host_headers: &[&str]) -> bool {
+    pub(crate) fn allows(&self, host_headers: &[&str]) -> bool {
         request_key(host_headers).is_some_and(|host| self.hosts.contains(&host))
     }
 }
 
 /// Input is the already decoded userio_visitor cookie value from the existing
 /// cookie parser. Its absent/malformed outcome is None. HTTP never trims it.
-pub fn valid_decoded_visitor_cookie(value: &str) -> bool {
+pub(crate) fn valid_decoded_visitor_cookie(value: &str) -> bool {
     (32..=128).contains(&value.len())
         && value
             .bytes()
@@ -112,25 +112,25 @@ pub fn valid_decoded_visitor_cookie(value: &str) -> bool {
 
 /// The old store separately strips a supplied token before validation.
 /// This does not expose a normalized token or derive any digest.
-pub fn valid_store_visitor_token(value: &str) -> bool {
+pub(crate) fn valid_store_visitor_token(value: &str) -> bool {
     valid_decoded_visitor_cookie(python_strip(value))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VisitorRequestStep {
+pub(crate) enum VisitorRequestStep {
     DisabledByHost,
     ReuseRequestCache,
     LookupUsingValidCookie,
     NeedFreshOpaqueToken,
 }
 
-pub struct VisitorRequestPlan {
+pub(crate) struct VisitorRequestPlan {
     step: VisitorRequestStep,
 }
 
 /// The caller must invoke this stage only after earlier existing principal
 /// resolution candidates fail to match. A cache never bypasses host gating.
-pub fn plan_visitor_request(
+pub(crate) fn plan_visitor_request(
     hosts: &AutoAccountHosts,
     host_headers: &[&str],
     request_cache_present: bool,
@@ -149,7 +149,7 @@ pub fn plan_visitor_request(
 }
 
 impl VisitorRequestPlan {
-    pub fn step(&self) -> VisitorRequestStep {
+    pub(crate) fn step(&self) -> VisitorRequestStep {
         self.step
     }
 
@@ -157,7 +157,7 @@ impl VisitorRequestPlan {
     /// This plan holds no token. A fresh-token step does not authorize lookup
     /// until the adapter supplies a validated generated value, and cannot
     /// replace the existing-cookie branch with a newly supplied token.
-    pub fn plan_lookup(&self, generated_token: Option<&str>) -> Option<VisitorLookupPlan> {
+    pub(crate) fn plan_lookup(&self, generated_token: Option<&str>) -> Option<VisitorLookupPlan> {
         match self.step {
             VisitorRequestStep::LookupUsingValidCookie if generated_token.is_none() => {
                 Some(VisitorLookupPlan { new_cookie: false })
@@ -172,23 +172,23 @@ impl VisitorRequestPlan {
     }
 }
 
-pub const VISITOR_COOKIE_NAME: &str = "userio_visitor";
-pub const VISITOR_COOKIE_MAX_AGE: u64 = 365 * 24 * 60 * 60;
-pub const VISITOR_COOKIE_PATH: &str = "/";
+pub(crate) const VISITOR_COOKIE_NAME: &str = "userio_visitor";
+pub(crate) const VISITOR_COOKIE_MAX_AGE: u64 = 365 * 24 * 60 * 60;
+pub(crate) const VISITOR_COOKIE_PATH: &str = "/";
 
-pub struct VisitorLookupPlan {
+pub(crate) struct VisitorLookupPlan {
     new_cookie: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VisitorLookupOutcome {
+pub(crate) enum VisitorLookupOutcome {
     ExistingMapping,
     NoMapping,
     Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VisitorStoreStep {
+pub(crate) enum VisitorStoreStep {
     RefreshExistingLastSeen,
     InsertAnonymousAndSessionAtomically,
     StopUnavailable,
@@ -197,11 +197,11 @@ pub enum VisitorStoreStep {
 impl VisitorLookupPlan {
     /// Prospective cookie directive; only the real adapter may emit it after
     /// a successful existing lookup/transaction. The plan carries no value.
-    pub fn new_cookie_required(&self) -> bool {
+    pub(crate) fn new_cookie_required(&self) -> bool {
         self.new_cookie
     }
 
-    pub fn after_lookup(&self, outcome: VisitorLookupOutcome) -> VisitorStoreStep {
+    pub(crate) fn after_lookup(&self, outcome: VisitorLookupOutcome) -> VisitorStoreStep {
         match outcome {
             VisitorLookupOutcome::ExistingMapping => VisitorStoreStep::RefreshExistingLastSeen,
             VisitorLookupOutcome::NoMapping => {

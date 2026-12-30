@@ -262,6 +262,18 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertEqual(container_release.backend_source_target(module),
                          '/opt/universal-userio/native-core-source/' + module)
 
+    def test_anonymous_visitor_plan_provenance_follows_revision_presence(self):
+        module = 'rust/userio-core/src/anonymous_visitor_plan.rs'
+        self.assertIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertIn(module, container_release.BACKEND_REVISION_ADDED_SOURCES)
+        self.assertTrue(runtime_release.native_core_source(module))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertNotIn(module, container_release.backend_recovery_hash_paths('before-visitor-plan', {}))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, module])):
+            self.assertIn(module, container_release.backend_recovery_hash_paths('with-visitor-plan', {}))
+        self.assertEqual(container_release.backend_source_target(module),
+                         '/opt/universal-userio/native-core-source/' + module)
+
     def test_attachment_module_recovery_follows_exact_historical_git_tree(self):
         module = 'rust/userio-core/src/attachment_presentation.rs'
         with tempfile.TemporaryDirectory() as tmp:

@@ -61,7 +61,9 @@ mod context_budget;
 mod draft_formatting;
 pub mod draft_edit_transition;
 pub mod draft_rejection_transition;
-pub mod anonymous_visitor_plan;
+// Private planning only; no verified visitor adapter or admission.
+#[allow(dead_code)]
+mod anonymous_visitor_plan;
 mod delivery_command;
 mod delivery_presentation;
 mod limits;
