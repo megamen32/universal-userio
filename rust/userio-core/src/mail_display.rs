@@ -45,3 +45,34 @@ mod visible_html_tests {
         assert_eq!(normalize_visible_html(&json!({"visible_text":"fixture","extra":false})), None);
     }
 }
+
+
+/// Generic IMAP's decoded body has its own existing empty-text wording and
+/// 50,000 Unicode codepoint cap. MIME selection, subject and IDs stay outside.
+pub(crate) fn project_imap_body(input: &Value) -> Option<Value> {
+    if !crate::command::keys(input, &["body"]) {
+        return None;
+    }
+    let body: String = input["body"].as_str()?.trim_matches(python_space)
+        .chars().take(50_000).collect();
+    let body = if body.is_empty() { "[письмо без текста]" } else { body.as_str() };
+    Some(json!({"text": body}))
+}
+
+#[cfg(test)]
+mod imap_body_tests {
+    use super::*;
+    #[test]
+    fn exact_generic_imap_empty_trim_and_unicode_cap() {
+        for empty in ["", " \t\u{001c}\u{a0} "] {
+            assert_eq!(project_imap_body(&json!({"body": empty})),
+                Some(json!({"text": "[письмо без текста]"})));
+        }
+        let expected = "😀".repeat(50_000);
+        let body = format!("\u{001f} {expected}é ");
+        assert_eq!(project_imap_body(&json!({"body": body})), Some(json!({"text": expected})));
+        assert_eq!(project_imap_body(&json!({"body": "  A  B  "})), Some(json!({"text": "A  B"})));
+        assert_eq!(project_imap_body(&json!({"body": false})), None);
+        assert_eq!(project_imap_body(&json!({"body": "", "extra": true})), None);
+    }
+}

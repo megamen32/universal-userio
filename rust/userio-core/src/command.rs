@@ -310,6 +310,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Some(value) => value,
             None => return error(id, "invalid_request"),
         },
+        Some("mail.project_imap_body") => match crate::mail_display::project_imap_body(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
         Some("mail.present_body") => match crate::mail_display::evaluate(input) {
             Some(value) => value,
             None => return error(id, "invalid_request"),

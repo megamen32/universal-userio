@@ -259,19 +259,28 @@ def verify_imap_login(host: str, port: int, username: str, password: str) -> Non
         raise ValueError("неверные данные IMAP или сервер недоступен") from exc
 
 
-def _email_text(message: email.message.Message) -> str:
+def _email_text(message: email.message.Message, *, evaluator=None) -> str:
+    # MIME preference and decoding remain the Python provider boundary.
     if message.is_multipart():
-        part = message.get_body(preferencelist=("plain", "html"))
-        if part is None:
-            return "[письмо без текста]"
-        message = part
-    try:
-        body = str(message.get_content())
-    except (LookupError, ValueError, TypeError, AttributeError):
-        body = "[письмо без текста]"
-    if message.get_content_type() == "text/html":
-        from .channels.gmail import html_to_accessible_text
-        body = html_to_accessible_text(body)
+        message = message.get_body(preferencelist=("plain", "html"))
+    body = ""
+    if message is not None:
+        try:
+            body = str(message.get_content())
+        except (LookupError, ValueError, TypeError, AttributeError):
+            body = "[письмо без текста]"
+        if message.get_content_type() == "text/html":
+            from .channels.gmail import html_to_accessible_text
+            body = html_to_accessible_text(body, evaluator=evaluator)
+    if evaluator is not None:
+        result = evaluate_result(evaluator, "mail.project_imap_body", {"body": body})
+        if (type(result) is not dict or set(result) != {"text"}
+                or type(result["text"]) is not str or not result["text"]
+                or len(result["text"]) > 50_000):
+            raise CoreBindingError()
+        return result["text"]
+    # REMOVE_AFTER 2027-03-31: retire the duplicate body normalization
+    # after compiled generic IMAP parity; MIME decoding remains separate.
     return body.strip()[:50_000] or "[письмо без текста]"
 
 
@@ -577,6 +586,8 @@ class UserAccountPoller:
             self.service._store.set_user_preference(cursor_key, nxt, user_id=uid)
 
     def poll_imap(self, account: Mapping[str, Any]) -> None:
+        from .rust_core_binding import store_read_evaluator
+        evaluator = store_read_evaluator(self.service._store)
         uid, source = account["user_id"], account["account_id"]
         cursor_key = "source_cursor:" + source
         cursor = self.service._store.user_preference(cursor_key, user_id=uid)
@@ -636,7 +647,7 @@ class UserAccountPoller:
                         InboxMessage(
                             source, source + ":" + (validity + ":" if validity else "") +
                             str(number), sender or "unknown",
-                            "Тема: " + subject + "\n\n" + _email_text(parsed), date,
+                            "Тема: " + subject + "\n\n" + _email_text(parsed, evaluator=evaluator), date,
                             reconciliation=initial,
                         ),
                         route_id="email-read-only", user_id=uid, account_ref=source,
