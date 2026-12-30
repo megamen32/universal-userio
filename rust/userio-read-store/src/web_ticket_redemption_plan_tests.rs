@@ -17,11 +17,8 @@ fn row<'a>(db: &'a Connection, prepared: &PreparedTicketLookup) -> VerifiedTicke
     }
 }
 
-fn proof(prepared: &PreparedTicketLookup) -> PkceObservation<'static> {
-    PkceObservation::Verified(VerifiedPkceProof {
-        verifier_digest: *prepared.verifier_digest(),
-        stored_challenge: CHALLENGE,
-    })
+fn proof(prepared: &PreparedTicketLookup) -> PkceObservation<'_> {
+    verify_pkce_proof(prepared, CHALLENGE)
 }
 
 #[test]
@@ -76,6 +73,7 @@ fn matching_verified_facts_only_require_a_transaction_never_authorize() {
 fn unavailable_missing_mismatch_expiry_and_foreign_row_refuse() {
     let db = Connection::open_in_memory().unwrap();
     let other = Connection::open_in_memory().unwrap();
+    let foreign_request = prepared();
     let prepared = prepared();
     for (observation, proof, now, reason) in [
         (
@@ -140,19 +138,16 @@ fn unavailable_missing_mismatch_expiry_and_foreign_row_refuse() {
         ),
         (
             TicketLookupObservation::Verified(row(&db, &prepared)),
-            PkceObservation::Verified(VerifiedPkceProof {
-                verifier_digest: [0; 32],
-                stored_challenge: CHALLENGE,
-            }),
+            proof(&foreign_request),
             100.0,
             TicketRefusal::Unavailable,
         ),
         (
-            TicketLookupObservation::Verified(row(&db, &prepared)),
-            PkceObservation::Verified(VerifiedPkceProof {
-                verifier_digest: *prepared.verifier_digest(),
-                stored_challenge: "other",
+            TicketLookupObservation::Verified(VerifiedTicketRow {
+                code_challenge: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                ..row(&db, &prepared)
             }),
+            proof(&prepared),
             100.0,
             TicketRefusal::Unavailable,
         ),
@@ -161,4 +156,36 @@ fn unavailable_missing_mismatch_expiry_and_foreign_row_refuse() {
             matches!(plan_ticket_consumption(&db, &prepared, observation, proof, now), Err(actual) if actual == reason)
         );
     }
+}
+
+#[test]
+fn maintained_proof_matches_exact_unpadded_vector_only() {
+    let candidate = prepared();
+    assert!(matches!(
+        verify_pkce_proof(&candidate, CHALLENGE),
+        PkceObservation::Verified(_)
+    ));
+    let wrong_first = format!("x{}", &CHALLENGE[1..]);
+    let wrong_last = format!("{}x", &CHALLENGE[..42]);
+    for wrong in [&wrong_first, &wrong_last] {
+        assert!(matches!(
+            verify_pkce_proof(&candidate, wrong),
+            PkceObservation::Mismatch
+        ));
+    }
+    for invalid in [
+        format!("{CHALLENGE}="),
+        CHALLENGE[..42].to_owned(),
+        format!("{}é", &CHALLENGE[..42]),
+    ] {
+        assert!(matches!(
+            verify_pkce_proof(&candidate, &invalid),
+            PkceObservation::Unavailable
+        ));
+    }
+    let different = prepare_ticket_lookup(&"t".repeat(40), &"w".repeat(43), AUDIENCE).unwrap();
+    assert!(matches!(
+        verify_pkce_proof(&different, CHALLENGE),
+        PkceObservation::Mismatch
+    ));
 }

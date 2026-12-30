@@ -1,11 +1,13 @@
-//! Private, unactivated bridge ticket redemption plan. This does not verify a
-//! stored challenge, consume a ticket, create a session or authorize a user.
-//! The existing SHA-256 primitive computes the exact request digests; a
-//! maintained base64url/constant-time verifier and transactional store adapter
-//! remain required. No client assertion can create a verified row or proof.
+//! Private, unactivated bridge ticket redemption plan. This verifies a proof,
+//! but cannot consume a ticket, create a session or authorize a user.
+//! The existing SHA-256 primitive and maintained base64url/constant-time
+//! libraries verify the exact proof; a transactional store adapter remains
+//! required. No client assertion can create a verified row or proof.
 
 use crate::private_token_digest::credential_digest;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rusqlite::Connection;
+use subtle::ConstantTimeEq;
 
 const AUDIENCE: &str = "https://userio.dmo.airlockrun.ru";
 
@@ -78,11 +80,10 @@ pub(crate) enum TicketLookupObservation<'a> {
     Verified(VerifiedTicketRow<'a>),
 }
 
-/// Successful comparison from the missing maintained base64url encoder and
-/// constant-time comparator, bound to the exact verifier digest and stored
-/// challenge. No public constructor or bool-to-verified conversion.
+/// Successful maintained-library comparison bound to the exact validated
+/// request and stored challenge. No public constructor or bool conversion.
 pub(crate) struct VerifiedPkceProof<'a> {
-    verifier_digest: [u8; 32],
+    prepared: &'a PreparedTicketLookup,
     stored_challenge: &'a str,
 }
 
@@ -90,6 +91,27 @@ pub(crate) enum PkceObservation<'a> {
     Unavailable,
     Mismatch,
     Verified(VerifiedPkceProof<'a>),
+}
+
+/// Python computes base64url(SHA256(ASCII verifier)) without padding, then
+/// compares the stored challenge in constant time. The input digest already
+/// came from the validated verifier in prepare_ticket_lookup. Invalid stored
+/// shape is unusable metadata, not success. No ticket, row or session effect.
+pub(crate) fn verify_pkce_proof<'a>(
+    prepared: &'a PreparedTicketLookup,
+    stored_challenge: &'a str,
+) -> PkceObservation<'a> {
+    if !urlsafe(stored_challenge, 43, 43) {
+        return PkceObservation::Unavailable;
+    }
+    let expected = URL_SAFE_NO_PAD.encode(prepared.verifier_digest());
+    if !bool::from(expected.as_bytes().ct_eq(stored_challenge.as_bytes())) {
+        return PkceObservation::Mismatch;
+    }
+    PkceObservation::Verified(VerifiedPkceProof {
+        prepared,
+        stored_challenge,
+    })
 }
 
 /// Not a consumed-ticket receipt and not a user principal. This private plan
@@ -134,10 +156,13 @@ pub(crate) fn plan_ticket_consumption<'a>(
         PkceObservation::Unavailable => return Err(Unavailable),
         PkceObservation::Mismatch => return Err(InvalidOrExpiredTicket),
         PkceObservation::Verified(p) => {
-            // Correlate already-verified proof facts; this is NOT the actual
-            // PKCE secret comparison or a substitute for constant-time challenge comparison.
-            if p.verifier_digest != prepared.verifier_digest
-                || p.stored_challenge != row.code_challenge
+            // Correlate already verified proof to this exact request and row.
+            if !std::ptr::eq(p.prepared, prepared)
+                || !bool::from(
+                    p.stored_challenge
+                        .as_bytes()
+                        .ct_eq(row.code_challenge.as_bytes()),
+                )
             {
                 return Err(Unavailable);
             }

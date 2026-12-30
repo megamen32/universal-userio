@@ -87,3 +87,12 @@ def test_legacy_digest_fictional_standard_encoding():
     # Fixed independent Python hashlib/base64 fixture mirrored by Rust tests.
     assert hashlib.sha256(VERIFIER.encode()).hexdigest() == "ef0fd8345f4349f21d3dffe94634aaeb8ebf90fafedbea3d340975e891a085d3"
     assert CHALLENGE == "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM"
+
+def test_legacy_proof_exact_unpadded_challenge():
+    # The real legacy method compares the deterministic proof, before any
+    # consumption. The connection is only a no-write spy.
+    for stored in ("x" + CHALLENGE[1:], CHALLENGE[:-1] + "x",
+                   CHALLENGE + "=", CHALLENGE[:-1]):
+        db = NoWriteConnection({"user_id": "fictional-user", "code_challenge": stored}, 1)
+        assert _redeem(db) is None
+        assert len(db.calls) == 1
