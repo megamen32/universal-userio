@@ -4,6 +4,9 @@
 use super::message_field::{
     check_fact, read_field_from_snapshot, FieldError, PollField, VerifiedMessageRead,
 };
+#[path = "poll_message_metadata_fixture.rs"]
+mod metadata;
+use metadata::{project_metadata, MetadataFact};
 use rusqlite::{named_params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -24,10 +27,27 @@ impl Fixture {
             .unwrap()
             .0;
         connection.execute_batch(schema)?;
+        connection.execute_batch(include_str!("../tests/fixtures/poll_message_metadata.sql"))?;
         Ok(Self { connection })
     }
 
     fn project(&self, fact: &VerifiedMessageRead<'_>) -> Result<Option<Projected>, FieldError> {
+        self.project_inner(fact, None)
+    }
+
+    fn enriched(
+        &self,
+        fact: &VerifiedMessageRead<'_>,
+        metadata: &MetadataFact<'_>,
+    ) -> Result<Option<Projected>, FieldError> {
+        self.project_inner(fact, Some(metadata))
+    }
+
+    fn project_inner(
+        &self,
+        fact: &VerifiedMessageRead<'_>,
+        metadata: Option<&MetadataFact<'_>>,
+    ) -> Result<Option<Projected>, FieldError> {
         check_fact(fact)?;
         let db = &self.connection;
         let unavailable = |e| FieldError::Storage(super::PollStoreError::Storage(e));
@@ -73,9 +93,16 @@ impl Fixture {
                 true
             }
         };
+        let delivery = metadata
+            .map(|m| project_metadata(&tx, fact, m, &mut message))
+            .transpose()?;
         tx.commit().map_err(unavailable)?;
+        let mut envelope = json!({"ok":true,"message":message});
+        if let Some(delivery) = delivery {
+            envelope["media_delivery"] = delivery;
+        }
         Ok(Some(Projected {
-            envelope: json!({"ok":true,"message":message}),
+            envelope,
             current_observation,
         }))
     }
@@ -140,4 +167,71 @@ fn same_snapshot_only_current_aggregate_and_legacy_fields() {
     assert!(stale.envelope["message"].get("poll").is_none());
     fact.account_ref = "unrelated";
     assert!(matches!(fixture.project(&fact), Err(FieldError::Refused)));
+}
+
+#[test]
+fn metadata_only_order_legacy_author_and_explicit_missing_effect_refusal() {
+    use super::{CanonicalProviderBinding, PollObservationScope};
+    use crate::AdmittedOwner;
+    use metadata::Association;
+    let fixture = Fixture::new().unwrap();
+    fixture
+        .connection
+        .execute_batch(include_str!(
+            "../tests/fixtures/poll_message_metadata_rows.sql"
+        ))
+        .unwrap();
+    fixture
+        .connection
+        .execute_batch("PRAGMA query_only=ON;")
+        .unwrap();
+    let owner = AdmittedOwner::from_admission("synthetic-owner").unwrap();
+    let scope = PollObservationScope {
+        user_id: "synthetic-owner",
+        channel: "telegram",
+        message_id: "legacy:77",
+        conversation_id: "synthetic-room",
+        account_ref: "telegram:123",
+        peer_id: "synthetic-group",
+        provider_message_id: "77",
+    };
+    let binding = CanonicalProviderBinding { scope };
+    let fact = VerifiedMessageRead {
+        owner: &owner,
+        tool: "userio.channels.read",
+        channel: scope.channel,
+        message_id: scope.message_id,
+        conversation_id: scope.conversation_id,
+        account_ref: scope.account_ref,
+        message_at: 1700000077.0,
+        read_allowed: true,
+        ignored: false,
+        binding: &binding,
+    };
+    let mut metadata = MetadataFact {
+        request: &fact,
+        include_images: false,
+        association: Association::Unavailable,
+    };
+    assert!(matches!(
+        fixture.enriched(&fact, &metadata),
+        Err(FieldError::Refused)
+    ));
+    metadata.association = Association::KnownAbsent;
+    let projected = fixture.enriched(&fact, &metadata).unwrap().unwrap();
+    assert!(!projected.current_observation);
+    let expected: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/poll_message_metadata.json")).unwrap();
+    assert_eq!(projected.envelope, expected);
+    fixture.connection.execute_batch("PRAGMA query_only=OFF; INSERT INTO poll_observations_v1 VALUES ('synthetic-owner','telegram','legacy:77','synthetic-room','telegram:123','synthetic-group','77',1700000077,1700000090,'{\"question\":\"Q\",\"options\":[{\"text\":\"A\",\"votes\":0},{\"text\":\"B\",\"votes\":null}],\"total_voters\":null}'); PRAGMA query_only=ON;").unwrap();
+    let with_poll = fixture.enriched(&fact, &metadata).unwrap().unwrap();
+    assert!(with_poll.current_observation);
+    let mut expected_with_poll = expected;
+    expected_with_poll["message"]["poll"] = json!({"question":"Q","options":[{"text":"A","votes":0},{"text":"B","votes":null}],"total_voters":null});
+    assert_eq!(with_poll.envelope, expected_with_poll);
+    metadata.include_images = true;
+    assert!(matches!(
+        fixture.enriched(&fact, &metadata),
+        Err(FieldError::Refused)
+    ));
 }
