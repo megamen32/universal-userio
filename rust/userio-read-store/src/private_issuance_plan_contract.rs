@@ -89,6 +89,12 @@ fn valid_fixture_value(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
+// Publicly fictional repeated-byte nonce, constructed only inside this
+// cfg(test) module. Never persist an access-token-shaped fixture literal.
+fn fictional_access_value() -> String {
+    format!("uio_{}", "A".repeat(43))
+}
+
 fn valid_fixture_id(value: &str) -> bool {
     value.strip_prefix("token_").is_some_and(|s| {
         s.len() == 32
@@ -207,7 +213,7 @@ fn login_and_session_records_match_actual_fictional_python_projection() {
     let login = login_plan(
         Some(&proof),
         fixture["token_id"].as_str().unwrap(),
-        fixture["token"].as_str().unwrap(),
+        &fictional_access_value(),
         now,
     )
     .unwrap();
