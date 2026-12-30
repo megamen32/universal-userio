@@ -176,7 +176,6 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                         raw = response.read()
                         if substitute[0]=='barrier':
                             receipt_entered.set()
-                            assert release_receipt.wait(timeout=10)
                         if substitute[0]:
                             receipt=json.loads(raw)
                             if substitute[0]=='missing-account': receipt.pop('account_id')

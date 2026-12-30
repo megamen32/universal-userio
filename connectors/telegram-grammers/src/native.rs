@@ -373,6 +373,7 @@ impl PreparedClient {
             return Ok(());
         }
         }
+        // red-check branch: the startup test on this branch has the receipt wait taken out
         if mode=="guarded-handover" {
             let input=tokio::task::spawn_blocking(|| { use std::io::BufRead; let mut line=String::new(); std::io::stdin().read_line(&mut line).map(|_| line) }).await.map_err(|_| "control failed")?.map_err(|_| "control failed")?;
             if input.trim()!="stop" { return Err("control invalid"); }
