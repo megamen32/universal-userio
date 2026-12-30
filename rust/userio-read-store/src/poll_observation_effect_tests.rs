@@ -424,3 +424,46 @@ fn moved_deleted_and_malformed_aggregate_are_not_returned() {
         Err(PollStoreError::ScopeConflict)
     ));
 }
+
+#[test]
+fn corrected_message_timestamp_hides_stale_poll_until_fresh_observation() {
+    let mut db = fixture();
+    let s = scope();
+    let owner = AdmittedOwner::from_admission(s.user_id).unwrap();
+    let binding = CanonicalProviderBinding { scope: s };
+    let mut effect = PollObservationEffect {
+        connection: &mut db,
+    };
+    apply(
+        &mut effect,
+        &owner,
+        Some(&binding),
+        s,
+        first(),
+        json!(1700000077),
+        json!(1700000090),
+    )
+    .unwrap();
+    effect
+        .connection
+        .execute("UPDATE messages SET received_at=1700000078", [])
+        .unwrap();
+    assert!(effect.read(&owner, Some(&binding)).unwrap().is_none());
+    assert_eq!(
+        apply(
+            &mut effect,
+            &owner,
+            Some(&binding),
+            s,
+            unknown(),
+            json!(1700000078),
+            json!(1700000091)
+        )
+        .unwrap(),
+        vec![ApplyStatus::Stored]
+    );
+    let record = effect.read(&owner, Some(&binding)).unwrap().unwrap();
+    assert_eq!(record["message_at"].as_f64(), Some(1700000078.0));
+    assert_eq!(record["observed_at"].as_f64(), Some(1700000091.0));
+    assert_eq!(record["poll"], unknown());
+}

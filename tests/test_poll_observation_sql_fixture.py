@@ -157,3 +157,18 @@ def test_later_page_failure_rolls_back_observation_with_passive_data(database):
             raise RuntimeError("synthetic later item")
     assert read(db, SCOPE) is None
     assert db.execute("SELECT body FROM messages").fetchone()[0] == "fixture"
+
+
+def test_changed_message_timestamp_hides_stale_observation_until_fresh_read(database):
+    db = database
+    install(db)
+    assert insert(db, SCOPE, FIRST) == 1
+    db.execute("UPDATE messages SET received_at=1700000078 WHERE user_id = ?",
+               (SCOPE["user_id"],))
+    # A corrected legacy timestamp means the retained poll evidence is stale.
+    assert read(db, SCOPE) is None
+    assert insert(db, SCOPE, UNKNOWN, 1700000091, 1700000078) == 1
+    result = read(db, SCOPE)
+    assert result["message_at"] == 1700000078
+    assert result["poll"] == UNKNOWN
+    assert result["observed_at"] == 1700000091

@@ -53,7 +53,8 @@ JOIN conversations AS c ON c.user_id = p.user_id AND c.id = p.conversation_id
 WHERE p.user_id = :user_id AND p.channel = :channel AND p.message_id = :message_id
   AND p.conversation_id = :conversation_id AND p.account_ref = :account_ref
   AND p.peer_id = :peer_id AND p.provider_message_id = :provider_message_id
-  AND m.deleted_at IS NULL AND c.source = p.channel
+  AND m.deleted_at IS NULL AND m.received_at = p.message_at
+  AND c.source = p.channel
   AND c.account_ref = p.account_ref AND c.peer_id = p.peer_id;
 "#;
 
