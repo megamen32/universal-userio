@@ -12,7 +12,7 @@ from test_rust_poll_task_association_reference import insert
 from test_poll_observation_sql_fixture import seed, SCOPE
 
 
-def reference(row_owner,two,mirror,valid_hash,project=None):
+def reference(row_owner,two,mirror,valid_hash,project=None,task_id="task"):
     store=SQLiteUserIOStore(":memory:")
     db=store._connection
     scope={**SCOPE,"user_id":"fixture-owner","channel":"max","message_id":"fixture-in",
@@ -27,17 +27,17 @@ def reference(row_owner,two,mirror,valid_hash,project=None):
         if mirror:
             insert(db,"messages",user_id=scope["user_id"],source="max",message_id="max:fixture|peer:99",
                    conversation_id=conversation,sender="fixture",body=body,direction="outgoing",received_at=122)
-        identity=dict(user_id=row_owner,id="identity",task_id="task",actor_id="actor",project_id="project",
+        identity=dict(user_id=row_owner,id="identity",task_id=task_id,actor_id="actor",project_id="project",
             catalog_namespace="namespace",catalog_record_id="catalog",catalog_contact_id="contact",
             provider="max",account_ref=account,peer_id="peer",peer_kind="group",
             endpoint_id="endpoint",conversation_id=conversation,created_at=1)
         insert(db,"task_contact_identity_bindings",**identity,identity_hash="identity-hash")
         insert(db,"task_contact_qualifications",**{**identity,"id":"qualification"},catalog_revision="revision",
             contact_version="version",identity_binding_id="identity",binding_hash="binding",expires_at=100)
-        insert(db,"task_mandates",user_id=row_owner,id="mandate",issuer_user_id=row_owner,task_id="task",actor_id="actor",
+        insert(db,"task_mandates",user_id=row_owner,id="mandate",issuer_user_id=row_owner,task_id=task_id,actor_id="actor",
             account_ref=account,channel="max",recipient_ids_json="[]",purpose="fixture",max_sends=1,
             version=1,policy_hash="hash",created_at=1,expires_at=100)
-        operation=dict(task_id="task",actor_id="actor",account_ref=account,channel="max",conversation_id=conversation,
+        operation=dict(task_id=task_id,actor_id="actor",account_ref=account,channel="max",conversation_id=conversation,
             recipient_id="peer",qualification_id="qualification",catalog_binding_hash="binding",
             mandate_version=1,content_sha256=sha(body))
         raw=json.dumps(operation,ensure_ascii=False,sort_keys=True,separators=(",",":"))
@@ -74,3 +74,12 @@ def reference(row_owner,two,mirror,valid_hash,project=None):
 ])
 def test_actual_max_scope_and_receipt_lookup(row_owner,two,mirror,valid_hash,expected):
     assert reference(row_owner,two,mirror,valid_hash)==expected
+
+
+def test_hash_consistent_whitespace_only_task_id_is_not_linked():
+    # Seed this fictional historical record before the real immutable-policy
+    # trigger could prevent editing it; no trigger or validation is disabled.
+    # CPython str.strip treats U+001C as whitespace; Rust trim alone does not.
+    assert reference("fixture-owner", False, True, True, task_id="\x1c") == {
+        "status": "denied", "reason": "operation_receipt_scope_invalid"
+    }

@@ -30,6 +30,13 @@ fn db<T>(r: rusqlite::Result<T>) -> Result<T, Unavailable> {
 fn outcome(status: &str, reason: &str) -> Value {
     json!({"status":status,"reason":reason})
 }
+// Legacy task_reply_association._nonempty uses CPython str.strip,
+// which includes these four C0 separators outside Unicode White_Space.
+fn nonempty(value: &str) -> bool {
+    !value
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}'))
+        .is_empty()
+}
 #[derive(Clone, Debug, PartialEq)]
 struct Scope {
     task: String,
@@ -168,7 +175,7 @@ fn read(tx: &Connection, f: &VerifiedMaxRead<'_>) -> Result<Option<Value>, Unava
         || !f.timestamp.is_finite()
         || [f.account, f.conversation, f.peer, f.message]
             .iter()
-            .any(|v| v.trim().is_empty())
+            .any(|v| !nonempty(v))
         || !(f.account == "max" || f.account.starts_with("max:"))
     {
         return Err(Unavailable::Refused);
@@ -195,11 +202,7 @@ fn read(tx: &Connection, f: &VerifiedMaxRead<'_>) -> Result<Option<Value>, Unava
     if at != f.timestamp {
         return Err(Unavailable::Refused);
     }
-    if direction != "incoming"
-        || reply
-            .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}'))
-            .is_empty()
-    {
+    if direction != "incoming" || !nonempty(&reply) {
         return Ok(None);
     }
     let mut scope_stmt =
@@ -251,7 +254,7 @@ fn read(tx: &Connection, f: &VerifiedMaxRead<'_>) -> Result<Option<Value>, Unava
         &s.source,
     ]
     .iter()
-    .any(|v| v.trim().is_empty())
+    .any(|v| !nonempty(v))
         || s.version < 1
     {
         return Ok(Some(outcome("denied", "operation_receipt_scope_invalid")));
@@ -306,14 +309,17 @@ impl Fixture {
 }
 
 fn seed(fixture: &Fixture, owner: &str, second: bool, valid_hash: bool) {
+    seed_with_task(fixture, owner, second, valid_hash, "task")
+}
+fn seed_with_task(fixture: &Fixture, owner: &str, second: bool, valid_hash: bool, task_id: &str) {
     let tx = &fixture.db;
     tx.execute(
-        "INSERT INTO task_mandates VALUES (?,'mandate','task','actor','max:fixture','max',1)",
-        params![owner],
+        "INSERT INTO task_mandates VALUES (?,'mandate',?,'actor','max:fixture','max',1)",
+        params![owner, task_id],
     )
     .unwrap();
     tx.execute("INSERT INTO task_contact_qualifications VALUES (?,'qualification','project','contact','namespace','catalog','binding','max:fixture','max','fixture-chat','peer')",params![owner]).unwrap();
-    let operation = json!({"task_id":"task","actor_id":"actor","account_ref":"max:fixture","channel":"max",
+    let operation = json!({"task_id":task_id,"actor_id":"actor","account_ref":"max:fixture","channel":"max",
         "conversation_id":"fixture-chat","recipient_id":"peer","qualification_id":"qualification","catalog_binding_hash":"binding",
         "mandate_version":1,"content_sha256":sha("fictional outgoing body")});
     let raw = serde_json::to_string(&operation).unwrap();
@@ -405,6 +411,32 @@ fn positive_only_exact_historical_receipt_and_mirror() {
         invalid.read(&fact),
         Ok(Some(outcome("unresolved", "no_exact_replied_to_operation")))
     );
+}
+
+#[test]
+fn hash_consistent_whitespace_only_task_id_is_denied_not_linked() {
+    let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
+    let fact = VerifiedMaxRead {
+        owner: &owner,
+        tool: "userio.channels.read",
+        source: "max",
+        account: "max:fixture",
+        conversation: "fixture-chat",
+        peer: "peer",
+        message: "fixture-in",
+        timestamp: 123.0,
+        read_allowed: true,
+        ignored: false,
+    };
+    for task in ["\u{1c}", "\u{1d}", "\u{1e}", "\u{1f}"] {
+        let fixture = Fixture::new().unwrap();
+        seed_with_task(&fixture, owner.user_id(), false, true, task);
+        fixture.db.execute_batch("PRAGMA query_only=ON;").unwrap();
+        assert_eq!(
+            fixture.read(&fact),
+            Ok(Some(outcome("denied", "operation_receipt_scope_invalid")))
+        );
+    }
 }
 
 #[path = "max_message_read_fixture.rs"]
