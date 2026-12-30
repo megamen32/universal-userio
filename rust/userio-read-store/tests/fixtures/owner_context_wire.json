@@ -1,0 +1,38 @@
+[
+  {
+    "owner": "fixture-wire",
+    "text_model": "Модель 😀 \"\\",
+    "image_model": "Image/λ",
+    "body": "{\"context\": {\"message_count\": 3, \"max_message_count\": 150, \"token_budget\": 1000, \"max_token_budget\": 48000, \"summary_token_budget\": 1200, \"summary_retention_days\": 90, \"cache_channels\": {\"telegram\": false, \"gmail\": true, \"whatsapp\": false, \"max\": false, \"sms\": false, \"chatgpt\": false, \"vk\": false, \"z\": true, \"я\": false, \"a\": true}, \"cache_conversation_kinds\": {\"direct\": false, \"group\": true, \"channel\": false, \"unknown\": false, \"😀\": true, \"escaped key\": false}, \"models\": {\"text\": \"Модель 😀 \\\"\\\\\", \"image\": \"Image/λ\"}}}"
+  },
+  {
+    "owner": "fixture-absent",
+    "text_model": null,
+    "image_model": null,
+    "body": "{\"context\": {\"message_count\": 3, \"max_message_count\": 150, \"token_budget\": 1000, \"max_token_budget\": 48000, \"summary_token_budget\": 1200, \"summary_retention_days\": 90, \"cache_channels\": {\"telegram\": true, \"gmail\": false, \"whatsapp\": false, \"max\": false, \"sms\": false, \"chatgpt\": false, \"vk\": false}, \"cache_conversation_kinds\": {\"direct\": true, \"group\": false, \"channel\": false, \"unknown\": false}, \"models\": {\"text\": \"MiniMax-M2.7\", \"image\": \"MiniMax-M3.1-Flash\"}}}"
+  },
+  {
+    "owner": "fixture-wire-duplicate",
+    "text_model": null,
+    "image_model": null,
+    "body": null
+  },
+  {
+    "owner": "fixture-a",
+    "text_model": null,
+    "image_model": null,
+    "body": null
+  },
+  {
+    "owner": "fixture-b",
+    "text_model": null,
+    "image_model": null,
+    "body": null
+  },
+  {
+    "owner": "fixture-legacy",
+    "text_model": null,
+    "image_model": null,
+    "body": null
+  }
+]

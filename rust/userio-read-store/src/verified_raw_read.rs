@@ -7,7 +7,7 @@ use crate::{
     owner_read_router::{ConversationListEffects, OwnerGetReply},
     phone_history_handler::PhoneHistoryEffects,
     private_read_http::{serve_private_read_with_context, CanonicalReadRequest, OwnerRouteDependencies},
-    private_read_target::{parse_read_target, ReadTargetError},
+    private_read_target::{parse_read_target, ParsedReadTarget, ReadTargetError},
     read_startup_dependencies::OpenedReadDependencies,
     runtime_identity::RuntimeIdentity,
     verified_read_admission::{VerifiedReadAdmission, VerifiedReadDecision},
@@ -96,24 +96,9 @@ where
     L: ConversationListEffects,
     P: PhoneHistoryEffects,
 {
-    // Same private adapter method restriction; this is only a GET composition.
-    if method != "GET" {
-        return error(405, "method not allowed");
-    }
-    let Some(fact) = fact else {
-        return error(503, "read service unavailable");
-    };
-    if fact.method != method || fact.raw_target != raw_target {
-        return error(403, "forbidden");
-    }
-    let admission = match VerifiedReadAdmission::from_verified(fact.decision) {
-        Ok(admission) => admission,
+    let (admission, parsed) = match verified_raw_request(method, raw_target, fact) {
+        Ok(result) => result,
         Err(refusal) => return refusal,
-    };
-    let parsed = match parse_read_target(raw_target) {
-        Ok(parsed) => parsed,
-        Err(ReadTargetError::InvalidTarget) => return error(400, "invalid request target"),
-        Err(ReadTargetError::TooLong) => return error(414, "request target too long"),
     };
     let pairs = parsed.query_pairs();
     let request = match CanonicalReadRequest::from_parts(method, parsed.path, &pairs) {
@@ -121,6 +106,46 @@ where
         Err(_) => return error(400, "invalid request target"),
     };
     serve_private_read_with_context(request, Some(&admission), owner_dependencies, identity, context)
+}
+
+fn verified_raw_request<'a, 'r, 't>(
+    method: &str,
+    raw_target: &'t str,
+    fact: Option<VerifiedRawReadFact<'a, 'r>>,
+) -> Result<(VerifiedReadAdmission<'a, 'r>, ParsedReadTarget<'t>), OwnerGetReply> {
+    // Same private adapter method restriction; this is only a GET composition.
+    if method != "GET" {
+        return Err(error(405, "method not allowed"));
+    }
+    let Some(fact) = fact else {
+        return Err(error(503, "read service unavailable"));
+    };
+    if fact.method != method || fact.raw_target != raw_target {
+        return Err(error(403, "forbidden"));
+    }
+    let admission = match VerifiedReadAdmission::from_verified(fact.decision) {
+        Ok(admission) => admission,
+        Err(refusal) => return Err(refusal),
+    };
+    let parsed = match parse_read_target(raw_target) {
+        Ok(parsed) => parsed,
+        Err(ReadTargetError::InvalidTarget) => return Err(error(400, "invalid request target")),
+        Err(ReadTargetError::TooLong) => return Err(error(414, "request target too long")),
+    };
+    Ok((admission, parsed))
+}
+
+fn serve_verified_context_wire<'a, 'r>(
+    method: &str,
+    raw_target: &str,
+    fact: VerifiedRawReadFact<'a, 'r>,
+    context: Option<&OpenedReadDependencies>,
+) -> Result<Vec<u8>, OwnerGetReply> {
+    let (admission, parsed) = verified_raw_request(method, raw_target, Some(fact))?;
+    let pairs = parsed.query_pairs();
+    let request = CanonicalReadRequest::from_parts(method, parsed.path, &pairs)
+        .map_err(|_| error(400, "invalid request target"))?;
+    crate::private_read_http::serve_private_context_wire(request, &admission, context)
 }
 
 #[path = "private_read_response_parts.rs"]

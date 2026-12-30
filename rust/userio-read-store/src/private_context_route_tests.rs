@@ -296,3 +296,64 @@ fn unrelated_preference_read_does_not_require_context_labels() {
         }
     );
 }
+
+#[test]
+fn existing_context_wire_preserves_order_from_same_opened_owner_snapshot() {
+    use crate::verified_raw_read::private_read_response_parts::{
+        serve_verified_read_response_parts_with_context, ReadResponseProjection, ResponseParts,
+    };
+    use crate::verified_read_admission::outer_refusal_envelope::OrdinaryGetObservations;
+    let fixture = Fixture::new(true);
+    let cases: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/owner_context_wire.json")).unwrap();
+    let raw = "/v1/preferences/context?user_id=foreign&text_model=request";
+    let query = [("user_id", "foreign"), ("text_model", "request")];
+    for case in cases.as_array().unwrap() {
+        let service = fixture.open(TrustedPublicModelLabelSnapshot::Known {
+            text: case["text_model"].as_str(),
+            image: case["image_model"].as_str(),
+        });
+        let owner = AdmittedOwner::from_admission(case["owner"].as_str().unwrap()).unwrap();
+        let reply = serve_verified_read_response_parts_with_context::<NoEnrichment, NoEnrichment>(
+            "GET",
+            raw,
+            Some(fact(
+                &owner,
+                raw,
+                VerifiedOwnerTarget::ContextPreference { query: &query },
+            )),
+            &OrdinaryGetObservations::fictional_complete(raw),
+            None,
+            None,
+            Some(&service.opened),
+        );
+        let expected = case["body"]
+            .as_str()
+            .map(|body| {
+                ReadResponseProjection::Response(ResponseParts {
+                    status: 200,
+                    headers: vec![
+                        ("Content-Type", "application/json; charset=utf-8".into()),
+                        ("Content-Length", body.len().to_string()),
+                    ],
+                    body: body.as_bytes().to_vec(),
+                })
+            })
+            .unwrap_or(ReadResponseProjection::Unavailable);
+        assert_eq!(reply, expected, "{}", case["owner"]);
+        let wrong = serve_verified_read_response_parts_with_context::<NoEnrichment, NoEnrichment>(
+            "GET",
+            raw,
+            Some(fact(
+                &owner,
+                raw,
+                VerifiedOwnerTarget::SendPreference { query: &query },
+            )),
+            &OrdinaryGetObservations::fictional_complete(raw),
+            None,
+            None,
+            Some(&service.opened),
+        );
+        assert_eq!(wrong, ReadResponseProjection::Unavailable);
+    }
+}
