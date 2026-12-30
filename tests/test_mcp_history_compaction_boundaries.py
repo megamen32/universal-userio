@@ -167,3 +167,32 @@ def test_common_collision_is_independent_of_row_list_order():
     assert "common" not in compact
     assert [row["source"] for row in compact["claims"]] == ["sms", "sms"]
     assert [row["source"] for row in compact["events"]] == ["telegram", "telegram"]
+
+
+def test_nested_schema_fields_keep_false_zero_and_list_values():
+    spec = ToolSpec(
+        "userio.nested",
+        "",
+        {
+            "type": "object",
+            "properties": {
+                "metadata": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {"type": "boolean"},
+                        "count": {"type": "integer"},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                    },
+                }
+            },
+        },
+    )
+    payload = {
+        "rows": [
+            {"enabled": False, "count": 0, "tags": ["a"], "body": "one"},
+            {"enabled": False, "count": 0, "tags": ["a"], "body": "two"},
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.nested", payload, tool_specs=[spec])
+    assert compact["rows"] == payload["rows"]
