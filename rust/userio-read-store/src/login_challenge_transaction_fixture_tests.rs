@@ -1,9 +1,9 @@
-//! Test-only owned email challenge transaction witness. This is intentionally
-//! not connected to the private userio-core login_challenge_plan: that module
-//! cannot be called across this crate boundary without a reviewed relocation.
-//! Here fixed fictional scope/shape and actual legacy SQL/PBKDF2 prove the
-//! storage prerequisites only. No identity lookup, OTP issuance, session,
-//! user, mailer, public route or permission effect.
+//! Test-only owned email challenge transaction witness, now a child of the
+//! relocated private login_challenge_plan. Actual fictional SQL/PBKDF2
+//! supplies its exact scope, candidate, proof and committed observation.
+//! No identity lookup, OTP issuance, session, user, mailer, public route or
+//! permission effect. The production trusted adapters remain unbound.
+use super::*;
 
 use ring::pbkdf2;
 use rusqlite::{params, Connection};
@@ -107,12 +107,26 @@ impl OwnedChallengeFixture {
         // Only this pre-normalized fictional scope is eligible. A full email
         // normalization adapter is not implemented here. Legacy Python \d is
         // Unicode decimal, not ASCII-only; test witnessed decimal inputs.
-        if !enabled || destination != DESTINATION
-            || code.chars().count() != 6
-            || !code.chars().all(|c| get_general_category(c) == GeneralCategory::DecimalNumber)
+        let shape = if destination == DESTINATION && code.chars().count() == 6
+            && code.chars().all(|c| get_general_category(c) == GeneralCategory::DecimalNumber)
         {
-            return Denied;
+            InputShape::Valid
+        } else {
+            InputShape::Invalid
+        };
+        let scope = EmailScope { destination, request_ip: "fictional-address" };
+        let request = VerificationRequest { scope: &scope, shape };
+        match plan_candidate_read(enabled, &request) {
+            CandidateReadPlan::Denied => return Denied,
+            CandidateReadPlan::Unverified => return Unavailable,
+            CandidateReadPlan::CandidatesRequired => (),
         }
+        // Request-rate limits are independent from this verified challenge
+        // witness. Only existing max_attempts is consulted by verification.
+        let limits = Limits {
+            destination_window: 10.0, ip_window: 20.0, per_destination: 2,
+            per_ip: 3, max_attempts: LIMIT as u64,
+        };
         if !now.is_finite() {
             return Unavailable;
         }
@@ -131,52 +145,95 @@ impl OwnedChallengeFixture {
             }))?;
             rows.collect()
         })();
-        let Ok(candidates) = candidates else { return Unavailable; };
-        for row in &candidates {
-            if row.attempts < 0 || !row.created.is_finite() || !row.expires.is_finite() {
-                return Unavailable;
-            }
-            if row.attempts >= LIMIT { continue; }
-            let mut actual = [0u8; 32];
-            pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256,
-                NonZeroU32::new(ITERATIONS).unwrap(), &row.salt, code.as_bytes(), &mut actual);
-            if !bool::from(actual.as_slice().ct_eq(row.hash.as_slice())) { continue; }
-            // Exact current selected row eligibility under the transaction.
-            // Legacy consumes by id+unconsumed; this stronger fixture CAS
-            // refuses changed scope/attempts/expiry/hash instead of granting.
-            let changed = tx.execute(
-                "UPDATE main.login_challenges SET consumed_at=?1
-                 WHERE id=?2 AND channel='email' AND destination=?3 AND consumed_at IS NULL
-                 AND expires_at=?4 AND expires_at>=?1 AND attempts=?5 AND attempts<?6
-                 AND code_hash=?7 AND salt=?8 AND created_at=?9 AND request_ip=?10",
-                params![now,row.id,destination,row.expires,row.attempts,LIMIT,row.hash,row.salt,
-                        row.created,row.request_ip],
-            );
-            if !matches!(changed, Ok(1)) {
-                let _ = tx.rollback();
-                return Unavailable;
-            }
-            if tx.commit().is_err() { return Unavailable; }
-            return ConsumePrerequisiteCommitted;
+        let Ok(rows) = candidates else { return Unavailable; };
+        let mut candidates = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let Ok(attempts) = u64::try_from(row.attempts) else { return Unavailable; };
+            candidates.push(Candidate {
+                scope: &scope, id: &row.id, created_at: row.created,
+                expires_at: row.expires, consumed: false, attempts,
+            });
         }
-        // Legacy no-match path bumps ALL selected rows, including exhausted
-        // rows, once each, not just compared mismatches. Under this same
-        // fixture transaction require exact current rows or roll back all.
-        for row in &candidates {
-            let changed = tx.execute(
-                "UPDATE main.login_challenges SET attempts=attempts+1
-                 WHERE id=?1 AND channel='email' AND destination=?2 AND consumed_at IS NULL
-                 AND expires_at=?3 AND expires_at>=?4 AND attempts=?5
-                 AND code_hash=?6 AND salt=?7 AND created_at=?8 AND request_ip=?9",
-                params![row.id,destination,row.expires,now,row.attempts,row.hash,row.salt,row.created,row.request_ip],
-            );
-            if !matches!(changed, Ok(1)) {
-                let _ = tx.rollback();
-                return Unavailable;
-            }
+        // Complete same-query observations, but evaluate proof lazily as
+        // legacy does. Exhausted rows and rows after the first real match
+        // have no comparison; the existing plan never relies on them.
+        let mut matched = false;
+        let mut observations = Vec::with_capacity(candidates.len());
+        for (row, candidate) in rows.iter().zip(&candidates) {
+            let comparison = if matched || candidate.attempts >= limits.max_attempts {
+                Comparison::Unavailable
+            } else {
+                let mut actual = [0u8; 32];
+                pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256,
+                    NonZeroU32::new(ITERATIONS).unwrap(), &row.salt, code.as_bytes(), &mut actual);
+                if bool::from(actual.as_slice().ct_eq(row.hash.as_slice())) {
+                    matched = true;
+                    Comparison::Match
+                } else {
+                    Comparison::Mismatch
+                }
+            };
+            observations.push(Observation {
+                request: &request, candidate, comparison, consumption: Consumption::NotAttempted,
+            });
         }
-        if tx.commit().is_err() { return Unavailable; }
-        AttemptsCommitted
+        match plan_verification(enabled, &request, &limits, now, &candidates, &observations) {
+            VerifyPlan::ConsumeRequired(chosen) => {
+                let Some(index) = candidates.iter().position(|row| std::ptr::eq(row, chosen)) else {
+                    return Unavailable;
+                };
+                let row = &rows[index];
+                // Exact current selected row eligibility under the transaction.
+                // Legacy consumes by id+unconsumed; this stronger fixture CAS
+                // refuses changed scope/attempts/expiry/hash instead of granting.
+                let changed = tx.execute(
+                    "UPDATE main.login_challenges SET consumed_at=?1
+                     WHERE id=?2 AND channel='email' AND destination=?3 AND consumed_at IS NULL
+                     AND expires_at=?4 AND expires_at>=?1 AND attempts=?5 AND attempts<?6
+                     AND code_hash=?7 AND salt=?8 AND created_at=?9 AND request_ip=?10",
+                    params![now,row.id,destination,row.expires,row.attempts,LIMIT,row.hash,row.salt,
+                            row.created,row.request_ip],
+                );
+                if !matches!(changed, Ok(1)) {
+                    let _ = tx.rollback();
+                    return Unavailable;
+                }
+                if tx.commit().is_err() { return Unavailable; }
+                // Only a real committed exact-row CAS supplies this existing
+                // plan observation; never before commit and never on another row.
+                observations[index].consumption = Consumption::Committed;
+                match plan_verification(enabled, &request, &limits, now, &candidates, &observations) {
+                    VerifyPlan::IdentityLookupRequired(exact_scope) if std::ptr::eq(exact_scope, &scope) =>
+                        ConsumePrerequisiteCommitted,
+                    _ => Unavailable,
+                }
+            }
+            VerifyPlan::BumpAttemptsRequired(selected) => {
+                // The existing plan selects ALL candidates once, including exhausted
+                // rows. Apply only those exact pointer-matched returned rows.
+                for chosen in selected {
+                    let Some(index) = candidates.iter().position(|row| std::ptr::eq(row, chosen)) else {
+                        return Unavailable;
+                    };
+                    let row = &rows[index];
+                    let changed = tx.execute(
+                        "UPDATE main.login_challenges SET attempts=attempts+1
+                         WHERE id=?1 AND channel='email' AND destination=?2 AND consumed_at IS NULL
+                         AND expires_at=?3 AND expires_at>=?4 AND attempts=?5
+                         AND code_hash=?6 AND salt=?7 AND created_at=?8 AND request_ip=?9",
+                        params![row.id,destination,row.expires,now,row.attempts,row.hash,row.salt,row.created,row.request_ip],
+                    );
+                    if !matches!(changed, Ok(1)) {
+                        let _ = tx.rollback();
+                        return Unavailable;
+                    }
+                }
+                if tx.commit().is_err() { return Unavailable; }
+                AttemptsCommitted
+            }
+            VerifyPlan::Denied => Denied,
+            VerifyPlan::Unverified | VerifyPlan::IdentityLookupRequired(_) => Unavailable,
+        }
     }
 
     fn state(&self) -> Vec<(String, i64, Option<f64>)> {

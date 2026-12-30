@@ -216,3 +216,7 @@ fn plan_verification<'a>(
 #[cfg(test)]
 #[path = "login_challenge_plan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "login_challenge_transaction_fixture_tests.rs"]
+mod transaction_fixture_tests;
