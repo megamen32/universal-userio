@@ -285,6 +285,13 @@ class UserAccountPoller:
         self._account_cursor = 0
         self._max_retry_after: dict[tuple[str, str], float] = {}
 
+    def _projection_options(self):
+        # The service registry already chose one evaluator at startup. Reuse
+        # it without reading configuration or selecting a second backend.
+        from .rust_core_binding import store_read_evaluator
+        selected = store_read_evaluator(self.service._store)
+        return {} if selected is None else {"projection_evaluator": selected}
+
     def start(self) -> None:
         self.thread = threading.Thread(target=self.run, name="userio-connected-accounts", daemon=True)
         self.thread.start()
@@ -341,7 +348,7 @@ class UserAccountPoller:
                 self.poll_imap(secret)
             elif account["provider"] == "yandex":
                 from .yandex.sync import poll
-                poll(self.service, secret)
+                poll(self.service, secret, **self._projection_options())
             elif account["provider"] == "dion":
                 from .dion_chat import poll_dion
                 poll_dion(self.service, secret)
@@ -545,7 +552,7 @@ class UserAccountPoller:
         cursor = self.service._store.user_preference(cursor_key, user_id=uid)
         reader = MatrixReader(
             account["homeserver"], account["access_token"], ("*",), account["matrix_user_id"],
-            include_own=True,
+            include_own=True, **self._projection_options(),
         )
         # Initial snapshot imports recent messages as history, without triggering
         # live workspace events. Subsequent polls only deliver new events.
