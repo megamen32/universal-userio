@@ -131,3 +131,20 @@ def test_json_rpc_compaction_stays_in_mcp_envelope():
     result = response["result"]["structuredContent"]
     assert result["events"][0]["peer_id"] == "peer-1"
     assert result["events"][0]["sender_is_bot"] == 0
+
+
+def test_declared_boolean_false_field_survives_compaction():
+    spec = ToolSpec(
+        "userio.channels.search",
+        "",
+        {"type": "object", "properties": {"reconciliation": {"type": "boolean"}}},
+    )
+    payload = {
+        "messages": [
+            {"message_id": "m-1", "reconciliation": False, "body": "one"},
+            {"message_id": "m-2", "reconciliation": False, "body": "two"},
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.search", payload, tool_specs=[spec])
+    assert [row["reconciliation"] for row in compact["messages"]] == [False, False]
