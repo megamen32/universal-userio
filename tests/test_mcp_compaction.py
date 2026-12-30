@@ -105,3 +105,15 @@ def _chat(tmp_path):
 def test_agents_are_told_what_common_means(tmp_path):
     answer = json_rpc_response(_surface(tmp_path), {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert COMPACTION_NOTE in answer["result"]["instructions"]
+
+
+def test_thread_id_stays_in_rows_for_follow_up_calls():
+    result = compact_tool_result("userio.x", {
+        "results": [
+            {"id": "m1", "thread_id": "t1", "source": "sms"},
+            {"id": "m2", "thread_id": "t1", "source": "sms"},
+            {"id": "m3", "thread_id": "t1", "source": "sms"},
+        ]
+    })
+    assert result["results_common"] == {"source": "sms"}
+    assert [row["thread_id"] for row in result["results"]] == ["t1", "t1", "t1"]
