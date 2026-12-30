@@ -1,10 +1,11 @@
 """Validate a trusted connector's complete history page before passive import."""
 import json
 import math
+import time
 
 from .adapters import inbox_message_from_envelope
 from .connector_contract import ConnectorError
-from .rust_core_binding import store_read_evaluator, valid_read
+from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator, valid_read
 from .source_projection import routing_for
 
 
@@ -65,9 +66,13 @@ def _identity_pair(item):
 
 
 def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connector=None):
+    evaluator = store_read_evaluator(api.store)
     try:
         page = registry.execute(api.user, account_ref, 'history.refresh',
             {'conversation_id': conv['id'], 'limit': limit, 'cursor': cursor}, **({'connector':connector} if connector is not None else {}))
+        # Local receipt time of the successful history operation, not a provider
+        # timestamp and not a value supplied by an individual message.
+        observed_at = time.time() if evaluator is not None and conv['source'] == 'telegram' else None
     except ConnectorError as error:
         if str(error) == 'unsupported_operation':
             raise ValueError('provider_history_unavailable') from None
@@ -102,9 +107,10 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
                 or page['exhausted'] != (page['coverage']=='accessible_provider_history'))):
         raise ValueError('invalid_provider_history')
     if not unique_live_history_ids([_identity_pair(item) for item in messages],
-                                   evaluator=store_read_evaluator(api.store)):
+                                   evaluator=evaluator):
         raise ValueError('invalid_provider_history')
     prepared = []
+    projected_messages = []
     for item in messages:
         if not isinstance(item, dict) or not isinstance(item.get('source'), dict) or not isinstance(item.get('author'), dict):
             raise ValueError('invalid_provider_history')
@@ -134,6 +140,29 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'provider_reply_to':source.get('reply_to_provider_message_id') or ''})
         if normalized['source']['provider_message_id'] != provider_id:
             raise ValueError('invalid_provider_history')
+        if evaluator is not None and conv['source'] == 'telegram' and not relay and not mirror and 'poll' in item:
+            # The existing admitted registry and canonical message projection
+            # have checked these coordinates. Only the aggregate and the
+            # relevant coordinates cross the pure local ABI. This neither
+            # constructs persistence authority nor changes passive import.
+            canonical = normalized['source']
+            scope = {'user_id': api.user, 'account_ref': account_ref,
+                     'conversation_id': conv['id'], 'peer_id': conv['peer_id'],
+                     'channel': conv['source'], 'message_id': canonical['message_id'],
+                     'provider_message_id': canonical['provider_message_id']}
+            evidence = {'source': {k: source[k] for k in scope if k != 'user_id'},
+                        'at': item['at'], 'poll': item['poll']}
+            try:
+                result = evaluate_result(evaluator, 'history.project_poll_observation',
+                                         {'scope': scope, 'item': evidence, 'observed_at': observed_at})
+                if (type(result) is not dict or set(result) != {'poll'}
+                        or json.dumps(result['poll'], sort_keys=True, allow_nan=False)
+                        != json.dumps(item['poll'], sort_keys=True, allow_nan=False)):
+                    raise CoreBindingError()
+            except (CoreBindingError, TypeError, ValueError):
+                raise ValueError('invalid_provider_history') from None
+            item = {**item, 'poll': result['poll']}
+        projected_messages.append(item)
         prepared.append(connector.prepare_projection(item, conv) if relay else inbox_message_from_envelope({'schema':'universal.inbox.message.v1',
             'source':conv['source'], 'message_id':mid, 'sender':author['id'],
             'sender_name':author.get('name') or '', 'body':item['text'], 'received_at':item['at'],
@@ -143,6 +172,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'provider_thread_id':source.get('thread_id') or '',
             'attachments':_passive_history_media(api,conv,item,existing),
             'reconciliation':True}, received_at=item['at']))
+    page = {**page, 'messages': projected_messages}
     if not mirror:
         api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
     if relay or mirror:
