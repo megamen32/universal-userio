@@ -7,6 +7,9 @@ use crate::{AdmittedOwner, ReadStore};
 use rusqlite::params;
 use serde_json::{json, Value};
 
+#[path = "owner_account_classifier.rs"]
+pub(crate) mod owner_account_classifier;
+
 /// Existing owner-session admission and capability mask, not a credential.
 /// The legacy endpoint returns visible account metadata even when read is
 /// disabled; its capability list is then filtered rather than granting read.
@@ -166,19 +169,7 @@ pub(crate) fn account_projection(
             Ok(latest) if latest.is_none_or(f64::is_finite) => latest,
             _ => return unavailable(),
         };
-        let mut capabilities = Vec::new();
-        if row.can_read && access.read {
-            capabilities.push("read");
-        }
-        if row.can_reply && access.send && !access.read_only {
-            capabilities.push("reply");
-        }
-        // The existing accounts() returns only read/reply. Download/media
-        // cannot appear here; the existing download capability mask cannot
-        // manufacture either capability.
-        if !access.download {
-            capabilities.retain(|cap| !matches!(*cap, "download" | "media"));
-        }
+        let capabilities = owner_account_classifier::public_capabilities(&row, &access);
         let reason = meta.disconnect.text();
         let mut account = json!({
             "id":row.id, "provider":row.provider, "display_name":row.display_name,
