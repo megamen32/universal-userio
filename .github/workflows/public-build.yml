@@ -53,6 +53,32 @@ jobs:
           wheels=("$RUNNER_TEMP/userio-wheel/"*.whl)
           test "${#wheels[@]}" -eq 1
           test -f "${wheels[0]}"
+          # Check the built wheel itself, not just its source manifest.
+          python - "${wheels[0]}" <<'PYTHON'
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          licenses = (
+              "LICENSE",
+              "rust/userio-core/tests/fixtures/unicode-15.0.0/LICENSE",
+          )
+          with ZipFile(sys.argv[1]) as wheel:
+              names = wheel.namelist()
+              dist_info, = {name.rsplit("/", 1)[0] for name in names
+                            if name.endswith(".dist-info/WHEEL")}
+              verified = []
+              for source in licenses:
+                  # Legacy wheel and PEP 639 layouts both preserve source paths.
+                  candidates = [f"{dist_info}/{prefix}{source}"
+                                for prefix in ("", "licenses/")]
+                  matches = [name for name in names if name in candidates]
+                  assert len(matches) == 1, (source, matches)
+                  assert wheel.read(matches[0]) == Path(source).read_bytes(), source
+                  verified.append(matches[0])
+              assert len(set(verified)) == len(licenses)
+              print("Verified distinct project and Unicode license files in built wheel")
+          PYTHON
           python -m pip install "${wheels[0]}[test,fast-agent,telegram,max,chatgpt,matrix-calls,telemost]" pytest-xdist
       - name: Prove installed native default outside source checkout
         working-directory: ${{ runner.temp }}
