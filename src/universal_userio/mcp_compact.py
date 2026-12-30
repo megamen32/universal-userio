@@ -123,11 +123,26 @@ def compact_mcp_answer(
     protected_fields = set(_PROTECTED_FIELDS)
     if tool_name == "userio.workspace.poll":
         protected_fields.update(_WORKSPACE_EVENT_FIELDS)
-    common: dict[str, Any] = {}
-    for key, rows in _row_candidates(result):
+    candidates = _row_candidates(result)
+    provisional: list[tuple[str, list[Mapping[str, Any]], list[dict[str, Any]], dict[str, Any]]] = []
+    hoisted_values: dict[str, set[object]] = {}
+    for key, rows in candidates:
         compacted, hoisted = _compact_rows(
             rows, _BASE_FOLLOW_UP_FIELDS, accepted_fields, protected_fields
         )
+        provisional.append((key, rows, compacted, hoisted))
+        for field, value in hoisted.items():
+            hoisted_values.setdefault(field, set()).add(repr(value))
+    conflicting = {field for field, values in hoisted_values.items() if len(values) > 1}
+    common: dict[str, Any] = {}
+    for key, rows, compacted, hoisted in provisional:
+        if conflicting.intersection(hoisted):
+            compacted, hoisted = _compact_rows(
+                rows,
+                _BASE_FOLLOW_UP_FIELDS,
+                accepted_fields,
+                protected_fields | conflicting,
+            )
         result[key] = compacted
         common.update(hoisted)
     if common:
