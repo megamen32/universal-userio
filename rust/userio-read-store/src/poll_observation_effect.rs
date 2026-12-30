@@ -264,3 +264,7 @@ fn apply_one(
 #[cfg(test)]
 #[path = "poll_observation_effect_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "poll_message_field.rs"]
+mod message_field;
