@@ -21,6 +21,7 @@ SOURCES = (
     "rust/userio-native-server/Cargo.lock",
     "rust/userio-native-server/src/lib.rs",
     "rust/userio-native-server/src/main.rs",
+    "rust/userio-native-server/src/worker_lifecycle.rs",
 )
 NOT_COPIED = ("rust/userio-native-server/tests/transport.rs",
               "rust/userio-native-server/target/release/userio-native-server")
@@ -220,11 +221,33 @@ def test_marker_gates_historical_manifest_context_and_source_hash_order(tmp_path
         assert container_release.backend_recovery_hash_paths(
             before, {"/opt/userio-telegram-qr/server.mjs": "fictional"}) == legacy_paths
         assert tuple(p for p in current_paths if p not in (*SOURCES, MARKER)) == old_paths
-        assert current_paths[-5:] == (MARKER, *SOURCES)
+        assert current_paths[-len(SOURCES)-1:] == (MARKER, *SOURCES)
         assert container_release.BACKEND_NATIVE_SERVER_HASH_PATHS == (MARKER, *SOURCES)
         for path in SOURCES:
             assert container_release.backend_source_target(path) == "/opt/universal-userio/native-core-source/" + path
         assert container_release.backend_source_target(MARKER) == "/opt/universal-userio/native-core-source/check_userio_native_server.py"
+
+
+def test_owned_worker_lifecycle_is_revision_added_source(tmp_path):
+    path = "rust/userio-native-server/src/worker_lifecycle.rs"
+    assert (ROOT / path).is_file()
+    assert "pub mod worker_lifecycle;" in (ROOT / "rust/userio-native-server/src/lib.rs").read_text()
+    assert runtime_release.native_server_source(path)
+    assert path in container_release.BACKEND_NATIVE_SERVER_HASH_PATHS
+    assert path in container_release.BACKEND_REVISION_ADDED_SOURCES
+    root = tmp_path / "repo"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.email", "fixture@example.invalid")
+    git(root, "config", "user.name", "Fixture")
+    for relative in (MARKER, *(item for item in SOURCES if item != path)):
+        write(root, relative)
+    before = commit(root, "packaged server before worker lifecycle")
+    write(root, path)
+    after = commit(root, "new worker lifecycle")
+    with patch.object(container_release, "ROOT", root):
+        assert path not in container_release.backend_recovery_hash_paths(before, {})
+        assert path in container_release.backend_recovery_hash_paths(after, {})
 
 
 def test_installed_inactive_executable_checker_never_runs_artifact(tmp_path):

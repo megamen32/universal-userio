@@ -5,6 +5,8 @@ use userio_core::read_startup_paths::{
     select_current_process_read_paths, ReadStartupPathError, ReadStartupPaths,
 };
 
+pub mod worker_lifecycle;
+
 #[derive(Debug, PartialEq)]
 pub struct Reply {
     pub status: u16,
