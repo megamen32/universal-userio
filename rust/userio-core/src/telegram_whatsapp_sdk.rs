@@ -9,7 +9,7 @@ use crate::whatsapp_read_adapter as whatsapp;
 use serde_json::Value;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum SdkChatId {
+pub enum SdkChatId {
     Text(String),
     Number(i64),
 }
@@ -33,14 +33,14 @@ impl SdkChatId {
 /// The three existing ChatPort read methods. A missing limit stays missing;
 /// the concrete provider adapter owns its historical limit behavior.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum SdkReadRequest {
+pub enum SdkReadRequest {
     ListChats,
     Recent { chat: SdkChatId, limit: Option<i64> },
     Exact { chat: SdkChatId, message_id: i64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum SdkReadResult {
+pub enum SdkReadResult {
     Chats(Vec<Value>),
     History(Vec<Value>),
     Message(Option<Value>),
@@ -49,7 +49,7 @@ pub(crate) enum SdkReadResult {
 impl SdkReadResult {
     /// Match the existing SDK invocation result: summary or message array,
     /// one message object, or no message. Not an HTTP or MCP envelope.
-    pub(crate) fn into_sdk_value(self) -> Value {
+    pub fn into_sdk_value(self) -> Value {
         match self {
             Self::Chats(chats) => Value::Array(chats),
             Self::History(messages) => Value::Array(messages),
@@ -60,7 +60,7 @@ impl SdkReadResult {
 
 /// Run the existing typed queue-read implementation, not a stored-history
 /// substitute. The caller supplies the concrete bound channel and resolver.
-pub(crate) fn read_whatsapp<T, F>(
+pub fn read_whatsapp<T, F>(
     channel: &mut whatsapp::ReadChannel<T, F>,
     request: SdkReadRequest,
 ) -> Result<SdkReadResult, whatsapp::ReadError<T::Error>>

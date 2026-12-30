@@ -92,6 +92,15 @@ mod telemost_metadata_http_bridge;
 mod telegram_sdk_read;
 #[allow(dead_code)]
 mod telegram_whatsapp_sdk;
+// Existing stateful SDK read port for already-bound WhatsApp queue effects.
+pub use telegram_whatsapp_sdk::{
+    read_whatsapp, SdkChatId as WhatsAppSdkChatId,
+    SdkReadRequest as WhatsAppSdkReadRequest, SdkReadResult as WhatsAppSdkReadResult,
+};
+pub use whatsapp_read_adapter::{
+    BridgeDrain as WhatsAppBridgeDrain, ReadChannel as WhatsAppReadChannel,
+    ReadError as WhatsAppReadError,
+};
 #[allow(dead_code)]
 mod telegram_whatsapp_projection_commands;
 mod max_catalog_projection;

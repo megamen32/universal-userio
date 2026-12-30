@@ -17,7 +17,7 @@ pub enum ProjectionError {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum ReadError<E> {
+pub enum ReadError<E> {
     Transport(E),
     Projection(ProjectionError),
 }
@@ -25,7 +25,7 @@ pub(crate) enum ReadError<E> {
 /// An already-bound caller supplies the existing queue-drain port. No
 /// address, account, credential, retry, acknowledgement or write operation
 /// can be constructed by a read-channel method.
-pub(crate) trait BridgeDrain {
+pub trait BridgeDrain {
     type Error;
     fn drain_once(&mut self) -> Result<Value, Self::Error>;
 }
@@ -227,7 +227,7 @@ where
     Ok(select_history(&inbox, &chat, limit).iter().map(ChatMessage::to_sdk_value).collect())
 }
 
-pub(crate) struct ReadChannel<T, F> {
+pub struct ReadChannel<T, F> {
     transport: T,
     stable_ref_id: F,
     inbox: Vec<ChatMessage>,
@@ -238,7 +238,7 @@ where
     T: BridgeDrain,
     F: Fn(&str) -> Option<u64>,
 {
-    pub(crate) fn new(transport: T, stable_ref_id: F) -> Self {
+    pub fn new(transport: T, stable_ref_id: F) -> Self {
         Self {
             transport,
             stable_ref_id,
