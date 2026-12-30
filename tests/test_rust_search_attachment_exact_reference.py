@@ -59,3 +59,20 @@ def test_revalidation_is_metadata_only_and_rejects_removed_current_attachment():
         db.execute("DELETE FROM message_attachments WHERE user_id=? AND source=? AND message_id=?",
                    ("fixture-a", "telegram", "m11"))
         assert actual_page(db, case, candidate) == []
+
+
+def test_attachment_page_and_revalidation_use_one_immutable_fact():
+    source = (ROOT / "rust/userio-read-store/src/search_attachment_exact.rs").read_text()
+    fact = source.split("pub(crate) struct VerifiedAttachmentRead", 1)[1].split("}", 1)[0]
+    assert "pub(crate)" not in fact and "pub " not in fact
+    assert "impl VerifiedAttachmentRead" not in source
+    assert "impl Default for VerifiedAttachmentRead" not in source
+    assert "std::ptr::eq(fact, candidate.fact)" in source
+    revalidation = source.split("fn revalidate_indexed_exact_attachment", 1)[1].split(
+        "fn attachment_matches", 1
+    )[0]
+    assert revalidation.index("std::ptr::eq") < revalidation.index("attachment_matches")
+    matcher = source.split("fn attachment_matches", 1)[1]
+    assert matcher.index("!fact.capabilities.read || !fact.capabilities.download") < matcher.index(
+        "self.connection.prepare"
+    )

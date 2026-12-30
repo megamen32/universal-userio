@@ -31,6 +31,32 @@ impl From<rusqlite::Error> for ExactAttachmentError {
         Self::Storage(error)
     }
 }
+/// The future trusted search authority must provide one fact binding the exact
+/// admitted owner, both existing capabilities, immutable scope/query and page.
+/// No constructor, Default, or conversion from separate request assertions is
+/// supplied here. Only this module's synthetic tests construct fixture facts.
+pub(crate) struct VerifiedAttachmentRead<'a, 'r> {
+    owner: &'a AdmittedOwner<'a>,
+    capabilities: VerifiedCapabilityMask,
+    scope: ExactTextScope<'r>,
+    query: &'r str,
+    limit: i64,
+    offset: i64,
+}
+
+/// Preserve the exact admitted fact together with the metadata locator.
+/// A separately assembled fact cannot be substituted even when fields match.
+pub(crate) struct ScopedExactAttachmentCandidate<'f, 'a, 'r> {
+    fact: &'f VerifiedAttachmentRead<'a, 'r>,
+    locator: ExactTextCandidate,
+}
+
+impl ScopedExactAttachmentCandidate<'_, '_, '_> {
+    pub(crate) fn locator(&self) -> &ExactTextCandidate {
+        &self.locator
+    }
+}
+
 const QUERY: &str = include_str!("search_attachment_exact.sql");
 
 fn valid(value: &str, max_chars: usize) -> bool {
@@ -42,49 +68,45 @@ fn valid(value: &str, max_chars: usize) -> bool {
 }
 
 impl ReadStore {
-    pub(crate) fn indexed_exact_attachment_page(
+    pub(crate) fn indexed_exact_attachment_page<'f, 'a, 'r>(
         &self,
-        owner: &AdmittedOwner<'_>,
-        mask: &VerifiedCapabilityMask,
-        scope: &ExactTextScope<'_>,
-        raw_query: &str,
-        limit: i64,
-        offset: i64,
-    ) -> Result<Vec<ExactTextCandidate>, ExactAttachmentError> {
-        self.attachment_matches(owner, mask, scope, raw_query, None, limit, offset)
+        fact: &'f VerifiedAttachmentRead<'a, 'r>,
+    ) -> Result<Vec<ScopedExactAttachmentCandidate<'f, 'a, 'r>>, ExactAttachmentError> {
+        Ok(self
+            .attachment_matches(fact, None)?
+            .into_iter()
+            .map(|locator| ScopedExactAttachmentCandidate { fact, locator })
+            .collect())
     }
 
-    /// The caller must retain the same admitted owner, mask and scope through
-    /// the final read. A changed identity or removed indexed attachment is
-    /// omitted; the component does not fetch files or backfill another hit.
-    pub(crate) fn revalidate_indexed_exact_attachment(
+    /// Revalidation must consume the very same immutable admitted fact.
+    /// A changed identity or removed indexed attachment is omitted; no
+    /// separate capability/scope/query assertion, file fetch or backfill.
+    pub(crate) fn revalidate_indexed_exact_attachment<'a, 'r>(
         &self,
-        owner: &AdmittedOwner<'_>,
-        mask: &VerifiedCapabilityMask,
-        scope: &ExactTextScope<'_>,
-        raw_query: &str,
-        candidate: &ExactTextCandidate,
+        fact: &VerifiedAttachmentRead<'a, 'r>,
+        candidate: &ScopedExactAttachmentCandidate<'_, 'a, 'r>,
     ) -> Result<bool, ExactAttachmentError> {
+        if !std::ptr::eq(fact, candidate.fact) {
+            return Err(ExactAttachmentError::NotAuthorized);
+        }
         Ok(!self
-            .attachment_matches(owner, mask, scope, raw_query, Some(candidate), 1, 0)?
+            .attachment_matches(fact, Some(&candidate.locator))?
             .is_empty())
     }
 
     fn attachment_matches(
         &self,
-        owner: &AdmittedOwner<'_>,
-        mask: &VerifiedCapabilityMask,
-        scope: &ExactTextScope<'_>,
-        raw_query: &str,
+        fact: &VerifiedAttachmentRead<'_, '_>,
         candidate: Option<&ExactTextCandidate>,
-        limit: i64,
-        offset: i64,
     ) -> Result<Vec<ExactTextCandidate>, ExactAttachmentError> {
-        if !mask.read || !mask.download {
+        if !fact.capabilities.read || !fact.capabilities.download {
             return Err(ExactAttachmentError::NotAuthorized);
         }
-        if !(1..=200).contains(&limit)
-            || offset < 0
+        let owner = fact.owner;
+        let scope = &fact.scope;
+        if !(1..=200).contains(&fact.limit)
+            || fact.offset < 0
             || scope.source.is_some_and(|s| !valid(s, 256))
             || scope.account_ref.is_some_and(|s| !valid(s, 128))
             || scope.conversation_ids.is_some_and(|ids| {
@@ -93,7 +115,7 @@ impl ReadStore {
         {
             return Err(ExactAttachmentError::InvalidScopeOrPage);
         }
-        let normalized = normalize_search_text(raw_query);
+        let normalized = normalize_search_text(fact.query);
         let Some(terms) = prepare_normalized_query(&normalized)
             .map_err(|_| ExactAttachmentError::InvalidQuery)?
         else {
@@ -119,6 +141,11 @@ impl ReadStore {
             ])
             .to_string()
         });
+        let (limit, offset) = if candidate.is_some() {
+            (1, 0)
+        } else {
+            (fact.limit, fact.offset)
+        };
         let mut stmt = self.connection.prepare(QUERY)?;
         let rows = stmt
             .query_map(
