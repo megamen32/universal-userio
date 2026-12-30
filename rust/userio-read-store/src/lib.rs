@@ -241,3 +241,7 @@ mod tests {
 // Disposable read-only fictional identity lookup; no production access.
 #[cfg(test)]
 mod login_identity_lookup;
+
+// Private synthetic prepare contract only.
+#[cfg(test)]
+mod draft_prepare_contract;
