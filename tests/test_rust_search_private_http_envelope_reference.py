@@ -154,3 +154,62 @@ def test_combined_http_source_requires_actual_complete_bound_page_and_coverage()
     assert "finish_exact_http_envelope" in body
     assert "complete_private_combined_exact_page(fact)" in body
     assert "current_results != results" in body
+
+
+def mcp_request_reference(arguments):
+    from universal_userio.mcp_dispatch import UserIOToolDispatcher
+    from universal_userio.search_surface import normalize_search_arguments
+    try:
+        ignored = sorted(UserIOToolDispatcher._ignored_chats(arguments))
+        source = UserIOToolDispatcher._optional(arguments, "channel")
+        options = normalize_search_arguments(arguments)
+        text = str(arguments.get("query") or arguments.get("search") or "").strip()
+        if not (text or options["conversation_id"] or options["message_id"]):
+            raise ValueError("search requires query, conversation_id or message_id")
+        return {"source":source,"ignored":ignored,"text":text,**options}
+    except ValueError as error:
+        return {"error":str(error)}
+
+
+def test_mcp_request_parsing_reference_and_private_boundary():
+    for case in json.loads((FIXTURE / "search_mcp_private_request.json").read_text()):
+        assert mcp_request_reference(case["args"]) == case["expected"]
+    source = (FIXTURE.parent.parent / "src/search_combined_mcp_request.rs").read_text()
+    assert "userio.channels.search" in source
+    assert "fn parse_mcp_request" in source
+    assert "fn matches_combined_fact" in source
+    assert "AdmittedOwner::from_admission" not in source.split("#[cfg(test)]",1)[0]
+    assert "fn compose_fixture_mcp" in (FIXTURE.parent.parent / "src/search_combined_mcp_request_tests.rs").read_text()
+    assert "fn compose_fixture_mcp" not in source
+
+
+def test_actual_ignored_chat_filter_occurs_after_global_page():
+    store = SQLiteUserIOStore.__new__(SQLiteUserIOStore)
+    store._lock = RLock()
+    store._in_memory = True
+    store._core_read_evaluator = None
+    store._connection = sqlite3.connect(":memory:")
+    store._connection.row_factory = sqlite3.Row
+    store.owner = lambda: SimpleNamespace(user_id="fixture-owner")
+    try:
+        for name in (SQL[0], SQL[1], "search_combined_final.sql"):
+            store._connection.executescript((FIXTURE / name).read_text())
+        store._connection.execute("UPDATE user_preferences SET value='1' WHERE user_id='fixture-owner' AND key='capability:download'")
+        store._connection.execute("PRAGMA query_only=ON")
+        with patch.dict(os.environ, {}, clear=True):
+            args = {"query":"alpha beta","scope":"message","mode":"text","match_type":"exact","limit":1,"offset":3}
+            result = search_tool_response(store,args,user_id="fixture-owner",source="telegram",ignored=["chat"])
+            assert result["results"] == []
+            assert result["next_offset"] == 3
+            expected = next(row["mcp"] for row in json.loads((FIXTURE / "search_combined_private_envelopes.json").read_text()) if row["offset"] == 3)
+            expected["results"] = []
+            expected["next_offset"] = 3
+            result["coverage"]["text"].pop("age_seconds", None)
+            assert result == expected
+            # At offset 1 the unblocked row survives with its original ordering.
+            args["offset"] = 1
+            result = search_tool_response(store,args,user_id="fixture-owner",source="telegram",ignored=["chat"])
+            assert [hit["message_id"] for hit in result["results"]] == ["telegram:b|43:3"]
+            assert result["next_offset"] == 2
+    finally:
+        store._connection.close()

@@ -491,3 +491,7 @@ mod attachment_fixture;
 #[cfg(test)]
 #[path = "search_combined_final_tests.rs"]
 mod tests;
+
+// Pure MCP request contract; no native MCP authority adapter is present.
+#[path = "search_combined_mcp_request.rs"]
+mod mcp_request;

@@ -70,11 +70,11 @@ pub(crate) struct PreparedTextMessageSearch<'a, 'r> {
     pub(crate) match_type: SearchMatchType,
 }
 
-fn python_strip(text: &str) -> &str {
+pub(super) fn python_strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
-fn alnum(ch: char) -> bool {
+pub(super) fn alnum(ch: char) -> bool {
     use GeneralCategory::*;
     matches!(
         get_general_category(ch),
@@ -92,7 +92,7 @@ fn alnum(ch: char) -> bool {
 /// Parse Python int syntax, retaining only magnitude up to i64::MAX + 1.
 /// Count digits separately: Python 3.12 default int conversion limit is 4300.
 /// Unlike str.strip, int does not accept U+001C..001F around the digits.
-fn integer(raw: &str) -> Option<(bool, u64)> {
+pub(super) fn integer(raw: &str) -> Option<(bool, u64)> {
     const SATURATED: u64 = i64::MAX as u64 + 1;
     let text = raw.trim();
     let (negative, digits) = if let Some(rest) = text.strip_prefix('-') {
@@ -228,15 +228,16 @@ mod tests {
 
     #[test]
     fn exact_existing_supported_parser_and_explicit_refusals() {
-        let cases: Value =
-            Value::Array([
+        let cases: Value = Value::Array(
+            [
                 include_str!("../tests/fixtures/search_request_params.json"),
                 include_str!("../tests/fixtures/search_request_params_pagination.json"),
                 include_str!("../tests/fixtures/search_request_params_scope.json"),
             ]
             .into_iter()
             .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
-            .collect());
+            .collect(),
+        );
         let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
         for case in cases.as_array().unwrap() {
             let query: Vec<_> = case["pairs"]
