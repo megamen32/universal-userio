@@ -53,8 +53,8 @@ mod oauth_public_response;
 // Pure post-verification web-session projection; no parser, hash or admission.
 #[allow(dead_code)]
 mod web_session_projection;
-// Synthetic parser candidate only; native verification pending.
-#[cfg(test)]
+// Private cookie digest selection; no verified-match constructor or admission.
+#[allow(dead_code)]
 mod web_session_cookie;
 // Unactivated bridge transaction plan, no consume or session creation.
 #[allow(dead_code)]
