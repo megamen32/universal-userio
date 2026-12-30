@@ -162,39 +162,47 @@ impl PollObservationEffect<'_> {
         owner: &AdmittedOwner<'_>,
         binding: Option<&CanonicalProviderBinding<'_>>,
     ) -> Result<Option<Value>, PollStoreError> {
-        let scope = admitted_scope(owner, binding)?;
-        let row: Option<(f64, f64, String)> = self
-            .connection
-            .query_row(
-                READ,
-                named_params! {
-                    ":user_id": scope.user_id, ":channel": scope.channel,
-                    ":message_id": scope.message_id, ":conversation_id": scope.conversation_id,
-                    ":account_ref": scope.account_ref, ":peer_id": scope.peer_id,
-                    ":provider_message_id": scope.provider_message_id,
-                },
-                |r| Ok((r.get(7)?, r.get(8)?, r.get(9)?)),
-            )
-            .optional()?;
-        let Some((message_at, observed_at, raw)) = row else {
-            return Ok(None);
-        };
-        let aggregate: Value =
-            serde_json::from_str(&raw).map_err(|_| PollStoreError::InvalidStoredObservation)?;
-        let item = json!({
-            "source": {
-                "channel": scope.channel, "message_id": scope.message_id,
-                "conversation_id": scope.conversation_id, "account_ref": scope.account_ref,
-                "peer_id": scope.peer_id, "provider_message_id": scope.provider_message_id,
-            },
-            "at": message_at, "poll": aggregate,
-        });
-        let observation_time = json!(observed_at);
-        let observation = PollObservation::parse(scope, &item, &observation_time)
-            .map_err(|_| PollStoreError::InvalidStoredObservation)?
-            .ok_or(PollStoreError::InvalidStoredObservation)?;
-        Ok(Some(observation.record()))
+        read_poll_record(self.connection, owner, binding)
     }
+}
+
+// The same validated read can execute within an existing read snapshot.
+fn read_poll_record(
+    connection: &Connection,
+    owner: &AdmittedOwner<'_>,
+    binding: Option<&CanonicalProviderBinding<'_>>,
+) -> Result<Option<Value>, PollStoreError> {
+    let scope = admitted_scope(owner, binding)?;
+    let row: Option<(f64, f64, String)> = connection
+        .query_row(
+            READ,
+            named_params! {
+                ":user_id": scope.user_id, ":channel": scope.channel,
+                ":message_id": scope.message_id, ":conversation_id": scope.conversation_id,
+                ":account_ref": scope.account_ref, ":peer_id": scope.peer_id,
+                ":provider_message_id": scope.provider_message_id,
+            },
+            |r| Ok((r.get(7)?, r.get(8)?, r.get(9)?)),
+        )
+        .optional()?;
+    let Some((message_at, observed_at, raw)) = row else {
+        return Ok(None);
+    };
+    let aggregate: Value =
+        serde_json::from_str(&raw).map_err(|_| PollStoreError::InvalidStoredObservation)?;
+    let item = json!({
+        "source": {
+            "channel": scope.channel, "message_id": scope.message_id,
+            "conversation_id": scope.conversation_id, "account_ref": scope.account_ref,
+            "peer_id": scope.peer_id, "provider_message_id": scope.provider_message_id,
+        },
+        "at": message_at, "poll": aggregate,
+    });
+    let observation_time = json!(observed_at);
+    let observation = PollObservation::parse(scope, &item, &observation_time)
+        .map_err(|_| PollStoreError::InvalidStoredObservation)?
+        .ok_or(PollStoreError::InvalidStoredObservation)?;
+    Ok(Some(observation.record()))
 }
 
 fn apply_one(
@@ -264,3 +272,11 @@ fn apply_one(
 #[cfg(test)]
 #[path = "poll_observation_effect_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "poll_message_field.rs"]
+mod message_field;
+
+#[cfg(test)]
+#[path = "poll_message_snapshot_fixture.rs"]
+mod message_snapshot_fixture;

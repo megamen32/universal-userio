@@ -245,3 +245,7 @@ mod login_identity_lookup;
 // Private synthetic prepare contract only.
 #[cfg(test)]
 mod draft_prepare_contract;
+
+// Separate synthetic MAX task-reply metadata (no activation).
+#[cfg(test)]
+mod max_task_reply_fixture;
