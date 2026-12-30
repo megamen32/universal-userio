@@ -43,6 +43,11 @@ impl ReadStore {
     }
 }
 
+// Private source synchronization cursor metadata; no route or authority.
+#[allow(dead_code)]
+#[path = "source_cursor_read.rs"]
+mod source_cursor_read;
+
 #[cfg(test)]
 mod tests {
     use super::*;
