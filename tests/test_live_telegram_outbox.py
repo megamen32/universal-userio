@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from account_bindings import enroll
 from universal_userio.channels.live_telegram import (
     LiveTelegramOutbox,
     live_telegram_outbox_from_env,
@@ -85,13 +86,16 @@ def test_factory_builds_outbox_from_env(tmp_path):
 
 def test_telegram_source_approves_through_live_outbox(tmp_path):
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
+    account_ref = "telegram:fixture"
+    enroll(store, account_ref, "telegram")
     adapter = FakeAdapter()
     notice = RecordingOutbox()
     with SyncChannelRunner() as runner:
         live = LiveTelegramOutbox(adapter, runner=runner)
         service = UserIOService(store, Generator(), notice, telegram_outbox=live)
-        message = InboxMessage("telegram", "m-1", "12345", "hello", 1.0)
-        conversation_id, accepted = service.receive(message, route_id="telegram-reply")
+        message = InboxMessage("telegram", f"{account_ref}|12345:1", "12345", "hello", 1.0, peer_id="12345")
+        conversation_id, accepted = service.receive(message, route_id="telegram-reply",
+                                                    account_ref=account_ref)
         draft = service.propose(conversation_id, message)
         approved = service.approve(draft.id)
 
@@ -101,13 +105,15 @@ def test_telegram_source_approves_through_live_outbox(tmp_path):
     assert notice.calls == []
 
 
-def test_telegram_source_falls_back_to_notice_place_without_live_outbox(tmp_path):
+def test_bound_telegram_source_uses_declared_notice_place_outbox(tmp_path):
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
+    account_ref = "telegram:fixture"
+    enroll(store, account_ref, "telegram")
     notice = RecordingOutbox()
     service = UserIOService(store, Generator(), notice)
-    message = InboxMessage("telegram", "m-1", "12345", "hello", 1.0)
+    message = InboxMessage("telegram", f"{account_ref}|12345:1", "12345", "hello", 1.0, peer_id="12345")
 
-    conversation_id, _ = service.receive(message, route_id="telegram-reply")
+    conversation_id, _ = service.receive(message, route_id="telegram-reply", account_ref=account_ref)
     draft = service.propose(conversation_id, message)
     approved = service.approve(draft.id)
 

@@ -984,7 +984,11 @@ def handler(
                         if expected_name is not None and self.headers.get("Mcp-Name") != expected_name:
                             header_mismatch("Mcp-Name header is missing or does not match request name")
                             return
-                    response = json_rpc_response(surface, request, principal=principal, subscription_hub=subscriptions)
+                    response = json_rpc_response(
+                        surface, request, principal=principal, subscription_hub=subscriptions,
+                        # Only a browser on our own page sends this: it draws the rows as they are stored.
+                        compact=self.headers.get("Sec-Fetch-Site") != "same-origin",
+                    )
                     if isinstance(response, dict) and response.get("error", {}).get("code") == -32022 and http_version == MODERN_PROTOCOL_VERSION:
                         self._reply(400, response)
                         return

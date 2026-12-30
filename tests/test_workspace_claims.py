@@ -7,6 +7,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from account_bindings import enroll
 from universal_userio.contracts import InboxMessage
 from universal_userio.http_api import handler
 from universal_userio.mcp_catalog import TOOL_SPECS as MODULAR_TOOL_SPECS
@@ -986,10 +987,12 @@ def test_triage_settings_and_feedback_are_exposed_by_both_mcp_surfaces(tmp_path,
 
 def test_http_triage_contract_is_service_only_and_returns_stable_draft_ids(tmp_path) -> None:
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
+    account_ref = "telegram:fixture"
+    enroll(store, account_ref, "telegram")
     service = UserIOService(store, TriageGenerator(), Outbox())
     service.receive(
         InboxMessage("telegram", "42:1", "anna", "Вопрос", 1.0, conversation_kind="direct"),
-        route_id="telegram",
+        route_id="telegram", account_ref=account_ref,
     )
     with store._lock, store._connection:
         store._connection.execute('UPDATE workspace_events SET queued_at=0')

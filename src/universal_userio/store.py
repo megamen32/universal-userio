@@ -268,6 +268,7 @@ class SQLiteUserIOStore:
         )
         self._connection.row_factory = sqlite3.Row
         self._lock = threading.RLock()
+        self._account_listeners: list = []
         from .search import normalize
         self._connection.create_function("userio_search_text", 1, normalize, deterministic=True)
         with self._lock, self._connection:
@@ -874,6 +875,10 @@ class SQLiteUserIOStore:
                 credential_ref TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(user_id,id)
             );
+            CREATE TABLE IF NOT EXISTS legacy_default_account_enrollments (
+                user_id TEXT NOT NULL,provider TEXT NOT NULL CHECK(provider IN ('sms','chatgpt')),
+                PRIMARY KEY(user_id,provider)
+            );
             CREATE TABLE IF NOT EXISTS channel_routes (
                 user_id TEXT NOT NULL,source TEXT NOT NULL,route_id TEXT NOT NULL,
                 PRIMARY KEY(user_id,source,route_id)
@@ -1010,6 +1015,38 @@ class SQLiteUserIOStore:
             self._connection.execute("ALTER TABLE conversations ADD COLUMN account_ref TEXT NOT NULL DEFAULT ''")
         except Exception:  # column already exists
             pass
+        # Recover deterministic account ownership for conversations written before
+        # account_ref was stored. Leave genuinely ambiguous rows unbound so reply
+        # preparation can refuse with an actionable account-selection error.
+        legacy = self._connection.execute(
+            "SELECT user_id,id,source FROM conversations WHERE account_ref=''"
+        ).fetchall()
+        for row in legacy:
+            source = str(row["source"] or "")
+            candidates = []
+            if source.startswith("chatgpt:"):
+                candidates = self._connection.execute(
+                    "SELECT id FROM provider_accounts WHERE user_id=? AND provider='chatgpt' AND id=?",
+                    (row["user_id"], source),
+                ).fetchall()
+            elif source == "chatgpt":
+                candidates = self._connection.execute(
+                    "SELECT id FROM provider_accounts WHERE user_id=? AND provider='chatgpt' AND enabled=1",
+                    (row["user_id"],),
+                ).fetchall()
+            elif source == "sms":
+                candidates = self._connection.execute(
+                    "SELECT id FROM provider_accounts WHERE user_id=? AND provider='sms' AND enabled=1",
+                    (row["user_id"],),
+                ).fetchall()
+                exact = [candidate for candidate in candidates if str(candidate["id"]) == "sms"]
+                if exact:
+                    candidates = exact
+            if len(candidates) == 1:
+                self._connection.execute(
+                    "UPDATE conversations SET account_ref=? WHERE user_id=? AND id=? AND account_ref=''",
+                    (str(candidates[0]["id"]), row["user_id"], row["id"]),
+                )
         for column in ("conversation_kind TEXT NOT NULL DEFAULT 'unknown'", "peer_id TEXT NOT NULL DEFAULT ''"):
             try:
                 self._connection.execute(f"ALTER TABLE conversations ADD COLUMN {column}")
@@ -1958,6 +1995,64 @@ class SQLiteUserIOStore:
                     int(can_read), int(can_reply), credential_ref, int(enabled),
                 ),
             )
+        self._account_changed(self._user(user_id), account_id)
+
+    def enroll_legacy_default_account(
+        self, *, provider: str, display_name: str, credential_ref: str,
+        user_id: str | None = None,
+    ) -> bool:
+        """Consider an automatic built-in account once, not after explicit removal.
+
+        Claim the per-user/provider marker before checking for existing accounts,
+        in the same write transaction as a possible insert. An existing row
+        (including disabled, ambiguous, or colliding IDs) is never replaced.
+        Historical removals before this marker existed cannot be inferred.
+        """
+        if provider not in {'sms', 'chatgpt'} or not credential_ref.strip():
+            raise ValueError('unsupported legacy default account')
+        uid = self._user(user_id)
+        with self._lock, self._connection:
+            considered = self._connection.execute(
+                """INSERT OR IGNORE INTO legacy_default_account_enrollments(user_id,provider)
+                SELECT ?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?)""",
+                (uid, provider, uid),
+            ).rowcount == 1
+            if not considered:
+                return False
+            enrolled = self._connection.execute(
+                """INSERT INTO provider_accounts
+                (user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled)
+                SELECT ?,?,?,?,1,1,?,1
+                WHERE NOT EXISTS(SELECT 1 FROM provider_accounts
+                                 WHERE user_id=? AND (provider=? OR id=?))""",
+                (uid, provider, provider, display_name, credential_ref, uid, provider, provider),
+            ).rowcount == 1
+        if enrolled:
+            self._account_changed(uid, provider)
+        return enrolled
+
+    def add_account_listener(self, listener) -> None:
+        """Call listener(user_id, account_id) after each enrollment or removal.
+
+        A listener that returns False is dropped.
+        """
+        with self._lock:
+            self._account_listeners.append(listener)
+
+    def _account_changed(self, user_id: str, account_id: str) -> None:
+        with self._lock:
+            listeners = list(self._account_listeners)
+        gone = [listener for listener in listeners if listener(user_id, account_id) is False]
+        if gone:
+            with self._lock:
+                self._account_listeners[:] = [item for item in self._account_listeners if item not in gone]
+
+    def account_keys(self) -> list[tuple[str, str]]:
+        """Every enrolled (user_id, account_id), for binding at startup."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT user_id,id FROM provider_accounts ORDER BY user_id,id").fetchall()
+        return [(row["user_id"], row["id"]) for row in rows]
 
     def accounts(self, *, user_id: str | None = None) -> list[dict[str, object]]:
         with self._lock:
@@ -2005,11 +2100,23 @@ class SQLiteUserIOStore:
         return str(row[0]) if row is not None else ''
 
     def delete_account(self, account_id: str, *, user_id: str | None = None) -> bool:
+        uid = self._user(user_id)
         with self._lock, self._connection:
-            return self._connection.execute(
+            # Explicit removal of a legacy provider is durable even if its
+            # configured default has not yet been considered at startup.
+            self._connection.execute(
+                """INSERT OR IGNORE INTO legacy_default_account_enrollments(user_id,provider)
+                SELECT user_id,provider FROM provider_accounts
+                WHERE user_id=? AND id=? AND provider IN ('sms','chatgpt')""",
+                (uid, account_id),
+            )
+            deleted = self._connection.execute(
                 "DELETE FROM provider_accounts WHERE user_id=? AND id=?",
-                (self._user(user_id), account_id),
+                (uid, account_id),
             ).rowcount == 1
+        if deleted:
+            self._account_changed(uid, account_id)
+        return deleted
 
     def set_rule(
         self, *, identity_id: str, source: str, route_id: str, mode: str,

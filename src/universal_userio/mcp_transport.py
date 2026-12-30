@@ -8,6 +8,7 @@ from collections import defaultdict, deque
 from threading import Condition
 
 from .contracts import UserPrincipal
+from .mcp_compaction import COMPACTION_NOTE, compact_tool_result
 from .mcp_surface import TOOL_SPECS, UserIOMcpSurface
 from .mcp_annotations import tool_annotations
 from .error_formatting import format_tool_error, validate_tool_arguments
@@ -19,6 +20,9 @@ SUPPORTED_MODERN_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION]
 # on the legacy path instead of being rejected as a modern client.
 LEGACY_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"]
 _SERVER_INFO = {"name": "universal-userio", "version": "0.2.0"}
+_INSTRUCTIONS = (
+    "UserIO reads user-owned conversations and exposes bounded message media to MCP tools. " + COMPACTION_NOTE
+)
 
 
 class ResourceSubscriptionHub:
@@ -54,7 +58,8 @@ class ResourceSubscriptionHub:
 
 # REMOVE_AFTER 2027-03-21: replace old Python MCP JSON-RPC dispatch envelope after Rust protocol/schema/notification parity.
 def json_rpc_response(
-    surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None, subscription_hub: ResourceSubscriptionHub | None = None
+    surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None, subscription_hub: ResourceSubscriptionHub | None = None,
+    compact: bool = True,
 ) -> dict[str, Any] | None:
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
         return _error(None, -32600, "Invalid Request")
@@ -95,7 +100,7 @@ def json_rpc_response(
                     **({"resources": {}} if can_read else {}),
                 },
                 "_meta": {"io.modelcontextprotocol/serverInfo": _SERVER_INFO},
-                "instructions": "UserIO reads user-owned conversations and exposes bounded message media to MCP tools.",
+                "instructions": _INSTRUCTIONS,
                 "ttlMs": 300000,
                 "cacheScope": "private" if principal is not None else "public",
             }
@@ -109,6 +114,7 @@ def json_rpc_response(
             result = {
                 "protocolVersion": protocol,
                 "serverInfo": _SERVER_INFO,
+                "instructions": _INSTRUCTIONS,
                 "capabilities": {
                     "tools": {"listChanged": False},
                     "resources": {"subscribe": can_subscribe, "listChanged": False},
@@ -147,6 +153,8 @@ def json_rpc_response(
             if method == "tools/call":
                 result = dict(result)
                 media_blocks = result.pop("_mcp_content_blocks", [])
+                if compact:
+                    result = compact_tool_result(params.get("name"), result)
                 content = [{
                     "type": "text",
                     "text": json.dumps(result, ensure_ascii=False, separators=(",", ":")),

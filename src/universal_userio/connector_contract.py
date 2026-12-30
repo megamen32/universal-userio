@@ -141,6 +141,10 @@ class ConnectorRegistry:
         self.local_messenger_factories = {}
         self.http_file_send_policies = {}
         self.draft_upload_factories = {}
+        # Built-in connectors bound once per enrolled account, by kind
+        # ('reply', 'outbox', 'messenger', 'history'); see account_binding.
+        self.bindings = {}
+        self.route_outbox = None  # the configured outbox of route-only conversations
 
     @property
     def read_evaluator(self):
@@ -161,38 +165,25 @@ class ConnectorRegistry:
         policy = self.http_file_send_policies.get(conversation.get('source'))
         return policy(user_id, account_ref, conversation) if policy else None
 
-    # REMOVE_AFTER 2027-01-17: remove unregistered local messenger action selection, including
-    # injected direct providers; expose each owned provider's actions through registered capabilities.
+    def bound(self, user_id, account_ref, kind):
+        return self.bindings.get((user_id, account_ref), {}).get(kind)
+
     def select_local_messenger(self, user_id, account_ref, account, injected=None):
+        """Only a provider bound to this enrolled account, never one built per request."""
         if self.has_account(user_id, account_ref):
             return None
-        factory = self.local_messenger_factories.get(account['provider'])
-        return factory(user_id, account_ref, account, injected) if factory else injected
+        bound = self.bound(user_id, account_ref, 'messenger')
+        # A connector-backed MAX account replaces the service-wide MAX provider.
+        preferred = bound is not None and (injected is None or account['provider'] == 'max')
+        return bound if preferred else injected
 
-    # REMOVE_AFTER 2027-01-17: remove per-request local history factory selection; register
-    # account-scoped history.refresh capability with the same connector registry used for actions.
     def select_local_history(self, store, user_id, account_ref):
         if self.has_account(user_id, account_ref):
             return None
         account = next((a for a in store.accounts(user_id=user_id) if a['id'] == account_ref), None)
         if not account or not account['enabled'] or 'read' not in account['capabilities']:
             return None
-        factory = self.local_history_factories.get(account['provider'])
-        return factory(user_id, account_ref, account) if factory else None
-
-    # REMOVE_AFTER 2027-01-17: delete LegacyHistoryConnector direct-provider compatibility route;
-    # registered history.refresh must project exact account/peer/message IDs and preserve pagination.
-    def select_legacy_history(self, store, user_id, account_ref, provider):
-        if self.has_account(user_id, account_ref):
-            return None
-        account=next((a for a in store.accounts(user_id=user_id) if a['id']==account_ref),None)
-        if (not account or not account['enabled'] or 'read' not in account['capabilities']
-                or getattr(provider,'authorized_user',user_id)!=user_id
-                or not callable(getattr(provider,'history',None))
-                or not callable(getattr(provider,'import_projection',None))):
-            return None
-        from .legacy_history_connector import LegacyHistoryConnector
-        return LegacyHistoryConnector(store,provider,user_id,account_ref)
+        return self.bound(user_id, account_ref, 'history')
 
     def select_local_media(self, store, user_id, account_ref, source, operation, *, presentation=False):
         if self.has_account(user_id, account_ref) and not presentation:

@@ -1,6 +1,7 @@
 """Offline ChatGPT draft-only / scoped approval regression without HTTP or browser traffic."""
 import pytest
 
+from account_bindings import enroll
 from universal_userio.adapters import ChatGPTWebChannelAdapter, ChatGPTCDPChannelAdapter
 from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
@@ -27,6 +28,7 @@ def test_cdp_send_only_stages_and_approve_is_idempotent(tmp_path):
     store = SQLiteUserIOStore(tmp_path / "cdp.sqlite3")
     outbox = Outbox()
     service = UserIOService(store, Generator(), outbox)
+    enroll(store, "chatgpt", "chatgpt")
     class Cdp:
         def __init__(self):
             self.calls = []
@@ -53,6 +55,7 @@ def test_web_account_scoped_draft_binds_original_account(tmp_path, monkeypatch):
     store = SQLiteUserIOStore(tmp_path / "web.sqlite3")
     outbox = Outbox()
     service = UserIOService(store, Generator(), outbox)
+    enroll(store, "chatgpt:work", "chatgpt")
     from universal_userio import adapters
     monkeypatch.setattr(adapters, "_chatgpt_accounts", lambda *_: {"work": []})
     monkeypatch.setattr(adapters, "_chatgpt_resolve_account", lambda *_: "work")
