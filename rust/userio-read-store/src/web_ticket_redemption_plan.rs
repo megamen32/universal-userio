@@ -174,3 +174,7 @@ pub(crate) fn plan_ticket_consumption<'a>(
 #[cfg(test)]
 #[path = "web_ticket_redemption_plan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "web_ticket_transaction_fixture_tests.rs"]
+mod transaction_fixture_tests;
