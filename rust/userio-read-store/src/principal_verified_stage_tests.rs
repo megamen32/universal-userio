@@ -612,3 +612,35 @@ fn actual_private_http_dispatch_preserves_existing_facts_and_denials() {
     let missing = ReadStore { connection: database(Scenario::MissingStoredTable).connection };
     assert!(matches!(missing.observe_http_credentials(&policy,&[("authorization","Bearer fictional-foreign"),("cookie",&cookie)],10.0,denied), Err(HttpCredentialError::Stored(_))));
 }
+
+#[test]
+fn actual_private_proxy_stage_requires_legacy_route_and_exact_headers() {
+    use crate::{
+        auth_startup_config::fictional_auth_startup_with_proxy,
+        http_credential_dispatch::{HttpCredentialError, ObservedHttpCredential},
+        ReadStore,
+    };
+    let store = ReadStore { connection: database(Scenario::Normal).connection };
+    let policy = fictional_auth_startup_with_proxy(SERVICE, "", Some("fictional-proxy")).unwrap();
+    let allowed = Some(ProxyRouteEligibility::Allowed);
+    let denied = Some(ProxyRouteEligibility::Denied);
+    let exact = [("X-UserIO-Authenticated", "1"), ("X-UserIO-Proxy-Token", "fictional-proxy")];
+    let matched = store.observe_http_credentials(&policy, &exact, 10.0, allowed).unwrap().unwrap();
+    assert_eq!(matched.origin(), PrincipalOrigin::TrustedProxy);
+    assert!(matches!(matched.principal(), ObservedHttpCredential::Proxy(_)));
+    assert!(matches!(store.observe_http_credentials(&policy, &exact, 10.0, denied), Ok(None)));
+    assert!(matches!(store.observe_http_credentials(&policy, &exact, 10.0, None), Err(HttpCredentialError::ProxyUnavailable)));
+
+    let wrong = [("X-UserIO-Authenticated", "1"), ("X-UserIO-Proxy-Token", "fictional-foreign")];
+    assert!(matches!(store.observe_http_credentials(&policy, &wrong, 10.0, allowed), Ok(None)));
+    let no_marker = [("X-UserIO-Proxy-Token", "fictional-proxy")];
+    assert!(matches!(store.observe_http_credentials(&policy, &no_marker, 10.0, allowed), Ok(None)));
+    let ambiguous = [exact[0], exact[1], ("x-userio-proxy-token", "fictional-foreign")];
+    assert!(matches!(store.observe_http_credentials(&policy, &ambiguous, 10.0, allowed), Err(HttpCredentialError::ProxyHeaderRefused)));
+    let ambiguous_marker = [exact[0], exact[1], ("x-userio-authenticated", "0")];
+    assert!(matches!(store.observe_http_credentials(&policy, &ambiguous_marker, 10.0, allowed), Err(HttpCredentialError::ProxyHeaderRefused)));
+    let disabled = fictional_auth_startup_with_proxy(SERVICE, "", None).unwrap();
+    assert!(matches!(store.observe_http_credentials(&disabled, &ambiguous, 10.0, allowed), Ok(None)));
+    let visitor = fictional_auth_startup_with_proxy(SERVICE, "visitor.invalid", Some("fictional-proxy")).unwrap();
+    assert!(matches!(store.observe_http_credentials(&visitor, &[exact[0], exact[1], ("host", "visitor.invalid")], 10.0, allowed), Err(HttpCredentialError::VisitorUnavailable)));
+}

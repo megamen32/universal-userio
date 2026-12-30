@@ -1,11 +1,11 @@
 //! Private composition of actual credential observations in legacy lazy order.
 //! No admitted owner, permission, session mint, public route or listener.
-//! Unsupported lower effects remain unavailable; no synthetic fallback.
+//! Unsupported visitor effects and unknown proxy policy remain unavailable.
 
 use crate::{
     auth_startup_config::SelectedAuthStartup,
     configured_auth_match::{
-        ConfiguredAuthMatchError, ConfiguredServiceMatch, ProxyRouteEligibility,
+        ConfiguredAuthMatchError, ConfiguredServiceMatch, ProxyRouteEligibility, TrustedProxyMatch,
     },
     principal_resolution::{resolve, ResolvedPrincipal, StageResult, VerifiedPrincipalStages},
     private_stored_token::{match_stored_bearer, StoredTokenError, VerifiedStoredToken},
@@ -20,6 +20,7 @@ pub(crate) enum ObservedHttpCredential<'s> {
     Configured(ConfiguredServiceMatch),
     Stored(VerifiedStoredToken<'s>),
     Web(ObservedWebSession),
+    Proxy(TrustedProxyMatch),
 }
 
 #[derive(Debug)]
@@ -30,6 +31,8 @@ pub(crate) enum HttpCredentialError {
     Web(WebSessionStageError),
     VisitorUnavailable,
     ProxyUnavailable,
+    ProxyHeaderRefused,
+    Proxy(ConfiguredAuthMatchError),
 }
 
 struct CredentialStages<'s, 'h> {
@@ -37,6 +40,9 @@ struct CredentialStages<'s, 'h> {
     policy: &'s SelectedAuthStartup,
     credentials: RequestCredentialSelection<'h>,
     hosts: Vec<&'h str>,
+    proxy_route: Option<ProxyRouteEligibility>,
+    proxy_markers: Vec<&'h str>,
+    proxy_tokens: Vec<&'h str>,
     now: f64,
 }
 
@@ -84,8 +90,31 @@ impl<'s> VerifiedPrincipalStages for CredentialStages<'s, '_> {
     }
 
     fn trusted_proxy(&mut self) -> StageResult<Self::Principal, Self::Error> {
-        // No trusted route adapter or proxy owner lookup is installed here.
-        Err(HttpCredentialError::ProxyUnavailable)
+        let Some(route) = self.proxy_route else {
+            return Err(HttpCredentialError::ProxyUnavailable);
+        };
+        if route != ProxyRouteEligibility::Allowed || !self.policy.proxy_configured() {
+            return Ok(None);
+        }
+        // Ambiguity is a refusal, not an inferred trusted route or credential.
+        if self.proxy_markers.len() > 1 {
+            return Err(HttpCredentialError::ProxyHeaderRefused);
+        }
+        let marker = self.proxy_markers.first().copied();
+        if marker != Some("1") {
+            return Ok(None);
+        }
+        if self.proxy_tokens.len() > 1 {
+            return Err(HttpCredentialError::ProxyHeaderRefused);
+        }
+        self.policy
+            .match_proxy(
+                route,
+                marker,
+                self.proxy_tokens.first().copied().unwrap_or(""),
+            )
+            .map(|matched| matched.map(ObservedHttpCredential::Proxy))
+            .map_err(HttpCredentialError::Proxy)
     }
 }
 
@@ -107,6 +136,21 @@ impl ReadStore {
             hosts: headers
                 .iter()
                 .filter_map(|(name, value)| name.eq_ignore_ascii_case("host").then_some(*value))
+                .collect(),
+            proxy_route,
+            proxy_markers: headers
+                .iter()
+                .filter_map(|(name, value)| {
+                    name.eq_ignore_ascii_case("x-userio-authenticated")
+                        .then_some(*value)
+                })
+                .collect(),
+            proxy_tokens: headers
+                .iter()
+                .filter_map(|(name, value)| {
+                    name.eq_ignore_ascii_case("x-userio-proxy-token")
+                        .then_some(*value)
+                })
                 .collect(),
             now,
         };

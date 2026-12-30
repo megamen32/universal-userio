@@ -38,6 +38,10 @@ impl SelectedAuthStartup {
         configured_service_match(authorization, &self.service)
     }
 
+    pub(crate) fn proxy_configured(&self) -> bool {
+        !self.proxy.is_empty()
+    }
+
     pub(crate) fn match_proxy(
         &self,
         route: ProxyRouteEligibility,
@@ -98,11 +102,20 @@ pub(crate) fn fictional_auth_startup(
     service: &str,
     visitors: &str,
 ) -> Result<SelectedAuthStartup, AuthStartupError> {
+    fictional_auth_startup_with_proxy(service, visitors, None)
+}
+
+#[cfg(test)]
+pub(crate) fn fictional_auth_startup_with_proxy(
+    service: &str,
+    visitors: &str,
+    proxy: Option<&str>,
+) -> Result<SelectedAuthStartup, AuthStartupError> {
     select_auth_startup(|name| {
         Ok(match name {
             SERVICE => Some(OsString::from(service)),
             VISITORS => Some(OsString::from(visitors)),
-            PROXY => None,
+            PROXY => proxy.map(OsString::from),
             _ => unreachable!(),
         })
     })
