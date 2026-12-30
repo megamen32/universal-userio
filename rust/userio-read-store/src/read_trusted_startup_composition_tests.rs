@@ -2,6 +2,8 @@ use super::super::{select_startup, DATABASE, IMAGE_MODEL, RELEASE, TEXT_MODEL};
 use super::*;
 #[path = "read_runtime_reading_preference_tests.rs"]
 mod reading_preference;
+#[path = "read_runtime_analysis_policy_tests.rs"]
+mod analysis_policy;
 use crate::{
     core_read_dependency_plan::ReadCoreRequirement,
     core_read_schema::{ReadSchemaIssue, ReadSchemaTable},

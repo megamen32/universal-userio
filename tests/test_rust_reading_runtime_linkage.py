@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1] / "rust/userio-read-store/src"
 def test_existing_verified_reading_route_has_exact_concrete_store_dependency():
     concrete = (ROOT / "concrete_owner_read_service.rs").read_text()
     guard = re.search(
-        r'if method != "GET"\s*\|\|\s*!matches!\(\s*path,([^)]*)\)',
+        r'if method != "GET"\s*\|\|\s*\(\s*!matches!\(\s*path,([^)]*)\)',
         concrete,
     )
     assert guard, "existing literal concrete-route dependency guard missing"

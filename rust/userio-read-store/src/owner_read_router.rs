@@ -335,6 +335,12 @@ fn project_list(
     }
 }
 
+/// Existing literal analysis-policy route classifier, used only to select
+/// same-store dependencies and route before the unchanged exact owner checks.
+pub(crate) fn is_analysis_policy_path(path: &str) -> bool {
+    path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy")
+}
+
 /// `path` is the parsed, not yet percent-decoded path (like urlparse.path), and
 /// `decoded_query` contains all decoded pairs including empty values. Only the listed
 /// actual paths are supported. The complete legacy URL parser and full Unicode
@@ -463,7 +469,7 @@ pub(crate) fn route_owner_get<'a>(
         };
         return project_list(rows, enrichment);
     }
-    if path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy") {
+    if is_analysis_policy_path(path) {
         let refusal = |error_kind| match error_kind {
             OwnerReadError::Denied => error(403, "forbidden"),
             OwnerReadError::ReadCapabilityDisabled => error(403, "read_capability_disabled"),
