@@ -7,22 +7,22 @@ use subtle::ConstantTimeEq;
 /// Python hmac.compare_digest(str,str) refuses non-ASCII. A comparison that
 /// cannot be performed is not a no-match and must not enable a lower stage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConfiguredAuthMatchError {
+pub(crate) enum ConfiguredAuthMatchError {
     NonAsciiComparison,
 }
 
 /// A configured service bearer match, not a principal or permission.
 #[derive(Debug, Eq, PartialEq)]
-pub struct ConfiguredServiceMatch(());
+pub(crate) struct ConfiguredServiceMatch(());
 
 /// A distinct trusted-proxy match, never a service-account match.
 #[derive(Debug, Eq, PartialEq)]
-pub struct TrustedProxyMatch(());
+pub(crate) struct TrustedProxyMatch(());
 
 /// Supplied only from the existing internal route eligibility decision.
 /// A marker/header or request parameter cannot grant route eligibility.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProxyRouteEligibility {
+pub(crate) enum ProxyRouteEligibility {
     Allowed,
     Denied,
 }
@@ -36,7 +36,7 @@ fn compare_ascii(presented: &str, expected: &str) -> Result<bool, ConfiguredAuth
 
 /// Exactly Python's configured service-token branch before any personal bearer
 /// or cookie handling. No strip, case folding, or alternate header syntax.
-pub fn configured_service_match(
+pub(crate) fn configured_service_match(
     authorization: &str,
     configured_token: &str,
 ) -> Result<Option<ConfiguredServiceMatch>, ConfiguredAuthMatchError> {
@@ -50,7 +50,7 @@ pub fn configured_service_match(
 /// Exactly Python's final trusted-proxy branch, after higher stages decline.
 /// Empty configuration, ineligible route or non-exact marker short-circuit
 /// before comparing. Match does not supply an owner or set any privilege flag.
-pub fn trusted_proxy_match(
+pub(crate) fn trusted_proxy_match(
     route: ProxyRouteEligibility,
     authenticated_marker: Option<&str>,
     presented_proxy_token: &str,
