@@ -17,6 +17,9 @@ mod owner_read_router;
 // Private release identity projection, awaiting trusted startup/admission.
 #[allow(dead_code)]
 mod runtime_identity;
+// Private startup file adapter; no actual runtime composition.
+#[allow(dead_code)]
+mod runtime_identity_file;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;
