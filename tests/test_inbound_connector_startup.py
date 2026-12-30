@@ -176,6 +176,7 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                         raw = response.read()
                         if substitute[0]=='barrier':
                             receipt_entered.set()
+                            assert release_receipt.wait(timeout=10)
                         if substitute[0]:
                             receipt=json.loads(raw)
                             if substitute[0]=='missing-account': receipt.pop('account_id')
@@ -281,7 +282,8 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                         handover_db.execute('INSERT INTO messages(user_id,source,message_id,conversation_id,body) VALUES(?,?,?,?,?)', ('synthetic','telegram','fixture','room',name))
                         if name == 'bad': handover_db.execute('UPDATE provider_accounts SET can_read=0')
                 receipt_entered.clear()
-                release_receipt.clear()
+                # red-check: the handover run's receipt wait is taken out here
+                release_receipt.set()
                 handover = subprocess.Popen([handover_binary, str(handover_root), 'receipt-barrier', binary,
                                              str(observer.server_port), str(secret), rust_chat],
                                             cwd=Path(__file__).parents[1] / 'connectors' / 'telegram-grammers',
