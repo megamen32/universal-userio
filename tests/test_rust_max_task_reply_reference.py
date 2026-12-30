@@ -12,16 +12,7 @@ from test_rust_poll_task_association_reference import insert
 from test_poll_observation_sql_fixture import seed, SCOPE
 
 
-@pytest.mark.parametrize("row_owner,two,mirror,valid_hash,expected",[
-    ("fixture-owner",False,True,True,{"status":"linked","reason":"exact_replied_to_operation",
-        "task_id":"task","operation_id":"op-one","contact_id":"contact","source_namespace":"namespace",
-        "source_id":"catalog","provider_message_id":"99"}),
-    ("fixture-owner",True,True,True,{"status":"unresolved","reason":"multiple_exact_operation_receipts"}),
-    ("foreign-owner",False,True,True,{"status":"denied","reason":"orphan_reply_target"}),
-    ("fixture-owner",False,False,True,{"status":"unresolved","reason":"no_exact_replied_to_operation"}),
-    ("fixture-owner",False,True,False,{"status":"unresolved","reason":"no_exact_replied_to_operation"}),
-])
-def test_actual_max_scope_and_receipt_lookup(row_owner,two,mirror,valid_hash,expected):
+def reference(row_owner,two,mirror,valid_hash,project=None):
     store=SQLiteUserIOStore(":memory:")
     db=store._connection
     scope={**SCOPE,"user_id":"fixture-owner","channel":"max","message_id":"fixture-in",
@@ -60,11 +51,26 @@ def test_actual_max_scope_and_receipt_lookup(row_owner,two,mirror,valid_hash,exp
             insert(db,"task_mandate_draft_claims",user_id=row_owner,draft_id=draft,mandate_id="mandate",operation_id=op,
                 qualification_id="qualification",operation_hash=sha(raw) if valid_hash else 'incorrect',binding_hash="binding",created_at=1)
         db.commit()
+        if project is not None:
+            return project(store,db,scope)
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         actual=UserIOService.task_reply_association_for_message(SimpleNamespace(_store=store),
             conversation_id=conversation,message_id=scope["message_id"],user_id=scope["user_id"])
-        assert actual==expected
         db.commit()
+        return actual
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("row_owner,two,mirror,valid_hash,expected",[
+    ("fixture-owner",False,True,True,{"status":"linked","reason":"exact_replied_to_operation",
+        "task_id":"task","operation_id":"op-one","contact_id":"contact","source_namespace":"namespace",
+        "source_id":"catalog","provider_message_id":"99"}),
+    ("fixture-owner",True,True,True,{"status":"unresolved","reason":"multiple_exact_operation_receipts"}),
+    ("foreign-owner",False,True,True,{"status":"denied","reason":"orphan_reply_target"}),
+    ("fixture-owner",False,False,True,{"status":"unresolved","reason":"no_exact_replied_to_operation"}),
+    ("fixture-owner",False,True,False,{"status":"unresolved","reason":"no_exact_replied_to_operation"}),
+])
+def test_actual_max_scope_and_receipt_lookup(row_owner,two,mirror,valid_hash,expected):
+    assert reference(row_owner,two,mirror,valid_hash)==expected

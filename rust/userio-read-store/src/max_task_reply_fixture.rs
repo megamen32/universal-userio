@@ -406,3 +406,6 @@ fn positive_only_exact_historical_receipt_and_mirror() {
         Ok(Some(outcome("unresolved", "no_exact_replied_to_operation")))
     );
 }
+
+#[path = "max_message_read_fixture.rs"]
+mod message_projection;
