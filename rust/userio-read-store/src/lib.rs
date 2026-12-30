@@ -70,6 +70,10 @@ mod search_exact_revalidation;
 mod search_fuzzy_page;
 #[allow(dead_code)]
 mod search_fuzzy_deadline;
+#[allow(dead_code)]
+mod search_fuzzy_revalidation;
+#[allow(dead_code)]
+mod search_coverage_projection;
 // Private search request parameters; unsupported match modes remain refused.
 #[allow(dead_code)]
 mod search_request_params;

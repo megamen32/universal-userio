@@ -31,6 +31,8 @@ mod search_score;
 // Private bounded fuzzy ranking; actual complete page evidence required.
 #[allow(dead_code)]
 mod search_fuzzy_rank;
+// Narrow pure live-score reuse across the internal read-store crate.
+pub use search_fuzzy_rank::matches_ranked_fuzzy_distance;
 mod search_fuzzy_coordinator;
 // Internal accessible HTML event projection; tokenizer not activated.
 #[allow(dead_code)]

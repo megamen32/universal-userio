@@ -121,6 +121,14 @@ fn score_candidate(tokens: &[&str], text: &str) -> Option<usize> {
     fuzzy_score(tokens, &exact, &words)
 }
 
+/// The same indexed scoring kernel for independently reread live text.
+/// No identity, authorization, coverage or ranking claim is made here.
+pub fn matches_ranked_fuzzy_distance(tokens: &[&str], text: &str, distance: usize) -> bool {
+    validate_tokens(tokens).is_ok()
+        && text.len() <= MAX_ROW_BYTES
+        && score_candidate(tokens, text) == Some(distance)
+}
+
 impl<'a> FuzzyRanker<'a> {
     pub(crate) fn new(
         tokens: &'a [&'a str],
