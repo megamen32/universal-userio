@@ -261,3 +261,112 @@ def test_three_actual_legacy_stages_share_one_readonly_database_and_stop_lazily(
                 with pytest.raises(UnresolvedVisitor):
                     observe("Bearer fictional-absent")
                 assert calls == ["authenticate_token", "oauth_session_user", "visitor"]
+
+
+def test_exact_legacy_disabled_visitor_can_reach_only_internal_proxy_gate():
+    """Actual legacy read-only lookup and fallback, with visitor effects stopped."""
+    import hmac
+    import json
+    import re
+    import pytest
+    from urllib.parse import urlparse
+    tree = ast.parse((ROOT / "src/universal_userio/http_api.py").read_text())
+    handler = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "handler")
+    assignment = next(node for node in handler.body if isinstance(node, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == "auto_account_hosts" for t in node.targets))
+    get = method(tree, "do_GET")
+    # Independent immutable callsite observations: route flags are internally
+    # supplied by the existing code, never derived from any request header.
+    def internal_flag(target):
+        nodes = [node for node in get.body if isinstance(node, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == target for t in node.targets)
+                 and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
+                 and node.value.func.attr == "_principal"]
+        assert len(nodes) == 1
+        keywords = {kw.arg: ast.literal_eval(kw.value) for kw in nodes[0].value.keywords}
+        return nodes[0].lineno, keywords.get("allow_proxy", False)
+    first, denied = internal_flag("restricted")
+    last, allowed = internal_flag("principal")
+    assert first < last and denied is False and allowed is True
+    visitor = json.loads((ROOT / "rust/userio-read-store/tests/fixtures/anonymous_visitor_plan.json").read_text())
+    proxy = json.loads((ROOT / "rust/userio-read-store/tests/fixtures/configured_auth_match.json").read_text())
+    by_name = {c["name"]: c for c in visitor["host_cases"] + visitor["request_cases"]}
+    proxy_by_name = {c["name"]: c for c in proxy}
+    class UnresolvedEffect(Exception):
+        pass
+    calls = []
+    def stop_effect(*args):
+        calls.append("visitor-effect")
+        raise UnresolvedEffect
+    store_tree = ast.parse((ROOT / "src/universal_userio/store.py").read_text())
+    names = ["_token_hash", "_authenticate_token", "authenticate_token", "oauth_session_user", "owner"]
+    methods = [method(store_tree, n) for n in names]
+    methods[0].decorator_list = []
+    scope = {"hashlib": hashlib, "json": json, "UserPrincipal": UserPrincipal,
+             "time": SimpleNamespace(time=lambda:10.0)}
+    exec(compile(ast.Module(body=methods, type_ignores=[]), "<unchanged legacy reads>", "exec"), scope)
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+            CREATE TABLE oauth_sessions(session_hash BLOB PRIMARY KEY,user_id TEXT NOT NULL,expires_at REAL NOT NULL);
+            CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
+                revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+            INSERT INTO users VALUES('fictional-service-owner','fixture-service','owner');
+            INSERT INTO settings VALUES('service_owner_user_id','fictional-service-owner');
+        """)
+        connection.execute("PRAGMA query_only=ON")
+        store = SimpleNamespace(_connection=connection,_lock=RLock(),_token_hash=scope["_token_hash"],
+                                create_anonymous_visitor=stop_effect)
+        for name in names[1:]:
+            setattr(store,name,scope[name].__get__(store))
+        owner = store.owner
+        def observed_owner():
+            calls.append("owner")
+            return owner()
+        store.owner = observed_owner
+        sentinel_cache = object()
+        def observe(visitor_name, proxy_name, route):
+            calls.clear()
+            v, p = by_name[visitor_name], proxy_by_name[proxy_name]
+            functions = [method(tree,n) for n in ("_request_hostname","_auto_account_enabled",
+                "_auto_account_principal","_cookie_principal","_principal")]
+            context = {"os":SimpleNamespace(environ={"USERIO_AUTO_ACCOUNT_HOSTS":v["config"]}),
+                       "urlparse":urlparse,"SimpleCookie":SimpleCookie,"CookieError":CookieError,"re":re,
+                       "UserPrincipal":UserPrincipal,"hmac":hmac,"token":"fictional-stage-service",
+                       "trusted_proxy_token":p["proxy_token"],"service":SimpleNamespace(_store=store),
+                       "auto_account_cookie_name":"userio_visitor","auto_account_cookie_lifetime":31536000,
+                       "secrets":SimpleNamespace(token_urlsafe=stop_effect)}
+            exec(compile(ast.Module(body=[assignment,*functions],type_ignores=[]),
+                         "<unchanged legacy visitor and proxy>", "exec"),context)
+            headers={"Host":v["headers"][0] if v["headers"] else "",
+                     "Cookie":v.get("cookie",""),"X-UserIO-Proxy-Token":p["proxy_header"]}
+            if p["marker"] is not None:
+                headers["X-UserIO-Authenticated"]=p["marker"]
+            req=SimpleNamespace(headers=headers)
+            if v.get("cached",False):
+                req._auto_account_principal_value=sentinel_cache
+            for fn in functions:
+                setattr(req,fn.name,context[fn.name].__get__(req))
+            return req._principal(allow_proxy=route)
+        for visit in ("default empty config","exact host not suffix","disabled host even cached"):
+            assert observe(visit,"proxy exact",allowed)==UserPrincipal("fictional-service-owner","fixture-service","owner")
+            assert calls==["owner"]
+            assert observe(visit,"proxy exact",denied) is None
+            assert calls==[]
+        for proxy_case in ("proxy marker missing","proxy no trim","proxy configuration missing"):
+            assert observe("default empty config",proxy_case,allowed) is None
+            assert calls==[]
+        with pytest.raises(TypeError):
+            observe("default empty config","non ASCII proxy comparison unavailable",allowed)
+        assert calls==[]
+        # Every enabled legacy visitor branch stops before proxy, including
+        # valid cookie and fresh-value prerequisites; cache is also earlier,
+        # but our Rust test refuses to assert any actual cache authority.
+        for visit in ("normalized explicit host","valid lower bound cookie","missing cookie","malformed port refused"):
+            with pytest.raises(UnresolvedEffect):
+                observe(visit,"proxy exact",allowed)
+            assert calls==["visitor-effect"]
+        assert observe("existing request cache","proxy exact",allowed) is sentinel_cache
+        assert calls==[]

@@ -2,10 +2,12 @@
 //! Fictional database and configured value live solely in this fixture.
 //! No public auth adapter, principal admission or unsupported-stage fallback.
 use crate::{
+    anonymous_visitor_plan::{plan_visitor_request, AutoAccountHosts, VisitorRequestStep},
     configured_auth_match::{
-        configured_service_match, ConfiguredAuthMatchError, ConfiguredServiceMatch,
+        configured_service_match, trusted_proxy_match, ConfiguredAuthMatchError,
+        ConfiguredServiceMatch, ProxyRouteEligibility, TrustedProxyMatch,
     },
-    principal_resolution::{resolve, PrincipalOrigin, StageResult, VerifiedPrincipalStages},
+    principal_resolution::{resolve, PrincipalOrigin, ResolvedPrincipal, StageResult, VerifiedPrincipalStages},
     private_stored_token::{match_stored_bearer, Scope, StoredTokenError, VerifiedStoredToken},
     private_token_digest::credential_digest,
 };
@@ -24,6 +26,14 @@ enum FixtureVerified<'s> {
     },
     Stored(VerifiedStoredToken<'s>),
     Web(CookieStage),
+    Proxy {
+        _matched: TrustedProxyMatch,
+        owner_id: String,
+        username: String,
+        role: String,
+        service_account: bool,
+        read_only: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -33,6 +43,8 @@ enum FixtureError {
     MissingConfiguredOwner(rusqlite::Error),
     WebSessionUnavailable,
     WebSessionRefused,
+    VisitorEffectUnresolved,
+    ProxyRouteUnresolved,
     UnexpectedLowerStage,
 }
 
@@ -41,6 +53,41 @@ struct Fixture<'s> {
     authorization: &'s str,
     cookie_headers: &'s [&'s str],
     called: Vec<PrincipalOrigin>,
+    fallback: Option<FallbackFixture>,
+}
+
+// Fixed synthetic observations only, never a request routing interface.
+// Route context is supplied separately from the already-tested proxy input
+// fixture; a header cannot supply permission or route eligibility.
+struct FallbackFixture {
+    visitor_case: &'static str,
+    proxy_case: &'static str,
+    route: Option<ProxyRouteEligibility>,
+}
+
+fn fixture_case(raw: &str, list: Option<&str>, name: &str) -> serde_json::Value {
+    let source: serde_json::Value = serde_json::from_str(raw).unwrap();
+    let cases = list.map_or(&source, |key| &source[key]);
+    cases.as_array().unwrap().iter().find(|case| case["name"]==name).unwrap().clone()
+}
+
+impl Fixture<'_> {
+    fn configured_owner(&self) -> Result<(String,String,String),FixtureError> {
+        self.db.connection.query_row(
+            "SELECT u.id,u.username,u.role FROM settings s JOIN users u ON u.id=s.value
+             WHERE s.key='service_owner_user_id'", [],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+        ).map_err(FixtureError::MissingConfiguredOwner)
+    }
+}
+
+fn resolve_fallback<'s>(fixture: &mut Fixture<'s>) -> Result<Option<ResolvedPrincipal<FixtureVerified<'s>>>,FixtureError> {
+    let route = fixture.fallback.as_ref().and_then(|f| f.route);
+    let result = resolve(fixture, route == Some(ProxyRouteEligibility::Allowed))?;
+    if result.is_none() && route.is_none() {
+        return Err(FixtureError::ProxyRouteUnresolved);
+    }
+    Ok(result)
 }
 
 impl<'s> VerifiedPrincipalStages for Fixture<'s> {
@@ -56,16 +103,7 @@ impl<'s> VerifiedPrincipalStages for Fixture<'s> {
         };
         // Same legacy configured owner selection, only in the fictional
         // in-memory database. Missing owner is not a fallback or default.
-        let (owner_id, username, role) = self
-            .db
-            .connection
-            .query_row(
-                "SELECT u.id,u.username,u.role FROM settings s JOIN users u ON u.id=s.value
-             WHERE s.key='service_owner_user_id'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .map_err(FixtureError::MissingConfiguredOwner)?;
+        let (owner_id, username, role) = self.configured_owner()?;
         Ok(Some(FixtureVerified::Service {
             _matched: matched,
             owner_id,
@@ -99,12 +137,54 @@ impl<'s> VerifiedPrincipalStages for Fixture<'s> {
 
     fn anonymous_visitor(&mut self) -> StageResult<Self::Principal, Self::Error> {
         self.called.push(PrincipalOrigin::AnonymousVisitor);
-        Err(FixtureError::UnexpectedLowerStage)
+        let Some(fallback) = &self.fallback else {
+            return Err(FixtureError::UnexpectedLowerStage);
+        };
+        let request_case = matches!(fallback.visitor_case,
+            "disabled host even cached" | "existing request cache" |
+            "valid lower bound cookie" | "missing cookie");
+        let list = if request_case {"request_cases"} else {"host_cases"};
+        let case = fixture_case(include_str!("../tests/fixtures/anonymous_visitor_plan.json"),
+                                Some(list), fallback.visitor_case);
+        let hosts = AutoAccountHosts::from_explicit_config(case["config"].as_str().unwrap());
+        let headers:Vec<&str> = case["headers"].as_array().unwrap().iter()
+            .map(|value|value.as_str().unwrap()).collect();
+        let plan = plan_visitor_request(&hosts,&headers,
+            case["cached"].as_bool().unwrap_or(false),case["decoded"].as_str());
+        // Only these independently checked normal legacy-disabled fixture
+        // cases are known no-match. Conservative parse refusal is NOT a
+        // no-match; the legacy parser may enable visitor on that input.
+        if plan.step()==VisitorRequestStep::DisabledByHost
+            && ((matches!(fallback.visitor_case,"default empty config"|"exact host not suffix")
+                && case["legacy_enabled"]==false)
+                || (fallback.visitor_case=="disabled host even cached"
+                    && case["step"]=="DisabledByHost")) {
+            return Ok(None);
+        }
+        // Enabled host always requires a real effect, including refresh of
+        // existing visitor last_seen. Never assert cached or read-only success.
+        Err(FixtureError::VisitorEffectUnresolved)
     }
 
     fn trusted_proxy(&mut self) -> StageResult<Self::Principal, Self::Error> {
         self.called.push(PrincipalOrigin::TrustedProxy);
-        Err(FixtureError::UnexpectedLowerStage)
+        let Some(fallback) = &self.fallback else {
+            return Err(FixtureError::UnexpectedLowerStage);
+        };
+        let route = fallback.route.ok_or(FixtureError::ProxyRouteUnresolved)?;
+        let case = fixture_case(include_str!("../tests/fixtures/configured_auth_match.json"),
+                                None, fallback.proxy_case);
+        let Some(matched) = trusted_proxy_match(route,case["marker"].as_str(),
+            case["proxy_header"].as_str().unwrap(),case["proxy_token"].as_str().unwrap())
+            .map_err(FixtureError::Comparison)? else {
+            return Ok(None);
+        };
+        // Exact same configured-owner row, only after preserved private
+        // proxy comparison proof. Never construct a default owner.
+        let (owner_id,username,role) = self.configured_owner()?;
+        Ok(Some(FixtureVerified::Proxy {
+            _matched:matched, owner_id,username,role,service_account:false,read_only:false,
+        }))
     }
 }
 
@@ -180,7 +260,7 @@ fn actual_configured_match_precedes_stored_match_and_preserves_origin() {
         db: &db,
         authorization: &authorization,
         cookie_headers: &[&cookie],
-        called: vec![],
+        called: vec![], fallback: None,
     };
     let match_result = resolve(&mut f, true).unwrap().unwrap();
     assert_eq!(match_result.origin(), PrincipalOrigin::ConfiguredService);
@@ -209,7 +289,7 @@ fn actual_stored_match_keeps_restriction_facts_and_does_not_evaluate_lower_stage
         db: &db,
         authorization: &authorization,
         cookie_headers: &[&cookie],
-        called: vec![],
+        called: vec![], fallback: None,
     };
     let match_result = resolve(&mut f, true).unwrap().unwrap();
     assert_eq!(match_result.origin(), PrincipalOrigin::StoredBearer);
@@ -241,7 +321,7 @@ fn actual_no_match_or_error_differs_from_unavailable_lower_stage() {
             db: &db,
             authorization,
             cookie_headers: &[],
-            called: vec![],
+            called: vec![], fallback: None,
         };
         assert!(matches!(
             resolve(&mut f, true),
@@ -264,7 +344,7 @@ fn actual_no_match_or_error_differs_from_unavailable_lower_stage() {
         db: &db,
         authorization: &authorization,
         cookie_headers: &[&cookie],
-        called: vec![],
+        called: vec![], fallback: None,
     };
     assert!(matches!(
         resolve(&mut f, true),
@@ -279,7 +359,7 @@ fn same_owned_store_web_is_third_and_preserves_current_unrestricted_identity() {
     let cookie = format!("theme=day; userio_web_session=\"{}\"", fictional_cookie());
     for authorization in ["", "Bearer fictional-absent"] {
         let mut f = Fixture {
-            db: &db, authorization, cookie_headers: &[&cookie], called: vec![],
+            db: &db, authorization, cookie_headers: &[&cookie], called: vec![], fallback: None,
         };
         let observed = resolve(&mut f, true).unwrap().unwrap();
         assert_eq!(observed.origin(), PrincipalOrigin::WebSession);
@@ -300,20 +380,20 @@ fn unresolved_lower_stage_is_not_fabricated_and_web_errors_stop() {
     for scenario in [Scenario::ExpiredWeb, Scenario::OrphanWeb] {
         let db = database(scenario);
         let mut f = Fixture {
-            db: &db, authorization:"", cookie_headers:&[&cookie], called:vec![],
+            db: &db, authorization:"", cookie_headers:&[&cookie], called:vec![], fallback:None,
         };
         assert!(matches!(resolve(&mut f,true),Err(FixtureError::UnexpectedLowerStage)));
         assert_eq!(f.called, [prefix[0],prefix[1],prefix[2],PrincipalOrigin::AnonymousVisitor]);
     }
     let db = database(Scenario::MissingWebTable);
     let mut f = Fixture {
-        db:&db, authorization:"", cookie_headers:&[&cookie], called:vec![],
+        db:&db, authorization:"", cookie_headers:&[&cookie], called:vec![], fallback:None,
     };
     assert!(matches!(resolve(&mut f,true),Err(FixtureError::WebSessionUnavailable)));
     assert_eq!(f.called,prefix);
     let db = database(Scenario::Normal);
     let mut refused = Fixture {
-        db:&db, authorization:"", cookie_headers:&[&cookie,&cookie], called:vec![],
+        db:&db, authorization:"", cookie_headers:&[&cookie,&cookie], called:vec![], fallback:None,
     };
     assert!(matches!(resolve(&mut refused,true),Err(FixtureError::WebSessionRefused)));
     assert_eq!(refused.called,prefix);
@@ -324,13 +404,13 @@ fn upper_stage_errors_never_fall_into_valid_web_and_upper_matches_skip_unavailab
     let cookie = format!("userio_web_session={}", fictional_cookie());
     let db = database(Scenario::MissingStoredTable);
     let mut f = Fixture {
-        db:&db, authorization:"Bearer fictional-absent", cookie_headers:&[&cookie], called:vec![],
+        db:&db, authorization:"Bearer fictional-absent", cookie_headers:&[&cookie], called:vec![], fallback:None,
     };
     assert!(matches!(resolve(&mut f,true),Err(FixtureError::Stored(_))));
     assert_eq!(f.called,[PrincipalOrigin::ConfiguredService,PrincipalOrigin::StoredBearer]);
     let db = database(Scenario::Normal);
     let mut f = Fixture {
-        db:&db, authorization:"Bearer fictional-é", cookie_headers:&[&cookie], called:vec![],
+        db:&db, authorization:"Bearer fictional-é", cookie_headers:&[&cookie], called:vec![], fallback:None,
     };
     assert!(matches!(resolve(&mut f,true),Err(FixtureError::Comparison(_))));
     assert_eq!(f.called,[PrincipalOrigin::ConfiguredService]);
@@ -338,9 +418,81 @@ fn upper_stage_errors_never_fall_into_valid_web_and_upper_matches_skip_unavailab
     for (token,expected) in [(SERVICE,PrincipalOrigin::ConfiguredService),(STORED,PrincipalOrigin::StoredBearer)] {
         let authorization = format!("Bearer {token}");
         let mut f = Fixture {
-            db:&db, authorization:&authorization, cookie_headers:&[&cookie], called:vec![],
+            db:&db, authorization:&authorization, cookie_headers:&[&cookie], called:vec![], fallback:None,
         };
         assert_eq!(resolve(&mut f,true).unwrap().unwrap().origin(),expected);
         assert!(!f.called.contains(&PrincipalOrigin::WebSession));
     }
+}
+
+fn fallback(visit:&'static str, proxy:&'static str, route:Option<ProxyRouteEligibility>) -> Option<FallbackFixture> {
+    Some(FallbackFixture {visitor_case:visit,proxy_case:proxy,route})
+}
+
+#[test]
+fn legacy_disabled_visitor_allows_only_separately_eligible_proxy_fixture() {
+    let db=database(Scenario::Normal);
+    for visit in ["default empty config","exact host not suffix","disabled host even cached"] {
+        let mut f=Fixture {db:&db, authorization:"",cookie_headers:&[],called:vec![],
+            fallback:fallback(visit,"proxy exact",Some(ProxyRouteEligibility::Allowed))};
+        let result=resolve_fallback(&mut f).unwrap().unwrap();
+        assert_eq!(result.origin(),PrincipalOrigin::TrustedProxy);
+        assert!(matches!(result.principal(),FixtureVerified::Proxy {
+            owner_id,username,role,service_account:false,read_only:false,..}
+            if owner_id=="fictional-service-owner" && username=="fixture-service" && role=="owner"));
+        assert_eq!(f.called,[PrincipalOrigin::ConfiguredService,PrincipalOrigin::StoredBearer,
+                             PrincipalOrigin::WebSession,PrincipalOrigin::AnonymousVisitor,
+                             PrincipalOrigin::TrustedProxy]);
+    }
+    for route in [None,Some(ProxyRouteEligibility::Denied)] {
+        let mut f=Fixture {db:&db,authorization:"",cookie_headers:&[],called:vec![],
+            fallback:fallback("default empty config","proxy exact",route)};
+        let result=resolve_fallback(&mut f);
+        if route.is_none() {
+            assert!(matches!(result,Err(FixtureError::ProxyRouteUnresolved)));
+        } else {
+            assert!(matches!(result,Ok(None)));
+        }
+        assert!(!f.called.contains(&PrincipalOrigin::TrustedProxy));
+    }
+}
+
+#[test]
+fn enabled_or_ambiguous_visitor_never_falls_through_to_proxy() {
+    let db=database(Scenario::Normal);
+    for visit in ["normalized explicit host","duplicate Host refused","malformed port refused",
+                  "existing request cache","valid lower bound cookie","missing cookie"] {
+        let mut f=Fixture {db:&db,authorization:"",cookie_headers:&[],called:vec![],
+            fallback:fallback(visit,"proxy exact",Some(ProxyRouteEligibility::Allowed))};
+        assert!(matches!(resolve_fallback(&mut f),Err(FixtureError::VisitorEffectUnresolved)));
+        assert_eq!(f.called.last(),Some(&PrincipalOrigin::AnonymousVisitor));
+        assert!(!f.called.contains(&PrincipalOrigin::TrustedProxy));
+    }
+    // Real earlier matched stages remain lazy even if lower effects are
+    // unresolved or the separately supplied route proof is missing.
+    let cookie=format!("userio_web_session={}",fictional_cookie());
+    for (authorization,expected) in [(format!("Bearer {SERVICE}"),PrincipalOrigin::ConfiguredService),
+        (format!("Bearer {STORED}"),PrincipalOrigin::StoredBearer),("".to_owned(),PrincipalOrigin::WebSession)] {
+        let mut f=Fixture {db:&db,authorization:&authorization,cookie_headers:&[&cookie],called:vec![],
+            fallback:fallback("existing request cache","proxy exact",None)};
+        assert_eq!(resolve_fallback(&mut f).unwrap().unwrap().origin(),expected);
+        assert!(!f.called.contains(&PrincipalOrigin::AnonymousVisitor));
+    }
+}
+
+#[test]
+fn only_actual_proxy_match_can_read_owner_and_proxy_errors_are_not_absence() {
+    let db=database(Scenario::MissingConfiguredOwner);
+    for test in ["proxy marker missing","proxy no trim","proxy configuration missing"] {
+        let mut f=Fixture {db:&db,authorization:"",cookie_headers:&[],called:vec![],
+            fallback:fallback("default empty config",test,Some(ProxyRouteEligibility::Allowed))};
+        assert!(matches!(resolve_fallback(&mut f),Ok(None)));
+    }
+    let mut matched=Fixture {db:&db,authorization:"",cookie_headers:&[],called:vec![],
+        fallback:fallback("default empty config","proxy exact",Some(ProxyRouteEligibility::Allowed))};
+    assert!(matches!(resolve_fallback(&mut matched),Err(FixtureError::MissingConfiguredOwner(_))));
+    let mut malformed=Fixture {db:&db,authorization:"",cookie_headers:&[],called:vec![],
+        fallback:fallback("default empty config","non ASCII proxy comparison unavailable",Some(ProxyRouteEligibility::Allowed))};
+    assert!(matches!(resolve_fallback(&mut malformed),Err(FixtureError::Comparison(_))));
+    assert_eq!(malformed.called.last(),Some(&PrincipalOrigin::TrustedProxy));
 }
