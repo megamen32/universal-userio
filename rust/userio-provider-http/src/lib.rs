@@ -3,3 +3,4 @@
 //! or public request endpoint. Each adapter owns its fixed read operation.
 pub mod matrix_gap;
 pub mod whatsapp_queue;
+pub mod sms_inbound;
