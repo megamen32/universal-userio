@@ -337,3 +337,93 @@ def test_bound_media_preserves_selected_connector_and_pre_submit_size_guard(monk
     with pytest.raises(ConnectorError, match='unsupported_operation'):
         connector_draft.prepare(service, draft, conversation, owner, expected)
     assert len(registry.sent) == 1
+
+
+def test_other_owner_persisted_and_late_telegram_bindings_deliver_only_exact_account(tmp_path):
+    """Both old review findings: all owners at startup and enrollment, no fallback."""
+    from account_bindings import enroll
+    from universal_userio.contracts import InboxMessage
+    from universal_userio.service import DeliveryUnavailableError, UserIOService
+    from universal_userio.store import SQLiteUserIOStore
+
+    class FakeTelegram:
+        def __init__(self):
+            self.calls = []
+
+        def send_reply(self, **kwargs):
+            self.calls.append(kwargs)
+            return f"fixture-receipt-{len(self.calls)}"
+
+    class Generator:
+        def suggest(self, **_kwargs):
+            return "fixture reply"
+
+    class NoFallback:
+        def send_reply(self, **_kwargs):
+            raise AssertionError("an enrolled Telegram draft must not use a route fallback")
+
+    path = tmp_path / "other-owner-bindings.sqlite3"
+    accounts = ("telegram:fixture-startup", "telegram:fixture-late")
+    store = SQLiteUserIOStore(path)
+    other, _ = store.create_user("other-binding-fixture", "synthetic-password")
+    other_id = other.user_id
+    store.bind_channel_route(user_id=other_id, source="telegram", route_id="telegram")
+    enroll(store, accounts[0], "telegram", user_id=other_id)
+    store.close()
+
+    store = SQLiteUserIOStore(path)
+    telegram = FakeTelegram()
+    try:
+        service = UserIOService(store, Generator(), NoFallback(), telegram_outbox=telegram)
+        registry = service.connector_registry
+        default_owner = store.default_user_id
+        assert default_owner != other_id
+        initial = registry.bound(other_id, accounts[0], "outbox")
+        assert initial is not None
+        assert registry.bound(default_owner, accounts[0], "outbox") is None
+        assert registry.bound(other_id, accounts[1], "outbox") is None
+        enroll(store, accounts[1], "telegram", user_id=other_id)
+        assert registry.bound(other_id, accounts[1], "outbox") is not None
+        assert registry.bound(default_owner, accounts[1], "outbox") is None
+
+        conversations = []
+        expected = []
+        for index, account in enumerate(accounts, start=1):
+            bound = registry.bound(other_id, account, "outbox")
+            peer = str(100 + index)
+            message = InboxMessage(
+                "telegram", f"{account}|{peer}:1", peer, "fixture", 1.0, peer_id=peer,
+            )
+            conversation_id, accepted = service.receive(
+                message, route_id="telegram", user_id=other_id, account_ref=account,
+            )
+            assert accepted
+            conversations.append(conversation_id)
+            draft = service.prepare_manual_message(
+                conversation_id, body=f"fixture reply {index}",
+                request_id=f"fixture-other-owner-{index}", user_id=other_id, notify=False,
+            )
+            result = service.approve(draft.id, user_id=other_id)
+            assert result.status == "approved"
+            assert service.approve(draft.id, user_id=other_id).replayed
+            assert registry.bound(other_id, account, "outbox") is bound
+            expected.append((account, peer, f"fixture reply {index}", draft.id))
+        assert [
+            (call["account_ref"], call["chat_id"], call["body"], call["draft_id"])
+            for call in telegram.calls
+        ] == expected
+        assert registry.bound(other_id, accounts[0], "outbox") is initial
+
+        assert store.delete_account(accounts[1], user_id=other_id)
+        assert registry.bound(other_id, accounts[1], "outbox") is None
+        assert registry.bound(other_id, accounts[0], "outbox") is initial
+        draft = service.prepare_manual_message(
+            conversations[1], body="removed fixture account",
+            request_id="fixture-other-owner-removed", user_id=other_id, notify=False,
+        )
+        with pytest.raises(DeliveryUnavailableError, match="account connector binding is required"):
+            service.approve(draft.id, user_id=other_id)
+        assert store.draft(draft.id, user_id=other_id).status == "proposed"
+        assert len(telegram.calls) == 2
+    finally:
+        store.close()
