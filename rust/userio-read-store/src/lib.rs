@@ -72,6 +72,9 @@ mod draft_context_base_schema;
 // Private empty search document/FTS structure; no markers or activation.
 #[allow(dead_code)]
 mod search_document_base_schema;
+// Private existing contact document triggers; no initial population or activation.
+#[allow(dead_code)]
+mod contact_search_triggers;
 mod conversation_schema_migration;
 // Private local reconciliation pagination hint, never delivery evidence.
 #[allow(dead_code)]
