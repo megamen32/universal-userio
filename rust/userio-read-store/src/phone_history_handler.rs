@@ -24,8 +24,16 @@ pub(crate) trait PhoneHistoryEffects {
         &self,
         owner: &AdmittedOwner<'_>,
         conversation_id: &str,
-        messages: &mut [Value],
-    ) -> Result<(), PhoneHistoryEffectError>;
+        messages: &[Value],
+    ) -> Result<Vec<PhoneAudioOutput>, PhoneHistoryEffectError>;
+}
+
+/// One correlated optional audio object for each original message, in order.
+/// No other message field can be changed through this effect boundary.
+#[derive(Debug)]
+pub(crate) struct PhoneAudioOutput {
+    pub(crate) message_id: String,
+    pub(crate) call_audio: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -99,11 +107,29 @@ pub(crate) fn handle_owner_phone_history<'a>(
     else {
         return unavailable();
     };
-    if effects
-        .complete_conversation_and_audio(owner, conversation_id, messages)
-        .is_err()
+    let audio = match effects.complete_conversation_and_audio(owner, conversation_id, messages) {
+        Ok(audio) => audio,
+        Err(_) => return unavailable(),
+    };
+    // Validate the entire effect result before publishing any success. It must
+    // correlate exactly by position and ID, and change only a call_audio object.
+    if audio.len() != messages.len()
+        || messages.iter().zip(&audio).any(|(message, output)| {
+            !message.is_object()
+                || message.get("message_id").and_then(Value::as_str)
+                    != Some(output.message_id.as_str())
+                || output
+                    .call_audio
+                    .as_ref()
+                    .is_some_and(|value| !value.is_object())
+        })
     {
         return unavailable();
+    }
+    for (message, output) in messages.iter_mut().zip(audio) {
+        if let Some(value) = output.call_audio {
+            message["call_audio"] = value;
+        }
     }
     response
 }
@@ -147,8 +173,8 @@ mod tests {
             &self,
             owner: &AdmittedOwner<'_>,
             conversation_id: &str,
-            messages: &mut [Value],
-        ) -> Result<(), PhoneHistoryEffectError> {
+            messages: &[Value],
+        ) -> Result<Vec<PhoneAudioOutput>, PhoneHistoryEffectError> {
             assert_eq!(owner.user_id(), "fixture-a");
             assert_eq!(conversation_id, "old");
             assert_eq!(messages.len(), 2);
@@ -156,8 +182,44 @@ mod tests {
             if self.fail {
                 Err(PhoneHistoryEffectError)
             } else {
-                Ok(())
+                Ok(messages
+                    .iter()
+                    .map(|message| PhoneAudioOutput {
+                        message_id: message["message_id"].as_str().unwrap().to_owned(),
+                        call_audio: None,
+                    })
+                    .collect())
             }
+        }
+    }
+
+    // Deliberately malformed adapter outputs cannot replace original identity
+    // or reorder, omit, or add messages. The sole success mutation is audio.
+    struct AudioOutputMode(u8);
+    impl PhoneHistoryEffects for AudioOutputMode {
+        fn complete_conversation_and_audio(
+            &self,
+            _: &AdmittedOwner<'_>,
+            _: &str,
+            messages: &[Value],
+        ) -> Result<Vec<PhoneAudioOutput>, PhoneHistoryEffectError> {
+            let mut rows: Vec<_> = messages
+                .iter()
+                .map(|message| PhoneAudioOutput {
+                    message_id: message["message_id"].as_str().unwrap().to_owned(),
+                    call_audio: Some(json!({"available":true})),
+                })
+                .collect();
+            match self.0 {
+                1 => rows[0].message_id = "other-identity".into(),
+                2 => rows.reverse(),
+                3 => {
+                    rows.pop();
+                }
+                4 => rows[0].call_audio = Some(json!("not-an-object")),
+                _ => {}
+            }
+            Ok(rows)
         }
     }
 
@@ -228,6 +290,25 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(response.body, cases[0]["body"]);
         assert_eq!(effects.calls.get(), 1);
+        for malformed in 1..=4 {
+            let rejected = handle_owner_phone_history(
+                &store,
+                &gate,
+                &AudioOutputMode(malformed),
+                "old",
+                &query,
+            );
+            assert_eq!(rejected.status, 500);
+            assert!(rejected.body.get("messages").is_none());
+        }
+        let with_audio =
+            handle_owner_phone_history(&store, &gate, &AudioOutputMode(0), "old", &query);
+        assert_eq!(with_audio.status, 200);
+        let mut expected = cases[0]["body"].clone();
+        for message in expected["messages"].as_array_mut().unwrap() {
+            message["call_audio"] = json!({"available":true});
+        }
+        assert_eq!(with_audio.body, expected);
         assert_eq!(
             handle_owner_phone_history(&store, &gate, &failing, "old", &query).status,
             500
