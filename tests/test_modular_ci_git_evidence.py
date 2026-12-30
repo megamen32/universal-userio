@@ -190,7 +190,17 @@ def test_existing_public_gate_runs_locked_shared_core_and_one_wire_fixture():
     assert 'rustup toolchain install 1.95.0 --profile minimal' in before
     assert 'python -m pip install ' in before
     assert 'if:' not in step and 'continue-on-error:' not in step
-    assert step.count('cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml')==1
+    # The shared crate gate and the standalone example both use the same
+    # manifest; require each exact command once rather than counting a prefix.
+    commands = [line.strip() for line in step.splitlines()]
+    assert commands.count('cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml') == 1
+    standalone_marker = '      - name: Compare standalone prepared pure-command processes (not service performance)\n'
+    assert step.count(standalone_marker) == 1
+    standalone = step.split(standalone_marker, 1)[1]
+    standalone_commands = [line.strip() for line in standalone.splitlines()]
+    assert standalone_commands.count('cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml --example userio-core-bench') == 1
+    assert standalone_commands.count('cargo +1.95.0 build --locked --release --manifest-path rust/userio-core/Cargo.toml --example userio-core-bench') == 1
+    assert standalone_commands.count('python -I scripts/benchmark_standalone_core.py --source-root "$GITHUB_WORKSPACE" --rust-bin rust/userio-core/target/release/examples/userio-core-bench --rows 1000 --warm-repeat 7') == 1
     assert step.count('cargo +1.95.0 build --locked --manifest-path rust/userio-core/Cargo.toml --bin userio-core')==1
     assert step.count('PYTHONPATH=src python tests/test_rust_delivery_state_reference.py --binary rust/userio-core/target/debug/userio-core')==1
     assert 'test_rust_core_read_contract_reference.py --binary' not in step
