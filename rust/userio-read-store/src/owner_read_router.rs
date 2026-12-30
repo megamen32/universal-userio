@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 
 #[path = "owner_accounts_projection.rs"]
 pub(crate) mod owner_accounts_projection;
+#[path = "owner_reading_preference.rs"]
+mod owner_reading_preference;
 use owner_accounts_projection::{
     AccountProjectionError, AccountRouteAdmission, PublicAccountMetadata, PublicAccountRow,
 };
@@ -35,6 +37,16 @@ pub(crate) trait OwnerGetAdmission<'a>: OwnerReadAdmission<'a> {
         &self,
         _decoded_query: &[(&str, &str)],
     ) -> Result<AccountRouteAdmission<'a>, OwnerReadError> {
+        Err(OwnerReadError::Denied)
+    }
+
+    /// Existing GET reading preference is owner metadata, independent of the
+    /// read-content capability. Only the exact verified direct-owner target
+    /// may use it; unimplemented adapters deny rather than infer an owner.
+    fn admit_reading_preference(
+        &self,
+        _decoded_query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
         Err(OwnerReadError::Denied)
     }
 
@@ -282,6 +294,24 @@ pub(crate) fn route_owner_get<'a>(
         return owner_accounts_projection::account_projection(store, access, |owner, rows| {
             list_effects.complete_accounts(owner, rows)
         });
+    }
+    if path == "/v1/preferences/reading" {
+        let owner = match admission.admit_reading_preference(decoded_query) {
+            Ok(owner) => owner,
+            Err(OwnerReadError::Denied) => return error(403, "forbidden"),
+            Err(OwnerReadError::ReadCapabilityDisabled) => {
+                return error(403, "read_capability_disabled")
+            }
+            Err(_) => return error(500, "reading preference unavailable"),
+        };
+        // Query values cannot select another owner or an arbitrary preference.
+        return match owner_reading_preference::read_auto_read(store, owner) {
+            Ok(auto_read) => OwnerGetReply::Handled {
+                status: 200,
+                body: json!({"auto_read": auto_read}),
+            },
+            Err(_) => error(500, "reading preference unavailable"),
+        };
     }
     if path == "/v1/conversations" {
         let owner = match admission.admit_conversation_list(decoded_query) {

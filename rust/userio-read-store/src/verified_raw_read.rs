@@ -325,6 +325,114 @@ mod tests {
     }
 
     #[test]
+    fn exact_old_reading_preference_through_verified_raw_fact() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/owner_reading_preference.json"
+        ))
+        .unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../tests/fixtures/owner_reading_preference.sql"))
+            .unwrap();
+        let store = ReadStore { connection: db };
+        let effects = Effects {
+            list_calls: Cell::new(0),
+            policy: Value::Null,
+        };
+        for case in fixture.as_array().unwrap() {
+            let raw = format!(
+                "/v1/preferences/reading?{}",
+                case["query"].as_str().unwrap()
+            );
+            let pairs: Vec<_> = case["pairs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pair| (pair[0].as_str().unwrap(), pair[1].as_str().unwrap()))
+                .collect();
+            let owner = AdmittedOwner::from_admission(case["owner"].as_str().unwrap()).unwrap();
+            let fact = VerifiedRawReadFact::from_existing_authority(
+                "GET",
+                &raw,
+                VerifiedReadDecision::DirectOwner {
+                    owner: &owner,
+                    capabilities: mask(case["read"].as_bool().unwrap()),
+                    target: VerifiedOwnerTarget::ReadingPreference { query: &pairs },
+                },
+            );
+            let reply = serve_verified_raw_read(
+                "GET",
+                &raw,
+                Some(fact),
+                Some(OwnerRouteDependencies {
+                    store: &store,
+                    list: &effects,
+                    phone: &effects,
+                }),
+                None,
+            );
+            assert_eq!(
+                reply,
+                OwnerGetReply::Handled {
+                    status: 200,
+                    body: json!({"auto_read": case["auto_read"]}),
+                }
+            );
+        }
+        assert_eq!(effects.list_calls.get(), 0);
+    }
+
+    #[test]
+    fn reading_preference_refuses_wrong_scope_before_storage() {
+        let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+        // Missing table distinguishes an actual SQL read (500) from refusal.
+        let store = ReadStore {
+            connection: Connection::open_in_memory().unwrap(),
+        };
+        let effects = Effects {
+            list_calls: Cell::new(0),
+            policy: Value::Null,
+        };
+        let raw = "/v1/preferences/reading?unknown=1";
+        let bound = [("unknown", "1")];
+        let wrong = [("unknown", "2")];
+        let reply = |target| {
+            let fact = VerifiedRawReadFact::from_existing_authority(
+                "GET",
+                raw,
+                VerifiedReadDecision::DirectOwner {
+                    owner: &owner,
+                    capabilities: mask(true),
+                    target,
+                },
+            );
+            serve_verified_raw_read(
+                "GET",
+                raw,
+                Some(fact),
+                Some(OwnerRouteDependencies {
+                    store: &store,
+                    list: &effects,
+                    phone: &effects,
+                }),
+                None,
+            )
+        };
+        assert_eq!(
+            reply(VerifiedOwnerTarget::Accounts { query: &bound }),
+            error(403, "forbidden")
+        );
+        assert_eq!(
+            reply(VerifiedOwnerTarget::ReadingPreference { query: &wrong }),
+            error(403, "forbidden")
+        );
+        assert_eq!(
+            reply(VerifiedOwnerTarget::ReadingPreference { query: &bound }),
+            error(500, "reading preference unavailable")
+        );
+        assert_eq!(effects.list_calls.get(), 0);
+    }
+
+    #[test]
     fn runtime_metadata_keeps_its_existing_query_independent_gate() {
         let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
         let target = "/v1/runtime?ignored=1";

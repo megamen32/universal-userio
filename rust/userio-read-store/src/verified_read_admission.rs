@@ -60,6 +60,9 @@ pub(crate) enum VerifiedOwnerTarget<'r> {
     Accounts {
         query: &'r [(&'r str, &'r str)],
     },
+    ReadingPreference {
+        query: &'r [(&'r str, &'r str)],
+    },
     Conversations {
         query: &'r [(&'r str, &'r str)],
     },
@@ -143,6 +146,21 @@ impl<'a> OwnerGetAdmission<'a> for VerifiedReadAdmission<'a, '_> {
             download: self.capabilities.download,
             read_only: false, // Only verified direct owners, not legacy read-only.
         })
+    }
+
+    fn admit_reading_preference(
+        &self,
+        query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        let VerifiedOwnerTarget::ReadingPreference { query: bound } = &self.target else {
+            return Err(OwnerReadError::Denied);
+        };
+        if *bound != query {
+            return Err(OwnerReadError::Denied);
+        }
+        // Match the existing owner's GET metadata contract: no read-content
+        // capability is inferred or granted, even when it is disabled.
+        Ok(self.owner)
     }
 
     fn admit_conversation_list(
