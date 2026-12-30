@@ -646,3 +646,48 @@ def test_declared_nested_ten_metadata_keys_stay_row_local():
         payload["events"][0]["metadata"],
         payload["events"][1]["metadata"],
     ]
+
+
+def test_declared_nested_eleven_metadata_keys_stay_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {"type": "object", "properties": {"metadata": {"type": "object"}}},
+    )
+    payload = {
+        "events": [
+            {"event_id": "e-2", "metadata": {
+                "source": "sms", "kind": "group", "channel": "secondary",
+                "transport": "fallback", "account": "secondary-account",
+                "region": "eu", "provider": "backup", "tenant": "tenant-b",
+                "workspace": "workspace-b", "visibility": "private",
+                "priority": "low",
+            }},
+            {"event_id": "e-1", "metadata": {
+                "source": "telegram", "kind": "direct", "channel": "primary",
+                "transport": "native", "account": "primary-account",
+                "region": "us", "provider": "official", "tenant": "tenant-a",
+                "workspace": "workspace-a", "visibility": "public",
+                "priority": "high",
+            }},
+        ],
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        {
+            "source": "sms", "kind": "group", "channel": "secondary",
+            "transport": "fallback", "account": "secondary-account",
+            "region": "eu", "provider": "backup", "tenant": "tenant-b",
+            "workspace": "workspace-b", "visibility": "private",
+            "priority": "low",
+        },
+        {
+            "source": "telegram", "kind": "direct", "channel": "primary",
+            "transport": "native", "account": "primary-account",
+            "region": "us", "provider": "official", "tenant": "tenant-a",
+            "workspace": "workspace-a", "visibility": "public",
+            "priority": "high",
+        },
+    ]
