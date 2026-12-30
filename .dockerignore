@@ -13,3 +13,4 @@ tools/userio-archive-intake/target
 
 rust/userio-core/target
 rust/userio-core-python/target
+rust/userio-native-server/target

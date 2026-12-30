@@ -22,3 +22,9 @@ admitting a data route. Localhost is not authorization. No synthetic owner
 identity or fallback exists here; no production defaults are changed.
 Only run this manually for isolated synthetic acceptance until the operator
 approves a fully integrated release.
+
+The backend image build packages this candidate as an inactive executable at
+`/usr/local/bin/userio-native-server`, with its locked source inputs and a
+non-executing artifact digest check. The Python supervisor remains the only
+selected backend entrypoint. Packaging does not grant permission to start
+this binary or imply service readiness.

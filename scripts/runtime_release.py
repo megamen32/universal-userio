@@ -93,12 +93,27 @@ def native_core_source(path: str) -> bool:
     return False
 
 
+NATIVE_SERVER_PACKAGING_MARKER = "deploy/containers/check_userio_native_server.py"
+
+
+def native_server_source(path: str) -> bool:
+    """Inactive backend executable inputs, never portable voice or test output."""
+    if path == NATIVE_SERVER_PACKAGING_MARKER:
+        return True
+    crate = "rust/userio-native-server/"
+    if not path.startswith(crate):
+        return False
+    relative = path.removeprefix(crate)
+    return relative in ("Cargo.toml", "Cargo.lock") or (
+        relative.startswith("src/") and relative.endswith(".rs"))
+
+
 def _is_managed_source(path: str, *, container_native: bool = False) -> bool:
     return (
         path in {"pyproject.toml", "setup.cfg", "MANIFEST.in"}
         or path in _SERVICE_PATHS
         or path.startswith("src/universal_userio/")
-        or (container_native and native_core_source(path))
+        or (container_native and (native_core_source(path) or native_server_source(path)))
     )
 
 
@@ -189,6 +204,11 @@ def build_manifest(source: str | Path, remote_ref: str = "origin/main",
     source_root = Path(source).resolve(strict=True)
     commit = (_source_identity(source_root, remote_ref) if revision is None
               else _pinned_identity(source_root, remote_ref, revision))
+    # The executable inputs existed before image packaging. Only a pinned
+    # revision containing the installed checker adds them to its manifest.
+    native_server = container_native and bool(_git(
+        source_root, "ls-tree", "--name-only", commit, "--", NATIVE_SERVER_PACKAGING_MARKER
+    ).strip())
     raw = _git(
         source_root,
         "ls-tree",
@@ -202,6 +222,8 @@ def build_manifest(source: str | Path, remote_ref: str = "origin/main",
         *(("rust/userio-core/Cargo.toml", "rust/userio-core/Cargo.lock", "rust/userio-core/src",
            "rust/userio-core-python/Cargo.toml", "rust/userio-core-python/Cargo.lock", "rust/userio-core-python/src",
            "deploy/containers/check_userio_core.py") if container_native else ()),
+        *(("rust/userio-native-server/Cargo.toml", "rust/userio-native-server/Cargo.lock",
+           "rust/userio-native-server/src", NATIVE_SERVER_PACKAGING_MARKER) if native_server else ()),
     )
     entries: list[dict[str, str]] = []
     for record in raw.split(b"\0"):

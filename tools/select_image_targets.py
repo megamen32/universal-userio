@@ -14,8 +14,8 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "7335f8e5958c84789c268126d4dec23692ca2ee88515eb786be65b5d6f164017",
-    ".dockerignore": "3ae629a5e9d0e6d9a496964d84d65033fd5aca7daecb9958dbf003db7be09b51",
+    "Dockerfile": "1c16665a7e1265589ccb6a98bfd40da6f3226198688548bab7a76e543f1d6fe6",
+    ".dockerignore": "30a0f1c41a6b9b8fc143a68899d9bb1cc5df2677455071f0bbca669b1ef2d036",
 }
 
 
@@ -41,7 +41,7 @@ def affected(path: str) -> tuple[str, ...]:
         return PORTABLE
     if path == "deploy/containers/requirements.txt" or path.startswith("deploy/containers/external/"):
         return BACKEND + PORTABLE
-    if path in {"deploy/containers/check_userio_core.py", "deploy/containers/release.json",
+    if path in {"deploy/containers/check_userio_core.py", "deploy/containers/check_userio_native_server.py", "deploy/containers/release.json",
                 "deploy/universal-userio-gmail-password", "deploy/matrix-provider-bridge/bridge.py"}:
         return BACKEND
     if path.startswith(("deploy/whatsapp-qr-connector/", "tools/dion-call-helper/",
@@ -52,6 +52,13 @@ def affected(path: str) -> tuple[str, ...]:
     # context and backend provenance; all three Python images consume it.
     if path.startswith("rust/userio-core/tests/fixtures/unicode-15.0.0/"):
         return BACKEND + PORTABLE
+    if path.startswith("rust/userio-native-server/"):
+        relative = path.removeprefix("rust/userio-native-server/")
+        if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
+            return BACKEND
+        if relative.startswith("tests/") or relative == "README.md":
+            return ()
+        return ALL
     for crate in ("rust/userio-core/", "rust/userio-core-python/"):
         if path.startswith(crate):
             relative = path[len(crate):]
