@@ -143,3 +143,9 @@ mod tests {
         }
     }
 }
+
+// The child alone may construct a verified match after a fictional SQL join.
+// No production constructor or arbitrary connection is introduced.
+#[cfg(test)]
+#[path = "web_session_stage_fixture.rs"]
+mod stage_fixture;

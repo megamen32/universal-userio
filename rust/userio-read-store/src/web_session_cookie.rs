@@ -106,6 +106,24 @@ fn select_web_session_cookie(headers: &[&str]) -> CookieSelection {
     }
 }
 
+// This whole module is cfg(test). Expose only the digest selection to the
+// disposable lookup fixture: no raw cookie string crosses a module seam.
+pub(super) enum CookieDigestSelection {
+    Missing,
+    Refused,
+    Parsed([u8; 32]),
+}
+
+pub(super) fn select_web_session_digest(headers: &[&str]) -> CookieDigestSelection {
+    match select_web_session_cookie(headers) {
+        CookieSelection::Missing => CookieDigestSelection::Missing,
+        CookieSelection::Refused => CookieDigestSelection::Refused,
+        CookieSelection::Parsed(cookie) => {
+            CookieDigestSelection::Parsed(crate::private_token_digest::credential_digest(&cookie.0))
+        }
+    }
+}
+
 #[test]
 fn legacy_valid_input_and_conservative_refusals() {
     use serde_json::Value;
