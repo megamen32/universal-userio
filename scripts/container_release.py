@@ -161,6 +161,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/mcp_inbox_max_association.rs',
     'rust/userio-read-store/src/mcp_inbox_nonmax_association.rs',
     'rust/userio-read-store/src/message_history.rs',
+    'rust/userio-read-store/src/message_history_metadata_migration.rs',
+    'rust/userio-read-store/src/message_history_metadata_migration_tests.rs',
     'rust/userio-read-store/src/message_read_schema_migration.rs',
     'rust/userio-read-store/src/message_read_schema_migration_tests.rs',
     'rust/userio-read-store/src/message_reads.rs',
@@ -330,6 +332,9 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/owned_child.rs',
     'rust/userio-native-server/src/startup_effects.rs',
     'rust/userio-native-server/src/startup_effects_tests.rs',
+    'rust/userio-native-server/src/worker_lifecycle_tests.rs',
+    'rust/userio-native-server/src/worker_supervisor.rs',
+    'rust/userio-native-server/src/worker_supervisor_tests.rs',
     NATIVE_READ_STORE_MARKER,
 ) + BACKEND_NATIVE_READ_STORE_HASH_PATHS
 BACKEND_NATIVE_CORE_HASH_PATHS = (
