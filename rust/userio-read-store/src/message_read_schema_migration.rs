@@ -225,6 +225,11 @@ pub(crate) fn migrate_existing_message_read_schema(
     })
 }
 
+// Separate earlier _data_schema metadata phase; no later read-column/index migration.
+#[path = "message_history_metadata_migration.rs"]
+#[allow(dead_code)]
+pub(crate) mod history_metadata;
+
 #[cfg(test)]
 #[path = "message_read_schema_migration_tests.rs"]
 mod tests;
