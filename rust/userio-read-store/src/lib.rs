@@ -20,6 +20,9 @@ mod runtime_identity;
 // Private startup file adapter; no actual runtime composition.
 #[allow(dead_code)]
 mod runtime_identity_file;
+// Private request composition; no public listener or authority adapter.
+#[allow(dead_code)]
+mod private_read_http;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;
