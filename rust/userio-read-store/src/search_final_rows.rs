@@ -239,9 +239,15 @@ mod tests {
     #[test]
     fn exact_python_final_rows_and_conservative_identity_checks() {
         let db = fixture();
-        let cases: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/search_final_rows.json")).unwrap();
-        for case in cases.as_array().unwrap() {
+        let cases: Vec<Value> = [
+            include_str!("../tests/fixtures/search_final_rows.json"),
+            include_str!("../tests/fixtures/search_final_rows_scope.json"),
+            include_str!("../tests/fixtures/search_final_rows_revalidation.json"),
+        ]
+        .into_iter()
+        .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
+        .collect();
+        for case in &cases {
             let owner = AdmittedOwner::from_admission(text(case, "owner")).unwrap();
             let ids: Option<Vec<&str>> = case["conversation_ids"]
                 .as_array()

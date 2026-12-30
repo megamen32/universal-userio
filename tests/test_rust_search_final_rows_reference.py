@@ -33,7 +33,12 @@ def test_native_search_final_rows_reference():
     db.row_factory = sqlite3.Row
     try:
         db.executescript((FIXTURE / "search_final_rows.sql").read_text())
-        for case in json.loads((FIXTURE / "search_final_rows.json").read_text()):
-            assert reference(db, case) == case["expected_python"], case["name"]
+        for filename in (
+            "search_final_rows.json",
+            "search_final_rows_scope.json",
+            "search_final_rows_revalidation.json",
+        ):
+            for case in json.loads((FIXTURE / filename).read_text()):
+                assert reference(db, case) == case["expected_python"], case["name"]
     finally:
         db.close()
