@@ -1,8 +1,8 @@
 [
   {
     "name": "configured service exact",
-    "authorization": "Bearer fictional-service-token",
-    "service_token": "fictional-service-token",
+    "authorization": "Bearer test-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "",
@@ -11,8 +11,8 @@
   },
   {
     "name": "configured service no trim",
-    "authorization": "Bearer fictional-service-token ",
-    "service_token": "fictional-service-token",
+    "authorization": "Bearer test-token ",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "",
@@ -21,8 +21,8 @@
   },
   {
     "name": "configured service exact casing",
-    "authorization": "bearer fictional-service-token",
-    "service_token": "fictional-service-token",
+    "authorization": "bearer test-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "",
@@ -31,8 +31,8 @@
   },
   {
     "name": "configured service token case exact",
-    "authorization": "Bearer Fictional-service-token",
-    "service_token": "fictional-service-token",
+    "authorization": "Bearer TEST-TOKEN",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "",
@@ -51,8 +51,8 @@
   },
   {
     "name": "service precedence before proxy",
-    "authorization": "Bearer fictional-service-token",
-    "service_token": "fictional-service-token",
+    "authorization": "Bearer test-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "fictional-proxy-token",
@@ -62,7 +62,7 @@
   {
     "name": "proxy exact",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "fictional-proxy-token",
@@ -72,7 +72,7 @@
   {
     "name": "proxy route denied",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": false,
     "marker": "1",
     "proxy_header": "fictional-proxy-token",
@@ -82,7 +82,7 @@
   {
     "name": "proxy configuration missing",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "",
@@ -92,7 +92,7 @@
   {
     "name": "proxy marker missing",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": null,
     "proxy_header": "fictional-proxy-token",
@@ -102,7 +102,7 @@
   {
     "name": "proxy marker exact",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "01",
     "proxy_header": "fictional-proxy-token",
@@ -112,7 +112,7 @@
   {
     "name": "proxy no trim",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "fictional-proxy-token ",
@@ -122,7 +122,7 @@
   {
     "name": "proxy token case exact",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "Fictional-proxy-token",
@@ -132,7 +132,7 @@
   {
     "name": "non ASCII authorization comparison unavailable",
     "authorization": "fictional-é",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "fictional-proxy-token",
@@ -162,7 +162,7 @@
   {
     "name": "non ASCII proxy comparison unavailable",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "fictional-é",
@@ -172,7 +172,7 @@
   {
     "name": "non ASCII proxy config comparison unavailable",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "1",
     "proxy_header": "",
@@ -182,7 +182,7 @@
   {
     "name": "ineligible route skips proxy comparison",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": false,
     "marker": "1",
     "proxy_header": "fictional-é",
@@ -192,7 +192,7 @@
   {
     "name": "wrong marker skips proxy comparison",
     "authorization": "",
-    "service_token": "fictional-service-token",
+    "service_token": "test-token",
     "route_allowed": true,
     "marker": "0",
     "proxy_header": "fictional-é",

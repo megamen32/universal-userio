@@ -208,7 +208,7 @@ fn lookup_does_not_cache_identity_or_turn_unavailable_into_match() {
 // record/commit prerequisite using its fixed fictional projection fixture.
 #[test]
 fn actual_owned_match_reaches_only_private_issuance_prerequisite() {
-    use super::{login_plan, session_plan, status, CommitObservation,
+    use super::{fictional_access_value, login_plan, session_plan, status, CommitObservation,
                 PlanStatus, SessionLifetime};
     let fixture: Value = serde_json::from_str(include_str!(
         "../tests/fixtures/private_issuance_plan.json"
@@ -235,7 +235,7 @@ fn actual_owned_match_reaches_only_private_issuance_prerequisite() {
         let observed = matched.as_ref().and_then(|actual| actual.fixture_observation(&store));
         let login = login_plan(observed.as_ref(),
             fixture["token_id"].as_str().unwrap(),
-            fixture["token"].as_str().unwrap(),
+            &fictional_access_value(),
             fixture["now"].as_f64().unwrap());
         let session = session_plan(observed.as_ref(),
             fixture["session"].as_str().unwrap(),

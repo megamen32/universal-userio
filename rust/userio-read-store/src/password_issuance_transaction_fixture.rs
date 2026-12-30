@@ -3,7 +3,7 @@
 //! No generation, returned opaque value, writable production API or grant.
 use super::{seeded_fixture, FixturePasswordLookup};
 use super::super::{
-    login_plan, session_plan, status, CommitObservation, Identity, ObservedFixtureCommit,
+    fictional_access_value, login_plan, session_plan, status, CommitObservation, Identity, ObservedFixtureCommit,
     Plan, PlanStatus, Record, SessionLifetime,
 };
 use rusqlite::{params, Connection};
@@ -60,7 +60,7 @@ fn projected(
     // Compare to independently precomputed digest; insert metadata only.
     let plan = match operation {
         FixtureOperation::Access => login_plan(Some(&proof),
-            f["token_id"].as_str().unwrap(), f["token"].as_str().unwrap(), now),
+            f["token_id"].as_str().unwrap(), &fictional_access_value(), now),
         FixtureOperation::Session(lifetime) => session_plan(Some(&proof),
             f["session"].as_str().unwrap(), now, lifetime),
     };
