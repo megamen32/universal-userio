@@ -36,6 +36,23 @@ impl<'a, 'r> VerifiedRawReadFact<'a, 'r> {
             decision,
         }
     }
+    /// Supplemental exact negative HTTP envelope for an already observed
+    /// ordinary GET refusal. This does not change the existing generic
+    /// OwnerGetReply path, create a cookie effect, or admit any request.
+    pub(crate) fn project_outer_refusal_envelope(
+        &self,
+        method: &str,
+        raw_target: &str,
+        observations: &crate::verified_read_admission::outer_refusal_envelope::OrdinaryGetObservations<'_>,
+    ) -> crate::verified_read_admission::outer_refusal_envelope::Projection {
+        use crate::verified_read_admission::outer_refusal_envelope::{
+            project_verified, Projection,
+        };
+        if method != "GET" || self.method != method || self.raw_target != raw_target {
+            return Projection::Unavailable;
+        }
+        project_verified(raw_target, &self.decision, observations)
+    }
 }
 
 fn error(status: u16, reason: &str) -> OwnerGetReply {

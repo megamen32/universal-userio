@@ -89,4 +89,17 @@ def test_nonrefusal_is_not_a_response_or_permission():
     assert "Projection::NoRefusalObserved" in source
     assert "CookieObservation::KnownAbsent" in source
     assert "reason.reply()" in source and "cache_control: None" in source
-    assert "pub " not in source and "pub(crate)" not in source
+    # The internal verified-raw bridge is crate-only. The report's fields
+    # remain private and there is no constructor or producer of authority.
+    assert "pub " not in source
+    assert [line.strip() for line in source.splitlines() if "pub(crate)" in line] == [
+        "pub(crate) struct OrdinaryGetObservations<'r> {",
+        "pub(crate) struct RefusalEnvelope {",
+        "pub(crate) enum Projection {",
+        "pub(crate) fn project_verified(",
+    ]
+    raw = (ROOT / "rust/userio-read-store/src/verified_raw_read.rs").read_text()
+    assert 'method != "GET" || self.method != method || self.raw_target != raw_target' in raw
+    assert "project_verified(raw_target, &self.decision, observations)" in raw
+    assert "report.raw_target != raw_target" in source
+    assert "expected.is_some_and(|expected| expected != reason)" in source

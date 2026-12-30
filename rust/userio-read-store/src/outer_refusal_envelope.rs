@@ -5,7 +5,7 @@
 //! and late gates (MCP, browser, questions, etc.) are not represented here.
 //! The HTTP transport itself still owns Server/Date and socket serialization.
 
-use super::{OwnerGetReply, VerifiedOuterRefusal};
+use super::{OwnerGetReply, VerifiedOuterRefusal, VerifiedReadDecision};
 
 #[derive(Clone, Copy)]
 enum GateObservation {
@@ -23,7 +23,8 @@ enum CookieObservation {
 /// Private report for one exact ordinary owner GET path at its existing
 /// boundary. No production constructor; later adapters must supply actual
 /// independent facts rather than infer them from request fields.
-struct OrdinaryGetObservations {
+pub(crate) struct OrdinaryGetObservations<'r> {
+    raw_target: &'r str,
     ordinary_get: bool,
     inbound: GateObservation,
     meeting_scope: GateObservation,
@@ -34,7 +35,7 @@ struct OrdinaryGetObservations {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct RefusalEnvelope {
+pub(crate) struct RefusalEnvelope {
     status: u16,
     content_type: &'static str,
     content_length: usize,
@@ -43,13 +44,20 @@ struct RefusalEnvelope {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Projection {
+pub(crate) enum Projection {
     Refused(RefusalEnvelope),
     Unavailable,
     NoRefusalObserved,
 }
 
-fn project(report: &OrdinaryGetObservations) -> Projection {
+fn project(report: &OrdinaryGetObservations<'_>) -> Projection {
+    project_expected(report, None)
+}
+
+fn project_expected(
+    report: &OrdinaryGetObservations<'_>,
+    expected: Option<VerifiedOuterRefusal>,
+) -> Projection {
     if !report.ordinary_get {
         return Projection::Unavailable;
     }
@@ -70,6 +78,9 @@ fn project(report: &OrdinaryGetObservations) -> Projection {
             GateObservation::NoRefusal => {}
             GateObservation::Unavailable => return Projection::Unavailable,
             GateObservation::Refused => {
+                if expected.is_some_and(|expected| expected != reason) {
+                    return Projection::Unavailable;
+                }
                 // Legacy _reply may append an already prepared auto-account
                 // cookie. This projection never constructs, reads, removes
                 // or exposes such a cookie; its exact no-cookie envelope is
@@ -100,7 +111,28 @@ fn project(report: &OrdinaryGetObservations) -> Projection {
             }
         }
     }
-    Projection::NoRefusalObserved
+    if expected.is_some() {
+        Projection::Unavailable
+    } else {
+        Projection::NoRefusalObserved
+    }
+}
+
+/// A refusal envelope is supplemental transport metadata for an existing,
+/// already verified negative decision, never an alternate admission result.
+pub(crate) fn project_verified(
+    raw_target: &str,
+    decision: &VerifiedReadDecision<'_, '_>,
+    report: &OrdinaryGetObservations<'_>,
+) -> Projection {
+    if report.raw_target != raw_target {
+        return Projection::Unavailable;
+    }
+    match decision {
+        VerifiedReadDecision::Refused(reason) => project_expected(report, Some(*reason)),
+        // No envelope for unsupported, unavailable or non-refused decisions.
+        _ => Projection::Unavailable,
+    }
 }
 
 #[cfg(test)]
@@ -108,8 +140,9 @@ mod tests {
     use super::*;
     use GateObservation::*;
 
-    fn report() -> OrdinaryGetObservations {
+    fn report() -> OrdinaryGetObservations<'static> {
         OrdinaryGetObservations {
+            raw_target: "/v1/accounts",
             ordinary_get: true,
             inbound: NoRefusal,
             meeting_scope: NoRefusal,
@@ -167,5 +200,102 @@ mod tests {
         observed.auto_cookie = CookieObservation::KnownAbsent;
         observed.ordinary_get = false;
         assert_eq!(project(&observed), Projection::Unavailable);
+    }
+    #[test]
+    fn verified_raw_boundary_requires_same_target_reason_and_complete_observation() {
+        use crate::verified_raw_read::VerifiedRawReadFact;
+        let mut observed = report();
+        observed.principal = Refused;
+        fn project_bound(
+            method: &'static str,
+            bound: &'static str,
+            received: &'static str,
+            decision: VerifiedReadDecision<'static, 'static>,
+            report: &OrdinaryGetObservations<'_>,
+        ) -> Projection {
+            VerifiedRawReadFact::from_existing_authority(method, bound, decision)
+                .project_outer_refusal_envelope("GET", received, report)
+        }
+        assert_eq!(
+            project_bound(
+                "GET",
+                "/v1/accounts",
+                "/v1/accounts",
+                VerifiedReadDecision::Refused(VerifiedOuterRefusal::Unauthorized),
+                &observed
+            ),
+            envelope(401, "unauthorized")
+        );
+        assert_eq!(
+            project_bound(
+                "GET",
+                "/v1/accounts",
+                "/v1/accounts",
+                VerifiedReadDecision::Refused(VerifiedOuterRefusal::ReadOnlyToken),
+                &observed
+            ),
+            Projection::Unavailable
+        );
+        assert_eq!(
+            project_bound(
+                "POST",
+                "/v1/accounts",
+                "/v1/accounts",
+                VerifiedReadDecision::Refused(VerifiedOuterRefusal::Unauthorized),
+                &observed
+            ),
+            Projection::Unavailable
+        );
+        assert_eq!(
+            project_bound(
+                "GET",
+                "/v1/accounts?x=1",
+                "/v1/accounts?x=1",
+                VerifiedReadDecision::Refused(VerifiedOuterRefusal::Unauthorized),
+                &observed
+            ),
+            Projection::Unavailable
+        );
+        assert_eq!(
+            project_bound(
+                "GET",
+                "/v1/accounts",
+                "/v1/accounts?x=1",
+                VerifiedReadDecision::Refused(VerifiedOuterRefusal::Unauthorized),
+                &observed
+            ),
+            Projection::Unavailable
+        );
+        assert_eq!(
+            project_bound(
+                "GET",
+                "/v1/accounts",
+                "/v1/accounts",
+                VerifiedReadDecision::UnsupportedLegacy,
+                &observed
+            ),
+            Projection::Unavailable
+        );
+        assert_eq!(
+            project_bound(
+                "GET",
+                "/v1/accounts",
+                "/v1/accounts",
+                VerifiedReadDecision::Unavailable,
+                &observed
+            ),
+            Projection::Unavailable
+        );
+        observed.principal = NoRefusal;
+        assert_eq!(
+            project_bound(
+                "GET",
+                "/v1/accounts",
+                "/v1/accounts",
+                VerifiedReadDecision::Refused(VerifiedOuterRefusal::Unauthorized),
+                &observed
+            ),
+            Projection::Unavailable
+        );
     }
 }

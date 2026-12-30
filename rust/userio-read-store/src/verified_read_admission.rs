@@ -363,4 +363,4 @@ mod tests;
 // Private application response envelope for already observed ordinary GET
 // refusals only. No listener/admission or cookie effects.
 #[path = "outer_refusal_envelope.rs"]
-mod outer_refusal_envelope;
+pub(crate) mod outer_refusal_envelope;
