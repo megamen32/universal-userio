@@ -158,3 +158,59 @@ pub(crate) fn refresh_once<A,P: DecodedHistoryPort<A>>(bound: &BoundHistory<'_>,
     let rows=port.first_page(effect).map_err(RefreshError::Transport)?;
     normalize_page(bound,req,rows).map_err(RefreshError::Projection)
 }
+
+
+/// Decoded display text only. The caller retains provider decoding, identity,
+/// row admission, attachments and effects. Python str.strip includes four
+/// additional ASCII separators; preserve that exact presentation behavior.
+pub(crate) fn project_body(input: &serde_json::Value) -> Result<serde_json::Value, &'static str> {
+    let object = input.as_object().ok_or("invalid_request")?;
+    if object.len() != 3 || !["plain", "formatted_parts", "has_attachments"]
+        .iter().all(|key| object.contains_key(*key)) {
+        return Err("invalid_request");
+    }
+    let plain = input["plain"].as_str().ok_or("invalid_request")?;
+    let parts = input["formatted_parts"].as_array().ok_or("invalid_request")?;
+    let has_attachments = input["has_attachments"].as_bool().ok_or("invalid_request")?;
+    let parts = parts.iter().map(|part| part.as_str().ok_or("invalid_request"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let strip = |c: char| c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}');
+    let plain = plain.trim_matches(strip);
+    if !plain.is_empty() {
+        return Ok(serde_json::json!(plain));
+    }
+    let formatted = parts.concat();
+    let formatted = formatted.trim_matches(strip);
+    Ok(serde_json::json!(if !formatted.is_empty() {
+        formatted
+    } else if has_attachments {
+        "[Вложение DION]"
+    } else {
+        ""
+    }))
+}
+
+#[cfg(test)]
+mod body_projection_tests {
+    use super::project_body;
+    use serde_json::json;
+
+    #[test]
+    fn preserves_plain_priority_and_python_whitespace() {
+        assert_eq!(project_body(&json!({"plain":"\u{001c} hello \u{001f}",
+            "formatted_parts":["ignored"], "has_attachments":true})), Ok(json!("hello")));
+        assert_eq!(project_body(&json!({"plain":"\u{0085}",
+            "formatted_parts":[" first", " second \u{001d}"], "has_attachments":true})),
+            Ok(json!("first second")));
+    }
+
+    #[test]
+    fn preserves_attachment_placeholder_and_empty_body() {
+        for (has_attachments, expected) in [(true, "[Вложение DION]"), (false, "")] {
+            assert_eq!(project_body(&json!({"plain":" ", "formatted_parts":[" ", "\u{001e}"],
+                "has_attachments":has_attachments})), Ok(json!(expected)));
+        }
+        assert_eq!(project_body(&json!({"plain":"", "formatted_parts":[3],
+            "has_attachments":false})), Err("invalid_request"));
+    }
+}

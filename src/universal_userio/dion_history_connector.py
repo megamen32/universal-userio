@@ -1,5 +1,6 @@
 """Dion first-page history over the existing account-bound client."""
 from . import dion_chat
+from .rust_core_binding import CoreBindingError, store_read_evaluator
 
 
 class DionHistoryConnector:
@@ -38,10 +39,15 @@ class DionHistoryConnector:
         from .messenger import Messenger
         api=Messenger(self.store,self.service,self.store.user(self.user_id))
         projected=[]
+        body_evaluator=store_read_evaluator(self.store)
         for row in rows:
             if not isinstance(row,dict) or row.get('conversation_id') != chat['peer_id']:
                 return error('unknown')
-            message=dion_chat.dion_message(row,account_id=self.account_ref,own_user_id=own,reconciled=True)
+            try:
+                message=dion_chat.dion_message(row,account_id=self.account_ref,own_user_id=own,
+                    reconciled=True,body_evaluator=body_evaluator)
+            except CoreBindingError:
+                return error('unknown')
             if message is None: return error('unknown')
             projected.append(api._project(chat, {'message_id':message.message_id,'direction':message.direction,
                 'sender':message.sender,'sender_name':message.sender_name,'body':message.body,

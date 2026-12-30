@@ -94,6 +94,28 @@ def _body(message: Mapping[str, Any]) -> str:
     return ""
 
 
+def _projected_body(message: Mapping[str, Any], evaluate) -> str:
+    # Adapt provider-shaped scalars to typed text. Keep the legacy lazy
+    # evaluation: malformed formatted content is ignored for nonblank plain text.
+    from .rust_core_binding import CoreBindingError, evaluate_result
+
+    plain = str(message.get("content") or "")
+    parts = []
+    if not plain.strip():
+        formatted = message.get("formatted_content")
+        if isinstance(formatted, Mapping):
+            for element in formatted.get("elements") or []:
+                if isinstance(element, Mapping) and element.get("text"):
+                    parts.append(str(element["text"]))
+    result = evaluate_result(evaluate, "dion.project_body", {
+        "plain": plain, "formatted_parts": parts,
+        "has_attachments": bool(message.get("attachments")),
+    })
+    if type(result) is not str:
+        raise CoreBindingError()
+    return result
+
+
 def _attachments(row: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
     """Project the provider DTO, never a client-supplied download URL."""
     result = []
@@ -559,12 +581,14 @@ class DionChatClient:
 def dion_message(
     row: Mapping[str, Any], *, account_id: str, own_user_id: str,
     title: str = "", conversation_type: str = "",
-    reconciled: bool = False,
+    reconciled: bool = False, body_evaluator=None,
 ) -> InboxMessage | None:
     message_id = str(row.get("message_id") or "")
     conversation_id = str(row.get("conversation_id") or "")
     created = _time(row.get("created_at"))
-    body = _body(row)
+    # REMOVE_AFTER 2027-03-31: retire the Python history body projection
+    # after compiled parity and selected cutover; polling retains its own path.
+    body = _body(row) if body_evaluator is None else _projected_body(row, body_evaluator)
     if not message_id or not conversation_id or not created or not body:
         return None
     creator = row.get("creator") if isinstance(row.get("creator"), Mapping) else {}

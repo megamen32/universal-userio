@@ -100,6 +100,7 @@ jobs:
           python rust/userio-core/tests/fixtures/gmail_poll_adapter_legacy_reference.py
           python rust/userio-core/tests/telemost_metadata_reference.py
           python rust/userio-core/tests/telemost_runtime_reference.py
+          python -m pytest -q tests/test_dion_body_projection_binding.py
           python rust/userio-read-store/tests/adapter_read_dto_reference.py
           cargo +1.95.0 build --locked --manifest-path rust/userio-core/Cargo.toml --bin userio-core
           PYTHONPATH=src python tests/test_rust_delivery_state_reference.py --binary rust/userio-core/target/debug/userio-core
