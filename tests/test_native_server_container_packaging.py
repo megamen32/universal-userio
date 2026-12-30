@@ -323,13 +323,29 @@ def test_linked_read_store_compile_sources_are_exact_and_revision_gated(tmp_path
 
 def test_linked_lock_preserves_both_existing_dependency_graphs():
     import re
+
     def records(path):
         text = (ROOT / path).read_text()
-        return {re.search(r'^name = "([^"]+)"', block, re.M)[1]: block.strip()
-                for block in text.split("[[package]]")[1:]}
+        result = {}
+        for block in text.split("[[package]]")[1:]:
+            name = re.search(r'^name = "([^"]+)"', block, re.M)[1]
+            version = re.search(r'^version = "([^"]+)"', block, re.M)[1]
+            source = re.search(r'^source = "([^"]+)"', block, re.M)
+            key = (name, version, source[1] if source else None)
+            # Multiple versions of the same name must retain both checksums
+            # and dependency lists; the full identity is the lookup key.
+            assert key not in result
+            result[key] = block.strip()
+        return result
+
     native = records("rust/userio-native-server/Cargo.lock")
     store = records("rust/userio-read-store/Cargo.lock")
-    assert all(native[name] == block for name, block in store.items())
-    assert '"userio-read-store"' in native['userio-native-server']
+    assert all(native[key] == package for key, package in store.items())
+    server = next(package for key, package in native.items()
+                  if key[0] == "userio-native-server")
+    assert '"userio-read-store"' in server
     for name in ('tiny_http', 'httpdate', 'ascii', 'chunked_transfer', 'libc'):
-        assert name in native
+        assert any(key[0] == name for key in native)
+    assert {version for name, version, _ in store if name == "base64"} == {"0.22.1", "0.23.1"}
+    assert any(name == "mailparse" and version == "0.18.0" for name, version, _ in store)
+    assert any(name == "time" and version == "0.3.55" for name, version, _ in store)
