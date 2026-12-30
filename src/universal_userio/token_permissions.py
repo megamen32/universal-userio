@@ -22,6 +22,8 @@ READ_ONLY_TOOLS = frozenset({
 MEETING_RECORDING_TOOLS = frozenset({
     'userio.meetings.telemost.start', 'userio.meetings.telemost.get',
     'userio.meetings.telemost.stop',
+    'userio.meetings.matrix.start', 'userio.meetings.matrix.get',
+    'userio.meetings.matrix.stop',
 })
 
 

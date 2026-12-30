@@ -108,7 +108,7 @@ class UserIOToolDispatcher:
                 return payload
         if principal.meeting_recorder and name not in MEETING_RECORDING_TOOLS:
             return {'ok': False, 'error': 'meeting_recording_scope_only'}
-        if principal.messenger_accounts is not None and not name.startswith(('userio.messenger.','userio.calls.telegram.','userio.calls.dion.')):
+        if principal.messenger_accounts is not None and not name.startswith(('userio.messenger.','userio.calls.telegram.','userio.calls.dion.','userio.meetings.matrix.')):
             return {'ok':False,'error':'messenger_scope_only'}
         if principal.read_only and name not in READ_ONLY_TOOLS:
             return {"ok": False, "error": "read_only_token"}
@@ -230,6 +230,25 @@ class UserIOToolDispatcher:
                 elif name.endswith('.stop'):record=meetings.stop(self._required(arguments,'meeting_id'),user_id)
                 else:raise KeyError('unknown meeting operation')
                 return {'ok':True,'meeting':record}
+            if name.startswith('userio.meetings.matrix.'):
+                from .matrix_meetings import meetings_for
+                meetings = meetings_for(self._service)
+                if name.endswith('.start'):
+                    account_ref = arguments.get('account_ref')
+                    if (principal.messenger_accounts is not None
+                            and account_ref not in principal.messenger_accounts):
+                        raise PermissionError('account_scope_denied')
+                    record = meetings.start(user_id=user_id, **arguments)
+                elif name.endswith('.get'):
+                    record = meetings.get(self._required(arguments, 'meeting_id'), user_id)
+                elif name.endswith('.stop'):
+                    record = meetings.stop(self._required(arguments, 'meeting_id'), user_id)
+                else:
+                    raise KeyError('unknown meeting operation')
+                if (principal.messenger_accounts is not None
+                        and record.get('account_ref') not in principal.messenger_accounts):
+                    raise PermissionError('account_scope_denied')
+                return {'ok': True, 'meeting': record}
             if name.startswith('userio.calls.matrix.'):
                 from .matrix_calls import calls_for
                 calls = calls_for(self._service)

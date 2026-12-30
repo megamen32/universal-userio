@@ -49,6 +49,7 @@ PROVEN_READ_TOOLS = frozenset({
     "userio.diagnostic.get",
     "userio.inbox.list_new",
     "userio.meetings.telemost.get",
+    "userio.meetings.matrix.get",
     "userio.messenger.capabilities",
     "userio.messenger.events",
     "userio.messenger.get",

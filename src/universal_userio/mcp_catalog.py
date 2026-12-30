@@ -645,6 +645,23 @@ TELEMOST_SPECS = (
 )
 TOOL_SPECS = (*TOOL_SPECS, *TELEMOST_SPECS)
 
+MATRIX_MEETING_SPECS = (
+    ToolSpec('userio.meetings.matrix.start',
+        'Join one explicitly requested MatrixRTC room as a visible, muted recorder; no camera or microphone. Never replay accepted or UNKNOWN joins.',
+        schema({'account_ref':{'type':'string','pattern':'^matrix:'},
+                'room_id':{'type':'string','minLength':2,'maxLength':512},
+                'request_id':{'type':'string','minLength':16,'maxLength':128},
+                'max_seconds':{'type':'integer','minimum':30,'maximum':7200}},
+               ['account_ref','room_id','request_id'])),
+    ToolSpec('userio.meetings.matrix.get',
+        'Read recording, audio links and transcription for this owned MatrixRTC meeting.',
+        schema({'meeting_id':{'type':'string'}},['meeting_id'])),
+    ToolSpec('userio.meetings.matrix.stop',
+        'Stop this owned MatrixRTC recording without joining another room.',
+        schema({'meeting_id':{'type':'string'}},['meeting_id'])),
+)
+TOOL_SPECS = (*TOOL_SPECS, *MATRIX_MEETING_SPECS)
+
 DIAGNOSTIC_SPECS = (
     ToolSpec('userio.diagnostic.create',
         'Create an owned virtual test chat in UserIO. actor_ref is a test label, not identity or permission. No external provider.',
@@ -664,6 +681,7 @@ TOOL_CAPABILITIES = {
     "userio.messages.prepare": "send",
     'userio.diagnostic.create':'send','userio.diagnostic.get':'read','userio.diagnostic.message':'send',
     'userio.meetings.telemost.start':'send','userio.meetings.telemost.get':'read','userio.meetings.telemost.stop':'send',
+    'userio.meetings.matrix.start':'send','userio.meetings.matrix.get':'read','userio.meetings.matrix.stop':'send',
     'userio.calls.telegram.start':'send', 'userio.calls.telegram.get':'read', 'userio.calls.telegram.stop':'send',
     'userio.calls.matrix.start':'send', 'userio.calls.matrix.get':'read', 'userio.calls.matrix.stop':'send',
     'userio.messenger.upload': 'send',
