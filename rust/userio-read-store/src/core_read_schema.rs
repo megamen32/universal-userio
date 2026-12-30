@@ -1,7 +1,7 @@
 //! Metadata-only inspection for the currently implemented core read routes:
 //! account list/freshness, conversation list/preview/analysis policy and
-//! owner preference metadata. No search benchmark, voice/audio, phone
-//! history, provider/authentication tables or data-row reads.
+//! owner preference metadata and workspace events. No search benchmark,
+//! voice/audio, phone history, provider/authentication tables or data-row reads.
 //! Phone aliases and Telegram read state are stored core joins, not workers.
 //! A structurally complete report does not certify rows, grants or readiness.
 
@@ -21,6 +21,7 @@ pub(crate) enum ReadSchemaTable {
     WorkspacePolicyDefaults,
     WorkspaceChatRules,
     WorkspaceExclusions,
+    WorkspaceEvents,
 }
 
 impl ReadSchemaTable {
@@ -37,6 +38,7 @@ impl ReadSchemaTable {
             Self::WorkspacePolicyDefaults => "workspace_policy_defaults",
             Self::WorkspaceChatRules => "workspace_chat_rules",
             Self::WorkspaceExclusions => "workspace_exclusions",
+            Self::WorkspaceEvents => "workspace_events",
         }
     }
 }
@@ -93,8 +95,10 @@ const REQUIRED: &[TableSpec] = &[
             ("source", "TEXT", true, 2),
             ("message_id", "TEXT", true, 3),
             ("conversation_id", "TEXT", true, 0),
+            ("sender", "TEXT", true, 0),
             ("body", "TEXT", true, 0),
             ("direction", "TEXT", true, 0),
+            ("sender_is_bot", "INTEGER", true, 0),
             ("received_at", "REAL", true, 0),
             ("seen_at", "REAL", false, 0),
             ("provider_read", "INTEGER", false, 0),
@@ -107,6 +111,7 @@ const REQUIRED: &[TableSpec] = &[
         &[
             ("user_id", "TEXT", true, 1),
             ("id", "TEXT", true, 2),
+            ("route_id", "TEXT", true, 0),
             ("source", "TEXT", true, 0),
             ("sender", "TEXT", true, 0),
             ("identity_id", "TEXT", false, 0),
@@ -194,6 +199,19 @@ const REQUIRED: &[TableSpec] = &[
             ("user_id", "TEXT", true, 1),
             ("conversation_id", "TEXT", true, 2),
             ("reason", "TEXT", true, 0),
+        ],
+    ),
+    (
+        WorkspaceEvents,
+        false,
+        &[
+            // Exact SQLite INTEGER PRIMARY KEY reports notnull=0.
+            ("seq", "INTEGER", false, 1),
+            ("user_id", "TEXT", true, 0),
+            ("source", "TEXT", true, 0),
+            ("message_id", "TEXT", true, 0),
+            ("conversation_id", "TEXT", true, 0),
+            ("eligible", "INTEGER", true, 0),
         ],
     ),
 ];

@@ -120,6 +120,29 @@ fn missing_table_column_type_and_primary_key_are_typed_facts() {
 }
 
 #[test]
+fn workspace_event_query_dependencies_are_required_structural_facts() {
+    for (sql, issue) in [
+        ("DROP TABLE workspace_events", ReadSchemaIssue::MissingTable(WorkspaceEvents)),
+        ("ALTER TABLE workspace_events DROP COLUMN eligible", ReadSchemaIssue::MissingColumn(WorkspaceEvents, "eligible")),
+        ("ALTER TABLE messages DROP COLUMN sender", ReadSchemaIssue::MissingColumn(Messages, "sender")),
+        ("ALTER TABLE messages DROP COLUMN sender_is_bot", ReadSchemaIssue::MissingColumn(Messages, "sender_is_bot")),
+        ("ALTER TABLE conversations DROP COLUMN route_id", ReadSchemaIssue::MissingColumn(Conversations, "route_id")),
+        (
+            "DROP TABLE workspace_events; CREATE TABLE workspace_events(seq TEXT PRIMARY KEY,user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,conversation_id TEXT NOT NULL,eligible INTEGER NOT NULL);",
+            ReadSchemaIssue::IncompatibleColumn(WorkspaceEvents, "seq"),
+        ),
+    ] {
+        let f = Fixture::new();
+        let path = f.database(sql);
+        let before = fs::read(&path).unwrap();
+        let store = ReadStore::open_read_only(&path).unwrap();
+        assert_eq!(store.inspect_core_read_schema().unwrap().issues(), &[issue]);
+        drop(store);
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+}
+
+#[test]
 fn extra_primary_key_member_is_incompatible() {
     // Metadata-only; the required column ordinals and declarations are unchanged.
     let f = Fixture::new();
