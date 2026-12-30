@@ -15,6 +15,9 @@ mod search_hit_projection;
 // Private search display composition only; no dispatcher activation.
 #[allow(dead_code)]
 mod search_hit_composition;
+// Private normalized lexical preparation; unsupported unindexed path refuses.
+#[allow(dead_code)]
+mod search_normalized_terms;
 #[allow(dead_code)]
 mod search_score;
 // Internal accessible HTML event projection; tokenizer not activated.
