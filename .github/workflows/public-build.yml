@@ -75,6 +75,19 @@ jobs:
           set -euo pipefail
           python -I "$GITHUB_WORKSPACE/scripts/measure_native_core_memory.py"
           sha256sum -c "$RUNNER_TEMP/userio-native-tested.sha256"
+      - name: Compare standalone prepared pure-command processes (not service performance)
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustc +1.95.0 -vV
+          python --version
+          uname -sm
+          /usr/bin/time --version
+          sha256sum rust/userio-core/Cargo.lock rust/userio-core/examples/userio-core-bench.rs scripts/benchmark_standalone_core.py scripts/standalone_core_python.py
+          cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml --example userio-core-bench
+          cargo +1.95.0 build --locked --release --manifest-path rust/userio-core/Cargo.toml --example userio-core-bench
+          python -I scripts/benchmark_standalone_core.py --source-root "$GITHUB_WORKSPACE" --rust-bin rust/userio-core/target/release/examples/userio-core-bench --rows 1000 --warm-repeat 7
       - run: python -m pytest -q -n auto
       - name: Record exact tested native extension identity
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
