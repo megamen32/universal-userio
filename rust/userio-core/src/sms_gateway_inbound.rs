@@ -121,6 +121,44 @@ pub fn read_inbound<T: BoundSmsInboundTransport>(
     Ok(result)
 }
 
+/// Fully timestamp-decoded candidate for the native SDK path. Identity and
+/// device scope still belong to the immediately preceding scoped read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimestampedInboundCandidate {
+    pub candidate: InboundCandidate,
+    pub received_at: f64,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum TimestampedGatewayError<E> {
+    Gateway(GatewayReadError<E>),
+    TimestampUnavailable(crate::sms_gateway_timestamp::TimestampError),
+}
+
+/// One existing bound read, then timestamp decoding. Known invalid dates
+/// follow the Python gateway's ValueError skip. Unsupported syntax or missing
+/// verified naive timezone instead makes the read unavailable: no silent
+/// fallback or partially decoded message history is returned.
+pub fn read_timestamped_inbound<T: BoundSmsInboundTransport>(
+    transport: Option<&mut T>,
+    timezone: Option<&dyn crate::sms_gateway_timestamp::VerifiedNaiveTimezone>,
+) -> Result<Vec<TimestampedInboundCandidate>, TimestampedGatewayError<T::Error>> {
+    use crate::sms_gateway_timestamp::{decode_timestamp, TimestampError};
+    let rows = read_inbound(transport).map_err(TimestampedGatewayError::Gateway)?;
+    let mut result = Vec::new();
+    for candidate in rows {
+        match decode_timestamp(&candidate.received_at_raw, timezone) {
+            Ok(received_at) => result.push(TimestampedInboundCandidate {
+                candidate,
+                received_at,
+            }),
+            Err(TimestampError::InvalidTimestamp) => continue,
+            Err(error) => return Err(TimestampedGatewayError::TimestampUnavailable(error)),
+        }
+    }
+    Ok(result)
+}
+
 /// Legacy gateway already owns the authenticated request, device filtering,
 /// and timestamp compatibility. Return only indices of structurally valid
 /// rows from its decoded response; no device identity or time is synthesized.

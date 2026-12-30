@@ -111,6 +111,22 @@ fn civil_date(days: i64) -> (i64, i64, i64) {
     (year + if month <= 2 { 1 } else { 0 }, month, day)
 }
 
+/// Inverse of the existing Gregorian UTC display calendar. Round-trip
+/// validation rejects nonexistent civil dates without a second leap-day rule.
+pub(crate) fn civil_days(year: i64, month: i64, day: i64) -> Option<i64> {
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    (civil_date(days) == (year, month, day)).then_some(days)
+}
+
 pub fn utc_iso(date: UtcDate) -> Result<String, SmsProjectionError> {
     const MIN: i64 = -62_135_596_800;
     const MAX: i64 = 253_402_300_799;

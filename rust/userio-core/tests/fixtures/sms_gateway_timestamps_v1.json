@@ -1,0 +1,202 @@
+[
+  {
+    "raw": "2026-01-01T04:00:00+04:00",
+    "naive_offset_seconds": null,
+    "expected_bits": "41da556e40000000"
+  },
+  {
+    "raw": "2026-01-01T00:00:00Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "41da556e40000000"
+  },
+  {
+    "raw": "2024-02-29T12:34:56.123456-03:30",
+    "naive_offset_seconds": null,
+    "expected_bits": "41d9782aca07e6b4"
+  },
+  {
+    "raw": "2024-02-29 12:34:56.123+05:30",
+    "naive_offset_seconds": null,
+    "expected_bits": "41d9780b2607df3b"
+  },
+  {
+    "raw": "1969-12-31T23:59:59.999998Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "bec0c6f7a0b5ed8d"
+  },
+  {
+    "raw": "1969-12-31T23:59:59.999999Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "beb0c6f7a0b5ed8d"
+  },
+  {
+    "raw": "1970-01-01T00:00:00.000001+00:00",
+    "naive_offset_seconds": null,
+    "expected_bits": "3eb0c6f7a0b5ed8d"
+  },
+  {
+    "raw": "1970-01-01T00:00:00Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "0000000000000000"
+  },
+  {
+    "raw": "0001-01-01T00:00:00+23:59",
+    "naive_offset_seconds": null,
+    "expected_bits": "c22cef2690880000"
+  },
+  {
+    "raw": "9999-12-31T23:59:59.999999-23:59",
+    "naive_offset_seconds": null,
+    "expected_bits": "424d7ffac9620000"
+  },
+  {
+    "raw": "2000-02-29T00:00:00Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "41cc5d8600000000"
+  },
+  {
+    "raw": "2026-01-01T00:00:00.125",
+    "naive_offset_seconds": 19800,
+    "expected_bits": "41da555aea080000"
+  },
+  {
+    "raw": "1969-12-31T23:59:59.999999",
+    "naive_offset_seconds": 0,
+    "expected_bits": "beb0c6f7a0b5ed8d"
+  },
+  {
+    "raw": "2026-01-01T00:00:00",
+    "naive_offset_seconds": -12600,
+    "expected_bits": "41da557a8e000000"
+  },
+  {
+    "raw": "2023-02-29T00:00:00Z",
+    "naive_offset_seconds": null,
+    "error": "invalid"
+  },
+  {
+    "raw": "1900-02-29T00:00:00Z",
+    "naive_offset_seconds": null,
+    "error": "invalid"
+  },
+  {
+    "raw": "2026-13-01T00:00:00Z",
+    "naive_offset_seconds": null,
+    "error": "invalid"
+  },
+  {
+    "raw": "2026-01-32T00:00:00Z",
+    "naive_offset_seconds": null,
+    "error": "invalid"
+  },
+  {
+    "raw": "2026-01-01T24:00:00Z",
+    "naive_offset_seconds": null,
+    "error": "invalid"
+  },
+  {
+    "raw": "2026-01-01T00:60:00Z",
+    "naive_offset_seconds": null,
+    "error": "invalid"
+  },
+  {
+    "raw": "2026-01-01T00:00:60Z",
+    "naive_offset_seconds": null,
+    "error": "invalid"
+  },
+  {
+    "raw": "2026-01-01T00:00:00+24:00",
+    "naive_offset_seconds": null,
+    "error": "invalid"
+  },
+  {
+    "raw": "2026-01-01T00:00:00",
+    "naive_offset_seconds": null,
+    "error": "timezone"
+  },
+  {
+    "raw": "2026-01-01T00:00:00.123456",
+    "naive_offset_seconds": null,
+    "error": "timezone"
+  },
+  {
+    "raw": "2026-01-01T00:00:00.1Z",
+    "naive_offset_seconds": null,
+    "error": "unsupported"
+  },
+  {
+    "raw": "2026-01-01T00:00:00.1234567Z",
+    "naive_offset_seconds": null,
+    "error": "unsupported"
+  },
+  {
+    "raw": "2026-01-01T00:00:00,123Z",
+    "naive_offset_seconds": null,
+    "error": "unsupported"
+  },
+  {
+    "raw": "2026-01-01T00:00:00+0530",
+    "naive_offset_seconds": null,
+    "error": "unsupported"
+  },
+  {
+    "raw": "2026-01-01T00:00:00+05",
+    "naive_offset_seconds": null,
+    "error": "unsupported"
+  },
+  {
+    "raw": "20260101T000000Z",
+    "naive_offset_seconds": null,
+    "error": "unsupported"
+  },
+  {
+    "raw": "2026-01-01T00:00:00+05:30:01",
+    "naive_offset_seconds": null,
+    "error": "unsupported"
+  },
+  {
+    "raw": "2026-01-01",
+    "naive_offset_seconds": null,
+    "error": "unsupported"
+  },
+  {
+    "raw": "1969-12-31T23:59:54.344776Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "c0169ef30a4e379b"
+  },
+  {
+    "raw": "1969-12-31T23:58:32.264839Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "c055ef0ce0b912dc"
+  },
+  {
+    "raw": "1970-01-01T00:00:50.449826Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "40493993e5fb71fc"
+  },
+  {
+    "raw": "1970-01-01T00:00:42.335647Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "40452af67b1c0011"
+  },
+  {
+    "raw": "1992-11-24T00:15:56.941355Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "41c588ba1e787e52"
+  },
+  {
+    "raw": "6759-04-18T17:37:20.717566Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "4241983087a85bd9"
+  },
+  {
+    "raw": "4208-11-17T13:02:51.701261Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "42307332aefbb386"
+  },
+  {
+    "raw": "2953-11-14T13:51:12.168144Z",
+    "naive_offset_seconds": null,
+    "expected_bits": "421cea6a1540ac2e"
+  }
+]

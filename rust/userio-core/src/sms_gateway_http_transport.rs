@@ -275,4 +275,73 @@ mod tests {
         );
         assert_eq!(changed.calls, 0);
     }
+    #[test]
+    fn actual_native_gateway_adapter_decodes_time_without_guessing_local_zone() {
+        use crate::sms_gateway_inbound::{read_timestamped_inbound, TimestampedGatewayError};
+        use crate::sms_gateway_timestamp::{CivilTime, TimestampError, VerifiedNaiveTimezone};
+        struct ReferenceZone;
+        impl VerifiedNaiveTimezone for ReferenceZone {
+            fn offset_seconds_at(&self, _: CivilTime) -> Option<i32> {
+                Some(4 * 3600)
+            }
+        }
+        let mut fake = Fake {
+            scope: Some(ExistingInboundScope::Device("fixture".into())),
+            response: response(
+                200,
+                json!({"messages":[
+                    row(json!("fixture"),"2026-01-01T04:00:00+04:00"),
+                    row(json!("fixture"),"2023-02-29T00:00:00Z"),
+                    row(json!("foreign"),"2026-01-01T00:00:00")
+                ]}),
+            ),
+            requests: vec![],
+        };
+        let got = read_timestamped_inbound(
+            SmsInboundHttpAdapter::from_existing(Some(&mut fake)).as_mut(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].received_at, 1767225600.);
+        assert_eq!(fake.requests.len(), 1);
+        fake.response = response(
+            200,
+            json!({"messages":[
+                row(json!("fixture"),"2026-01-01T04:00:00"), row(json!("fixture"),"2026-01-01T04:00:00+04:00")
+            ]}),
+        );
+        assert_eq!(
+            read_timestamped_inbound(
+                SmsInboundHttpAdapter::from_existing(Some(&mut fake)).as_mut(),
+                None
+            ),
+            Err(TimestampedGatewayError::TimestampUnavailable(
+                TimestampError::TimezoneUnavailable
+            ))
+        );
+        let got = read_timestamped_inbound(
+            SmsInboundHttpAdapter::from_existing(Some(&mut fake)).as_mut(),
+            Some(&ReferenceZone),
+        )
+        .unwrap();
+        assert_eq!(
+            got.iter().map(|r| r.received_at).collect::<Vec<_>>(),
+            vec![1767225600., 1767225600.]
+        );
+        assert_eq!(fake.requests.len(), 3);
+        fake.response = response(
+            200,
+            json!({"messages":[row(json!("fixture"),"2026-01-01T00:00:00.1Z")]}),
+        );
+        assert_eq!(
+            read_timestamped_inbound(
+                SmsInboundHttpAdapter::from_existing(Some(&mut fake)).as_mut(),
+                Some(&ReferenceZone)
+            ),
+            Err(TimestampedGatewayError::TimestampUnavailable(
+                TimestampError::UnsupportedFormat
+            ))
+        );
+    }
 }
