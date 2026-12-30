@@ -125,7 +125,10 @@ def _arguments_for_chat(store, chat):
         (store._user(None), chat),
     ).fetchone()
     attachment = store._connection.execute(
-        "SELECT source,message_id FROM message_attachments ORDER BY message_id LIMIT 1"
+        "SELECT a.source,a.message_id FROM message_attachments a "
+        "JOIN messages m ON m.user_id=a.user_id AND m.source=a.source AND m.message_id=a.message_id "
+        "WHERE a.user_id=? AND m.conversation_id=? ORDER BY a.message_id LIMIT 1",
+        (store._user(None), chat),
     ).fetchone()
     event = store._connection.execute(
         "SELECT seq FROM workspace_events ORDER BY seq LIMIT 1"
