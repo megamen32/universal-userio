@@ -4,6 +4,9 @@
 //! Verified input constructors deliberately remain unbound in production.
 //! These are already observed values, not an effect orchestration API: a
 //! future adapter must preserve the legacy GET/POST handler evaluation order.
+//! In particular POST evaluates _form() and _oauth_session() before entering
+//! authorize() (request validation then consent); GET validates the request
+//! before evaluating the session and login options. Do not reorder effects.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ProtocolError {
