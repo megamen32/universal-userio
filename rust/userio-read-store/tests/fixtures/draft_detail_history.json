@@ -1,0 +1,279 @@
+{
+  "id": "draft",
+  "body": "fictional body",
+  "status": "delivery_unknown",
+  "outbox_receipt": "",
+  "created_at": 100.0,
+  "sending_at": null,
+  "delivery_state": "unknown",
+  "delivery_attempts": 2,
+  "delivery_next_check_at": null,
+  "delivery_last_checked_at": null,
+  "delivery_reason": "fixture",
+  "delivery_evidence": {
+    "history": {
+      "status": "unknown"
+    }
+  },
+  "delivery_history": [
+    {
+      "checked_at": 78.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-22",
+      "evidence": {}
+    },
+    {
+      "checked_at": 79.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-21",
+      "evidence": null
+    },
+    {
+      "checked_at": 80.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-20",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 81.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-19",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 82.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-18",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 83.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-17",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 84.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-16",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 85.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-15",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 86.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-14",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 87.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-13",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 88.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-12",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 89.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-11",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 90.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-10",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 91.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-9",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 92.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-8",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 93.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-7",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 94.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-6",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 95.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-5",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 96.0,
+      "automatic": false,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-4",
+      "evidence": {
+        "fictional": true
+      }
+    },
+    {
+      "checked_at": 97.0,
+      "automatic": true,
+      "previous_status": "sending",
+      "previous_delivery_state": "claimed",
+      "new_status": "delivery_unknown",
+      "new_delivery_state": "unknown",
+      "resolution": "unknown",
+      "reason": "fixture-3",
+      "evidence": {
+        "fictional": true
+      }
+    }
+  ],
+  "reply_to": null,
+  "context_status": "unknown",
+  "sent": false
+}

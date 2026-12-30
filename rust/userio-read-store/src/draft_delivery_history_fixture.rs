@@ -129,6 +129,123 @@ impl Fixture {
     }
 }
 
+// Compose the existing legacy draft record in the already-admitted
+// conversation detail, not a new route. This is the no-saved-context
+// subset: context provenance requires a separate exact observed fingerprint.
+fn detail_draft(
+    tx: &Connection,
+    detail: &VerifiedDetail<'_>,
+    draft: &ObservedDraft<'_>,
+) -> Result<Value, Unavailable> {
+    let history = project(tx, detail, draft)?;
+    let base:Option<Value>=db(tx.query_row(
+        "SELECT id,body,status,COALESCE(outbox_receipt,''),created_at,sending_at,delivery_state,
+                delivery_attempts,delivery_next_check_at,delivery_last_checked_at,delivery_reason
+         FROM drafts WHERE user_id=?1 AND id=?2 AND conversation_id=?3",
+        params![detail.owner.user_id(),draft.draft,detail.canonical],|r|{
+            Ok(json!({"id":r.get::<_,String>(0)?,"body":r.get::<_,String>(1)?,"status":r.get::<_,String>(2)?,
+                "outbox_receipt":r.get::<_,String>(3)?,"created_at":r.get::<_,f64>(4)?,"sending_at":r.get::<_,Option<f64>>(5)?,
+                "delivery_state":r.get::<_,String>(6)?,"delivery_attempts":r.get::<_,i64>(7)?,
+                "delivery_next_check_at":r.get::<_,Option<f64>>(8)?,"delivery_last_checked_at":r.get::<_,Option<f64>>(9)?,
+                "delivery_reason":r.get::<_,String>(10)?}))
+        }).optional())?;
+    let Some(mut base) = base else {
+        return Err(Unavailable::MissingOrChanged);
+    };
+    let has_context:bool=db(tx.query_row("SELECT EXISTS(SELECT 1 FROM draft_context_snapshots WHERE user_id=? AND draft_id=? AND conversation_id=?)",
+        params![detail.owner.user_id(),draft.draft,detail.canonical],|r|r.get(0)))?;
+    if has_context {
+        return Err(Unavailable::MissingOrChanged);
+    }
+    // Preserve legacy marker only for a current approved receipt; historical
+    // events are never consulted for this field. Do not present inconsistent
+    // approved-without-receipt rows as sent.
+    if base["status"] == "approved"
+        && (draft.receipt.trim().is_empty()
+            || !matches!(
+                base["delivery_state"].as_str(),
+                Some("delivered" | "scheduled")
+            ))
+    {
+        return Err(Unavailable::MissingOrChanged);
+    }
+    let sent = base["status"] == "approved" && base["delivery_state"] != "scheduled";
+    base["sent"] = json!(sent);
+    base["reply_to"] = Value::Null;
+    base["context_status"] = json!("unknown");
+    base.as_object_mut()
+        .ok_or(Unavailable::MissingOrChanged)?
+        .extend(
+            history
+                .as_object()
+                .ok_or(Unavailable::InvalidEvidence)?
+                .clone(),
+        );
+    Ok(base)
+}
+impl Fixture {
+    fn new_detail() -> rusqlite::Result<Self> {
+        let fixture = Self::new()?;
+        fixture
+            .db
+            .execute_batch(include_str!("../tests/fixtures/draft_detail_history.sql"))?;
+        Ok(fixture)
+    }
+    fn read_detail(
+        &self,
+        detail: &VerifiedDetail<'_>,
+        draft: &ObservedDraft<'_>,
+    ) -> Result<Value, Unavailable> {
+        let query_only: i64 = db(self.db.query_row("PRAGMA query_only", [], |row| row.get(0)))?;
+        if query_only != 1 {
+            return Err(Unavailable::MissingOrChanged);
+        }
+        let tx = db(self.db.unchecked_transaction())?;
+        let result = detail_draft(&tx, detail, draft)?;
+        db(tx.commit())?;
+        Ok(result)
+    }
+}
+#[test]
+fn same_snapshot_composes_exact_legacy_draft_record_or_refuses_saved_context() {
+    let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();
+    let detail = VerifiedDetail {
+        owner: &owner,
+        raw_conversation: "alias",
+        canonical: "chat",
+        account: "account",
+        source: "telegram",
+        peer: "peer",
+        admitted: true,
+    };
+    let mut draft = ObservedDraft {
+        detail: &detail,
+        owner: "fictional-owner",
+        draft: "draft",
+        status: "delivery_unknown",
+        generation: 2,
+        receipt: "",
+        expiry_completed: true,
+    };
+    let fixture = Fixture::new_detail().unwrap();
+    fixture.db.execute_batch("PRAGMA query_only=ON;").unwrap();
+    let expected: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/draft_detail_history.json")).unwrap();
+    assert_eq!(fixture.read_detail(&detail, &draft), Ok(expected));
+    draft.generation = 1;
+    assert_eq!(
+        fixture.read_detail(&detail, &draft),
+        Err(Unavailable::MissingOrChanged)
+    );
+    draft.generation = 2;
+    let context = Fixture::new_detail().unwrap();
+    context.db.execute_batch("INSERT INTO draft_context_snapshots VALUES ('fictional-owner','draft','chat','{}'); PRAGMA query_only=ON;").unwrap();
+    assert_eq!(
+        context.read_detail(&detail, &draft),
+        Err(Unavailable::MissingOrChanged)
+    );
+}
+
 #[test]
 fn latest_history_event_order_same_owner_and_no_attempt_inference() {
     let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();
