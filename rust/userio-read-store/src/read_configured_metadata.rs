@@ -67,9 +67,9 @@ fn configured_receipt<'a, 's>(
     }
 }
 
-fn current_capabilities(
-    store: &ReadStore,
-    verified: &VerifiedConfiguredOwner<'_>,
+fn current_capabilities<'store>(
+    store: &'store ReadStore,
+    verified: &VerifiedConfiguredOwner<'store>,
 ) -> Result<ObservedMetadataCapabilities, NativeReadReply> {
     let observation = store
         .observe_configured_capabilities(verified)
