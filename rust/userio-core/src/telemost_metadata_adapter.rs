@@ -37,10 +37,11 @@ fn started_at(record: &Value) -> Result<f64, MetadataError> {
     if !record.is_object() {
         return Err(MetadataError::InvalidRecord);
     }
-    let n = record
-        .get("started_at")
-        .and_then(Value::as_number)
-        .ok_or(MetadataError::InvalidStartedAt)?;
+    timestamp(record.get("started_at").ok_or(MetadataError::InvalidStartedAt)?)
+}
+
+fn timestamp(value: &Value) -> Result<f64, MetadataError> {
+    let n = value.as_number().ok_or(MetadataError::InvalidStartedAt)?;
     // The existing writer records wall-clock time.time(), ordinarily finite
     // and well within the exact integer range. Reject out-of-range integers
     // instead of silently rounding them to an equal floating-point key.
@@ -53,6 +54,19 @@ fn started_at(record: &Value) -> Result<f64, MetadataError> {
     n.as_f64()
         .filter(|time| time.is_finite())
         .ok_or(MetadataError::InvalidStartedAt)
+}
+
+/// Local pure command consumes only already-admitted ordering keys. Returned
+/// indices address the caller's existing records; this never admits or loads one.
+pub(crate) fn order_times_input(input: &Value) -> Result<Value, &'static str> {
+    if !crate::command::keys(input, &["started_at"]) {
+        return Err("invalid_request");
+    }
+    let times = input["started_at"].as_array().ok_or("invalid_request")?;
+    let times = times.iter().map(timestamp).collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "invalid_request")?;
+    let indices = projection::newest_first(&times).ok_or("invalid_request")?;
+    Ok(json!({"indices":indices}))
 }
 
 /// Preserve the original HTTP list/get envelope. Inspect only the list's
