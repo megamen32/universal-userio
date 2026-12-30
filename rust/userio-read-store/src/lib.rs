@@ -12,6 +12,9 @@ mod sqlite_index_overhead_migration;
 // Private additive workspace flag stage; the later policy phase remains separate.
 #[allow(dead_code)]
 mod workspace_events_additive_migration;
+// Private proven negative-only workspace migration subset; no marker or grant.
+#[allow(dead_code)]
+mod workspace_policy_negative_migration;
 mod accounts;
 mod conversation_identity;
 mod conversations;
