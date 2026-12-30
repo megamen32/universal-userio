@@ -384,3 +384,152 @@ fn unknown_referencing_table_or_additional_constraint_cannot_be_dropped() {
     ));
     assert_eq!(sqlite_schema(&extra), before);
 }
+
+#[test]
+fn actual_pre_retry_after_data_schema_additions_preserves_empty_and_known_metadata() {
+    let mut connection = fixture(PRE_RETRY);
+    connection.execute_batch(
+        "INSERT INTO conversation_secretary_jobs(user_id,job_id,conversation_id,event_seq,
+           triage_request_id,actor,status,created_at,updated_at)
+         VALUES('fixture-owner','fixture-root','fixture-chat',1,'fixture-request','fixture-actor','failed',1,2),
+           ('fixture-owner','fixture-unmatched','fixture-chat',2,'fixture-request2','fixture-actor','accepted',1,2);
+         ALTER TABLE conversation_secretary_jobs ADD COLUMN source TEXT NOT NULL DEFAULT '';
+         ALTER TABLE conversation_secretary_jobs ADD COLUMN account_ref TEXT NOT NULL DEFAULT '';
+         ALTER TABLE conversation_secretary_jobs ADD COLUMN peer_id TEXT NOT NULL DEFAULT '';
+         ALTER TABLE conversation_secretary_jobs ADD COLUMN message_id TEXT NOT NULL DEFAULT '';
+         UPDATE conversation_secretary_jobs SET source='fixture-source',account_ref='fixture-account',
+           peer_id='fixture-peer' WHERE job_id='fixture-root';",
+    ).unwrap();
+    assert_eq!(
+        inspect(&connection).unwrap().0,
+        Shape::PreRetryAfterAdditive
+    );
+    let version = schema_version(&connection);
+    let before = sqlite_schema(&connection);
+    {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        assert_eq!(
+            stage_secretary_schema(&tx).unwrap(),
+            SecretaryMigrationOutcome::Rebuilt
+        );
+        assert_current(&tx);
+        // Caller can still roll back the completed private stage.
+        tx.rollback().unwrap();
+    }
+    assert_eq!(sqlite_schema(&connection), before);
+    assert_eq!(schema_version(&connection), version);
+    assert_eq!(
+        migrate_secretary_schema(&mut connection).unwrap(),
+        SecretaryMigrationOutcome::Rebuilt
+    );
+    let root = connection.query_row(
+        "SELECT source,account_ref,peer_id,message_id,attempt,parent_job_id FROM conversation_secretary_jobs WHERE job_id='fixture-root'",
+        [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+            r.get::<_,String>(3)?,r.get::<_,i64>(4)?,r.get::<_,Option<String>>(5)?)),
+    ).unwrap();
+    assert_eq!(
+        (
+            root.0.as_str(),
+            root.1.as_str(),
+            root.2.as_str(),
+            root.3.as_str(),
+            root.4,
+            root.5.as_deref()
+        ),
+        (
+            "fixture-source",
+            "fixture-account",
+            "fixture-peer",
+            "fixture-event",
+            1,
+            None
+        )
+    );
+    let unmatched = connection.query_row(
+        "SELECT source,account_ref,peer_id,message_id FROM conversation_secretary_jobs WHERE job_id='fixture-unmatched'",
+        [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)),
+    ).unwrap();
+    assert_eq!(
+        (
+            unmatched.0.as_str(),
+            unmatched.1.as_str(),
+            unmatched.2.as_str(),
+            unmatched.3.as_str()
+        ),
+        ("", "", "", "")
+    );
+    let version = schema_version(&connection);
+    assert_eq!(
+        migrate_secretary_schema(&mut connection).unwrap(),
+        SecretaryMigrationOutcome::Unchanged
+    );
+    assert_eq!(schema_version(&connection), version);
+}
+
+#[test]
+fn actual_intermediate_after_data_schema_message_addition_preserves_retry_and_message() {
+    let mut connection = fixture(INTERMEDIATE_DDL);
+    insert_intermediate(&connection, "fixture-owner", "fixture-root", 1);
+    insert_intermediate(&connection, "fixture-owner", "fixture-child", 2);
+    connection.execute("ALTER TABLE conversation_secretary_jobs ADD COLUMN message_id TEXT NOT NULL DEFAULT ''", []).unwrap();
+    connection.execute("UPDATE conversation_secretary_jobs SET message_id='fixture-exact' WHERE job_id='fixture-child'", []).unwrap();
+    assert_eq!(
+        inspect(&connection).unwrap().0,
+        Shape::IntermediateAfterAdditive
+    );
+    assert_eq!(
+        migrate_secretary_schema(&mut connection).unwrap(),
+        SecretaryMigrationOutcome::Rebuilt
+    );
+    let child = connection.query_row(
+        "SELECT parent_job_id,attempt,message_id,account_ref FROM conversation_secretary_jobs WHERE job_id='fixture-child'",
+        [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)),
+    ).unwrap();
+    assert_eq!(
+        (
+            child.0.as_str(),
+            child.1,
+            child.2.as_str(),
+            child.3.as_str()
+        ),
+        ("fixture-root", 2, "fixture-exact", "fixture-account")
+    );
+    let root: String = connection
+        .query_row(
+            "SELECT message_id FROM conversation_secretary_jobs WHERE job_id='fixture-root'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(root, "fixture-event");
+    assert_current(&connection);
+}
+
+#[test]
+fn failed_additive_stage_is_rolled_back_by_owning_transaction() {
+    let mut connection = fixture(INTERMEDIATE_DDL);
+    insert_intermediate(&connection, "fixture-owner", "fixture-root", 1);
+    insert_intermediate(&connection, "fixture-owner", "fixture-gap", 3);
+    connection.execute("ALTER TABLE conversation_secretary_jobs ADD COLUMN message_id TEXT NOT NULL DEFAULT ''", []).unwrap();
+    let version = schema_version(&connection);
+    let before = sqlite_schema(&connection);
+    {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        assert!(matches!(
+            stage_secretary_schema(&tx),
+            Err(SecretaryMigrationError::Storage(_))
+        ));
+        // The stage never owns commit, including a late failure.
+        tx.rollback().unwrap();
+    }
+    assert_eq!(sqlite_schema(&connection), before);
+    assert_eq!(schema_version(&connection), version);
+    assert_eq!(
+        inspect(&connection).unwrap().0,
+        Shape::IntermediateAfterAdditive
+    );
+}

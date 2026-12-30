@@ -14,7 +14,8 @@ import pytest
 from universal_userio.store import SQLiteUserIOStore
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "rust/userio-read-store/src/secretary_schema_migration.rs").read_text()
+SOURCE_PATH = ROOT / "rust/userio-read-store/src/secretary_schema_migration.rs"
+SOURCE = SOURCE_PATH.read_text()
 RUST_TESTS = (ROOT / "rust/userio-read-store/src/secretary_schema_migration_tests.rs").read_text()
 
 
@@ -22,6 +23,9 @@ def constant(source, name):
     raw = re.search(rf'const {name}: &str\s*=\s*r#"(.*?)"#;', source, re.S)
     if raw:
         return raw.group(1)
+    included = re.search(rf'const {name}: &str\s*=\s*include_str!\("([^"]+)"\);', source)
+    if included:
+        return (SOURCE_PATH.parent / included.group(1)).read_text()
     return re.search(rf'const {name}: &str\s*=\s*"([^"]+)";', source, re.S).group(1)
 
 
@@ -183,3 +187,47 @@ def test_late_constraint_failure_rolls_back_fixed_sql():
         assert after == before
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("shape,copy", [
+    ("PRE_RETRY", "COPY_PRE_RETRY_ADDITIVE"),
+    ("INTERMEDIATE_DDL", "COPY_INTERMEDIATE_ADDITIVE"),
+])
+def test_actual_data_schema_additions_then_fixed_retry_copy(shape, copy):
+    expected = fixture(constant(RUST_TESTS, shape))
+    native_sql = fixture(constant(RUST_TESTS, shape))
+    try:
+        # Exact fixed additions that occur in _data_schema BEFORE the
+        # secretary migration is called by the legacy store constructor.
+        declarations = (
+            "source TEXT NOT NULL DEFAULT ''",
+            "account_ref TEXT NOT NULL DEFAULT ''",
+            "peer_id TEXT NOT NULL DEFAULT ''",
+            "message_id TEXT NOT NULL DEFAULT ''",
+        )
+        source = (ROOT / "src/universal_userio/store.py").read_text()
+        block = source[source.index('for column in (\n            "source TEXT NOT NULL DEFAULT'):source.index("def _sqlite_index_overhead_migration")]
+        assert all(declaration in block for declaration in declarations)
+        for db in (expected, native_sql):
+            if shape == "PRE_RETRY":
+                insert_pre(db)
+            else:
+                insert_intermediate(db, [
+                    ("fixture-owner", "fixture-root", 1),
+                    ("fixture-owner", "fixture-child", 2),
+                ])
+            names = {row["name"] for row in db.execute("PRAGMA table_info(conversation_secretary_jobs)")}
+            for declaration in declarations:
+                if declaration.split()[0] not in names:
+                    db.execute("ALTER TABLE conversation_secretary_jobs ADD COLUMN " + declaration)
+            if shape == "PRE_RETRY":
+                db.execute("UPDATE conversation_secretary_jobs SET source='fixture-source',account_ref='fixture-account',peer_id='fixture-peer' WHERE job_id='fixture-first'")
+            else:
+                db.execute("UPDATE conversation_secretary_jobs SET message_id='fixture-exact' WHERE job_id='fixture-child'")
+        legacy(expected)
+        fixed_sql(native_sql, copy)
+        assert rows(native_sql) == rows(expected)
+        assert_index_contract(native_sql)
+    finally:
+        native_sql.close()
+        expected.close()

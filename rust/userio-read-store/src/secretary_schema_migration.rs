@@ -1,10 +1,11 @@
 //! Fixed legacy secretary retry-schema migration. The caller must own the
 //! writable startup connection and run the existing data-schema creation
 //! first. This opens no database, starts no job and grants no authority.
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 #[derive(Debug)]
 pub(crate) enum SecretaryMigrationError {
+    NotIsolatedTransaction,
     UnsupportedSchema,
     RowCountChanged,
     Storage(rusqlite::Error),
@@ -26,7 +27,9 @@ pub(crate) enum SecretaryMigrationOutcome {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Shape {
     PreRetry,
+    PreRetryAfterAdditive,
     Intermediate,
+    IntermediateAfterAdditive,
     CurrentWithOldEventUnique,
     Current,
 }
@@ -50,6 +53,11 @@ const BASE: &[&str] = &[
 ];
 const INTERMEDIATE: &[&str] = &["source", "account_ref", "peer_id", "attempt"];
 const CURRENT: &[&str] = &["message_id", "parent_job_id"];
+// _data_schema adds these four fixed columns before the secretary migration.
+const ADDITIVE_METADATA: &[&str] = &["source", "account_ref", "peer_id", "message_id"];
+const COPY_PRE_RETRY_ADDITIVE: &str = include_str!("secretary_migration_copy_pre_additive.sql");
+const COPY_INTERMEDIATE_ADDITIVE: &str =
+    include_str!("secretary_migration_copy_intermediate_additive.sql");
 const CREATE_TABLE: &str = r#"
 CREATE TABLE main.conversation_secretary_jobs (
     user_id TEXT NOT NULL,job_id TEXT NOT NULL,
@@ -158,6 +166,9 @@ fn expected_column(column: &Column) -> bool {
     let default_ok = match column.name.as_str() {
         "attempt" => matches!(column.default.as_deref(), None | Some("1")),
         "status" => matches!(column.default.as_deref(), None | Some("'accepted'")),
+        name if ADDITIVE_METADATA.contains(&name) => {
+            matches!(column.default.as_deref(), None | Some("''"))
+        }
         _ => column.default.is_none(),
     };
     column.kind.eq_ignore_ascii_case(kind)
@@ -339,6 +350,17 @@ fn inspect(connection: &Connection) -> Result<(Shape, Indexes), SecretaryMigrati
     }
     let columns = columns(connection, TABLE)?;
     let contains = |name: &str| columns.iter().any(|column| column.name == name);
+    let has_default = |name: &str, expected: Option<&str>| {
+        columns
+            .iter()
+            .any(|column| column.name == name && column.default.as_deref() == expected)
+    };
+    let metadata_blank_defaults = ADDITIVE_METADATA
+        .iter()
+        .all(|name| has_default(name, Some("''")));
+    let intermediate_original_defaults = ["source", "account_ref", "peer_id"]
+        .iter()
+        .all(|name| has_default(name, None));
     if !columns.iter().all(expected_column) || !BASE.iter().all(|name| contains(name)) {
         return Err(invalid);
     }
@@ -350,24 +372,49 @@ fn inspect(connection: &Connection) -> Result<(Shape, Indexes), SecretaryMigrati
         && !indexes.root
     {
         Shape::PreRetry
+    } else if columns.len() == BASE.len() + ADDITIVE_METADATA.len()
+        && metadata_blank_defaults
+        && indexes.old_event
+        && !indexes.attempts
+        && !indexes.parent
+        && !indexes.root
+    {
+        // Actual pre-retry table after _data_schema adds all four metadata
+        // columns with empty-string defaults, not historical provenance.
+        Shape::PreRetryAfterAdditive
     } else if columns.len() == BASE.len() + INTERMEDIATE.len()
         && INTERMEDIATE.iter().all(|name| contains(name))
+        && intermediate_original_defaults
         && indexes.attempts
         && !indexes.old_event
         && !indexes.parent
         && !indexes.root
     {
         Shape::Intermediate
+    } else if columns.len() == BASE.len() + INTERMEDIATE.len() + 1
+        && INTERMEDIATE.iter().all(|name| contains(name))
+        && intermediate_original_defaults
+        && has_default("message_id", Some("''"))
+        && indexes.attempts
+        && !indexes.old_event
+        && !indexes.parent
+        && !indexes.root
+    {
+        // Historical intermediate retry schema already has three metadata
+        // columns; _data_schema adds the missing message_id only.
+        Shape::IntermediateAfterAdditive
     } else if columns.len() == BASE.len() + INTERMEDIATE.len() + CURRENT.len()
         && INTERMEDIATE
             .iter()
             .chain(CURRENT)
             .all(|name| contains(name))
     {
-        if indexes.old_event {
+        if indexes.old_event && ADDITIVE_METADATA.iter().all(|name| has_default(name, None)) {
             Shape::CurrentWithOldEventUnique
-        } else if indexes.attempts
+        } else if !indexes.old_event
+            && indexes.attempts
             && indexes.parent
+            && ADDITIVE_METADATA.iter().all(|name| has_default(name, None))
             && columns
                 .iter()
                 .any(|column| column.name == "attempt" && column.default.as_deref() == Some("1"))
@@ -415,7 +462,34 @@ pub(crate) fn migrate_secretary_schema(
     connection: &mut Connection,
 ) -> Result<SecretaryMigrationOutcome, SecretaryMigrationError> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (shape, indexes) = inspect(&tx)?;
+    let result = stage_secretary_schema(&tx)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// Stage only this exact ordinary migration in the caller's existing
+/// isolated synthetic transaction. The caller must roll back on every
+/// error and must not commit an incomplete startup prefix.
+pub(crate) fn stage_secretary_schema(
+    tx: &Transaction<'_>,
+) -> Result<SecretaryMigrationOutcome, SecretaryMigrationError> {
+    if tx.is_autocommit() {
+        return Err(SecretaryMigrationError::NotIsolatedTransaction);
+    }
+    {
+        let mut statement = tx.prepare("PRAGMA database_list")?;
+        let mut rows = statement.query([])?;
+        let Some(row) = rows.next()? else {
+            return Err(SecretaryMigrationError::NotIsolatedTransaction);
+        };
+        if row.get::<_, String>(1)? != "main"
+            || !row.get::<_, String>(2)?.is_empty()
+            || rows.next()?.is_some()
+        {
+            return Err(SecretaryMigrationError::NotIsolatedTransaction);
+        }
+    }
+    let (shape, indexes) = inspect(tx)?;
     let outcome = if shape == Shape::Current {
         if !indexes.status {
             tx.execute(CREATE_STATUS, [])?;
@@ -429,7 +503,7 @@ pub(crate) fn migrate_secretary_schema(
             SecretaryMigrationOutcome::IndexesEnsured
         }
     } else {
-        validate_event_fallback(&tx)?;
+        validate_event_fallback(tx)?;
         // An unexpected referencing table could execute a cascade when the
         // old table is dropped. It is not part of this known schema lineage.
         let referenced: bool = tx.query_row(
@@ -455,7 +529,9 @@ pub(crate) fn migrate_secretary_schema(
         tx.execute(CREATE_TABLE, [])?;
         let copy = match shape {
             Shape::PreRetry => COPY_PRE_RETRY,
+            Shape::PreRetryAfterAdditive => COPY_PRE_RETRY_ADDITIVE,
             Shape::Intermediate => COPY_INTERMEDIATE,
+            Shape::IntermediateAfterAdditive => COPY_INTERMEDIATE_ADDITIVE,
             Shape::CurrentWithOldEventUnique => COPY_CURRENT_OLD_UNIQUE,
             Shape::Current => unreachable!("current shape does not rebuild"),
         };
@@ -473,11 +549,10 @@ pub(crate) fn migrate_secretary_schema(
         tx.execute(CREATE_ROOT, [])?;
         SecretaryMigrationOutcome::Rebuilt
     };
-    let (final_shape, final_indexes) = inspect(&tx)?;
+    let (final_shape, final_indexes) = inspect(tx)?;
     if final_shape != Shape::Current || !final_indexes.status || !final_indexes.root {
         return Err(SecretaryMigrationError::UnsupportedSchema);
     }
-    tx.commit()?;
     Ok(outcome)
 }
 
