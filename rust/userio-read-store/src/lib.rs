@@ -207,6 +207,9 @@ mod draft_edit_effect;
 // Disposable test-only distinct DELETE, never a production writer.
 #[cfg(test)]
 mod draft_delete_contract;
+// Existing local status-only rejection, no route activation.
+#[allow(dead_code)]
+mod draft_rejection_store;
 // Private pending list projection after separate verified owner-wide expiry.
 #[allow(dead_code)]
 mod pending_draft_list;
