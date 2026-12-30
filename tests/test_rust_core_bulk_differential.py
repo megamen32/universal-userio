@@ -24,7 +24,7 @@ from universal_userio.source_projection import canonical_author, canonical_sourc
 
 N = 1000
 TIMING_REPEATS = 7
-CHANNELS = ("telegram", "sms", "chatgpt", "max", "whatsapp", "matrix", "gmail")
+CHANNELS = ("telegram", "sms", "chatgpt", "max", "whatsapp", "matrix", "mail", "gmail")
 # Empty, decomposed and composed characters, non-Latin, unusual Unicode
 # whitespace, and a bounded large field. No real contacts or identifiers.
 NAMES = ("", "Синтетический автор", "cafe\u0301", "café", "测试😀",
@@ -339,6 +339,19 @@ def test_bulk_native_reference_parity_and_timings(monkeypatch, capsys):
                       f"RustDirectDiagnostic={candidate:.3f}ms "
                       f"ratio={candidate / python_ms:.3f} "
                       f"median_not_slower={candidate <= python_ms}")
+    # Always print the complete field/index report before asserting. This is
+    # the switch-risk inventory: a non-empty entry names every observed
+    # divergence, rather than hiding later rows behind the first assertion.
+    with capsys.disabled():
+        report = {
+            family: {field: indices for (group, field), indices in differences.items()
+                     if group == family}
+            for family in ("message", "contact", "search",
+                           "message.optimized", "contact.optimized",
+                           "message.direct_diagnostic")
+        }
+        print("bulk parity differences " + json.dumps(
+            report, ensure_ascii=False, sort_keys=True))
     # Require exact parity. The coordinator's acceptance target compares the
     # real optimized consumer median against Python in EACH family, not the
     # prepared ABI timings above. First collect hosted release-wheel evidence;
