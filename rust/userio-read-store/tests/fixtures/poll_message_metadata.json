@@ -1,0 +1,87 @@
+{
+  "ok": true,
+  "message": {
+    "source": "telegram",
+    "message_id": "legacy:77",
+    "conversation_id": "synthetic-room",
+    "sender": "Fixture Author",
+    "body": "body",
+    "direction": "incoming",
+    "received_at": 1700000077.0,
+    "seen_at": null,
+    "edited_at": null,
+    "provider_read": 0,
+    "provider_reply_to": "",
+    "provider_thread_id": "",
+    "attachments": [
+      {
+        "idx": 0,
+        "kind": "telegram_routing",
+        "content_type": "application/json",
+        "filename": "routing",
+        "size": null,
+        "src": null,
+        "attachment_id": null,
+        "provider_ref": "{\"author_id\":\" 42 \",\"author_name\":\" Fixture Author \",\"addressed\":true}",
+        "transcript": null,
+        "transcription_status": null,
+        "transcription_model": null
+      },
+      {
+        "idx": 2,
+        "kind": "image",
+        "content_type": "image/png",
+        "filename": "picture.png",
+        "size": 123,
+        "src": null,
+        "attachment_id": null,
+        "provider_ref": "fixture-image",
+        "transcript": null,
+        "transcription_status": null,
+        "transcription_model": null,
+        "provider_media_id": "fixture-media"
+      },
+      {
+        "idx": 5,
+        "kind": "voice",
+        "content_type": "audio/ogg",
+        "filename": "audio.ogg",
+        "size": 44,
+        "src": null,
+        "attachment_id": null,
+        "provider_ref": null,
+        "transcript": null,
+        "transcription_status": null,
+        "transcription_model": null
+      }
+    ],
+    "author": {
+      "id": "42",
+      "name": "Fixture Author"
+    },
+    "addressed_to_owner": true
+  },
+  "media_delivery": [
+    {
+      "message_id": "legacy:77",
+      "attachment_idx": 5,
+      "kind": "voice",
+      "file_ref": "telegram:legacy:77",
+      "transcription_status": "unknown",
+      "transcript_available": false,
+      "transcript_in_message_body": false,
+      "audio_bytes_included": false,
+      "ai_input": "audio_not_sent_and_not_transcribed",
+      "delivery_note": "Аудио не отправлено модели; транскрипции нет."
+    },
+    {
+      "message_id": "legacy:77",
+      "attachment_idx": 2,
+      "kind": "image",
+      "file_ref": "telegram:legacy:77",
+      "image_included": false,
+      "opted_out": true,
+      "reason": "caller_opted_out"
+    }
+  ]
+}
