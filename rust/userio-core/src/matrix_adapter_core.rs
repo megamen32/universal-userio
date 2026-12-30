@@ -1,0 +1,260 @@
+//! Pure Matrix text history projection and bounded gap-page contract.
+//! The caller admits rooms, decodes transport data, compares the trusted
+//! sender identity, and performs every I/O effect. No provider connection,
+//! account lookup, capability, message send, store update or cursor write.
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Timestamp {
+    Missing,
+    Milliseconds(f64),
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MessageBody<'a> {
+    Text(Option<&'a str>),
+    Replacement {
+        original: Option<&'a str>,
+        body: Option<&'a str>,
+    },
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum EventKind<'a> {
+    Other,
+    RoomMessage(MessageBody<'a>),
+}
+
+/// Decoded ordinary provider event. Unsupported JSON types stay with the
+/// existing decoder; this DTO never establishes room or account membership.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Event<'a> {
+    pub(crate) event_id: Option<&'a str>,
+    pub(crate) sender: Option<&'a str>,
+    pub(crate) timestamp: Timestamp,
+    pub(crate) kind: EventKind<'a>,
+}
+
+pub(crate) struct RoomTimeline<'a> {
+    pub(crate) room_id: &'a str,
+    pub(crate) events: &'a [Event<'a>],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Incoming,
+    Outgoing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Message<'a> {
+    pub(crate) room_id: &'a str,
+    pub(crate) event_id: &'a str,
+    pub(crate) sender: &'a str,
+    pub(crate) body: &'a str,
+    pub(crate) received_at: f64,
+    pub(crate) direction: Direction,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct PollProjection<'a> {
+    pub(crate) messages: Vec<Message<'a>>,
+    pub(crate) next_batch: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectionError {
+    BatchLimit,
+    InvalidTimestamp,
+}
+
+/// Mirrors the reader's ordering after the caller has selected room timelines.
+/// Duplicate event IDs are per-room and consumed before kind/direction
+/// filtering. The batch limit counts valid projections before dropping
+/// missing sender/event IDs, exactly like the Python reader. On failure no
+/// new cursor or partial projection is returned.
+pub(crate) fn project_poll<'a>(
+    next_batch: &'a str,
+    initial: bool,
+    rooms: &[RoomTimeline<'a>],
+    own_sender: &str,
+    include_own: bool,
+    limit: usize,
+) -> Result<PollProjection<'a>, ProjectionError> {
+    let mut messages = Vec::new();
+    if initial {
+        return Ok(PollProjection {
+            messages,
+            next_batch,
+        });
+    }
+    let mut count = 0;
+    for room in rooms {
+        let mut seen = HashSet::new();
+        for event in room.events {
+            let event_id = event.event_id.unwrap_or("");
+            if !event_id.is_empty() && !seen.insert(event_id) {
+                continue;
+            }
+            let EventKind::RoomMessage(content) = event.kind else {
+                continue;
+            };
+            let own = event.sender == Some(own_sender);
+            if own && !include_own {
+                continue;
+            }
+            let received_at = match event.timestamp {
+                Timestamp::Missing => 0.0,
+                Timestamp::Milliseconds(ms) if ms.is_finite() => ms / 1000.0,
+                _ => return Err(ProjectionError::InvalidTimestamp),
+            };
+            // Matrix replacement events update the original projected ID.
+            // Unlike normal text, empty replacement bodies are ignored.
+            let (id, body) = match content {
+                MessageBody::Text(Some(body)) => (event_id, body),
+                MessageBody::Replacement {
+                    original: Some(original),
+                    body: Some(body),
+                } if !original.is_empty() && !body.is_empty() => (original, body),
+                _ => continue,
+            };
+            if count >= limit {
+                return Err(ProjectionError::BatchLimit);
+            }
+            count += 1;
+            let sender = event.sender.unwrap_or("");
+            if id.is_empty() || sender.is_empty() {
+                continue;
+            }
+            messages.push(Message {
+                room_id: room.room_id,
+                event_id: id,
+                sender,
+                body,
+                received_at,
+                direction: if own {
+                    Direction::Outgoing
+                } else {
+                    Direction::Incoming
+                },
+            });
+        }
+    }
+    Ok(PollProjection {
+        messages,
+        next_batch,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GapRequest<'a> {
+    pub(crate) from: &'a str,
+    pub(crate) to: &'a str,
+    pub(crate) limit: usize,
+    pub(crate) direction: &'static str,
+    pub(crate) filter_event_type: &'static str,
+}
+
+/// A decoded response: invalid JSON/chunk/end types remain decoder errors,
+/// before this data enters the pure transition.
+pub(crate) struct GapPage<'a, T> {
+    pub(crate) chunk: Vec<T>,
+    pub(crate) end: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GapError {
+    MissingStart,
+    CatchUpBudget,
+    HistoryBatchLimit,
+    UnexpectedPage,
+}
+
+pub(crate) struct Gap<'a, T> {
+    next: Option<&'a str>,
+    stop: &'a str,
+    raw_limit: usize,
+    seen: HashSet<&'a str>,
+    events: Vec<T>,
+    awaiting: bool,
+    failed: bool,
+}
+
+impl<'a, T> Gap<'a, T> {
+    pub(crate) fn begin(
+        start: Option<&'a str>,
+        stop: &'a str,
+        raw_limit: usize,
+    ) -> Result<Self, GapError> {
+        let start = start
+            .filter(|cursor| !cursor.is_empty())
+            .ok_or(GapError::MissingStart)?;
+        Ok(Self {
+            next: Some(start),
+            stop,
+            raw_limit,
+            seen: HashSet::new(),
+            events: Vec::new(),
+            awaiting: false,
+            failed: false,
+        })
+    }
+
+    /// The caller supplies the shared per-poll call count and clock outcome;
+    /// this functional core does not read clocks or dispatch requests.
+    pub(crate) fn request(
+        &mut self,
+        shared_calls: &mut usize,
+        before_deadline: bool,
+    ) -> Result<Option<GapRequest<'a>>, GapError> {
+        if self.failed || self.awaiting {
+            self.failed = true;
+            return Err(GapError::UnexpectedPage);
+        }
+        let Some(from) = self.next else {
+            return Ok(None);
+        };
+        if *shared_calls >= 64 || !before_deadline || !self.seen.insert(from) {
+            self.failed = true;
+            return Err(GapError::CatchUpBudget);
+        }
+        *shared_calls += 1;
+        self.awaiting = true;
+        Ok(Some(GapRequest {
+            from,
+            to: self.stop,
+            limit: self.raw_limit.clamp(1, 100),
+            direction: "b",
+            filter_event_type: "m.room.message",
+        }))
+    }
+
+    pub(crate) fn accept(&mut self, page: GapPage<'a, T>) -> Result<(), GapError> {
+        if self.failed || !self.awaiting {
+            self.failed = true;
+            return Err(GapError::UnexpectedPage);
+        }
+        if page.chunk.len() > self.raw_limit.saturating_sub(self.events.len()) {
+            self.failed = true;
+            return Err(GapError::HistoryBatchLimit);
+        }
+        self.events.extend(page.chunk);
+        self.awaiting = false;
+        // A filtered empty chunk can still have another page. Stop only at
+        // the exact prior sync bound or a missing/empty provider end.
+        self.next = page.end.filter(|end| !end.is_empty() && *end != self.stop);
+        Ok(())
+    }
+
+    /// Provider pages use backward order; only a terminal state can expose
+    /// the reversed complete sequence, never a partial rejected gap.
+    pub(crate) fn finish(mut self) -> Result<Vec<T>, GapError> {
+        if self.failed || self.awaiting || self.next.is_some() {
+            return Err(GapError::UnexpectedPage);
+        }
+        self.events.reverse();
+        Ok(self.events)
+    }
+}
