@@ -6,6 +6,9 @@
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
 
+// Private fixed index migration stage; global marker awaits writable owner phase proof.
+#[allow(dead_code)]
+mod sqlite_index_overhead_migration;
 mod accounts;
 mod conversation_identity;
 mod conversations;
