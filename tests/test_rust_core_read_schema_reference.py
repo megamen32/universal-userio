@@ -38,7 +38,12 @@ def reference_facts(db):
             "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo(?, 'main') "
             "WHERE name='rowid' COLLATE NOCASE)", (table,)
         ).fetchone()[0]
-        if (main[0] != "table" or shadow is not None
+        explicit_collation = db.execute(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' "
+            "AND name=? COLLATE NOCASE AND instr(upper(COALESCE(sql,'')), 'COLLATE')>0)",
+            (table,),
+        ).fetchone()[0]
+        if (main[0] != "table" or shadow is not None or explicit_collation
                 or (case["requires_rowid"] and (main[1] or rowid_shadow))):
             issues.append(("incompatible_table", table))
             continue
@@ -87,6 +92,14 @@ def fixture_database(path, sql=""):
          [("incompatible_table", "user_preferences")]),
         ("ALTER TABLE messages ADD COLUMN rowid INTEGER",
          [("incompatible_table", "messages")]),
+        ("DROP TABLE user_preferences;"
+         "CREATE TABLE user_preferences(user_id TEXT COLLATE NOCASE NOT NULL,"
+         "key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(user_id,key));",
+         [("incompatible_table", "user_preferences")]),
+        ("DROP TABLE user_preferences;"
+         "CREATE TABLE user_preferences(user_id TEXT COLLATE RTRIM NOT NULL,"
+         "key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(user_id COLLATE BINARY,key));",
+         [("incompatible_table", "user_preferences")]),
     ],
 )
 def test_missing_or_malformed_fixture_metadata(tmp_path, change, expected):
