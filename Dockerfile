@@ -27,10 +27,11 @@ FROM rust:1.95-trixie AS native-core-wheel
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
-COPY pyproject.toml setup.cfg MANIFEST.in /build/
+COPY pyproject.toml setup.cfg MANIFEST.in LICENSE /build/
 COPY src /build/src
 COPY rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock /build/rust/userio-core/
 COPY rust/userio-core/src /build/rust/userio-core/src
+COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /build/rust/userio-core/tests/fixtures/unicode-15.0.0
 COPY rust/userio-core-python/Cargo.toml rust/userio-core-python/Cargo.lock /build/rust/userio-core-python/
 COPY rust/userio-core-python/src /build/rust/userio-core-python/src
 RUN python3 -m venv /tmp/userio-wheel-venv \
@@ -86,6 +87,7 @@ COPY --from=native-core-wheel /out/userio-wheel/ /tmp/userio-wheel/
 RUN pip install --no-deps --no-cache-dir /tmp/userio-wheel/*.whl && rm -rf /tmp/userio-wheel
 COPY --from=native-core-wheel --chmod=0644 /build/rust/userio-core/Cargo.toml /build/rust/userio-core/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core/
 COPY --from=native-core-wheel --chmod=u=rwX,go=rX /build/rust/userio-core/src /opt/universal-userio/native-core-source/rust/userio-core/src
+COPY --from=native-core-wheel --chmod=u=rwX,go=rX /build/rust/userio-core/tests/fixtures/unicode-15.0.0 /opt/universal-userio/native-core-source/rust/userio-core/tests/fixtures/unicode-15.0.0
 COPY --from=native-core-wheel --chmod=0644 /build/rust/userio-core-python/Cargo.toml /build/rust/userio-core-python/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core-python/
 COPY --from=native-core-wheel --chmod=u=rwX,go=rX /build/rust/userio-core-python/src /opt/universal-userio/native-core-source/rust/userio-core-python/src
 COPY --chmod=0644 deploy/containers/check_userio_core.py /opt/universal-userio/native-core-source/check_userio_core.py

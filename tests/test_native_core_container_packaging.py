@@ -18,6 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 MARKER = 'deploy/containers/check_userio_core.py'
 PACKAGE_PATHS = ('setup.cfg', 'MANIFEST.in')
+UNICODE_ATTRIBUTION_PATHS = tuple(
+    f'rust/userio-core/tests/fixtures/unicode-15.0.0/{name}'
+    for name in ('CaseFolding.txt', 'LICENSE', 'PROVENANCE.md')
+)
 CRATE_PATHS = ('rust/userio-core/Cargo.toml', 'rust/userio-core/Cargo.lock',
                'rust/userio-core/src/lib.rs',
                'rust/userio-core-python/Cargo.toml', 'rust/userio-core-python/Cargo.lock',
@@ -101,7 +105,7 @@ class CoreContainerPackaging(unittest.TestCase):
         import voice_container
         with tempfile.TemporaryDirectory() as tmp:
             archive = io.BytesIO()
-            files = {'pyproject.toml', *PACKAGE_PATHS, *CRATE_PATHS,
+            files = {'pyproject.toml', 'LICENSE', *PACKAGE_PATHS, *CRATE_PATHS, *UNICODE_ATTRIBUTION_PATHS,
                      'scripts/check_installed_native_core.py', 'rust/userio-core/target/cache',
                      'rust/userio-core/tests/generated.txt', 'rust/unrelated/Cargo.toml'}
             with tarfile.open(fileobj=archive, mode='w') as source:
@@ -118,7 +122,7 @@ class CoreContainerPackaging(unittest.TestCase):
             with tarfile.open(dest) as context:
                 names = set(context.getnames())
                 release = json.load(context.extractfile('deploy/containers/portable-release.json'))
-                for name in ('pyproject.toml', *PACKAGE_PATHS, *CRATE_PATHS):
+                for name in ('pyproject.toml', 'LICENSE', *PACKAGE_PATHS, *CRATE_PATHS, *UNICODE_ATTRIBUTION_PATHS):
                     self.assertIn(name, names)
                     self.assertEqual(release['dependency_inputs'][name],
                                      hashlib.sha256(('fixture ' + name).encode()).hexdigest())
@@ -352,6 +356,29 @@ class CoreContainerPackaging(unittest.TestCase):
         present = '\n'.join([MARKER, path])
         with patch.object(container_release, 'output', return_value=present):
             self.assertIn(path, container_release.backend_recovery_hash_paths('with-search-terms', {}))
+
+    def test_raw_normalizer_and_unicode_attribution_are_revision_added_sources(self):
+        import configparser
+        config = configparser.ConfigParser()
+        config.read(ROOT / 'setup.cfg')
+        self.assertEqual(config['metadata']['license_files'].split(),
+                         ['LICENSE', UNICODE_ATTRIBUTION_PATHS[1]])
+        manifest = (ROOT / 'MANIFEST.in').read_text()
+        for path in ('LICENSE', *UNICODE_ATTRIBUTION_PATHS, 'tests/test_rust_search_raw_normalize_reference.py'):
+            self.assertIn(f'include {path}', manifest)
+        docker = (ROOT / 'Dockerfile').read_text()
+        self.assertIn('COPY pyproject.toml setup.cfg MANIFEST.in LICENSE /build/', docker)
+        self.assertIn('COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /build/rust/userio-core/tests/fixtures/unicode-15.0.0', docker)
+        self.assertIn('/opt/universal-userio/native-core-source/rust/userio-core/tests/fixtures/unicode-15.0.0', docker)
+        for path in ('rust/userio-core/src/search_casefold_table.rs',
+                     'rust/userio-core/src/search_raw_normalize.rs', *UNICODE_ATTRIBUTION_PATHS):
+            self.assertTrue(runtime_release.native_core_source(path))
+            self.assertIn(path, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+            self.assertIn(path, container_release.BACKEND_REVISION_ADDED_SOURCES)
+            with patch.object(container_release, 'output', return_value=MARKER):
+                self.assertNotIn(path, container_release.backend_recovery_hash_paths('before-unicode15', {}))
+            with patch.object(container_release, 'output', return_value='\n'.join([MARKER, path])):
+                self.assertIn(path, container_release.backend_recovery_hash_paths('with-unicode15', {}))
 
     def test_search_lexical_tail_source_is_revision_added_provenance(self):
         path = 'rust/userio-core/src/search_lexical_tail.rs'

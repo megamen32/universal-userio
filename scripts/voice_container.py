@@ -88,7 +88,7 @@ def build_context(root, revision, archive, destination):
     with tarfile.open(fileobj=io.BytesIO(archive)) as source, tarfile.open(destination, 'w') as target:
         for member in source:
             native_input = native_core_source(member.name)
-            package_input = member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in')
+            package_input = member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'LICENSE')
             if (member.name.startswith(('src/', 'scripts/', 'deploy/containers/'))
                     or member.name in ('Dockerfile', '.dockerignore') or package_input or native_input):
                 data = source.extractfile(member).read() if member.isfile() else None

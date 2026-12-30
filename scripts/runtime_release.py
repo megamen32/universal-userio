@@ -74,7 +74,13 @@ def _safe_relative(value: str) -> PurePosixPath:
 
 
 def native_core_source(path: str) -> bool:
-    """Inputs to the private ABI3 module, never generated artifacts/tests."""
+    """Private ABI3 inputs, including exact Unicode attribution, not test outputs."""
+    if path in {
+        "rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt",
+        "rust/userio-core/tests/fixtures/unicode-15.0.0/LICENSE",
+        "rust/userio-core/tests/fixtures/unicode-15.0.0/PROVENANCE.md",
+    }:
+        return True
     if path == "deploy/containers/check_userio_core.py":
         return True
     for crate in ("rust/userio-core/", "rust/userio-core-python/"):
