@@ -82,6 +82,7 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/lib.rs',
     'rust/userio-native-server/src/main.rs',
     'rust/userio-native-server/src/worker_lifecycle.rs',
+    'rust/userio-native-server/src/owned_child.rs',
 )
 BACKEND_NATIVE_CORE_HASH_PATHS = (
     NATIVE_CORE_PACKAGING_MARKER,

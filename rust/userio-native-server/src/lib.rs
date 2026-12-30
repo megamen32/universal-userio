@@ -6,6 +6,8 @@ use userio_core::read_startup_paths::{
 };
 
 pub mod worker_lifecycle;
+#[cfg(target_os = "linux")]
+pub mod owned_child;
 
 #[derive(Debug, PartialEq)]
 pub struct Reply {
