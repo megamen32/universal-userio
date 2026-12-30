@@ -92,7 +92,18 @@ def test_native_workspace_chat_policy_reference():
     for case in cases:
         assert reference(case) == case["expected"], case["id"]
 
+def test_legacy_revision_rejects_control_separator_digits():
+    case = json.loads(FIXTURE.read_text())[0]
+    for value in ("\x1c7", "7\x1d", "\x1e7", "7\x1f"):
+        try:
+            reference({**case, "revision": value})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("legacy int conversion unexpectedly accepted a control separator")
+
 
 if __name__ == "__main__":
     test_native_workspace_chat_policy_reference()
+    test_legacy_revision_rejects_control_separator_digits()
     print("workspace policy reference PASS")

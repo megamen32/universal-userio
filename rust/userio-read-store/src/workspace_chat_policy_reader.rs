@@ -75,7 +75,7 @@ fn policy_revision(value: Option<&str>) -> Result<i64, WorkspacePolicyReadError>
         return Ok(0);
     };
     value
-        .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+        .trim()
         .parse::<i64>()
         .ok()
         .filter(|number| *number >= 0)
@@ -463,6 +463,10 @@ mod tests {
             "INSERT INTO workspace_chat_rules VALUES ('fixture-owner','fixture-chat','invalid','fixture')",
             "UPDATE user_preferences SET value='invalid' WHERE user_id='fixture-owner' AND key='workspace_policy_revision'",
             "UPDATE user_preferences SET value='-1' WHERE user_id='fixture-owner' AND key='workspace_policy_revision'",
+            "UPDATE user_preferences SET value=char(28)||'7' WHERE user_id='fixture-owner' AND key='workspace_policy_revision'",
+            "UPDATE user_preferences SET value='7'||char(29) WHERE user_id='fixture-owner' AND key='workspace_policy_revision'",
+            "UPDATE user_preferences SET value=char(30)||'7' WHERE user_id='fixture-owner' AND key='workspace_policy_revision'",
+            "UPDATE user_preferences SET value='7'||char(31) WHERE user_id='fixture-owner' AND key='workspace_policy_revision'",
         ] {
             let connection=fixture(&fixtures[0]);
             connection.execute_batch(corrupt).unwrap();
