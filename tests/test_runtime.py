@@ -275,6 +275,51 @@ def test_legacy_provider_replacement_before_config_does_not_restore_removed_iden
         store.close()
 
 
+def test_failed_legacy_provider_replacement_rolls_back_refusal_marker(tmp_path) -> None:
+    from universal_userio.store import SQLiteUserIOStore
+
+    path = tmp_path / "failed-replacement.sqlite3"
+    store = SQLiteUserIOStore(path)
+    owner = store.default_user_id
+    other, _ = store.create_user("other-fixture", "synthetic-password")
+    for uid in (owner, other.user_id):
+        store.register_account(account_id="sms:manual", provider="sms", display_name="original",
+                               can_read=True, can_reply=False, credential_ref="test-binding:original",
+                               user_id=uid)
+    originals = {uid: store.accounts(user_id=uid) for uid in (owner, other.user_id)}
+    notifications = []
+    store.add_account_listener(lambda *args: notifications.append(args) or True)
+    # Fail the existing replacement INSERT in this disposable database,
+    # after register_account has attempted to record the old provider.
+    with store._lock, store._connection:
+        store._connection.execute("""CREATE TRIGGER reject_fixture_replacement
+            BEFORE INSERT ON provider_accounts
+            WHEN NEW.id='sms:manual' AND NEW.provider='telegram'
+            BEGIN SELECT RAISE(ABORT, 'fixture replacement failed'); END""")
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match="fixture replacement failed"):
+            store.register_account(account_id="sms:manual", provider="telegram", display_name="failed",
+                                   can_read=True, can_reply=False, credential_ref="test-binding:failed",
+                                   user_id=owner)
+        assert notifications == []
+        assert {uid: store.accounts(user_id=uid) for uid in originals} == originals
+        with store._lock:
+            assert store._connection.execute(
+                "SELECT user_id,provider FROM legacy_default_account_enrollments ORDER BY user_id,provider"
+            ).fetchall() == []
+    finally:
+        store.close()
+    store = SQLiteUserIOStore(path)
+    try:
+        assert {uid: store.accounts(user_id=uid) for uid in originals} == originals
+        with store._lock:
+            assert store._connection.execute(
+                "SELECT user_id,provider FROM legacy_default_account_enrollments ORDER BY user_id,provider"
+            ).fetchall() == []
+    finally:
+        store.close()
+
+
 def test_legacy_default_enrollment_never_overwrites_same_id_or_other_user(tmp_path) -> None:
     from universal_userio.runtime import enroll_configured_legacy_accounts
     from universal_userio.store import SQLiteUserIOStore
