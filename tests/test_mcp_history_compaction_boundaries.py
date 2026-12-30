@@ -214,3 +214,29 @@ def test_declared_nested_tool_field_stays_row_local():
         {"source": "telegram", "kind": "direct"},
         {"source": "telegram", "kind": "direct"},
     ]
+
+
+def test_declared_nested_false_zero_values_stay_row_local_across_lists():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "claims": [
+            {"event_id": "c-1", "metadata": {"enabled": False, "count": 0}},
+            {"event_id": "c-2", "metadata": {"enabled": False, "count": 0}},
+        ],
+        "events": [
+            {"event_id": "e-1", "metadata": {"enabled": False, "count": 1}},
+            {"event_id": "e-2", "metadata": {"enabled": False, "count": 1}},
+        ],
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert compact["claims"] == payload["claims"]
+    assert compact["events"] == payload["events"]
