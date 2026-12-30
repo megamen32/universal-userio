@@ -12,6 +12,9 @@ mod conversations;
 // Private primary MCP stored list body, no authority or route activation.
 #[allow(dead_code)]
 mod mcp_channels_list;
+// Private inbox page and exact association absence proof only.
+#[allow(dead_code)]
+mod mcp_inbox_list;
 mod cursor_reads;
 mod message_history;
 mod message_reads;
