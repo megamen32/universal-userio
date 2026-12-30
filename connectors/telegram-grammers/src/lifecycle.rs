@@ -201,6 +201,7 @@ pub enum Command {
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
     ButtonClickStored(PathBuf,String,String,String,u32,u32,String,Vec<u8>,oneshot::Sender<Result<String,&'static str>>),
     ButtonPrepareStored(PathBuf,String,String,String,u32,u32,String,oneshot::Sender<Result<Vec<u8>,&'static str>>),
+    InlineButtons(crate::store::Config,crate::inline_buttons::Binding,String,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     DraftStored(PathBuf,String,String,String,String,i64,serde_json::Value,oneshot::Sender<Result<String,&'static str>>),
     Post(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadAckStored(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
@@ -461,6 +462,15 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                 }.await;
                 let _=reply.send(result);
             }
+            Command::InlineButtons(config,binding,id,input,reply) => {
+                let result = match session.as_ref() {
+                    Some(session) if guard.matches(expected) =>
+                        crate::inline_buttons::execute(&invoker,session.as_ref(),library.as_ref(),expected,
+                            &config,binding,&id,&input).await,
+                    _ => Err("forbidden"),
+                };
+                let _ = reply.send(result);
+            }
             Command::DraftStored(db,user,account,chat,text,random,anchor,reply) => {
                 let result=async {
                     // Every refusal before SendMessage is a known non-delivery.
@@ -709,7 +719,7 @@ where F:std::future::Future<Output=Result<T,&'static str>> {
 /// The peer of an approved send. Someone who wrote first can be missing from
 /// the session cache, so the exact stored user is looked up in this account's
 /// own dialogs and cached. Nothing has been sent when this fails.
-async fn send_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
+pub(crate) async fn send_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
     use grammers_session::types::{PeerId,PeerInfo};
     let peer=read_message_peer(library,invoker,session,reference).await.map_err(|_| "not_submitted")?;
     if let Some(id)=peer.id.bare_id().filter(|id| PeerId::user(*id)==Some(peer.id)) {
