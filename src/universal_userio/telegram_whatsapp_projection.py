@@ -166,3 +166,20 @@ def telegram_project_message(evaluate, *, chat_id, raw):
         "filename":filename, "caption":caption, "buttons":buttons, "out":out,
         "reply_to_msg_id":reply,
     }, date=getattr(raw,"date",None))
+
+
+def telegram_project_media_metadata(evaluate, *, raw):
+    """Project only received display metadata; never pass bytes or provider identity."""
+    document = getattr(raw, "document", None)
+    file_info = getattr(raw, "file", None)
+    filename = _optional_text(getattr(file_info, "name", None))
+    result = evaluate_result(evaluate, "telegram.project_media_metadata", {
+        "document_mime": _optional_text(getattr(document, "mime_type", None)),
+        "file_mime": _optional_text(getattr(file_info, "mime_type", None)),
+        "has_photo": getattr(raw, "photo", None) is not None,
+        "filename": filename,
+    })
+    if (type(result) is not dict or set(result) != {"mime_type", "filename"}
+            or not _same(result["filename"], filename)):
+        raise CoreBindingError()
+    return _optional_text(result["mime_type"]), filename

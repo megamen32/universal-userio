@@ -62,6 +62,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("telegram.project_media_metadata") => match crate::telegram_whatsapp_projection_commands::telegram_project_media_metadata(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("adapter.email.read_message") => match crate::mail_read_sdk_bridge::project_email_read_message(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

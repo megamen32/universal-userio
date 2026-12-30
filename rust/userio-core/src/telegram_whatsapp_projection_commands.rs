@@ -169,3 +169,42 @@ pub(crate) fn telegram_project_message(input: &Value) -> Result<Value, &'static 
         "",
     ))
 }
+
+/// Ordinary metadata only; bytes, provider references and the completed read stay with the caller.
+pub(crate) fn telegram_project_media_metadata(input: &Value) -> Result<Value, &'static str> {
+    exact(input, &["document_mime", "file_mime", "has_photo", "filename"])?;
+    let document = optional_text(&input["document_mime"])?;
+    let file = optional_text(&input["file_mime"])?;
+    let filename = optional_text(&input["filename"])?;
+    let mime = telegram::media_type(document.as_deref(), file.as_deref(), flag(&input["has_photo"])?);
+    Ok(serde_json::json!({"mime_type":mime,"filename":filename}))
+}
+
+#[cfg(test)]
+mod media_metadata_tests {
+    use serde_json::json;
+    use crate::command::execute_pure;
+
+    #[test]
+    fn media_metadata_preserves_mime_priority_empty_and_photo_default() {
+        for (document,file,photo,filename,want) in [
+            (Some("application/pdf"),Some("image/png"),false,Some("fixture.pdf"),Some("application/pdf")),
+            (Some(""),Some("image/png"),false,Some(""),Some("image/png")),
+            (None,Some(""),false,None,Some("")),
+            (None,None,false,None,None),
+            (None,Some(""),true,Some("фото.jpg"),Some("image/jpeg")),
+        ] {
+            let request = json!({"version":1,"request_id":"fixture","operation":"telegram.project_media_metadata",
+                "input":{"document_mime":document,"file_mime":file,"has_photo":photo,"filename":filename}});
+            let result = execute_pure(&request);
+            assert_eq!(result, json!({"version":1,"request_id":"fixture","ok":true,
+                "result":{"mime_type":want,"filename":filename}}));
+        }
+        let invalid = json!({"version":1,"request_id":"fixture","operation":"telegram.project_media_metadata",
+            "input":{"document_mime":null,"file_mime":null,"has_photo":true,"filename":null,"bytes":"never passed"}});
+        assert_eq!(execute_pure(&invalid)["ok"],false);
+        let invalid_type = json!({"version":1,"request_id":"fixture","operation":"telegram.project_media_metadata",
+            "input":{"document_mime":42,"file_mime":null,"has_photo":true,"filename":null}});
+        assert_eq!(execute_pure(&invalid_type)["error"]["code"], "invalid_request");
+    }
+}

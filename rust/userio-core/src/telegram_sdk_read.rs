@@ -91,22 +91,20 @@ pub(crate) struct MessageFacts {
     pub(crate) reply_to_msg_id: Option<i64>,
 }
 
+/// The same already-observed MIME presentation for SDK messages and downloaded media.
+/// Empty file MIME remains empty unless a photo requires the legacy JPEG default.
+pub(crate) fn media_type<'a>(document: Option<&'a str>, file: Option<&'a str>, has_photo: bool) -> Option<&'a str> {
+    let mime = document.filter(|value| !value.is_empty()).or(file);
+    if has_photo && mime.is_none_or(str::is_empty) { Some("image/jpeg") } else { mime }
+}
+
 pub(crate) fn project_message(chat: &ChatId, facts: &MessageFacts, fallback_text: &str) -> Value {
     let text = [facts.message.as_deref(), facts.text.as_deref()]
         .into_iter()
         .flatten()
         .find(|value| !value.is_empty())
         .unwrap_or(fallback_text);
-    // document.mime_type or file.mime_type: preserve an explicit empty file
-    // MIME in the non-photo case, and the legacy JPEG default for photo.
-    let mut media_type = facts
-        .document_mime
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .or(facts.file_mime.as_deref());
-    if facts.has_photo && media_type.is_none_or(str::is_empty) {
-        media_type = Some("image/jpeg");
-    }
+    let media_type = media_type(facts.document_mime.as_deref(), facts.file_mime.as_deref(), facts.has_photo);
     json!({
         "chat_id": chat.to_value(), "id": facts.id, "text": text,
         "sender_id": facts.sender_id.as_ref().map(ChatId::to_value),

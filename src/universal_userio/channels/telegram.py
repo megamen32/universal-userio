@@ -281,20 +281,26 @@ class TelegramAPI(ChatPort, TelegramIdentityPort, TelegramModerationPort):
         data = await raw.download_media(bytes)
         if data is None:
             raise LookupError(f"media not found: {self._chat_id(chat)}/{self._message_id(raw)}")
-        document = getattr(raw, "document", None)
-        file_info = getattr(raw, "file", None)
-        mime_type = (
-            getattr(document, "mime_type", None)
-            or getattr(file_info, "mime_type", None)
-        )
-        if getattr(raw, "photo", None) is not None and not mime_type:
-            mime_type = "image/jpeg"
+        evaluate = getattr(self, "_projection_evaluator", None)
+        if evaluate is None:
+            document = getattr(raw, "document", None)
+            file_info = getattr(raw, "file", None)
+            mime_type = (
+                getattr(document, "mime_type", None)
+                or getattr(file_info, "mime_type", None)
+            )
+            if getattr(raw, "photo", None) is not None and not mime_type:
+                mime_type = "image/jpeg"
+            filename = getattr(file_info, "name", None)
+        else:
+            from ..telegram_whatsapp_projection import telegram_project_media_metadata
+            mime_type, filename = telegram_project_media_metadata(evaluate, raw=raw)
         return DownloadedMedia(
             chat_id=self._chat_id(chat),
             message_id=int(self._message_id(raw) or 0),
             data=data,
             mime_type=mime_type,
-            filename=getattr(file_info, "name", None),
+            filename=filename,
         )
 
     async def download(self, chat: ChatRef, message: Any) -> DownloadedMedia:
