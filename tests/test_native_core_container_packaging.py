@@ -333,6 +333,16 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertNotIn(path, container_release.backend_recovery_hash_paths(
             'legacy', {'/opt/userio-telegram-qr/server.mjs': 'fixture'}))
 
+    def test_search_hit_composition_source_is_revision_added_provenance(self):
+        path = 'rust/userio-core/src/search_hit_composition.rs'
+        self.assertIn(path, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertIn(path, container_release.BACKEND_REVISION_ADDED_SOURCES)
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertNotIn(path, container_release.backend_recovery_hash_paths('before-search-composition', {}))
+        present = '\n'.join([MARKER, path])
+        with patch.object(container_release, 'output', return_value=present):
+            self.assertIn(path, container_release.backend_recovery_hash_paths('with-search-composition', {}))
+
     def test_recovery_selection_requires_new_packaging_marker_not_old_rust_source(self):
         self.assertIn(MARKER, container_release.BACKEND_SOURCE_HASH_PATHS)
         for path in CRATE_PATHS:

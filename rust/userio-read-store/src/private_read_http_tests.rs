@@ -372,3 +372,6 @@ fn actual_legacy_owner_get_fixtures_match_native_private_composition() {
         }
     }
 }
+
+// Composed raw-target acceptance, test-only.
+include!("private_read_raw_target_tests.rs");

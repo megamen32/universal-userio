@@ -32,6 +32,12 @@ mod verified_read_admission;
 // Pure workspace policy response; trusted snapshot adapter remains absent.
 #[allow(dead_code)]
 mod workspace_chat_policy;
+// Private scoped workspace policy reader, no AI or listener authority.
+#[allow(dead_code)]
+mod workspace_chat_policy_reader;
+// Explicit startup configuration only; not a readiness or authority adapter.
+#[allow(dead_code)]
+mod read_startup_config;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;
