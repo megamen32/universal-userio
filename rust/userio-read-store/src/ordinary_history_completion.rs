@@ -41,8 +41,21 @@ enum MissingEnrichment {
     CallAudio,
 }
 
-#[derive(Debug, PartialEq)]
-enum OrdinaryCompletion {
+/// Immutable identity of the selected store and admitted request. Only the
+/// actual completed snapshot path below creates it; no claimed owner field.
+struct EffectBinding<'s, 'f, 'a, 'r> {
+    store: &'s ReadStore,
+    request: &'f AdmittedOrdinaryHistory<'a, 'r>,
+}
+
+impl std::fmt::Debug for EffectBinding<'_, '_, '_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BoundOrdinaryEffects")
+    }
+}
+
+#[derive(Debug)]
+enum OrdinaryCompletion<'s, 'f, 'a, 'r> {
     Missing,
     UnsupportedPhone,
     /// Real stored slice, explicitly incomplete. Never serialized as a
@@ -52,6 +65,7 @@ enum OrdinaryCompletion {
         messages: Vec<Value>,
         drafts: Option<Vec<Value>>,
         missing: Vec<MissingEnrichment>,
+        binding: EffectBinding<'s, 'f, 'a, 'r>,
     },
     /// Exact legacy envelope for complete stored drafts and no
     /// applicable provider/audio enrichment. Still not a public route.
@@ -59,11 +73,11 @@ enum OrdinaryCompletion {
 }
 
 impl ReadStore {
-    fn complete_ordinary_history<'f, 'a, 'r>(
-        &self,
+    fn complete_ordinary_history<'s, 'f, 'a, 'r>(
+        &'s self,
         admitted: &'f AdmittedOrdinaryHistory<'a, 'r>,
         expiry: Option<CurrentOrdinaryExpiry<'f, 'a, 'r>>,
-    ) -> Result<OrdinaryCompletion, CompletionError> {
+    ) -> Result<OrdinaryCompletion<'s, 'f, 'a, 'r>, CompletionError> {
         // Legacy detail requires read admission and completes owner-wide
         // expiry even before determining the conversation is missing.
         require_read(admitted)?;
@@ -119,6 +133,10 @@ impl ReadStore {
                         messages,
                         drafts,
                         missing,
+                        binding: EffectBinding {
+                            store: self,
+                            request: admitted,
+                        },
                     }
                 } else {
                     let object = header
@@ -147,6 +165,9 @@ impl ReadStore {
 
 #[path = "ordinary_history_draft_details.rs"]
 mod draft_details;
+
+#[path = "ordinary_history_effect_gate.rs"]
+mod effect_gate;
 
 #[cfg(test)]
 #[path = "ordinary_history_completion_tests.rs"]

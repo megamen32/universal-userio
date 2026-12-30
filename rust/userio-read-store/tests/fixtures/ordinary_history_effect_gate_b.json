@@ -1,0 +1,246 @@
+[
+  {
+    "allowed": false,
+    "audio_present": false,
+    "messages": [
+      {
+        "source": "telegram",
+        "message_id": "a",
+        "sender": "sender-tg",
+        "body": "First",
+        "direction": "incoming",
+        "received_at": 10.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "attachments": [
+          {
+            "idx": 0,
+            "kind": "audio",
+            "content_type": "audio/ogg",
+            "filename": "first.ogg",
+            "size": null,
+            "src": null,
+            "attachment_id": "fixture-a1",
+            "provider_ref": null,
+            "transcript": "Fictional transcript",
+            "transcription_status": "complete",
+            "transcription_model": "fixture-model"
+          },
+          {
+            "idx": 2,
+            "kind": "file",
+            "content_type": "text/plain",
+            "filename": "second.txt",
+            "size": 4,
+            "src": "fixture-src-2",
+            "attachment_id": "fixture-a2",
+            "provider_ref": "fixture-provider-2",
+            "transcript": null,
+            "transcription_status": null,
+            "transcription_model": null,
+            "provider_media_id": "fixture-media"
+          }
+        ],
+        "can_edit": false
+      },
+      {
+        "source": "telegram",
+        "message_id": "b",
+        "sender": "sender-tg",
+        "body": "Second",
+        "direction": "outgoing",
+        "received_at": 10.0,
+        "seen_at": 11.0,
+        "edited_at": 12.0,
+        "provider_read": 0,
+        "can_edit": false
+      },
+      {
+        "source": "telegram",
+        "message_id": "fixture-call",
+        "sender": "sender-tg",
+        "body": "Звонок завершён: fixture",
+        "direction": "system",
+        "received_at": 11.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "can_edit": false
+      },
+      {
+        "source": "telegram",
+        "message_id": "fixture-blank",
+        "sender": "sender-tg",
+        "body": "   ",
+        "direction": "outgoing",
+        "received_at": 12.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "can_edit": false
+      },
+      {
+        "source": "telegram",
+        "message_id": "fixture-attached",
+        "sender": "sender-tg",
+        "body": "Attached outgoing",
+        "direction": "outgoing",
+        "received_at": 13.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "attachments": [
+          {
+            "idx": 0,
+            "kind": "file",
+            "content_type": "text/plain",
+            "filename": "fixture.txt",
+            "size": 1,
+            "src": null,
+            "attachment_id": "fixture-attached-id",
+            "provider_ref": null,
+            "transcript": null,
+            "transcription_status": null,
+            "transcription_model": null
+          }
+        ],
+        "can_edit": false
+      },
+      {
+        "source": "telegram",
+        "message_id": "fixture-no-audio",
+        "sender": "sender-tg",
+        "body": "Звонок завершён without recording",
+        "direction": "system",
+        "received_at": 14.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "can_edit": false
+      }
+    ]
+  },
+  {
+    "allowed": true,
+    "audio_present": false,
+    "messages": [
+      {
+        "source": "telegram",
+        "message_id": "a",
+        "sender": "sender-tg",
+        "body": "First",
+        "direction": "incoming",
+        "received_at": 10.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "attachments": [
+          {
+            "idx": 0,
+            "kind": "audio",
+            "content_type": "audio/ogg",
+            "filename": "first.ogg",
+            "size": null,
+            "src": null,
+            "attachment_id": "fixture-a1",
+            "provider_ref": null,
+            "transcript": "Fictional transcript",
+            "transcription_status": "complete",
+            "transcription_model": "fixture-model"
+          },
+          {
+            "idx": 2,
+            "kind": "file",
+            "content_type": "text/plain",
+            "filename": "second.txt",
+            "size": 4,
+            "src": "fixture-src-2",
+            "attachment_id": "fixture-a2",
+            "provider_ref": "fixture-provider-2",
+            "transcript": null,
+            "transcription_status": null,
+            "transcription_model": null,
+            "provider_media_id": "fixture-media"
+          }
+        ],
+        "can_edit": false
+      },
+      {
+        "source": "telegram",
+        "message_id": "b",
+        "sender": "sender-tg",
+        "body": "Second",
+        "direction": "outgoing",
+        "received_at": 10.0,
+        "seen_at": 11.0,
+        "edited_at": 12.0,
+        "provider_read": 0,
+        "can_edit": true
+      },
+      {
+        "source": "telegram",
+        "message_id": "fixture-call",
+        "sender": "sender-tg",
+        "body": "Звонок завершён: fixture",
+        "direction": "system",
+        "received_at": 11.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "can_edit": false
+      },
+      {
+        "source": "telegram",
+        "message_id": "fixture-blank",
+        "sender": "sender-tg",
+        "body": "   ",
+        "direction": "outgoing",
+        "received_at": 12.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "can_edit": false
+      },
+      {
+        "source": "telegram",
+        "message_id": "fixture-attached",
+        "sender": "sender-tg",
+        "body": "Attached outgoing",
+        "direction": "outgoing",
+        "received_at": 13.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "attachments": [
+          {
+            "idx": 0,
+            "kind": "file",
+            "content_type": "text/plain",
+            "filename": "fixture.txt",
+            "size": 1,
+            "src": null,
+            "attachment_id": "fixture-attached-id",
+            "provider_ref": null,
+            "transcript": null,
+            "transcription_status": null,
+            "transcription_model": null
+          }
+        ],
+        "can_edit": false
+      },
+      {
+        "source": "telegram",
+        "message_id": "fixture-no-audio",
+        "sender": "sender-tg",
+        "body": "Звонок завершён without recording",
+        "direction": "system",
+        "received_at": 14.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "can_edit": false
+      }
+    ]
+  }
+]

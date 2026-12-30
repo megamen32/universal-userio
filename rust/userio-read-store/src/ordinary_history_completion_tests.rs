@@ -54,6 +54,7 @@ fn exact_complete_subset_and_explicit_partial_dependencies() {
                 messages,
                 drafts,
                 missing,
+                ..
             } => {
                 assert_eq!(case["outcome"], "partial");
                 assert_eq!(header, case["header"]);
