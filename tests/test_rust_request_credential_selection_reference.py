@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def observe(raw, configured="fictional-stage-service"):
+def observe(raw, configured="test-token"):
     headers = http.client.parse_headers(BytesIO(raw + b"\r\n"))
     tree = ast.parse((ROOT / "src/universal_userio/http_api.py").read_text())
     names = {"_principal", "_cookie_principal"}
@@ -51,7 +51,7 @@ def observe(raw, configured="fictional-stage-service"):
 def test_actual_legacy_header_prefix_trim_and_lazy_cookie_stage():
     cookie = b"fictional_" + b"x"*33
     for raw, expected in [
-        (b"aUtHoRiZaTiOn: Bearer fictional-stage-service\r\n", ("configured", None)),
+        (b"aUtHoRiZaTiOn: Bearer test-token\r\n", ("configured", None)),
         (b"Authorization: Bearer  fictional-stored  \r\n", ("stored", "fictional-stored")),
         (b"Authorization: Bearer \x1cfictional-stored\x1f\r\n", ("stored", "fictional-stored")),
         (b"Authorization: Bearer \r\n", ("stored", "")),
@@ -59,7 +59,7 @@ def test_actual_legacy_header_prefix_trim_and_lazy_cookie_stage():
         (b"Authorization: Bearer\tfictional-stored\r\n", ("visitor", None)),
         (b"", ("visitor", None)),
         (b"cOoKiE: theme=day; userio_web_session="+cookie+b"\r\n", ("web", cookie.decode())),
-        (b"Authorization: Bearer fictional-stage-service\r\nCookie: invalid\r\n",
+        (b"Authorization: Bearer test-token\r\nCookie: invalid\r\n",
          ("configured", None)),
         (b"Authorization: Bearer fictional-stored\r\nCookie: invalid\r\n",
          ("stored", "fictional-stored")),
@@ -77,7 +77,7 @@ def test_actual_legacy_header_prefix_trim_and_lazy_cookie_stage():
 def test_legacy_repeated_fields_are_first_value_but_candidate_refuses_ambiguity():
     cookie = b"fictional_" + b"x"*33
     headers,calls=observe(
-        b"Authorization: Bearer fictional-stage-service\r\n"
+        b"Authorization: Bearer test-token\r\n"
         b"AUTHORIZATION: Bearer fictional-other\r\n"
         b"Cookie: userio_web_session="+cookie+b"\r\n")
     assert len(headers.get_all("Authorization"))==2
