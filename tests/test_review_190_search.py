@@ -90,10 +90,14 @@ def test_read_bench_measures_the_old_case_on_the_old_chat(tmp_path):
     store, service = _store(tmp_path)
     old, _ = service.receive(InboxMessage("sms", "o1", "old", "first", 1.0), route_id="sms")
     new, _ = service.receive(InboxMessage("sms", "n1", "new", "second", 9.0), route_id="sms")
+    store.upsert_attachment(source="sms", message_id="o1", attachment={"idx": 0, "kind": "doc", "content_type": "text/plain", "filename": "old.txt", "attachment_id": "old-att"})
+    store.upsert_attachment(source="sms", message_id="n1", attachment={"idx": 0, "kind": "doc", "content_type": "text/plain", "filename": "new.txt", "attachment_id": "new-att"})
     cases = run_read_bench.base_arguments(store, old, new)
     assert cases["old"]["fetch"]["id"] != cases["new"]["fetch"]["id"]
     assert cases["old"]["userio.channels.read"]["chat_id"] == old
     assert cases["new"]["userio.channels.read"]["chat_id"] == new
+    assert cases["old"]["userio.messenger.attachments.get"]["message_id"] == "o1"
+    assert cases["new"]["userio.messenger.attachments.get"]["message_id"] == "n1"
     for name, key in [("userio.conversation.get", "conversation_id"),
                       ("userio.diagnostic.get", "conversation_id"),
                       ("userio.channels.export", "conversation_id")]:
