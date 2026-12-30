@@ -292,3 +292,223 @@ mod tests {
         ));
     }
 }
+
+const MAX_BATCH_MESSAGES: usize = 200;
+const MAX_BATCH_REFS: usize = 8192;
+const MAX_BATCH_BYTES: i64 = 8 * 1024 * 1024;
+
+/// Selected already-admitted live locator; no authority or attachment key
+/// from the request can be constructed here.
+pub(crate) struct SearchRoutingLocator<'a> {
+    pub(crate) source: &'a str,
+    pub(crate) message_id: &'a str,
+}
+
+// First cap only narrow index locators, not raw ref payload. The subsequent
+// payload budget is calculated from bounded candidates in deterministic slot
+// and idx order. Large/invalid refs never enter the returned payload; refs
+// after a resolved first object are not parsed. The total scan cap is an
+// explicit conservative page refusal, not an apparently empty later result.
+const BATCH_QUERY: &str = "WITH selected AS MATERIALIZED (
+ SELECT CAST(loc.key AS INTEGER) AS slot,a.rowid AS rid,a.idx AS idx
+ FROM json_each(?2) loc CROSS JOIN message_attachments a
+ WHERE a.rowid IN (SELECT b.rowid FROM message_attachments b
+ WHERE b.user_id=?1 AND b.source=json_extract(loc.value,'$[0]')
+ AND b.message_id=json_extract(loc.value,'$[1]') AND b.kind='telegram_routing'
+ ORDER BY b.idx LIMIT ?6)
+ ORDER BY slot,idx LIMIT ?3
+ ), sized AS MATERIALIZED (
+ SELECT s.slot,s.idx,s.rid,typeof(a.provider_ref) AS ref_type,
+ length(CAST(a.provider_ref AS BLOB)) AS ref_length
+ FROM selected s JOIN message_attachments a ON a.rowid=s.rid
+ ), bounded AS (
+ SELECT *,SUM(CASE WHEN ref_type='text' AND ref_length BETWEEN 0 AND ?4
+ THEN ref_length ELSE 0 END) OVER (ORDER BY slot,idx ROWS UNBOUNDED PRECEDING) AS used_bytes
+ FROM sized
+ )
+ SELECT b.slot,b.ref_type,b.ref_length,
+ CASE WHEN b.ref_type='text' AND b.ref_length BETWEEN 0 AND ?4 AND b.used_bytes<=?5
+ THEN a.provider_ref END
+ FROM bounded b JOIN message_attachments a ON a.rowid=b.rid
+ ORDER BY b.slot,b.idx";
+
+impl ReadStore {
+    /// One scoped routing query for the final eligible page, preserving input
+    /// order, exact selected message pairs and per-message first valid object.
+    /// No raw output or partial result, no query for an empty page.
+    pub(crate) fn search_routing_batch(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        locators: &[SearchRoutingLocator<'_>],
+    ) -> Result<Vec<SearchRouting>, SearchRoutingError> {
+        if locators.len() > MAX_BATCH_MESSAGES {
+            return Err(SearchRoutingError::Unsupported);
+        }
+        if locators.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut keys = std::collections::HashSet::new();
+        if locators
+            .iter()
+            .any(|key| key.source.is_empty() || !keys.insert((key.source, key.message_id)))
+        {
+            return Err(SearchRoutingError::Unsupported);
+        }
+        let data: Vec<_> = locators
+            .iter()
+            .map(|key| serde_json::json!([key.source, key.message_id]))
+            .collect();
+        let loc_json = serde_json::json!(data).to_string();
+        let mut statement = self.connection.prepare(BATCH_QUERY)?;
+        let mut rows = statement.query(params![
+            owner.user_id(),
+            loc_json,
+            (MAX_BATCH_REFS + 1) as i64,
+            MAX_REF_BYTES,
+            MAX_BATCH_BYTES,
+            (MAX_REFS + 1) as i64
+        ])?;
+        let mut result: Vec<Option<SearchRouting>> = (0..locators.len()).map(|_| None).collect();
+        let mut counts = vec![0usize; locators.len()];
+        let mut total = 0usize;
+        while let Some(row) = rows.next()? {
+            total += 1;
+            if total > MAX_BATCH_REFS {
+                return Err(SearchRoutingError::Unsupported);
+            }
+            let slot = usize::try_from(row.get::<_, i64>(0)?)
+                .map_err(|_| SearchRoutingError::Unsupported)?;
+            if slot >= locators.len() {
+                return Err(SearchRoutingError::Unsupported);
+            }
+            // Exactly the previous per-row short circuit: irrelevant later
+            // malformed/oversize candidates cannot change a resolved result.
+            if result[slot].is_some() {
+                continue;
+            }
+            counts[slot] += 1;
+            if counts[slot] > MAX_REFS {
+                return Err(SearchRoutingError::Unsupported);
+            }
+            let kind: String = row.get(1)?;
+            if kind == "null" {
+                continue;
+            }
+            let length: Option<i64> = row.get(2)?;
+            if kind != "text" || !length.is_some_and(|n| (0..=MAX_REF_BYTES).contains(&n)) {
+                return Err(SearchRoutingError::Unsupported);
+            }
+            // SQL returns NULL when the page byte budget would be exceeded.
+            // Never interpret that as missing/no metadata.
+            let raw: Option<String> = row.get(3)?;
+            let raw = raw.ok_or(SearchRoutingError::Unsupported)?;
+            if let Some(value) = candidate(&raw)? {
+                result[slot] = Some(value);
+            }
+        }
+        Ok(result.into_iter().map(Option::unwrap_or_default).collect())
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use rusqlite::Connection;
+    fn fixture() -> ReadStore {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(include_str!("../tests/fixtures/search_routing.sql"))
+            .unwrap();
+        ReadStore { connection }
+    }
+    fn key<'a>(source: &'a str, message_id: &'a str) -> SearchRoutingLocator<'a> {
+        SearchRoutingLocator { source, message_id }
+    }
+    #[test]
+    fn supported_batch_equals_prior_per_row_in_exact_input_order() {
+        let db = fixture();
+        let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+        let foreign = AdmittedOwner::from_admission("owner-b").unwrap();
+        for owner in [&owner, &foreign] {
+            let keys = [
+                key("vk", "message"),
+                key("telegram", "unknown-first"),
+                key("telegram", "message"),
+                key("telegram", "foreign-only"),
+                key("telegram", "duplicate"),
+                key("telegram", "other-message"),
+                key("telegram", "nonexistent"),
+                key("telegram", "numeric-zero"),
+                key("telegram", "missing"),
+            ];
+            let expected: Vec<_> = keys
+                .iter()
+                .map(|k| db.search_routing(owner, k.source, k.message_id).unwrap())
+                .collect();
+            assert_eq!(db.search_routing_batch(owner, &keys).unwrap(), expected);
+        }
+        assert!(db.search_routing_batch(&owner, &[]).unwrap().is_empty());
+    }
+    #[test]
+    fn first_object_short_circuits_trailing_invalid_but_needed_error_refuses_page() {
+        let db = fixture();
+        let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+        db.connection.execute("INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,provider_ref) VALUES ('owner-a','telegram','message',100,'telegram_routing','','','{bad}')",[]).unwrap();
+        let keys = [key("telegram", "message"), key("telegram", "duplicate")];
+        assert_eq!(
+            db.search_routing_batch(&owner, &keys).unwrap(),
+            keys.iter()
+                .map(|k| db.search_routing(&owner, k.source, k.message_id).unwrap())
+                .collect::<Vec<_>>()
+        );
+        for malformed in [
+            "complex",
+            "float",
+            "ambiguous-json",
+            "nested-nonfinite",
+            "bigint",
+        ] {
+            assert!(matches!(
+                db.search_routing_batch(
+                    &owner,
+                    &[key("telegram", "message"), key("telegram", malformed)]
+                ),
+                Err(SearchRoutingError::Unsupported)
+            ));
+        }
+        assert!(matches!(
+            db.search_routing_batch(
+                &owner,
+                &[key("telegram", "message"), key("telegram", "message")]
+            ),
+            Err(SearchRoutingError::Unsupported)
+        ));
+    }
+    #[test]
+    fn total_bounds_are_explicit_and_never_partial() {
+        let db = fixture();
+        let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+        db.connection.execute_batch("WITH RECURSIVE seq(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM seq WHERE x<2730)
+            INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,provider_ref)
+            SELECT 'owner-a','telegram','batch-'||g.value,x,'telegram_routing','','','{}' FROM seq CROSS JOIN json_each('[1,2,3]') g").unwrap();
+        assert!(matches!(
+            db.search_routing_batch(
+                &owner,
+                &[
+                    key("telegram", "batch-1"),
+                    key("telegram", "batch-2"),
+                    key("telegram", "batch-3")
+                ]
+            ),
+            Err(SearchRoutingError::Unsupported)
+        ));
+        let oversized_budget = " ".repeat(MAX_REF_BYTES as usize);
+        for i in 0..33 {
+            db.connection.execute("INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,provider_ref) VALUES ('owner-a','telegram','byte-budget',?1,'telegram_routing','','',?2)",params![i,&oversized_budget]).unwrap();
+        }
+        assert!(matches!(
+            db.search_routing_batch(&owner, &[key("telegram", "byte-budget")]),
+            Err(SearchRoutingError::Unsupported)
+        ));
+    }
+}

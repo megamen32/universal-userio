@@ -9,7 +9,7 @@ use crate::{
         NormalizedLiveEvidence,
     },
     search_final_rows::{SearchFinalError, SearchFinalLocator, SearchFinalScope},
-    search_routing::SearchRoutingError,
+    search_routing::{SearchRoutingError, SearchRoutingLocator},
     AdmittedOwner, ReadStore,
 };
 use serde_json::Value;
@@ -84,7 +84,7 @@ impl ReadStore {
         let rows = self
             .search_final_rows(owner, final_scope, &locators)
             .map_err(ExactSearchError::Final)?;
-        let mut result = Vec::with_capacity(rows.len());
+        let mut eligible = Vec::with_capacity(rows.len());
         for row in rows {
             let raw =
                 exact_live_normalizer_input(owner, &row).map_err(ExactSearchError::Revalidation)?;
@@ -110,9 +110,24 @@ impl ReadStore {
             {
                 continue;
             }
-            let metadata = self
-                .search_routing(owner, &row.source, &row.message_id)
-                .map_err(ExactSearchError::Routing)?;
+            eligible.push(row);
+        }
+        let keys: Vec<_> = eligible
+            .iter()
+            .map(|row| SearchRoutingLocator {
+                source: &row.source,
+                message_id: &row.message_id,
+            })
+            .collect();
+        let metadata = self
+            .search_routing_batch(owner, &keys)
+            .map_err(ExactSearchError::Routing)?;
+        drop(keys);
+        if metadata.len() != eligible.len() {
+            return Err(ExactSearchError::Routing(SearchRoutingError::Unsupported));
+        }
+        let mut result = Vec::with_capacity(eligible.len());
+        for (row, metadata) in eligible.into_iter().zip(metadata) {
             let routing = Routing {
                 author_id: &metadata.author_id,
                 author_name: &metadata.author_name,

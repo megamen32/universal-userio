@@ -85,6 +85,10 @@ mod call_audio_projection;
 mod phone_audio_candidate;
 #[allow(dead_code)]
 mod phone_archive_manifest;
+#[allow(dead_code)]
+mod phone_archive_receipt;
+#[allow(dead_code)]
+mod phone_archive_receipt_decoder;
 mod phone_history_response;
 mod phone_history_handler;
 mod phone_history_admission;

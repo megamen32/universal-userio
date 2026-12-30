@@ -18,7 +18,7 @@ pub(crate) struct PhoneManifestFacts {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PhoneManifestError;
 
-fn canonical_call_id(id: &str) -> bool {
+pub(crate) fn canonical_call_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {
