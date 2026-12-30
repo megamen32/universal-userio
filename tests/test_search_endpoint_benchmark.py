@@ -64,3 +64,106 @@ def test_synthetic_fixture_hits_all_three_real_http_cases(tmp_path, monkeypatch)
         assert result["profile"]["sqlite_self_s"] > 0
         assert result["profile"]["binding_calls"] == 0
     assert snapshot.read_bytes() == original
+
+# This executable is only a test double; the public CLI rejects script images.
+# It uses the SQLite copy passed by the harness, not a pre-computed answer.
+FAKE = """
+import json, os, sqlite3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+assert os.path.dirname(os.environ["USERIO_DB_PATH"]) == os.getcwd()
+assert os.environ["HOME"] == os.getcwd()
+assert "USERIO_CORE_READ_VALIDATION" not in os.environ
+assert "USERIO_BENCH_TEST_AMBIENT_SECRET" not in os.environ
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, body, status=200):
+        raw=json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type","application/json")
+        self.send_header("Content-Length",str(len(raw)))
+        self.end_headers(); self.wfile.write(raw)
+    def do_GET(self):
+        if self.path == "/healthz":
+            self.reply({"status":"ok","service":SERVICE})
+        elif self.path == "/readyz":
+            self.reply({"status":"ready" if READY else "unavailable"}, 200 if READY else 503)
+        else:
+            self.reply({},404)
+    def do_POST(self):
+        if not SEARCH:
+            self.reply({},404)
+            return
+        assert self.path == "/mcp"
+        assert self.headers["Authorization"] == "Bearer " + os.environ["USERIO_API_TOKEN"]
+        call=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert call["params"]["name"] == "userio.channels.search"
+        args=call["params"]["arguments"]
+        prefix="attachment" if args["query"] == "кварцитовый" else "exact"
+        match="fuzzy" if args["match_type"] == "fuzzy" else "exact"
+        db=sqlite3.connect(os.environ["USERIO_DB_PATH"])
+        rows=db.execute("SELECT source,conversation_id,message_id FROM messages WHERE message_id LIKE ? ORDER BY received_at DESC",
+                        (prefix+"-%",)).fetchall()
+        count=db.execute("SELECT count(*) FROM messages").fetchone()[0]
+        chats=db.execute("SELECT count(*) FROM conversations").fetchone()[0]
+        db.close()
+        results=[{"source":source,"account_ref":"","conversation_id":cid if PARITY else "wrong-"+cid,
+                  "message_id":mid,"match_type":match} for source,cid,mid in rows]
+        response={"ok":True,"scope":"message","mode_used":"text","results":results,
+                  "coverage":{"text":{"messages":count,"conversations":chats,"exact":True}}}
+        self.reply({"jsonrpc":"2.0","id":1,"result":{"isError":False,"structuredContent":response}})
+server=HTTPServer(("127.0.0.1",0),Handler)
+print("USERIO_NATIVE_LISTEN=127.0.0.1:"+str(server.server_port),flush=True)
+server.serve_forever()
+"""
+
+
+def fake_standalone(tmp_path, *, ready=True, service="userio-native-server", search=True, parity=True):
+    import sys
+    binary = tmp_path / "fake"
+    binary.write_text(f"#!{sys.executable}\nREADY={ready!r}\nSERVICE={service!r}\nSEARCH={search!r}\nPARITY={parity!r}\n" + FAKE)
+    binary.chmod(0o700)
+    return binary
+
+
+def test_standalone_uses_identical_fixture_and_real_http_without_python_binding(tmp_path, monkeypatch):
+    monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "python")
+    monkeypatch.setenv("USERIO_BENCH_TEST_AMBIENT_SECRET", "synthetic-only")
+    snapshot = bench["build_fixture"](tmp_path / "fixture.sqlite3", 3)
+    original = snapshot.read_bytes()
+    binary = fake_standalone(tmp_path)
+    python = bench["worker"](snapshot, 3, 1, "python")
+    external = bench["standalone_worker"](snapshot, 3, 1, binary)
+    assert set(bench["compare_cases"](python, external)) == set(python)
+    assert all(r["profile"] is None for r in external.values())
+    assert snapshot.read_bytes() == original
+    with pytest.raises(ValueError, match="native executable"):
+        bench["validate_native_binary"](binary)
+
+
+@pytest.mark.parametrize("changes, error", [
+    ({"ready": False}, "readiness"),
+    ({"service": "other"}, "identity"),
+    ({"search": False}, "HTTP search failed"),
+])
+def test_standalone_refusals_never_fall_back(tmp_path, monkeypatch, changes, error):
+    monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "python")
+    snapshot = bench["build_fixture"](tmp_path / "fixture.sqlite3", 1)
+    binary = fake_standalone(tmp_path, **changes)
+    with pytest.raises((ValueError, RuntimeError), match=error):
+        bench["standalone_worker"](snapshot, 1, 1, binary)
+
+
+def test_standalone_results_from_wrong_identity_fail_cross_process_parity(tmp_path, monkeypatch):
+    monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "python")
+    snapshot = bench["build_fixture"](tmp_path / "fixture.sqlite3", 1)
+    binary = fake_standalone(tmp_path, parity=False)
+    python = bench["worker"](snapshot, 1, 1, "python")
+    external = bench["standalone_worker"](snapshot, 1, 1, binary)
+    with pytest.raises(ValueError, match="search parity mismatch"):
+        bench["compare_cases"](python, external)
+
+
+@pytest.mark.parametrize("base", ["https://127.0.0.1:1234", "http://localhost:1234",
+                                  "http://192.0.2.1:1234", "http://127.0.0.1:1234/remote"])
+def test_no_arbitrary_endpoint_even_if_helper_is_called_directly(base):
+    with pytest.raises(ValueError, match="loopback endpoint required"):
+        bench["loopback_request"](base, "/healthz")

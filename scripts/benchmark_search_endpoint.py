@@ -1,8 +1,9 @@
 """Synthetic message-search HTTP benchmark, never a production database probe.
 
-Compares the existing Python route with the selected Rust core binding. This is
-not the standalone Rust HTTP server: the latter cannot be claimed until it
-serves this search route. Each case opens a fresh copy of the exact SQLite
+With --standalone-binary PATH, launches the supplied native executable from
+an isolated temporary directory for each case. Its normal readiness, runtime
+identity and authenticated MCP search must work; no fallback is permitted.
+Without that option, the Rust binding comparison is diagnostic only. Each case opens a fresh copy of the exact SQLite
 snapshot. "Cold" means first request after a fresh store/server, NOT cold OS
 page cache. The warm median excludes the first request and all failures abort.
 Profile timings are diagnostic exclusive *self* times on a separate direct
@@ -12,12 +13,17 @@ from __future__ import annotations
 
 import argparse
 import cProfile
+from contextlib import contextmanager
 import hashlib
+from http.client import HTTPConnection
 import io
 import json
 import os
 from pathlib import Path
 import pstats
+import re
+import secrets
+import select
 import shutil
 import sqlite3
 from statistics import median
@@ -27,7 +33,7 @@ import tempfile
 from threading import Thread
 from http.server import ThreadingHTTPServer
 import time
-import urllib.request
+from urllib.parse import urlsplit
 
 
 CASES = {
@@ -127,11 +133,12 @@ def build_fixture(path, noise_rows):
     service = local_service(path)
     store = service._store
     try:
+        fixture_nonce = secrets.token_hex(8)
         for i in range(noise_rows + MATCHES * 2):
             prefix = "exact" if i < MATCHES else "attachment" if i < MATCHES * 2 else "noise"
             message_id = f"{prefix}-{i}"
             body = "архипелаг" if prefix == "exact" else "обычное письмо"
-            service.receive(InboxMessage("sms", message_id, "synthetic-peer-" + str(i % 11),
+            service.receive(InboxMessage("sms", message_id, "synthetic-peer-" + fixture_nonce + "-" + str(i % 11),
                                          body, float(i + 1)), route_id="sms")
             if prefix == "attachment":
                 # Real indexed attachment text, not a match in the message body.
@@ -148,20 +155,36 @@ def build_fixture(path, noise_rows):
     return path.parent / "snapshot.sqlite3"
 
 
+def loopback_request(base, path, *, method="GET", body=None, headers=None, timeout=30):
+    """No proxies, DNS name, automatic redirects or arbitrary target."""
+    endpoint = urlsplit(base)
+    if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1"
+            or endpoint.username is not None or endpoint.password is not None
+            or endpoint.path or endpoint.query or endpoint.fragment
+            or not endpoint.port or endpoint.netloc != f"127.0.0.1:{endpoint.port}"):
+        raise ValueError("isolated IPv4 loopback endpoint required")
+    connection = HTTPConnection("127.0.0.1", endpoint.port, timeout=timeout)
+    try:
+        connection.request(method, path, body=body, headers=headers or {})
+        response = connection.getresponse()
+        raw = response.read(2 * 1024 * 1024 + 1)
+        if len(raw) > 2 * 1024 * 1024:
+            raise ValueError("benchmark response exceeded limit")
+        return response.status, raw
+    finally:
+        connection.close()
+
+
 def read_http(base, args):
-    request = urllib.request.Request(base + "/mcp", method="POST",
-        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                         "params": {"name": TOOL, "arguments": args}}).encode(),
-        headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json",
-                 "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28",
-                 "Mcp-Method": "tools/call", "Mcp-Name": TOOL, "Origin": base})
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": TOOL, "arguments": args}}).encode()
+    headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json",
+               "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28",
+               "Mcp-Method": "tools/call", "Mcp-Name": TOOL, "Origin": base}
     before = time.perf_counter()
-    # Ignore machine proxy configuration: this is a loopback-only experiment.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(request, timeout=30) as response:
-        raw = response.read()
-        if response.status != 200:
-            raise ValueError("HTTP search failed")
+    status, raw = loopback_request(base, "/mcp", method="POST", body=body, headers=headers)
+    if status != 200:
+        raise ValueError(f"HTTP search failed: {status}")
     wall = time.perf_counter() - before
     text = raw.decode("utf-8")
     if not text.lstrip().startswith("{"):
@@ -213,28 +236,152 @@ def run_case(snapshot, number, case, mode, repeats):
             thread.start()
             try:
                 base = f"http://127.0.0.1:{server.server_port}"
-                args = arguments(case)
-                cold, expected = read_http(base, args)
-                prefix = "attachment" if case == "attachment" else "exact"
-                ids = {identity[3] for identity in expected["ids"]}
-                first = MATCHES if prefix == "attachment" else 0
-                expected_ids = {f"{prefix}-{i}" for i in range(first, first + MATCHES)}
-                if ids != expected_ids or expected["coverage"]["text"]["messages"] != number:
-                    raise ValueError("fixture expectations failed: " + case)
-                scores = []
-                for _ in range(repeats):
-                    elapsed, actual = read_http(base, args)
-                    if actual != expected:
-                        raise ValueError("warm search parity mismatch: " + case)
-                    scores.append(elapsed)
-                return {"cold_s": cold, "warm_median_s": median(scores), "warm_samples_s": scores,
-                        "signature": expected, "profile": profile_search(store, args, expected)}
+                result = sample_case(base, number, case, repeats)
+                result["profile"] = profile_search(store, arguments(case), result["signature"])
+                return result
             finally:
                 server.shutdown()
                 server.server_close()
                 thread.join()
         finally:
             store.close()
+
+
+def sample_case(base, number, case, repeats):
+    args = arguments(case)
+    cold, expected = read_http(base, args)
+    prefix = "attachment" if case == "attachment" else "exact"
+    ids = {identity[3] for identity in expected["ids"]}
+    first = MATCHES if prefix == "attachment" else 0
+    expected_ids = {f"{prefix}-{i}" for i in range(first, first + MATCHES)}
+    if ids != expected_ids or expected["coverage"]["text"]["messages"] != number:
+        raise ValueError("fixture expectations failed: " + case)
+    scores = []
+    for _ in range(repeats):
+        elapsed, actual = read_http(base, args)
+        if actual != expected:
+            raise ValueError("warm search parity mismatch: " + case)
+        scores.append(elapsed)
+    return {"cold_s": cold, "warm_median_s": median(scores), "warm_samples_s": scores,
+            "signature": expected, "profile": None}
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def validate_native_binary(path):
+    binary = Path(path).resolve(strict=True)
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError("native executable required")
+    with binary.open("rb") as stream:
+        magic = stream.read(4).hex()
+    # ELF and Mach-O (including universal images). Refuse shell/Python
+    # scripts as public benchmark executables; the test double is internal.
+    if magic not in {"7f454c46", "feedface", "cefaedfe", "feedfacf", "cffaedfe",
+                     "cafebabe", "bebafeca", "cafebabf", "bfbafeca"}:
+        raise ValueError("native executable image required")
+    return binary
+
+
+def await_loopback_banner(process, timeout=10):
+    deadline = time.monotonic() + timeout
+    output = bytearray()
+    while len(output) <= 256:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+            raise RuntimeError("standalone startup banner timed out")
+        chunk = os.read(process.stdout.fileno(), 257 - len(output))
+        if not chunk:
+            raise RuntimeError("standalone exited before listener identity")
+        output.extend(chunk)
+        if b"\n" in output:
+            line = output.split(b"\n", 1)[0].rstrip(b"\r")
+            found = re.fullmatch(rb"USERIO_NATIVE_LISTEN=127[.]0[.]0[.]1:([1-9][0-9]{0,4})", line)
+            if not found or int(found[1]) > 65535:
+                raise RuntimeError("invalid standalone listener identity")
+            return f"http://127.0.0.1:{int(found[1])}"
+    raise RuntimeError("invalid standalone listener identity")
+
+
+def check_standalone_ready(base):
+    status, raw = loopback_request(base, "/healthz", timeout=5)
+    if status != 200:
+        raise RuntimeError(f"standalone identity check failed: HTTP {status}")
+    health = json.loads(raw)
+    if not isinstance(health, dict) or health.get("service") != "userio-native-server" or health.get("status") != "ok":
+        raise RuntimeError("standalone service identity mismatch")
+    status, raw = loopback_request(base, "/readyz", timeout=5)
+    if status != 200:
+        raise RuntimeError(f"standalone readiness failed: HTTP {status}")
+    ready = json.loads(raw)
+    if not isinstance(ready, dict) or ready.get("status") not in {"ready", "ok"}:
+        raise RuntimeError("standalone readiness failed: not ready")
+
+
+@contextmanager
+def standalone_endpoint(binary, snapshot):
+    """Launch only a fresh local child, with ordinary runtime configuration.
+
+    No endpoint URL is accepted. Do not copy ambient tokens, connector configs,
+    Python binding switches or HOME; only the synthetic DB/token are provided.
+    """
+    with tempfile.TemporaryDirectory(prefix="userio-bench-native-") as directory:
+        root = Path(directory)
+        local = root / "copy.sqlite3"
+        shutil.copyfile(snapshot, local)
+        if sha256_file(local) != sha256_file(snapshot):
+            raise RuntimeError("synthetic snapshot copy mismatch")
+        environment = {"PATH": os.defpath, "LC_ALL": "C.UTF-8", "HOME": str(root),
+                       "XDG_CONFIG_HOME": str(root), "XDG_DATA_HOME": str(root),
+                       "XDG_STATE_HOME": str(root), "XDG_CACHE_HOME": str(root),
+                       "TMPDIR": str(root), "USERIO_DB_PATH": str(local),
+                       "USERIO_API_TOKEN": TOKEN}
+        process = subprocess.Popen([str(binary), "--port", "0"], cwd=root, env=environment,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL)
+        drain = None
+        try:
+            base = await_loopback_banner(process)
+            # Listen banner is bounded; discard any later non-sensitive logs
+            # so the child's stdout cannot fill its pipe during a benchmark.
+            def discard_output():
+                while process.stdout.read(4096):
+                    pass
+            drain = Thread(target=discard_output, daemon=True)
+            drain.start()
+            check_standalone_ready(base)
+            if process.poll() is not None:
+                raise RuntimeError("standalone exited before search")
+            yield base
+            if process.poll() is not None:
+                raise RuntimeError("standalone exited during search")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+            if drain is not None:
+                drain.join(timeout=3)
+            process.stdout.close()
+
+
+def standalone_worker(snapshot, noise_rows, repeats, binary):
+    result = {}
+    number = noise_rows + MATCHES * 2
+    for case in CASES:
+        with standalone_endpoint(binary, snapshot) as base:
+            # There is no Python store/handler/evaluator fallback here. Native
+            # internal phase timings remain unknown until instrumented there.
+            result[case] = sample_case(base, number, case, repeats)
+    return result
 
 
 def worker(snapshot, noise_rows, repeats, mode):
@@ -245,12 +392,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--noise-rows", type=int, default=120)
     parser.add_argument("--repeats", type=int, default=5)
-    parser.add_argument("--python-only", action="store_true", help="diagnostic only, no Rust claim")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--python-only", action="store_true", help="diagnostic only, no Rust claim")
+    mode_group.add_argument("--standalone-binary", type=Path, help="fresh native HTTP/MCP process vs Python HTTP")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--mode", choices=("python", "rust"), help=argparse.SUPPRESS)
     options = parser.parse_args()
     if not 0 <= options.noise_rows <= 5000 or not 1 <= options.repeats <= 30:
         parser.error("bounded synthetic workload required")
+    if (options.worker and (not options.mode or options.python_only or options.standalone_binary)
+            or options.mode and not options.worker):
+        parser.error("invalid internal worker invocation")
     if options.worker:
         os.environ["USERIO_CORE_READ_VALIDATION"] = options.mode
         cases = worker(options.worker, options.noise_rows, options.repeats, options.mode)
@@ -260,13 +412,15 @@ def main():
             native_sha = hashlib.sha256(Path(_userio_core.__file__).read_bytes()).hexdigest()
         print(json.dumps({"cases": cases, "native_module_sha256": native_sha}))
         return
+    binary = validate_native_binary(options.standalone_binary) if options.standalone_binary else None
+    binary_sha = sha256_file(binary) if binary else None
     os.environ["USERIO_CORE_READ_VALIDATION"] = "python"
     with tempfile.TemporaryDirectory(prefix="userio-search-bench-") as directory:
         snapshot = build_fixture(Path(directory) / "fixture.sqlite3", options.noise_rows)
-        digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+        digest = sha256_file(snapshot)
         reports = {}
         native_sha = None
-        for mode in ("python",) if options.python_only else ("python", "rust"):
+        for mode in ("python",) if options.python_only or binary else ("python", "rust"):
             child = subprocess.run([sys.executable, __file__, "--worker", str(snapshot),
                                     "--mode", mode, "--noise-rows", str(options.noise_rows),
                                     "--repeats", str(options.repeats)],
@@ -277,13 +431,26 @@ def main():
             reports[mode] = report["cases"]
             if mode == "rust":
                 native_sha = report["native_module_sha256"]
-            if hashlib.sha256(snapshot.read_bytes()).hexdigest() != digest:
+            if sha256_file(snapshot) != digest:
                 raise ValueError("synthetic snapshot changed")
+        if binary:
+            reports["rust_standalone"] = standalone_worker(snapshot, options.noise_rows, options.repeats, binary)
+            if sha256_file(snapshot) != digest or sha256_file(binary) != binary_sha:
+                raise ValueError("benchmark snapshot or executable changed")
+            comparison = compare_cases(reports["python"], reports["rust_standalone"])
+            boundary = "separately launched native HTTP/MCP executable vs Python HTTP/MCP"
+        elif options.python_only:
+            comparison = None
+            boundary = "Python-only HTTP/MCP diagnostic"
+        else:
+            comparison = compare_cases(reports["python"], reports["rust"])
+            boundary = "Python HTTP/MCP route, selected pure core binding (diagnostic)"
         print(json.dumps({
-            "boundary": "Python HTTP/MCP route, selected pure core binding",
+            "boundary": boundary,
             "cold_definition": "first request on fresh store/server, OS cache not flushed",
-            "snapshot_sha256": digest, "native_module_sha256": native_sha, "reports": reports,
-            "comparison": None if options.python_only else compare_cases(reports["python"], reports["rust"]),
+            "snapshot_sha256": digest, "native_module_sha256": native_sha,
+            "standalone_executable_sha256": binary_sha, "reports": reports,
+            "comparison": comparison,
         }, ensure_ascii=False, indent=2))
 
 
