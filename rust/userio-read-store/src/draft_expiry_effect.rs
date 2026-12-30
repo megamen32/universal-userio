@@ -14,6 +14,7 @@ const DRAFT_RETENTION_SECONDS: f64 = 3.0 * 24.0 * 60.0 * 60.0;
 pub(crate) enum DraftExpiryError {
     InvalidClock,
     InvalidDraftIds,
+    ScopeMismatch,
     Conflict,
     Storage(rusqlite::Error),
 }
@@ -29,6 +30,38 @@ impl From<rusqlite::Error> for DraftExpiryError {
 pub(crate) struct AdmittedDraftExpiry<'a> {
     owner: &'a AdmittedOwner<'a>,
 }
+
+impl<'a> AdmittedDraftExpiry<'a> {
+    /// An existing owner-wide token must bind to the exact admitted owner
+    /// instance. This does not construct an expiry scope from an owner.
+    #[cfg(test)]
+    pub(crate) fn matches_owner(&self, owner: &AdmittedOwner<'_>) -> bool {
+        std::ptr::eq(self.owner, owner)
+    }
+
+    /// Synthetic-only fixture helper; no production token constructor.
+    #[cfg(test)]
+    pub(crate) fn for_synthetic_fixture(owner: &'a AdmittedOwner<'a>) -> Self {
+        Self { owner }
+    }
+}
+
+/// Compose the existing expiry effect only when the caller provides its
+/// already admitted owner-wide token for this exact owner. No new scope,
+/// listener, or writable runtime constructor.
+#[cfg(test)]
+pub(crate) fn apply_existing_owner_expiry(
+    connection: &mut Connection,
+    admitted: &AdmittedDraftExpiry<'_>,
+    owner: &AdmittedOwner<'_>,
+    now: f64,
+) -> Result<usize, DraftExpiryError> {
+    if !admitted.matches_owner(owner) {
+        return Err(DraftExpiryError::ScopeMismatch);
+    }
+    DraftExpiryEffect { connection }.apply(admitted, now)
+}
+
 
 /// Separate writable effect; no access via ReadStore and no production
 /// constructor. The top-level effect uses an immediate transaction; nested

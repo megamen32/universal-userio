@@ -6,8 +6,9 @@
 use crate::{
     owner_read_router::{ConversationListEffects, OwnerGetReply},
     phone_history_handler::PhoneHistoryEffects,
-    private_read_http::{serve_private_read, CanonicalReadRequest, OwnerRouteDependencies},
+    private_read_http::{serve_private_read_with_context, CanonicalReadRequest, OwnerRouteDependencies},
     private_read_target::{parse_read_target, ReadTargetError},
+    read_startup_dependencies::OpenedReadDependencies,
     runtime_identity::RuntimeIdentity,
     verified_read_admission::{VerifiedReadAdmission, VerifiedReadDecision},
 };
@@ -61,6 +62,23 @@ where
     L: ConversationListEffects,
     P: PhoneHistoryEffects,
 {
+    serve_verified_raw_read_with_context(method, raw_target, fact, owner_dependencies, identity, None)
+}
+
+/// Reuse the same verified raw boundary for context; only the already-opened
+/// trusted startup bundle is additionally supplied, not a request assertion.
+pub(crate) fn serve_verified_raw_read_with_context<'a, 'r, L, P>(
+    method: &str,
+    raw_target: &str,
+    fact: Option<VerifiedRawReadFact<'a, 'r>>,
+    owner_dependencies: Option<OwnerRouteDependencies<'_, L, P>>,
+    identity: Option<&RuntimeIdentity>,
+    context: Option<&OpenedReadDependencies>,
+) -> OwnerGetReply
+where
+    L: ConversationListEffects,
+    P: PhoneHistoryEffects,
+{
     // Same private adapter method restriction; this is only a GET composition.
     if method != "GET" {
         return error(405, "method not allowed");
@@ -85,7 +103,7 @@ where
         Ok(request) => request,
         Err(_) => return error(400, "invalid request target"),
     };
-    serve_private_read(request, Some(&admission), owner_dependencies, identity)
+    serve_private_read_with_context(request, Some(&admission), owner_dependencies, identity, context)
 }
 
 #[cfg(test)]

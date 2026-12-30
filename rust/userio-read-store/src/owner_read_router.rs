@@ -85,6 +85,15 @@ pub(crate) trait OwnerGetAdmission<'a>: OwnerReadAdmission<'a> {
         Err(OwnerReadError::Denied)
     }
 
+    /// Context preferences are display-only owner metadata. Exact verified
+    /// context target required; no model invocation or capability grant.
+    fn admit_context_preference(
+        &self,
+        _decoded_query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        Err(OwnerReadError::Denied)
+    }
+
     fn admit_conversation_list(
         &self,
         decoded_query: &[(&str, &str)],

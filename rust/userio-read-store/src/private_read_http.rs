@@ -7,10 +7,14 @@ use crate::{
         route_owner_get, ConversationListEffects, OwnerGetAdmission, OwnerGetReply,
     },
     phone_history_handler::PhoneHistoryEffects,
+    read_startup_dependencies::OpenedReadDependencies,
     runtime_identity::{route_runtime_get, RuntimeIdentity, RuntimeMetadataAdmission},
     ReadStore,
 };
 use serde_json::json;
+
+#[path = "private_context_route.rs"]
+mod private_context_route;
 
 /// A transport-provided split target. Path is still the exact encoded path;
 /// query pairs are decoded once by the caller, preserving order and duplicates
@@ -74,6 +78,23 @@ where
     L: ConversationListEffects,
     P: PhoneHistoryEffects,
 {
+    serve_private_read_with_context(request, admission, owner_dependencies, identity, None)
+}
+
+/// Keep context dependencies separate from unrelated list/phone effects. The
+/// trusted startup bundle binds the same read store and immutable public labels.
+pub(crate) fn serve_private_read_with_context<'a, A, L, P>(
+    request: CanonicalReadRequest<'_>,
+    admission: Option<&A>,
+    owner_dependencies: Option<OwnerRouteDependencies<'_, L, P>>,
+    identity: Option<&RuntimeIdentity>,
+    context: Option<&OpenedReadDependencies>,
+) -> OwnerGetReply
+where
+    A: OwnerGetAdmission<'a> + RuntimeMetadataAdmission,
+    L: ConversationListEffects,
+    P: PhoneHistoryEffects,
+{
     if request.method != "GET" {
         return error(405, "method not allowed");
     }
@@ -85,6 +106,8 @@ where
             return error(503, "read service unavailable");
         };
         route_runtime_get(admission, identity, request.method, request.path)
+    } else if request.path == "/v1/preferences/context" {
+        private_context_route::route_context_get(admission, context, request.decoded_query)
     } else {
         let Some(dependencies) = owner_dependencies else {
             return error(503, "read service unavailable");

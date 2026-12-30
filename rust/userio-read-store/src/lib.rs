@@ -12,6 +12,9 @@ mod conversations;
 mod cursor_reads;
 mod message_history;
 mod message_reads;
+// Private ordinary stored history selection; no complete detail route or authority.
+#[allow(dead_code)]
+mod ordinary_stored_history;
 mod owner_read_service;
 mod owner_read_router;
 // Private binding-independent public account effect; no provider authority.
@@ -102,6 +105,9 @@ mod read_startup_config;
 // Pure reported read-core prerequisites; never a readiness transition.
 #[allow(dead_code)]
 mod core_read_dependency_plan;
+// Metadata-only required core read schema facts on a read-only connection.
+#[allow(dead_code)]
+mod core_read_schema;
 // Private startup dependency opening; no readiness or listener transition.
 #[allow(dead_code)]
 mod read_startup_dependencies;
@@ -147,6 +153,12 @@ mod owner_context_preference;
 mod context_model_labels;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
+// Disposable draft edit composition is a synthetic test only.
+#[cfg(test)]
+mod draft_edit_effect;
+// Private pending list projection after separate verified owner-wide expiry.
+#[allow(dead_code)]
+mod pending_draft_list;
 // Private poll observation effect; no writable runtime composition.
 #[allow(dead_code)]
 mod poll_observation_effect;
