@@ -1,9 +1,11 @@
 """Review of PR 190: a restart with an incomplete question-phone config still closes old attempts."""
+from types import SimpleNamespace
 import threading
-import types
 
+import pytest
+
+from universal_userio import question_phone_gateway
 from universal_userio.question_call_core import PROTOCOL
-from universal_userio.question_phone_gateway import install
 from universal_userio.question_phone_route import route_for
 from universal_userio.voice_runtime import voice_runtime_plan
 
@@ -42,19 +44,43 @@ def test_plan_still_drains_when_enabled_but_incomplete():
     assert voice_runtime_plan({}).question_phone_drain is False
 
 
-def test_restart_without_generation_finishes_old_attempt_without_dialling(tmp_path):
-    import time
+@pytest.mark.parametrize(("missing", "now", "reason"), [
+    ("STORE_GENERATION", 10.0, "store_generation_changed"),
+    ("TARGET_REF", 60.0, "not_after_passed"),
+    ("TARGET_REF", 10.0, None),
+])
+def test_incomplete_restart_only_closes_unservable_attempts(tmp_path, monkeypatch, missing, now, reason):
     state = {"USERIO_STATE_DIR": str(tmp_path)}
-    service = types.SimpleNamespace(_manual_send_lock=threading.Lock(), _question_phone_adapter=NeverDial())
+    adapter = NeverDial()
+    service = SimpleNamespace(_manual_send_lock=threading.Lock(), _question_phone_adapter=adapter)
     route = route_for(service, {**FULL, **state})
-    route.admit(_payload(time.time() + 3600))
+    route.clock = lambda: 10.0
+    route.admit(_payload(60.0))
     assert route.readback("att-1")["state"] == "admitted"
+    route.clock = lambda: now
 
-    incomplete = {k: v for k, v in FULL.items() if not k.endswith("STORE_GENERATION")}
-    install(service, {**incomplete, **state})
-    for thread in threading.enumerate():
-        if thread.name == "question-phone-start":
-            thread.join(10)
-    view = route_for(service, {**incomplete, **state}).readback("att-1")
-    assert view["state"] == "not_dialled", view
-    assert service._question_phone_adapter.calls == 0
+    created = []
+
+    def make_adapter(socket_path):
+        created.append(socket_path)
+        return adapter
+
+    class InlineThread:
+        def __init__(self, *, target, args=(), **_):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            self.run()
+
+    monkeypatch.setattr(question_phone_gateway, "GatewayAdapter", make_adapter)
+    monkeypatch.setattr(question_phone_gateway, "threading", SimpleNamespace(Thread=InlineThread))
+    incomplete = {key: value for key, value in FULL.items() if not key.endswith(missing)}
+    question_phone_gateway.install(service, {**incomplete, **state})
+    assert not created
+    assert adapter.calls == 0
+    row = route.store.get("att-1")
+    if reason is None:
+        assert row["status"] == "admitted"
+    else:
+        assert row["status"] == "not_dialled"
+        assert row["reason"] == reason

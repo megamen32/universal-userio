@@ -1029,8 +1029,8 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
             "SELECT d.conversation_id,"
             "MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END) AS priority,"
             # The same key as the final order below, or two pages could repeat or skip a chat.
-            "CASE WHEN MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END)=1 THEN MAX(c.updated_at) "
-            "ELSE MAX(COALESCE(m.received_at,c.updated_at)) END AS latest "
+            "CASE WHEN MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END)=1 "
+            "THEN MAX(c.updated_at) ELSE MAX(m.received_at) END AS latest "
             "FROM search_documents d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id "
             "LEFT JOIN messages m ON m.rowid=d.message_rowid WHERE "
             + " AND ".join(where) + " AND " + exact_clause
@@ -1059,7 +1059,7 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
         selected=[(dict(r),'exact') for r in exact] if match_type!='fuzzy' else []
         if match_type!='exact' and (match_type == 'fuzzy' or len(exact) < limit):
             # Contacts are small and must not be truncated. Message typos use
-            # the global trigram ranking before applying the conversation scope.
+            # trigram ranking within the authorized conversation scope.
             deadline = time.monotonic() + FUZZY_SECONDS
             contact_rows = _rows_until(
                 deadline,

@@ -11,6 +11,7 @@ import time
 import uuid
 import wave
 from . import meeting_url
+from .recorder_config import recorder_mode
 from ..contracts import InboxMessage
 
 ROOT=Path('/var/lib/universal-userio/telemost')
@@ -34,11 +35,12 @@ class Meetings:
         return data.getvalue()
 
     def _command(self):
-        if os.environ.get('USERIO_TELEMOST_LOCAL')=='1':
+        mode=recorder_mode(os.environ)
+        if mode is None:raise RuntimeError('Telemost recorder not configured')
+        if mode=='local':
             import sys
             return [sys.executable,'-m','universal_userio.telemost.client']
-        host=os.environ.get('USERIO_TELEMOST_SSH_HOST','')
-        if host not in {'192.168.2.5','192.168.2.75'}:raise RuntimeError('Telemost recorder not configured')
+        host=os.environ['USERIO_TELEMOST_SSH_HOST']
         return ['runuser','-u','roomhacker','--','ssh','-o','BatchMode=yes','-o','ConnectTimeout=5',
                 'roomhacker@'+host,'env','PYTHONPATH='+REMOTE+'/source',REMOTE+'/venv/bin/python',
                 '-m','universal_userio.telemost.client']

@@ -25,25 +25,29 @@ def test_json_rpc_error_matrix_has_plain_text_next_step(tmp_path):
     store = SQLiteUserIOStore(tmp_path / "errors.sqlite3")
     surface = UserIOMcpSurface(store, UserIOService(store, object(), object()))
     cases = [
-        ({"scope": "threads"}, "field scope: expected a known value, got threads; allowed: conversation, message"),
-        ({"scope": 42}, "field scope: expected string, got integer"),
-        ({"extra": "unknown"}, "search requires query, conversation_id or message_id"),
-        ({"channel": "Telegram", "conversation_ids": ["missing"]}, "search requires query, conversation_id or message_id"),
-        ({"query": "super-secret-value", "scope": "threads"}, "field scope: expected a known value"),
+        ("userio.channels.search", {"scope": "threads"},
+         "field scope: expected a known value, got threads; allowed: conversation, message", None),
+        ("userio.channels.search", {"scope": 42}, "field scope: expected string, got integer", None),
+        ("userio.channels.search", {"extra": "unknown"}, "search requires query, conversation_id or message_id", None),
+        ("userio.channels.search", {"scope": "super-secret-value"},
+         "field scope: expected a known value, got <redacted>; allowed: conversation, message", None),
+        ("userio.diagnostic.get", {"conversation_id": "missing"}, "diagnostic_chat_not_found",
+         "Fix the reported argument and call the same tool again."),
     ]
-    for arguments, expected in cases:
+    for tool, arguments, expected, next_step in cases:
         response = McpHttpEndpoint(surface).post({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "userio.channels.search", "arguments": arguments},
+            "params": {"name": tool, "arguments": arguments},
         }, principal=store.owner())
         result = response["result"]
         assert result["isError"] is True
-        # The text block is what an MCP client shows; structuredContent alone is not enough.
         blocks = [block for block in result["content"] if block.get("type") == "text"]
         assert blocks, result
-        text = blocks[0]["text"]
-        assert json.loads(text)["error"].startswith(expected), text
-        assert result["structuredContent"]["error"] == json.loads(text)["error"]
+        visible = json.loads(blocks[0]["text"])
+        assert visible == result["structuredContent"]
+        assert visible["error"] == expected
+        if next_step is not None:
+            assert visible["next_step"] == next_step
         everything = json.dumps(result, ensure_ascii=False)
         assert "Traceback" not in everything
         assert "super-secret" not in everything

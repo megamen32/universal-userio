@@ -120,12 +120,9 @@ def json_rpc_response(
                 if not isinstance(tool_name, str) or not tool_name:
                     return _finish(request_id, method, _tool_call_result("field name: expected a non-empty string"), modern, principal)
                 tool_arguments = params.get("arguments", {})
-                if isinstance(tool_arguments, dict):
-                    tool_arguments = dict(tool_arguments)
-                    if tool_name in {"userio.channels.list", "userio.channels.search"} and tool_arguments.get("channel") == "gmail":
-                        tool_arguments["channel"] = "mail"
-                    if tool_name == "userio.meetings.telemost.start" and tool_arguments.get("confirm") is True:
-                        tool_arguments.pop("confirm")
+                if tool_name == "userio.meetings.telemost.start" and isinstance(tool_arguments, dict):
+                    # Cached clients may still send this retired flag; it did not authorize entry.
+                    tool_arguments = {key: value for key, value in tool_arguments.items() if key != "confirm"}
                 spec = next((spec for spec in TOOL_SPECS if spec.name == tool_name), None)
                 ignored_fields: tuple[str, ...] = ()
                 if spec is not None:

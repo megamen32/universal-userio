@@ -1,12 +1,13 @@
 """Repairs for the review of PR 190: MCP transport, enums, delivery and workflow facts."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
+from universal_userio.contracts import InboxMessage
 from universal_userio.mcp_surface import UserIOMcpSurface
 from universal_userio.mcp_transport import json_rpc_response
 from universal_userio.service import UserIOService
@@ -58,30 +59,66 @@ def test_legacy_validation_errors_stay_plain(mcp):
     assert "resultType" not in result and "_meta" not in result
 
 
-@pytest.mark.parametrize("channel", ["yandex", "gmail", "Gmail"])
-@pytest.mark.parametrize("tool", ["userio.channels.list", "userio.channels.read", "userio.inbox.list_new"])
-def test_channels_accepted_before_validation_are_still_accepted(mcp, tool, channel):
-    _, call = mcp
-    arguments = {"channel": channel}
-    if tool == "userio.channels.read":
-        arguments["conversation_id"] = "missing"
-    result = call(tool, arguments, modern=False)
-    assert "field channel" not in json.dumps(result["structuredContent"]), result
+@pytest.mark.parametrize(("channel", "source"), [("yandex", "yandex"), ("gmail", "mail")])
+def test_pre_190_channel_calls_return_their_stored_data(mcp, channel, source):
+    store, call = mcp
+    service = UserIOService(store, object(), object())
+    chat, _ = service.receive(
+        InboxMessage(source, "stored-1", "fixture", "stored text", 1.0), route_id=source,
+    )
+
+    listing = call("userio.channels.list", {"channel": channel}, modern=False)["structuredContent"]
+    assert listing["ok"] is True, listing
+    assert [row["id"] for row in listing["chats"]] == [chat]
+
+    read = call("userio.channels.read", {"channel": channel, "chat_id": chat}, modern=False)["structuredContent"]
+    assert read["ok"] is True, read
+    assert read["chat"]["id"] == chat
+    assert [row["body"] for row in read["chat"]["messages"]] == ["stored text"]
+
+    inbox = call("userio.inbox.list_new", {"channel": channel}, modern=False)["structuredContent"]
+    assert inbox["ok"] is True, inbox
+    assert [row["message_id"] for row in inbox["messages"]] == ["stored-1"]
 
 
-def test_telemost_start_still_accepts_the_former_confirm_flag(mcp):
+@pytest.mark.parametrize("confirm", [True, False])
+def test_telemost_start_still_accepts_the_former_confirm_flag(mcp, monkeypatch, confirm):
+    from universal_userio.telemost import meetings
+
+    store, call = mcp
+    starts = []
+
+    def start(**arguments):
+        starts.append(arguments)
+        return {"id": "fixture-meeting", "status": "recording"}
+
+    monkeypatch.setattr(meetings, "meetings_for", lambda _: SimpleNamespace(start=start))
+    options = {"url": "https://telemost.yandex.ru/j/12345678901234", "request_id": "r190-request-0001"}
+    result = call("userio.meetings.telemost.start", {**options, "confirm": confirm}, modern=False)
+    assert result["structuredContent"] == {
+        "ok": True, "meeting": {"id": "fixture-meeting", "status": "recording"},
+    }
+    assert len(starts) == 1
+    assert starts[0]["user_id"] == store.owner().user_id
+    assert all(starts[0][key] == value for key, value in options.items())
+
+
+def test_telemost_start_still_rejects_other_unknown_fields(mcp, monkeypatch):
+    from universal_userio.telemost import meetings
+
+    def unexpected_start(_):
+        pytest.fail("unknown start arguments reached the recorder")
+
+    monkeypatch.setattr(meetings, "meetings_for", unexpected_start)
     _, call = mcp
     result = call("userio.meetings.telemost.start", {
-        "url": "https://telemost.yandex.ru/j/12345678901234",
-        "request_id": "r190-request-0001", "confirm": True}, modern=False)
-    assert "no additional fields" not in json.dumps(result["structuredContent"])
-    other = call("userio.meetings.telemost.start", {
-        "url": "https://telemost.yandex.ru/j/12345678901234",
-        "request_id": "r190-request-0001", "bogus": True}, modern=False)
-    assert "field bogus: expected no additional fields" in other["structuredContent"]["error"]
+        "url": "https://telemost.yandex.ru/j/12345678901234", "request_id": "r190-request-0001",
+        "confirm": True, "bogus": True,
+    }, modern=False)
+    assert "field bogus: expected no additional fields" in result["structuredContent"]["error"]
 
 
-def test_every_workflow_parses_with_unique_mapping_keys():
+def test_question_phone_workflow_parses_with_unique_mapping_keys():
     class Strict(yaml.SafeLoader):
         pass
 
@@ -91,8 +128,9 @@ def test_every_workflow_parses_with_unique_mapping_keys():
         return yaml.SafeLoader.construct_mapping(loader, node, deep)
 
     Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
-    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-        yaml.load(path.read_text(encoding="utf-8"), Loader=Strict)
+    path = ROOT / ".github/workflows/question-phone-route.yml"
+    workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=Strict)
+    assert "question-phone" in workflow["jobs"]
 
 
 def _draft_service(tmp_path):

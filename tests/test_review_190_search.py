@@ -81,19 +81,41 @@ def test_fuzzy_python_ranking_stops_at_the_deadline(tmp_path, monkeypatch):
     store.close()
 
 
-def test_read_bench_measures_the_old_case_on_the_old_chat(tmp_path):
-    import sys
+def test_read_bench_measures_the_old_case_on_the_old_chat(tmp_path, monkeypatch, capsys):
+    import json
     from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     import run_read_bench
 
     store, service = _store(tmp_path)
     old, _ = service.receive(InboxMessage("sms", "o1", "old", "first", 1.0), route_id="sms")
     new, _ = service.receive(InboxMessage("sms", "n1", "new", "second", 9.0), route_id="sms")
-    cases = run_read_bench.base_arguments(store, old, new)
-    for name, key in [("userio.conversation.get", "conversation_id"),
-                      ("userio.diagnostic.get", "conversation_id"),
-                      ("userio.channels.export", "conversation_id")]:
-        assert cases["old"][name][key] == old
-        assert cases["new"][name][key] == new
-    store.close()
+    with store._connection as db:
+        db.execute("UPDATE conversations SET updated_at=1 WHERE id=?", (old,))
+        db.execute("UPDATE conversations SET updated_at=9 WHERE id=?", (new,))
+
+    names = {"userio.conversation.get", "userio.diagnostic.get", "userio.channels.export"}
+    calls = {name: [] for name in names}
+
+    def call_http(_base, name, arguments):
+        calls[name].append(arguments["conversation_id"])
+        return {"ok": True, "elapsed": 0.0, "bytes": 0}
+
+    def noop():
+        pass
+
+    monkeypatch.setattr(run_read_bench, "parse_args", lambda: SimpleNamespace(db=tmp_path / "s.sqlite3"))
+    monkeypatch.setattr(run_read_bench, "build_service", lambda _: service)
+    monkeypatch.setattr(run_read_bench, "handler", lambda *_a, **_kw: None)
+    monkeypatch.setattr(run_read_bench, "ThreadingHTTPServer", lambda *_: SimpleNamespace(
+        server_port=0, serve_forever=noop, shutdown=noop, server_close=noop,
+    ))
+    monkeypatch.setattr(run_read_bench, "PROVEN_READ_TOOLS", names)
+    monkeypatch.setattr(run_read_bench, "call_http", call_http)
+    monkeypatch.setattr(run_read_bench, "search_split", lambda _: {})
+    run_read_bench.main()
+    for tool in json.loads(capsys.readouterr().out)["tools"]:
+        assert [row["case"] for row in tool["runs"]] == ["new", "new", "old"]
+    assert calls == {name: [new, new, old] for name in names}

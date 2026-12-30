@@ -129,9 +129,8 @@ def drain_at_start(route) -> None:
 
 def install(service, env=os.environ):
     """Wire the gateway adapter when the question route is enabled; drain once."""
-    from .question_call_core import config_from_env
+    from .question_call_core import config_from_env, config_ready
     from .question_phone_route import route_for
-    from .question_call_core import config_ready
     config = config_from_env(env)
     if not config.enabled:
         return None

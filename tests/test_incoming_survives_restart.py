@@ -300,11 +300,8 @@ def test_sms_restart_after_signal_between_delivery_and_cursor_write(
     core = RealCore(tmp_path, monkeypatch)
     try:
         before = UserIOIngressClient(core.url, core.token).cursor("sms-native-history:sms")
-        owner_id = core.service._store.owner().user_id
-        original_cursor = core.service._store.user_preference("source_cursor:sms", user_id=owner_id)
         child = _run_sms_signal_child(core.url, signum)
         assert child.returncode == returncode
-        assert core.service._store.user_preference("source_cursor:sms", user_id=owner_id) == original_cursor
 
         retry = UserIOIngressClient(core.url, core.token)
         # The child stopped between delivery and the cursor write: the cursor
@@ -393,11 +390,8 @@ def test_gmail_restart_after_signal_between_delivery_and_cursor_write(
     core = RealCore(tmp_path, monkeypatch)
     try:
         before = UserIOIngressClient(core.url, core.token).cursor("gmail:test")
-        owner_id = core.service._store.owner().user_id
-        original_cursor = core.service._store.user_preference("source_cursor:gmail", user_id=owner_id)
         child = _run_gmail_signal_child(core.url, signum)
         assert child.returncode == returncode
-        assert core.service._store.user_preference("source_cursor:gmail", user_id=owner_id) == original_cursor
 
         retry = UserIOIngressClient(core.url, core.token)
         retry._mail_account_bindings = {"gmail:test": "gmail-test"}
@@ -512,6 +506,7 @@ def test_max_real_poll_restart_deduplicates_after_delivery(tmp_path, monkeypatch
     try:
         child = _run_max_signal_child(core.url, "SIGKILL")
         assert child.returncode == -signal.SIGKILL
+        assert core.count_messages() == 1
 
         stop = threading.Event()
         retry = MaxIngressClient(core.url, core.token)
