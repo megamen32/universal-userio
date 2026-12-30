@@ -18,6 +18,9 @@ mod mcp_inbox_list;
 mod cursor_reads;
 mod message_history;
 mod message_reads;
+// Private local reconciliation pagination hint, never delivery evidence.
+#[allow(dead_code)]
+mod telegram_delivery_hint;
 // Next-release captured VK read projection, no dispatcher or authority.
 #[allow(dead_code)]
 mod vk_captured_adapter;
