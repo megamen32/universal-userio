@@ -55,6 +55,9 @@ mod private_stored_token;
 // Private password comparison only; no verified authority or login effects.
 #[allow(dead_code)]
 mod password_verification;
+// Actual lookup on disposable fictional SQLite only; never runtime auth.
+#[cfg(test)]
+mod password_lookup;
 // Private raw request composition; no public listener or credential admission.
 #[allow(dead_code)]
 mod verified_raw_read;

@@ -75,3 +75,49 @@ def test_absent_username_still_derives_legacy_dummy():
 
 if __name__ == "__main__":
     FIXTURE.write_text("[\n" + ",\n".join(json.dumps(c, ensure_ascii=False) for c in reference()) + "\n]\n")
+
+
+def test_actual_legacy_password_lookup_contract():
+    cases = json.loads((ROOT / "rust/userio-read-store/tests/fixtures/"
+                        "password_lookup_contract.json").read_text())
+    witnesses = json.loads(FIXTURE.read_text())
+    witness = next(case for case in witnesses if case["name"] == "historical_rounds")
+    store = SQLiteUserIOStore(":memory:")
+    try:
+        # All rows, usernames and password witnesses are explicitly fictional.
+        for case in cases:
+            with store._connection:
+                store._connection.execute("DELETE FROM users WHERE id=?", ("fictional-lookup",))
+                store._connection.execute(
+                    "INSERT INTO users (id,username,password_salt,password_hash,password_iterations,"
+                    "role,created_at,updated_at,auth_kind) VALUES (?,?,?,?,?,?,?,?,?)",
+                    ("fictional-lookup", case["stored_username"], bytes(witness["salt"]),
+                     bytes(witness["expected"]), witness["iterations"], case["role"],
+                     0, 0, case["auth_kind"]),
+                )
+            matched = store.authenticate_credentials(case["requested_username"], case["attempt"])
+            if case["outcome"] == "match":
+                assert matched is not None, case["name"]
+                assert matched.user_id == "fictional-lookup"
+                assert matched.username == case["stored_username"]
+                assert matched.role == case["role"]
+                assert not matched.service_account and not matched.read_only
+            else:
+                assert matched is None, case["name"]
+
+        # Current role and auth_kind are selected again, not cached.
+        with store._connection:
+            store._connection.execute(
+                "UPDATE users SET role=?,auth_kind=? WHERE id=?",
+                ("owner", "password", "fictional-lookup"),
+            )
+        matched = store.authenticate_credentials("fictional-person", witness["attempt"])
+        assert matched.role == "owner"
+        with store._connection:
+            store._connection.execute(
+                "UPDATE users SET role=?,auth_kind=? WHERE id=?",
+                ("user", "anonymous", "fictional-lookup"),
+            )
+        assert store.authenticate_credentials("fictional-person", witness["attempt"]) is None
+    finally:
+        store.close()
