@@ -210,6 +210,9 @@ mod draft_delete_contract;
 // Existing local status-only rejection, no route activation.
 #[allow(dead_code)]
 mod draft_rejection_store;
+// Existing first-write draft context snapshot persistence.
+#[allow(dead_code)]
+mod draft_context_bind;
 // Private pending list projection after separate verified owner-wide expiry.
 #[allow(dead_code)]
 mod pending_draft_list;
