@@ -555,3 +555,22 @@ def test_two_concurrent_approved_original_requests_never_double_send(fixture):
         "SELECT COUNT(*) FROM messenger_actions WHERE user_id=?",
         (dot.user_id,),
     ).fetchone()[0] == 1
+
+
+def test_question_read_snapshots_use_shared_store_lock(fixture, monkeypatch):
+    store, _, consent, provider, dot, _, _, _, seq, _ = fixture
+    coordinator = consent.runtime.coordinator
+    original = coordinator.db
+    seen = []
+
+    class LockedReads:
+        def execute(self, sql, *args):
+            assert store._lock._is_owned(), "shared SQLite connection requires store lock"
+            seen.append(sql)
+            return original.execute(sql, *args)
+
+    monkeypatch.setattr(coordinator, "db", LockedReads())
+    _, scope = coordinator._scope(dot, seq, "0")
+    assert coordinator._existing(scope) is not None
+    assert len(seen) == 3
+    assert provider.calls == 0
