@@ -87,6 +87,7 @@ mod telegram_whatsapp_sdk;
 #[allow(dead_code)]
 mod telegram_whatsapp_projection_commands;
 mod max_catalog_projection;
+mod vk_message_text;
 #[allow(dead_code)]
 mod dion_history_adapter;
 #[allow(dead_code)]
