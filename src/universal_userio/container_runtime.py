@@ -66,8 +66,8 @@ class Supervisor:
         if len(recent) >= 5:
             raise RuntimeError(f'worker {name} repeatedly failed; stopping backend')
         recent.append(now)
-        env = {str(k): str(v) for k, v in spec.get('environment', {}).items()}
-        env.setdefault('PATH', '/usr/local/bin:/usr/bin:/bin')
+        env = os.environ.copy()
+        env.update({str(k): str(v) for k, v in spec.get('environment', {}).items()})
         env['PYTHONUNBUFFERED'] = '1'
         command = spec['command']
         kwargs = {}

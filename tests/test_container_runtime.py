@@ -55,11 +55,13 @@ def test_voice_role_uses_its_own_primary_and_readiness(tmp_path, monkeypatch):
     assert runtime.health(config) == 1
 
 
-def test_supervisor_keeps_worker_environment_and_stops_owned_group(tmp_path):
+def test_supervisor_keeps_worker_environment_and_stops_owned_group(tmp_path, monkeypatch):
     marker = tmp_path / 'marker'
-    script = ('import os,pathlib,signal,time;'
+    monkeypatch.setenv('INHERITED_WORKER_SETTING', 'inherited-value')
+    script = ('import json,os,pathlib,signal,time;'
               f'p=pathlib.Path({str(marker)!r});'
-              'p.write_text(os.environ["EXACT_WORKER_ID"]);'
+              'p.write_text(json.dumps({"identity":os.environ["EXACT_WORKER_ID"],'
+              '"inherited":os.environ["INHERITED_WORKER_SETTING"]}));'
               'signal.signal(signal.SIGTERM,lambda *_:exit(0));'
               'time.sleep(60)')
     supervisor = runtime.Supervisor({'processes': []}, status=tmp_path / 'status')
@@ -70,7 +72,8 @@ def test_supervisor_keeps_worker_environment_and_stops_owned_group(tmp_path):
         until = time.monotonic() + 5
         while not marker.exists() and time.monotonic() < until:
             time.sleep(.01)
-        assert marker.read_text() == 'existing-identity'
+        assert json.loads(marker.read_text()) == {
+            'identity': 'existing-identity', 'inherited': 'inherited-value'}
         supervisor.save()
         assert json.loads(supervisor.status.read_text())['processes'][0]['running']
     finally:
