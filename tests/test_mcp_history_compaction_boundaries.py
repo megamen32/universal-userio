@@ -167,3 +167,26 @@ def test_common_collision_is_independent_of_row_list_order():
     assert "common" not in compact
     assert [row["source"] for row in compact["claims"]] == ["sms", "sms"]
     assert [row["source"] for row in compact["events"]] == ["telegram", "telegram"]
+
+
+def test_three_independent_row_lists_keep_conflicts_row_local():
+    payload = {
+        "events": [
+            {"source": "telegram", "body": "one"},
+            {"source": "telegram", "body": "two"},
+        ],
+        "claims": [
+            {"source": "sms", "body": "three"},
+            {"source": "sms", "body": "four"},
+        ],
+        "receipts": [
+            {"source": "email", "body": "five"},
+            {"source": "email", "body": "six"},
+        ],
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload)
+    assert "common" not in compact
+    assert [row["source"] for row in compact["events"]] == ["telegram", "telegram"]
+    assert [row["source"] for row in compact["claims"]] == ["sms", "sms"]
+    assert [row["source"] for row in compact["receipts"]] == ["email", "email"]
