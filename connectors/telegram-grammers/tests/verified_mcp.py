@@ -150,15 +150,23 @@ with tempfile.TemporaryDirectory() as directory:
         replay=connector.execute(request)
         assert replay['ok'] and replay['result']['receipt']==reaction['action']['receipt']['receipt'], (replay,reaction)
         assert invocations.read_text().splitlines().count('d30d78d4')==1
-        button_envelope={**envelope,'action':'button_click',
-            'payload':{'row':0,'column':0,'button_text':'Open','callback_data_base64':base64.b64encode(b'open').decode()}}
-        button_envelope['request_id']='synthetic-button-00001'
-        button_request={'version':1,'request_id':'synthetic-button-00001','operation':'button_click',
-            'account_ref':account,'input':button_envelope}
-        button=connector.execute(button_request)
-        assert button.get('ok'), button
+        # Exercise the actual public tool, including the connector preflight;
+        # never manufacture callback bytes from a test-side action envelope.
+        button_args={'account_ref':account,'conversation_id':chat,'source_message_id':message_id,
+            'row':0,'column':0,'button_text':'Open','request_id':'synthetic-button-00001'}
+        def click(args):
+            return json_rpc_response(surface, {'jsonrpc':'2.0','id':11,'method':'tools/call',
+                'params':{'name':'userio.messenger.button_click','arguments':args}})['result']['structuredContent']
+        stale=click({**button_args,'button_text':'Stale','request_id':'synthetic-button-stale'})
+        assert stale['ok'] is False, stale
+        foreign=click({**button_args,'conversation_id':other_chat,'request_id':'synthetic-button-cross'})
+        assert foreign['ok'] is False, foreign
+        assert not button_effects.exists()
+        button=click(button_args)
+        assert button.get('ok') and button['action']['status']=='accepted', button
         assert button_effects.read_text().splitlines()==['effect']
-        assert connector.execute(button_request)==button
+        repeated_button=click(button_args)
+        assert repeated_button['action']['receipt']==button['action']['receipt'], repeated_button
         assert button_effects.read_text().splitlines()==['effect']
         env.pop('USERIO_TEST_REPLY_ANCHOR')
         process.terminate(); process.wait(timeout=5)
