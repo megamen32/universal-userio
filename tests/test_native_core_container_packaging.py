@@ -458,10 +458,41 @@ class CoreContainerPackaging(unittest.TestCase):
         with patch.object(container_release, 'output', return_value=MARKER):
             self.assertNotIn(path, container_release.backend_recovery_hash_paths('before-button-prepare', {}))
         present = '\n'.join([MARKER, path])
-        with patch.object(container_release, 'output', return_value=present):
+        before_manifest = "BACKEND_SOURCE_HASH_PATHS = tuple('connectors/telegram-grammers/' + f for f in ('Cargo.toml',))"
+        after_manifest = "BACKEND_SOURCE_HASH_PATHS = tuple('connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'src/button_prepare.rs'))"
+        with patch.object(container_release, 'output', side_effect=[present, before_manifest]):
+            self.assertNotIn(path, container_release.backend_recovery_hash_paths('existing-but-unhashed', {}))
+        with patch.object(container_release, 'output', side_effect=[present, after_manifest]):
             self.assertIn(path, container_release.backend_recovery_hash_paths('with-button-prepare', {}))
+        with patch.object(container_release, 'output', side_effect=[present, 'BACKEND_SOURCE_HASH_PATHS = dynamic()']):
+            with self.assertRaises(RuntimeError):
+                container_release.backend_recovery_hash_paths('unknown-manifest', {})
         self.assertNotIn(path, container_release.backend_recovery_hash_paths(
             'legacy', {'/opt/userio-telegram-qr/server.mjs': 'fixture'}))
+
+    def test_button_prepare_recovery_uses_historical_manifest_not_file_presence(self):
+        path = 'connectors/telegram-grammers/src/button_prepare.rs'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            git(root, 'init', '-q', '-b', 'main')
+            git(root, 'config', 'user.email', 'fixture@example.invalid')
+            git(root, 'config', 'user.name', 'Fixture')
+            (root / path).parent.mkdir(parents=True)
+            (root / path).write_text('fictional source already present')
+            manifest = root / 'scripts/container_release.py'
+            manifest.parent.mkdir()
+            manifest.write_text("BACKEND_SOURCE_HASH_PATHS = tuple('connectors/telegram-grammers/' + f for f in ('Cargo.toml',))")
+            git(root, 'add', '-A')
+            git(root, 'commit', '-qm', 'existing source before hashed')
+            old = git(root, 'rev-parse', 'HEAD')
+            manifest.write_text("BACKEND_SOURCE_HASH_PATHS = tuple('connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'src/button_prepare.rs'))")
+            git(root, 'add', '-A')
+            git(root, 'commit', '-qm', 'begin hashing unchanged source')
+            new = git(root, 'rev-parse', 'HEAD')
+            with patch.object(container_release, 'ROOT', root):
+                self.assertNotIn(path, container_release.backend_recovery_hash_paths(old, {}))
+                self.assertIn(path, container_release.backend_recovery_hash_paths(new, {}))
 
     def test_search_hit_composition_source_is_revision_added_provenance(self):
         path = 'rust/userio-core/src/search_hit_composition.rs'

@@ -2,7 +2,9 @@
 //! Fictional database and configured value live solely in this fixture.
 //! No public auth adapter, principal admission or unsupported-stage fallback.
 use crate::{
-    configured_auth_match::{configured_service_match, ConfiguredAuthMatchError, ConfiguredServiceMatch},
+    configured_auth_match::{
+        configured_service_match, ConfiguredAuthMatchError, ConfiguredServiceMatch,
+    },
     principal_resolution::{resolve, PrincipalOrigin, StageResult, VerifiedPrincipalStages},
     private_stored_token::{match_stored_bearer, Scope, StoredTokenError, VerifiedStoredToken},
     private_token_digest::credential_digest,
@@ -50,13 +52,21 @@ impl<'s> VerifiedPrincipalStages for Fixture<'s> {
         };
         // Same legacy configured owner selection, only in the fictional
         // in-memory database. Missing owner is not a fallback or default.
-        let (owner_id, username, role) = self.db.query_row(
-            "SELECT u.id,u.username,u.role FROM settings s JOIN users u ON u.id=s.value
+        let (owner_id, username, role) = self
+            .db
+            .query_row(
+                "SELECT u.id,u.username,u.role FROM settings s JOIN users u ON u.id=s.value
              WHERE s.key='service_owner_user_id'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).map_err(FixtureError::MissingConfiguredOwner)?;
-        Ok(Some(FixtureVerified::Service { _matched: matched, owner_id, username, role }))
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(FixtureError::MissingConfiguredOwner)?;
+        Ok(Some(FixtureVerified::Service {
+            _matched: matched,
+            owner_id,
+            username,
+            role,
+        }))
     }
 
     fn stored_bearer(&mut self) -> StageResult<Self::Principal, Self::Error> {
@@ -64,7 +74,8 @@ impl<'s> VerifiedPrincipalStages for Fixture<'s> {
         let Some(raw) = self.authorization.strip_prefix("Bearer ") else {
             return Ok(None);
         };
-        let raw = raw.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
+        let raw =
+            raw.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
         let db: &'s Connection = self.db;
         Ok(match_stored_bearer(db, raw, 10.0)
             .map_err(FixtureError::Stored)?
@@ -105,7 +116,8 @@ fn database() -> Connection {
             "INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope)
              VALUES(?1,'fictional-stored-user',?2,'personal','access','read_only')",
             params![id, credential_digest(value).as_slice()],
-        ).unwrap();
+        )
+        .unwrap();
     }
     db
 }
@@ -116,14 +128,26 @@ fn actual_configured_match_precedes_stored_match_and_preserves_origin() {
     let authorization = format!("Bearer {SERVICE}");
     // Independently establish that the exact synthetic stored row also matches.
     assert!(match_stored_bearer(&db, SERVICE, 10.0).unwrap().is_some());
-    let mut f = Fixture { db: &db, authorization: &authorization, called: vec![] };
+    let mut f = Fixture {
+        db: &db,
+        authorization: &authorization,
+        called: vec![],
+    };
     let match_result = resolve(&mut f, true).unwrap().unwrap();
     assert_eq!(match_result.origin(), PrincipalOrigin::ConfiguredService);
-    let FixtureVerified::Service { owner_id, username, role, .. } = match_result.principal() else {
+    let FixtureVerified::Service {
+        owner_id,
+        username,
+        role,
+        ..
+    } = match_result.principal()
+    else {
         panic!("wrong verified origin")
     };
-    assert_eq!((owner_id.as_str(), username.as_str(), role.as_str()),
-               ("fictional-service-owner", "fixture-service", "owner"));
+    assert_eq!(
+        (owner_id.as_str(), username.as_str(), role.as_str()),
+        ("fictional-service-owner", "fixture-service", "owner")
+    );
     assert_eq!(f.called, [PrincipalOrigin::ConfiguredService]);
 }
 
@@ -131,7 +155,11 @@ fn actual_configured_match_precedes_stored_match_and_preserves_origin() {
 fn actual_stored_match_keeps_restriction_facts_and_does_not_evaluate_lower_stages() {
     let db = database();
     let authorization = format!("Bearer  {STORED}  ");
-    let mut f = Fixture { db: &db, authorization: &authorization, called: vec![] };
+    let mut f = Fixture {
+        db: &db,
+        authorization: &authorization,
+        called: vec![],
+    };
     let match_result = resolve(&mut f, true).unwrap().unwrap();
     assert_eq!(match_result.origin(), PrincipalOrigin::StoredBearer);
     let FixtureVerified::Stored(receipt) = match_result.principal() else {
@@ -140,22 +168,53 @@ fn actual_stored_match_keeps_restriction_facts_and_does_not_evaluate_lower_stage
     assert_eq!(receipt.metadata().owner_id(), "fictional-stored-user");
     assert_eq!(receipt.metadata().token_id(), "fixture-stored");
     assert_eq!(receipt.metadata().role(), "user");
-    assert!(matches!(receipt.metadata().scope(), Scope::PersonalReadOnly));
+    assert!(matches!(
+        receipt.metadata().scope(),
+        Scope::PersonalReadOnly
+    ));
     assert!(receipt.still_matches(10.0).unwrap());
-    assert_eq!(f.called, [PrincipalOrigin::ConfiguredService, PrincipalOrigin::StoredBearer]);
+    assert_eq!(
+        f.called,
+        [
+            PrincipalOrigin::ConfiguredService,
+            PrincipalOrigin::StoredBearer
+        ]
+    );
 }
 
 #[test]
 fn actual_no_match_or_error_differs_from_unavailable_lower_stage() {
     let db = database();
     for authorization in ["Bearer fictional-absent", ""] {
-        let mut f = Fixture { db: &db, authorization, called: vec![] };
-        assert!(matches!(resolve(&mut f, true), Err(FixtureError::WebSessionUnavailable)));
-        assert_eq!(f.called, [PrincipalOrigin::ConfiguredService, PrincipalOrigin::StoredBearer, PrincipalOrigin::WebSession]);
+        let mut f = Fixture {
+            db: &db,
+            authorization,
+            called: vec![],
+        };
+        assert!(matches!(
+            resolve(&mut f, true),
+            Err(FixtureError::WebSessionUnavailable)
+        ));
+        assert_eq!(
+            f.called,
+            [
+                PrincipalOrigin::ConfiguredService,
+                PrincipalOrigin::StoredBearer,
+                PrincipalOrigin::WebSession
+            ]
+        );
     }
-    db.execute("DELETE FROM settings WHERE key='service_owner_user_id'", []).unwrap();
+    db.execute("DELETE FROM settings WHERE key='service_owner_user_id'", [])
+        .unwrap();
     let authorization = format!("Bearer {SERVICE}");
-    let mut f = Fixture { db: &db, authorization: &authorization, called: vec![] };
-    assert!(matches!(resolve(&mut f, true), Err(FixtureError::MissingConfiguredOwner(_))));
+    let mut f = Fixture {
+        db: &db,
+        authorization: &authorization,
+        called: vec![],
+    };
+    assert!(matches!(
+        resolve(&mut f, true),
+        Err(FixtureError::MissingConfiguredOwner(_))
+    ));
     assert_eq!(f.called, [PrincipalOrigin::ConfiguredService]);
 }

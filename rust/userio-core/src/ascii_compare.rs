@@ -24,7 +24,13 @@ mod tests {
         assert_eq!(compare_ascii("Fictional", "fictional"), Ok(false));
         assert_eq!(compare_ascii("fictional ", "fictional"), Ok(false));
         assert_eq!(compare_ascii("", ""), Ok(true));
-        assert_eq!(compare_ascii("fictional-é", "fictional"), Err(NonAsciiComparison));
-        assert_eq!(compare_ascii("fictional", "fictional-é"), Err(NonAsciiComparison));
+        assert_eq!(
+            compare_ascii("fictional-é", "fictional"),
+            Err(NonAsciiComparison)
+        );
+        assert_eq!(
+            compare_ascii("fictional", "fictional-é"),
+            Err(NonAsciiComparison)
+        );
     }
 }

@@ -7,6 +7,7 @@ The original units and deployment files remain available for rollback.
 from __future__ import annotations
 
 import argparse
+import ast
 import errno
 import hashlib
 import io
@@ -256,6 +257,44 @@ BACKEND_EXISTING_HASH_GATES = {
 }
 
 
+def _historical_button_prepare_hash_path(revision):
+    """The file existed before the release manifest actually hashed it.
+
+    Parse only the immutable historical declaration, never execute its code
+    or trust the receipt to decide which source may be omitted. An unknown
+    declaration shape refuses recovery rather than silently dropping a hash.
+    """
+    historical = output(repo_git_argv(
+        ROOT, 'show', f'{revision}:scripts/container_release.py'))
+    tree = ast.parse(historical)
+    assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id == 'BACKEND_SOURCE_HASH_PATHS'
+                           for target in node.targets)]
+    if len(assignments) != 1:
+        raise RuntimeError('invalid historical backend source manifest')
+    connector_blocks = [
+        node for node in ast.walk(assignments[0].value)
+        if isinstance(node, ast.GeneratorExp)
+        and isinstance(node.elt, ast.BinOp)
+        and isinstance(node.elt.op, ast.Add)
+        and isinstance(node.elt.left, ast.Constant)
+        and node.elt.left.value == 'connectors/telegram-grammers/'
+    ]
+    if len(connector_blocks) != 1 or len(connector_blocks[0].generators) != 1:
+        raise RuntimeError('unknown historical connector source manifest')
+    block = connector_blocks[0]
+    generator = block.generators[0]
+    items = generator.iter
+    if (not isinstance(block.elt.right, ast.Name)
+            or not isinstance(generator.target, ast.Name)
+            or block.elt.right.id != generator.target.id
+            or generator.ifs or generator.is_async
+            or not isinstance(items, ast.Tuple) or not all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items.elts)):
+        raise RuntimeError('unknown historical connector source manifest')
+    return any(item.value == 'src/button_prepare.rs' for item in items.elts)
+
+
 def backend_recovery_hash_paths(revision, recorded_hashes):
     sources = BACKEND_SOURCE_HASH_PATHS
     if '/opt/userio-telegram-qr/server.mjs' in recorded_hashes:
@@ -274,6 +313,9 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
                                       *markers)).splitlines())
     if not present <= set(markers):
         raise RuntimeError('invalid revision source-tree selection')
+    button = 'connectors/telegram-grammers/src/button_prepare.rs'
+    if button in present and not _historical_button_prepare_hash_path(revision):
+        present.remove(button)
     return tuple(path for path in sources
                  if (path not in additions or path in present)
                  and (path not in BACKEND_EXISTING_HASH_GATES
