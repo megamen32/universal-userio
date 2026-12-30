@@ -50,6 +50,9 @@ mod read_startup_dependencies;
 // Internal already-admitted search routing metadata read.
 #[allow(dead_code)]
 mod search_routing;
+// Private indexed text-only candidate page, no final result or fallback.
+#[allow(dead_code)]
+mod search_exact_page;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;
