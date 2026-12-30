@@ -224,3 +224,65 @@ fn missing_scope_evidence_and_max_receipt_remain_pending() {
         assert_eq!(issues[0].reason, reason);
     }
 }
+
+#[test]
+fn actual_max_exact_receipt_links_only_full_proven_scope() {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/mcp_inbox_max_association.json"
+    ))
+    .unwrap();
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    for case in cases.as_array().unwrap() {
+        let store = fixture();
+        store
+            .connection
+            .execute_batch(include_str!(
+                "../tests/fixtures/mcp_inbox_max_association.sql"
+            ))
+            .unwrap();
+        if let Some(mutation) = case["mutation"].as_str() {
+            let change=match mutation{
+                "hash"=>"UPDATE task_mandate_operations SET operation_json='{}' WHERE user_id='a'",
+                "mirror"=>"UPDATE messages SET body='changed' WHERE user_id='a' AND message_id='max:fixture|200:92001'",
+                "version"=>"UPDATE task_mandates SET version=3 WHERE user_id='a' AND id='m-max'",
+                "binding"=>"UPDATE task_contact_qualifications SET binding_hash='wrong' WHERE user_id='a' AND id='q-max'",
+                "duplicate"=>"INSERT INTO task_mandate_operations SELECT * FROM task_mandate_operations WHERE user_id='a' AND mandate_id='m-max'",
+                "operation" => include_str!("../tests/fixtures/mcp_inbox_max_operation_mismatch.sql"),
+                _=>panic!("unknown fixture mutation"),
+            };
+            store
+                .connection
+                .execute_batch(&format!(
+                    "PRAGMA query_only=OFF; {change}; PRAGMA query_only=ON;"
+                ))
+                .unwrap();
+        }
+        let args = &case["legacy"]["normalized"];
+        let selected = selection(&case["selection"]);
+        let fact = VerifiedPrimaryInbox {
+            store: &store,
+            owner: &owner,
+            arguments: args,
+            read: ReadCapabilityFact::Enabled,
+            selection: &selected,
+        };
+        let result = store
+            .project_private_mcp_inbox(TOOL, args, Some(&fact))
+            .unwrap();
+        if case["mutation"].is_null() {
+            assert_eq!(
+                result,
+                PrivateInboxPage::Complete(case["legacy"]["body"].clone())
+            );
+        } else {
+            let PrivateInboxPage::PendingAssociation(issues) = result else {
+                panic!("unproven or duplicate receipt cannot link");
+            };
+            assert_eq!(issues.len(), 1);
+            assert_eq!(
+                issues[0].reason,
+                AssociationUnavailable::ExactReplyNeedsResolver
+            );
+        }
+    }
+}
