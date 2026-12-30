@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+from itertools import count
 import json
 import os
 import sys
@@ -141,10 +142,38 @@ def _checked_object_response(row, request_id):
     return row["result"]
 
 
+# This ID only correlates one synchronous pure local projection response.
+# It is not a provider, idempotency, authorization, or persisted identity.
+# Use a fresh process namespace with an atomic CPython count iterator.
+# Fork inherits module state: explicitly reseed before the child can use it.
+_contact_request_prefix = None
+_contact_request_sequence = count()
+
+
+def _reset_contact_request_ids():
+    global _contact_request_prefix, _contact_request_sequence
+    # Fail closed if reseeding the forked child fails; never reuse parent IDs.
+    _contact_request_prefix = None
+    _contact_request_sequence = count()
+    try:
+        _contact_request_prefix = f"contact-{os.getpid()}-{uuid.uuid4().hex}"
+    except Exception:
+        # Keep module import and unrelated paths available. The direct contact
+        # invocation reports the usual generic refusal without using old IDs.
+        return
+
+
+_reset_contact_request_ids()
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_contact_request_ids)
+
+
 def evaluate_direct_contact(evaluate_one, account_ref, requested_username, result):
     """One typed call, one correlated object result, never retry another ABI."""
     try:
-        request_id = uuid.uuid4().hex
+        if _contact_request_prefix is None:
+            raise CoreBindingError()
+        request_id = f"{_contact_request_prefix}-{next(_contact_request_sequence)}"
         row = evaluate_one(request_id, account_ref, requested_username, result)
         return _checked_object_response(row, request_id)
     except Exception:
