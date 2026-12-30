@@ -214,3 +214,27 @@ def test_declared_nested_tool_field_stays_row_local():
         {"source": "telegram", "kind": "direct"},
         {"source": "telegram", "kind": "direct"},
     ]
+
+
+def test_declared_nested_metadata_conflicts_stay_row_local_in_list_order():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "events": [
+            {"event_id": "e-2", "metadata": {"source": "sms", "kind": "group"}},
+            {"event_id": "e-1", "metadata": {"source": "telegram", "kind": "direct"}},
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        {"source": "sms", "kind": "group"},
+        {"source": "telegram", "kind": "direct"},
+    ]
