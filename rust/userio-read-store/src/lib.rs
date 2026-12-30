@@ -18,6 +18,9 @@ mod secretary_store_read;
 // Private fixed secretary startup migration, no active writable runtime.
 #[allow(dead_code)]
 mod secretary_schema_migration;
+// Private rollback-only ordinary startup prefix observation.
+#[allow(dead_code)]
+mod ordinary_schema_prefix;
 // Private primary MCP stored list body, no authority or route activation.
 #[allow(dead_code)]
 mod mcp_channels_list;
