@@ -59,9 +59,12 @@ export function writeGroupSettings(path,binding,expectedRevision,settings){
  }finally{if(fd!==undefined)closeSync(fd);try{unlinkSync(temp)}catch{}}
  return {revision,...value};
 }
-export function accessGroupSettings({path,binding,principal,method,input}){
+export function accessGroupSettings({path,binding,principal,method,input,readPrivateClarifications}){
  if(!binding||principal?.user_id!==binding.owner||principal.can_manage!==true)throw Error('group_settings_forbidden');
- if(method==='GET')return readGroupSettings(path,binding);
+ if(method==='GET'){
+  const settings=readGroupSettings(path,binding);
+  return readPrivateClarifications?{...settings,private_reply_clarifications:readPrivateClarifications()}:settings;
+ }
  if(method!=='POST'||!input||Object.keys(input).some(k=>!['revision','showTopic','chainPrevious'].includes(k))||typeof input.showTopic!=='boolean'||typeof input.chainPrevious!=='boolean')throw Error('invalid_group_settings');
  return writeGroupSettings(path,binding,input.revision,{showTopic:input.showTopic,chainPrevious:input.chainPrevious});
 }
