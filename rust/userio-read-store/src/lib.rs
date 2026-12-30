@@ -53,6 +53,12 @@ mod search_routing;
 // Private indexed text-only candidate page, no final result or fallback.
 #[allow(dead_code)]
 mod search_exact_page;
+// Private live scoped display reread; term/timestamp revalidation required.
+#[allow(dead_code)]
+mod search_final_rows;
+// Private already-admitted owner list read effects.
+#[allow(dead_code)]
+mod owner_list_read_effects;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;
