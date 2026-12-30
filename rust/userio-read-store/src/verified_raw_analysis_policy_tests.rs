@@ -211,3 +211,78 @@ fn malformed_selected_id_and_unverified_direct_store_read_fail_closed() {
         ))
     ));
 }
+
+#[test]
+fn dynamic_policy_wire_matches_actual_python_fixture_through_verified_read() {
+    use super::private_read_response_parts::{
+        serve_verified_read_response_parts, ReadResponseProjection, ResponseParts,
+    };
+    use crate::verified_read_admission::outer_refusal_envelope::OrdinaryGetObservations;
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/owner_analysis_policy_wire.json"
+    ))
+    .unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../tests/fixtures/workspace_chat_policy.sql"))
+        .unwrap();
+    db.execute_batch(include_str!(
+        "../tests/fixtures/owner_analysis_policy_rows.sql"
+    ))
+    .unwrap();
+    db.execute(
+        "UPDATE conversations SET sender=?1 WHERE user_id='fixture-owner' AND id='fixture-chat'",
+        [fixture["chat_name"].as_str().unwrap()],
+    )
+    .unwrap();
+    db.execute_batch("PRAGMA query_only=ON").unwrap();
+    let store = ReadStore { connection: db };
+    let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
+    let effects = NoEnrichment;
+    for case in fixture["cases"].as_array().unwrap() {
+        let pairs: Vec<_> = case["pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| (pair[0].as_str().unwrap(), pair[1].as_str().unwrap()))
+            .collect();
+        let raw = case["raw"].as_str().unwrap();
+        let fact = VerifiedRawReadFact::from_existing_authority(
+            "GET",
+            raw,
+            VerifiedReadDecision::DirectOwner {
+                owner: &owner,
+                capabilities: mask(case["read"].as_bool().unwrap()),
+                target: VerifiedOwnerTarget::AnalysisPolicy {
+                    raw_path: case["path"].as_str().unwrap(),
+                    decoded_conversation: case["decoded"].as_str(),
+                    query: &pairs,
+                },
+            },
+        );
+        let body = case["wire"]["body"].as_str().unwrap().as_bytes().to_vec();
+        assert_eq!(
+            serve_verified_read_response_parts(
+                "GET",
+                raw,
+                Some(fact),
+                &OrdinaryGetObservations::fictional_complete(raw),
+                Some(OwnerRouteDependencies {
+                    store: &store,
+                    list: &effects,
+                    phone: &effects
+                }),
+                None,
+            ),
+            ReadResponseProjection::Response(ResponseParts {
+                status: case["wire"]["status"].as_u64().unwrap() as u16,
+                headers: vec![
+                    ("Content-Type", "application/json; charset=utf-8".into()),
+                    ("Content-Length", body.len().to_string())
+                ],
+                body,
+            }),
+            "{}",
+            case["name"]
+        );
+    }
+}
