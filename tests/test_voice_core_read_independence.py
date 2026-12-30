@@ -10,6 +10,48 @@ import subprocess
 import sys
 
 
+# #198 isolates warmup reads in a child to avoid dropping the store process's
+# SQLite POSIX locks. Pin the reviewed read-only script, not an arbitrary
+# subprocess, so changes to the helper require explicit fixture review.
+_WARMUP_READER = """import sys
+total = 0
+try:
+    with open(sys.argv[1], 'rb', buffering=0) as stream:
+        while chunk := stream.read(1024 * 1024):
+            total += len(chunk)
+except OSError as error:
+    sys.exit(str(error))
+print(total)
+"""
+
+
+def _allowed_warmup_subprocess(args, database, thread_name):
+    if thread_name != "userio-database-warmup" or len(args) != 4:
+        return False
+    executable, argv, cwd, env = args
+    if executable != sys.executable or cwd is not None or env is not None:
+        return False
+    if not isinstance(argv, (list, tuple)):
+        return False
+    return tuple(argv) in tuple(
+        (sys.executable, "-I", "-c", _WARMUP_READER, path)
+        for path in (str(database), str(database) + "-wal")
+    )
+
+
+def test_warmup_audit_allows_only_owned_reader(tmp_path):
+    # Exercise the actual upstream warmup in a child without optional runtime
+    # dependencies. The main acceptance still runs the complete real service.
+    result = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--warmup-fixture"],
+        cwd=tmp_path,
+        env={"HOME": str(tmp_path), "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2500:]
+    assert "fixture isolated warmup audit passed" in result.stdout
+
+
 def test_core_serves_existing_read_route_without_voice_workers(tmp_path):
     # The source-only reference suite can run on Python 3.10. This acceptance
     # deliberately does not replace the mandatory Fast Agent constructor with
@@ -85,6 +127,9 @@ def fixture():
     # Permit the one fixture listener and its own read requests only. Even if
     # a worker swallows an exception, attempted provider I/O fails the test.
     local = set()
+    database = Path.cwd() / "fixture.sqlite3"
+    assert os.environ["USERIO_DB_PATH"] == str(database)
+    warmup_reads = []
 
     def audit(event, args):
         if event == "socket.bind":
@@ -95,7 +140,11 @@ def fixture():
             permitted = isinstance(address, tuple) and address[:2] in local
         elif event == "socket.getaddrinfo":
             permitted = (args[0], args[1]) in local
-        elif event in {"subprocess.Popen", "os.system"}:
+        elif event == "subprocess.Popen":
+            permitted = _allowed_warmup_subprocess(args, database, threading.current_thread().name)
+            if permitted:
+                warmup_reads.append(args[1][-1])
+        elif event == "os.system":
             permitted = False
         else:
             return
@@ -111,6 +160,7 @@ def fixture():
 
     source = Path(__file__).resolve().parents[1] / "src"
     assert Path(runtime.__file__).resolve().is_relative_to(source)
+    assert runtime._READ_FILE == _WARMUP_READER
     plan = voice_runtime_plan(os.environ)
     assert not (plan.matrix_inbound or plan.question_phone or plan.telemost_recorder)
 
@@ -178,9 +228,87 @@ def fixture():
     runtime.ThreadingHTTPServer = ProbeServer
     runtime.main()
     assert not attempts, attempts
+    # Shutdown may stop the optional WAL read; never permit a duplicate or
+    # unrelated child. The separate owned warmup fixture checks both reads.
+    assert warmup_reads in ([], [str(database)], [str(database), str(database) + "-wal"])
     print("fixture core authenticated read passed")
 
 
+def warmup_fixture():
+    # Extract the actual upstream helper only; no service, credentials, voice
+    # or provider imports are needed for this isolated audit regression.
+    import ast
+    import logging
+    import sqlite3
+    import threading
+    import time
+    from typing import Callable
+
+    source = Path(__file__).resolve().parents[1] / "src" / "universal_userio" / "runtime.py"
+    tree = ast.parse(source.read_text())
+    reader = next(n for n in tree.body if isinstance(n, ast.Assign)
+                  and any(isinstance(t, ast.Name) and t.id == "_READ_FILE" for t in n.targets))
+    warmup = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "DatabaseWarmup")
+    start = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "start_database_warmup")
+    scope = dict(Path=Path, Callable=Callable, threading=threading, logging=logging,
+                 subprocess=subprocess, sys=sys, time=time)
+    exec(compile(ast.Module(body=[reader, warmup, start], type_ignores=[]), str(source), "exec"), scope)
+    assert scope["_READ_FILE"] == _WARMUP_READER
+    database = Path.cwd() / "fixture.sqlite3"
+    db = sqlite3.connect(database)
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE fixture(value TEXT)")
+        db.commit()
+        wal = Path(str(database) + "-wal")
+        before = (database.read_bytes(), wal.read_bytes())
+        permitted = []
+        denied = []
+        def audit(event, args):
+            if event == "subprocess.Popen":
+                if _allowed_warmup_subprocess(args, database, threading.current_thread().name):
+                    permitted.append(args[1][-1])
+                    return
+                denied.append(event)
+                raise RuntimeError("unrelated fixture process forbidden")
+            if event in {"socket.connect", "socket.bind", "socket.getaddrinfo", "os.system"}:
+                denied.append(event)
+                raise RuntimeError("unrelated fixture effect forbidden")
+        sys.addaudithook(audit)
+        records = []
+        reader_worker = scope["start_database_warmup"](database, record=records.append)
+        reader_worker.join(timeout=4)
+        assert not reader_worker.is_alive()
+        assert permitted == [str(database), str(wal)]
+        assert records == [sum(map(len, before))]
+        assert (database.read_bytes(), wal.read_bytes()) == before
+
+        expected = [sys.executable, "-I", "-c", _WARMUP_READER, str(database)]
+        for args, name in [
+            ((sys.executable, expected, None, None), "other-worker"),
+            ((sys.executable, expected + ["extra"], None, None), "userio-database-warmup"),
+            ((sys.executable, expected[:-1] + [str(database) + "-shm"], None, None), "userio-database-warmup"),
+            ((sys.executable, expected[:-2] + ["print(0)", str(database)], None, None), "userio-database-warmup"),
+            ((sys.executable, expected, str(Path.cwd()), None), "userio-database-warmup"),
+            ((sys.executable, expected, None, {}), "userio-database-warmup"),
+            (("other-program", expected, None, None), "userio-database-warmup"),
+        ]:
+            assert not _allowed_warmup_subprocess(args, database, name)
+        try:
+            subprocess.Popen([sys.executable, "-I", "-c", "print(0)"])
+        except RuntimeError as err:
+            assert str(err) == "unrelated fixture process forbidden"
+        else:
+            raise AssertionError("unrelated subprocess was allowed")
+        assert denied == ["subprocess.Popen"]
+    finally:
+        db.close()
+    print("fixture isolated warmup audit passed")
+
+
 if __name__ == "__main__":
-    assert sys.argv[1:] == ["--fixture"]
-    fixture()
+    if sys.argv[1:] == ["--warmup-fixture"]:
+        warmup_fixture()
+    else:
+        assert sys.argv[1:] == ["--fixture"]
+        fixture()
