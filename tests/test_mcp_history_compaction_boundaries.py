@@ -190,3 +190,53 @@ def test_three_independent_row_lists_keep_conflicts_row_local():
     assert [row["source"] for row in compact["events"]] == ["telegram", "telegram"]
     assert [row["source"] for row in compact["claims"]] == ["sms", "sms"]
     assert [row["source"] for row in compact["receipts"]] == ["email", "email"]
+
+
+def test_declared_nested_tool_field_stays_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "events": [
+            {"event_id": "e-1", "metadata": {"source": "telegram", "kind": "direct"}},
+            {"event_id": "e-2", "metadata": {"source": "telegram", "kind": "direct"}},
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        {"source": "telegram", "kind": "direct"},
+        {"source": "telegram", "kind": "direct"},
+    ]
+
+
+def test_declared_nested_false_zero_values_stay_row_local_across_lists():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "claims": [
+            {"event_id": "c-1", "metadata": {"enabled": False, "count": 0}},
+            {"event_id": "c-2", "metadata": {"enabled": False, "count": 0}},
+        ],
+        "events": [
+            {"event_id": "e-1", "metadata": {"enabled": False, "count": 1}},
+            {"event_id": "e-2", "metadata": {"enabled": False, "count": 1}},
+        ],
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert compact["claims"] == payload["claims"]
+    assert compact["events"] == payload["events"]

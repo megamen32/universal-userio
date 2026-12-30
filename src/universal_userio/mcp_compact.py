@@ -82,7 +82,7 @@ def _compact_rows(
     for key in sorted(present):
         values = [row[key] for row in rows]
         value = values[0]
-        if key in follow_up_fields or key in protected_fields or _empty(value):
+        if key in follow_up_fields or key in protected_fields or key in accepted_fields or _empty(value):
             continue
         if isinstance(value, bool) and not value and all(item is False for item in values):
             continue
