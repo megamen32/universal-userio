@@ -1,3 +1,5 @@
+import pytest
+
 from universal_userio.contracts import InboxMessage
 from universal_userio.search import _conversation_context
 from universal_userio.service import UserIOService
@@ -64,3 +66,23 @@ def test_conversation_context_uses_two_queries_not_one_per_chat(tmp_path):
     _conversation_context(store, store._user(None), [one, two])
     assert len(executed) == 2
     store.close()
+
+
+@pytest.mark.parametrize("download", [False, True])
+def test_conversation_exact_search_reads_each_fts_index_at_most_once(tmp_path, download):
+    from universal_userio.search import search_conversations
+
+    store = SQLiteUserIOStore(tmp_path / "exact-query-count.sqlite3")
+    service = UserIOService(store, _Generator(), _Outbox())
+    chat, _ = service.receive(InboxMessage("sms", "old", "peer", "common", 1.0), route_id="sms")
+    service.receive(InboxMessage("sms", "new", "peer", "common", 1.0), route_id="sms")
+    try:
+        store.set_user_capability("download", download)
+        queries = []
+        store._connection.set_trace_callback(queries.append)
+        rows = search_conversations(store, "common", match_type="exact")
+        assert [(row["id"], row["match_message_id"]) for row in rows] == [(chat, "new")]
+        assert sum(sql.count(" search_fts MATCH ") for sql in queries) == 1
+        assert sum(sql.count(" attachment_search_fts MATCH ") for sql in queries) == int(download)
+    finally:
+        store.close()
