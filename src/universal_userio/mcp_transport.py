@@ -8,7 +8,9 @@ from collections import defaultdict, deque
 from threading import Condition
 
 from .contracts import UserPrincipal
-from .mcp_surface import UserIOMcpSurface
+from .mcp_surface import TOOL_SPECS, UserIOMcpSurface
+from .mcp_annotations import tool_annotations
+from .error_formatting import format_tool_error, validate_tool_arguments
 
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_MODERN_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION]
@@ -113,7 +115,29 @@ def json_rpc_response(
                 },
             }
         elif method in {"tools/list", "tools/call"}:
+            if method == "tools/call":
+                tool_name = params.get("name")
+                if not isinstance(tool_name, str) or not tool_name:
+                    return _tool_call_error(request_id, "field name: expected a non-empty string")
+                tool_arguments = params.get("arguments", {})
+                spec = next((spec for spec in TOOL_SPECS if spec.name == tool_name), None)
+                ignored_fields: tuple[str, ...] = ()
+                if spec is not None:
+                    try:
+                        normalized, ignored_fields = validate_tool_arguments(
+                            spec.input_schema, tool_arguments,
+                            reject_unknown=not bool(tool_annotations(tool_name).get("readOnlyHint")),
+                        )
+                        params = {**params, "arguments": normalized}
+                    except ValueError as error:
+                        return _tool_call_error(request_id, format_tool_error(error, tool_arguments))
             result = surface.dispatch(method, params, principal=principal)
+            if method == "tools/call" and ignored_fields and isinstance(result, dict):
+                known = ", ".join(spec.input_schema.get("properties", {})) if spec is not None else ""
+                result["warnings"] = [
+                    f"field {field} is unknown and was ignored; known: {known}"
+                    for field in ignored_fields
+                ]
             if method == "tools/call":
                 result = dict(result)
                 media_blocks = result.pop("_mcp_content_blocks", [])
@@ -181,6 +205,19 @@ def sse_message(payload: dict[str, Any]) -> bytes:
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return f"event: message\ndata: {data}\n\n".encode()
 
+
+
+def _tool_call_error(request_id: Any, message: str) -> dict[str, Any]:
+    payload = {"ok": False, "error": message}
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "result": {
+            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
+            "structuredContent": payload,
+            "isError": True,
+        },
+    }
 
 def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     error = {"code": code, "message": message}
