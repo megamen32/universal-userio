@@ -90,8 +90,6 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/restricted_route_policy.rs',
     'rust/userio-core/src/restricted_route_policy_tests.rs',
     'rust/userio-core/src/ascii_compare.rs',
-    'rust/userio-core/src/anonymous_visitor_plan.rs',
-    'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
     'rust/userio-core/src/inbound_auth_contract.rs',
     'rust/userio-core/src/inbound_auth_contract_tests.rs',
     'rust/userio-core/src/draft_formatting.rs', 'rust/userio-core/src/delivery_command.rs',
@@ -158,6 +156,11 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
 # recovered immutable source trees may contain this previously hashed path.
 BACKEND_RETIRED_NATIVE_CORE_SOURCES = (
     'rust/userio-core/src/configured_auth_match.rs',
+)
+# Former visitor plan/test paths retain the historical position before inbound.
+BACKEND_RETIRED_VISITOR_PLAN_SOURCES = (
+    'rust/userio-core/src/anonymous_visitor_plan.rs',
+    'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
 )
 # Keep the former login plan/test paths at their original historical order,
 # immediately before draft_formatting, not at the configured matcher anchor.
@@ -259,7 +262,7 @@ BACKEND_EXISTING_HASH_GATES = {
     'src/universal_userio/gmail_ingress.py': 'rust/userio-core/src/mail_display.rs',
     'src/universal_userio/search.py': 'rust/userio-core/tests/fixtures/search_fts_terms_v1.json',
     'src/universal_userio/semantic_index.py': 'rust/userio-core/src/semantic_chunk.rs',
-    **{p: NATIVE_CORE_PACKAGING_MARKER for p in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES, *BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES) if p != NATIVE_CORE_PACKAGING_MARKER},
+    **{p: NATIVE_CORE_PACKAGING_MARKER for p in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES, *BACKEND_RETIRED_VISITOR_PLAN_SOURCES, *BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES) if p != NATIVE_CORE_PACKAGING_MARKER},
     **{p: BACKEND_AUTH_COMPARE_MARKER for p in BACKEND_AUTH_TEST_HASH_ADDITIONS},
 }
 
@@ -333,6 +336,9 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
     compare_index = sources.index(BACKEND_AUTH_COMPARE_MARKER)
     sources = (sources[:compare_index] + BACKEND_RETIRED_NATIVE_CORE_SOURCES
                + sources[compare_index:])
+    visitor_index = sources.index('rust/userio-core/src/inbound_auth_contract.rs')
+    sources = (sources[:visitor_index] + BACKEND_RETIRED_VISITOR_PLAN_SOURCES
+               + sources[visitor_index:])
     login_index = sources.index('rust/userio-core/src/draft_formatting.rs')
     sources = (sources[:login_index] + BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES
                + sources[login_index:])
@@ -362,7 +368,7 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
 def backend_source_target(path: str) -> str:
     if path == NATIVE_CORE_PACKAGING_MARKER:
         return '/opt/universal-userio/native-core-source/check_userio_core.py'
-    if path in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES, *BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES) and path.startswith('rust/'):
+    if path in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES, *BACKEND_RETIRED_VISITOR_PLAN_SOURCES, *BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES) and path.startswith('rust/'):
         return '/opt/universal-userio/native-core-source/' + path
     if path.startswith('connectors/telegram-grammers/'):
         return '/opt/userio-telegram-grammers/' + path.removeprefix('connectors/telegram-grammers/')
