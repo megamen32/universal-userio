@@ -55,9 +55,19 @@ from universal_userio.telemost.recorder_config import APPROVED_SSH_HOSTS, record
     ({"USERIO_TELEMOST_SSH_HOST": "untrusted.example"}, None),
     ({"USERIO_TELEMOST_SSH_HOST": ""}, None),
     ({"USERIO_TELEMOST_SSH_HOST": sorted(APPROVED_SSH_HOSTS)[0]}, "ssh"),
+    ({"USERIO_TELEMOST_SSH_HOST": sorted(APPROVED_SSH_HOSTS)[-1]}, "ssh"),
+    ({"USERIO_TELEMOST_LOCAL": " 1"}, None),
+    ({"USERIO_TELEMOST_LOCAL": "1\n"}, None),
+    ({"USERIO_TELEMOST_SSH_HOST": " " + sorted(APPROVED_SSH_HOSTS)[0]}, None),
+    ({"USERIO_TELEMOST_SSH_HOST": sorted(APPROVED_SSH_HOSTS)[-1] + "\t"}, None),
+    ({"USERIO_TELEMOST_LOCAL": " 1", "USERIO_TELEMOST_SSH_HOST": "untrusted.example"}, None),
+    ({"USERIO_TELEMOST_LOCAL": " 1", "USERIO_TELEMOST_SSH_HOST": sorted(APPROVED_SSH_HOSTS)[0]}, "ssh"),
+    ({"USERIO_TELEMOST_LOCAL": "1", "USERIO_TELEMOST_SSH_HOST": "untrusted.example"}, "local"),
 ])
 def test_recorder_mode_table(environment, expected):
     assert recorder_mode(environment) == expected
+    # Worker eligibility must agree with the exact existing command selection.
+    assert voice_runtime_plan(environment).telemost_recorder is (expected is not None)
 
 
 def test_meetings_command_uses_the_shared_recorder_decision(monkeypatch):
