@@ -34,7 +34,7 @@ jobs:
         # Ubuntu 24.04 blocks network namespaces for ordinary users; two tests need one.
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg libsqlite3-dev pkg-config
+          sudo apt-get install --yes --no-install-recommends ffmpeg libsqlite3-dev pkg-config strace
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build the archive helper used by the tests
         run: |
