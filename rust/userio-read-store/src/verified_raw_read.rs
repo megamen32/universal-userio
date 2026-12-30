@@ -101,6 +101,10 @@ mod ai_preference_tests;
 mod send_preference_tests;
 
 #[cfg(test)]
+#[path = "verified_raw_capability_preferences_tests.rs"]
+mod capability_preferences_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{

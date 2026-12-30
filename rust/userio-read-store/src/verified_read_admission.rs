@@ -69,6 +69,9 @@ pub(crate) enum VerifiedOwnerTarget<'r> {
     SendPreference {
         query: &'r [(&'r str, &'r str)],
     },
+    CapabilityPreferences {
+        query: &'r [(&'r str, &'r str)],
+    },
     Conversations {
         query: &'r [(&'r str, &'r str)],
     },
@@ -201,6 +204,20 @@ impl<'a> OwnerGetAdmission<'a> for VerifiedReadAdmission<'a, '_> {
         }
         // Existing verified direct-owner metadata target only; the queried
         // setting cannot modify this fact or enable an actual send.
+        Ok(self.owner)
+    }
+
+    fn admit_capability_preferences(
+        &self,
+        query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        let VerifiedOwnerTarget::CapabilityPreferences { query: bound } = &self.target else {
+            return Err(OwnerReadError::Denied);
+        };
+        if *bound != query {
+            return Err(OwnerReadError::Denied);
+        }
+        // Display-only; never replace the immutable verified capability facts.
         Ok(self.owner)
     }
 

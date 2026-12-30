@@ -22,6 +22,8 @@ mod owner_ai_preference;
 mod owner_reading_preference;
 #[path = "owner_send_preference.rs"]
 mod owner_send_preference;
+#[path = "owner_capability_preferences.rs"]
+mod owner_capability_preferences;
 use owner_accounts_projection::{
     AccountProjectionError, AccountRouteAdmission, PublicAccountMetadata, PublicAccountRow,
 };
@@ -69,6 +71,14 @@ pub(crate) trait OwnerGetAdmission<'a>: OwnerReadAdmission<'a> {
     /// Legacy send status is display-only owner metadata. A verified exact
     /// target is required; returning the preference does not grant sending.
     fn admit_send_preference(
+        &self,
+        _decoded_query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        Err(OwnerReadError::Denied)
+    }
+
+    /// Legacy capability status is display-only, not an authority decision.
+    fn admit_capability_preferences(
         &self,
         _decoded_query: &[(&str, &str)],
     ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
@@ -378,6 +388,23 @@ pub(crate) fn route_owner_get<'a>(
                 body: json!({"paused": paused}),
             },
             Err(_) => error(500, "AI preference unavailable"),
+        };
+    }
+    if path == "/v1/preferences/capabilities" {
+        let owner = match admission.admit_capability_preferences(decoded_query) {
+            Ok(owner) => owner,
+            Err(OwnerReadError::Denied) => return error(403, "forbidden"),
+            Err(OwnerReadError::ReadCapabilityDisabled) => {
+                return error(403, "read_capability_disabled")
+            }
+            Err(_) => return error(500, "capability preferences unavailable"),
+        };
+        return match owner_capability_preferences::read_capabilities(store, owner) {
+            Ok(capabilities) => OwnerGetReply::Handled {
+                status: 200,
+                body: json!({"capabilities": capabilities}),
+            },
+            Err(_) => error(500, "capability preferences unavailable"),
         };
     }
     if path == "/v1/preferences/send" {

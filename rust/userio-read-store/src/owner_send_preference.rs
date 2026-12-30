@@ -3,7 +3,7 @@
 use crate::{AdmittedOwner, ReadStore};
 use rusqlite::{params, OptionalExtension, Result};
 
-fn project_send_enabled(value: Option<&str>) -> bool {
+pub(super) fn project_capability_status(value: Option<&str>) -> bool {
     // Match str(value).strip().lower() not in {'0', 'false', 'no', 'off'}.
     // Python str.strip includes U+001C..U+001F beyond Unicode White_Space.
     let text = value
@@ -28,5 +28,5 @@ pub(super) fn read_send_enabled(store: &ReadStore, owner: &AdmittedOwner<'_>) ->
             |row| row.get(0),
         )
         .optional()?;
-    Ok(project_send_enabled(value.as_deref()))
+    Ok(project_capability_status(value.as_deref()))
 }
