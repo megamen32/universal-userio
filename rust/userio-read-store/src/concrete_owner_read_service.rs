@@ -121,6 +121,10 @@ mod tests {
             let db = Connection::open(&path).unwrap();
             db.execute_batch(include_str!("../tests/fixtures/private_read_http_list.sql"))
                 .unwrap();
+            // The shared fixture ends query_only=ON. Only this disposable
+            // setup connection may extend it; close it before the actual
+            // service opens the completed file read-only.
+            db.execute_batch("PRAGMA query_only=OFF;").unwrap();
             // The existing list fixture has the minimal public provider join.
             // Extend only this synthetic database with public account columns
             // and the independent phone/account metadata reference rows. No
