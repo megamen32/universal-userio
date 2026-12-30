@@ -35,7 +35,7 @@ def test_max_approved_draft_uses_connector_once(tmp_path, monkeypatch):
         draft = surface.dispatch('userio.messages.prepare', {'conversation_id':chat,'text':'reply','request_id':'max-fixture-draft-0001'})
         assert draft['ok'] and not events
         args = {'draft_id':draft['draft_id'],'confirm':True,'expected_text':'reply','expected_chat_id':chat,'expected_attachments':[]}
-        connector = service.connector_draft_defaults['max'](owner, 'max')
+        connector = service.account_binding_tables['reply']['max'](owner, 'max')
         request = {'version':1, 'request_id':draft['draft_id']+':1', 'operation':'reply', 'account_ref':'max',
                    'input':{'kind':'draft','conversation_id':chat,'peer_ref':'wrong','text':'reply','reply_to':None,'attachments':[]}}
         assert connector.execute(request)['error']['code'] == 'not_found'

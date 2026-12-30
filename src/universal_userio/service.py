@@ -120,6 +120,9 @@ class UserIOService:
         from .auto_replies import AutoReplyRules
         self.auto_reply_rules = AutoReplyRules(self)
         self.add_inbound_listener(self.auto_reply_rules.on_inbound)
+        from .account_binding import bind_existing, follow_enrollment
+        bind_existing(self)
+        follow_enrollment(self)
 
     def qualify_task_contact(
         self, *, issuer, task_id: str, actor_id: str,

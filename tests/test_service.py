@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from account_bindings import enroll
 from universal_userio.contracts import InboxMessage
 from universal_userio.adapters import DirectProviderOutbox, inbox_message_from_envelope
 from universal_userio.service import DeliveryUnavailableError, UserIOService
@@ -24,11 +25,13 @@ class Outbox:
 
 def test_message_to_draft_to_approved_outbox_reply(tmp_path) -> None:
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
+    account_ref = "telegram:fixture"
+    enroll(store, account_ref, "telegram")
     outbox = Outbox()
     service = UserIOService(store, Generator(), outbox)
-    message = InboxMessage("telegram", "chat:1", "chat", "hello", 1.0)
+    message = InboxMessage("telegram", f"{account_ref}|chat:1", "chat", "hello", 1.0, peer_id="chat")
 
-    conversation_id, accepted = service.receive(message, route_id="telegram-reply")
+    conversation_id, accepted = service.receive(message, route_id="telegram-reply", account_ref=account_ref)
     draft = service.propose(conversation_id, message)
     approved = service.approve(draft.id)
 
@@ -548,10 +551,12 @@ def test_explicit_ai_variants_notify_once_as_one_approval_event(tmp_path) -> Non
 
 def test_delayed_notification_skips_draft_already_approved(tmp_path) -> None:
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
+    account_ref = "telegram:fixture"
+    enroll(store, account_ref, "telegram")
     notifier = _DraftNotifier()
     service = UserIOService(store, Generator(), Outbox(), draft_notifier=notifier)
-    message = InboxMessage("telegram", "m-fast-approve", "alice", "hello", 1.0)
-    conversation_id, _ = service.receive(message, route_id="telegram")
+    message = InboxMessage("telegram", f"{account_ref}|alice:1", "alice", "hello", 1.0, peer_id="alice")
+    conversation_id, _ = service.receive(message, route_id="telegram", account_ref=account_ref)
     draft = service.propose(conversation_id, message)
     service.approve(draft.id)
 
