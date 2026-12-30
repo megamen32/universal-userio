@@ -117,6 +117,9 @@ mod search_routing;
 // Private indexed text-only candidate page, no final result or fallback.
 #[allow(dead_code)]
 mod search_exact_page;
+// Private authorized indexed attachment arm; never a public search route.
+#[allow(dead_code)]
+mod search_attachment_exact;
 // Private live scoped display reread; term/timestamp revalidation required.
 #[allow(dead_code)]
 mod search_final_rows;
