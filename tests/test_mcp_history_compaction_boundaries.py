@@ -190,3 +190,27 @@ def test_three_independent_row_lists_keep_conflicts_row_local():
     assert [row["source"] for row in compact["events"]] == ["telegram", "telegram"]
     assert [row["source"] for row in compact["claims"]] == ["sms", "sms"]
     assert [row["source"] for row in compact["receipts"]] == ["email", "email"]
+
+
+def test_declared_nested_tool_field_stays_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "events": [
+            {"event_id": "e-1", "metadata": {"source": "telegram", "kind": "direct"}},
+            {"event_id": "e-2", "metadata": {"source": "telegram", "kind": "direct"}},
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        {"source": "telegram", "kind": "direct"},
+        {"source": "telegram", "kind": "direct"},
+    ]
