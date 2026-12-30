@@ -457,3 +457,69 @@ def test_declared_nested_seven_metadata_keys_stay_row_local():
             "provider": "official",
         },
     ]
+
+
+def test_declared_nested_eight_metadata_keys_stay_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "events": [
+            {
+                "event_id": "e-2",
+                "metadata": {
+                    "source": "sms",
+                    "kind": "group",
+                    "channel": "secondary",
+                    "transport": "fallback",
+                    "account": "secondary-account",
+                    "region": "eu",
+                    "provider": "backup",
+                    "tenant": "tenant-b",
+                },
+            },
+            {
+                "event_id": "e-1",
+                "metadata": {
+                    "source": "telegram",
+                    "kind": "direct",
+                    "channel": "primary",
+                    "transport": "native",
+                    "account": "primary-account",
+                    "region": "us",
+                    "provider": "official",
+                    "tenant": "tenant-a",
+                },
+            },
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        {
+            "source": "sms",
+            "kind": "group",
+            "channel": "secondary",
+            "transport": "fallback",
+            "account": "secondary-account",
+            "region": "eu",
+            "provider": "backup",
+            "tenant": "tenant-b",
+        },
+        {
+            "source": "telegram",
+            "kind": "direct",
+            "channel": "primary",
+            "transport": "native",
+            "account": "primary-account",
+            "region": "us",
+            "provider": "official",
+            "tenant": "tenant-a",
+        },
+    ]
