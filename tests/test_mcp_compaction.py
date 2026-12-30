@@ -105,3 +105,29 @@ def _chat(tmp_path):
 def test_agents_are_told_what_common_means(tmp_path):
     answer = json_rpc_response(_surface(tmp_path), {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert COMPACTION_NOTE in answer["result"]["instructions"]
+
+
+def test_follow_up_ids_stay_in_each_row():
+    result = compact_tool_result("userio.x", {
+        "messages": [
+            {
+                "message_id": str(index),
+                "conversation_id": "chat",
+                "sender_id": "sender",
+                "reply_to_id": "reply-" + str(index),
+                "reply_to_provider_message_id": "provider-" + str(index),
+                "source": "telegram",
+            }
+            for index in range(3)
+        ],
+    })
+    rows_out = result["messages"]
+    assert "messages_common" in result
+    assert result["messages_common"] == {"source": "telegram"}
+    for index, row in enumerate(rows_out):
+        assert row["sender_id"] == "sender"
+        assert row["reply_to_id"] == f"reply-{index}"
+        assert row["reply_to_provider_message_id"] == f"provider-{index}"
+        assert "sender_id" not in result["messages_common"]
+        assert "reply_to_id" not in result["messages_common"]
+        assert "reply_to_provider_message_id" not in result["messages_common"]
