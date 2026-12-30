@@ -152,13 +152,34 @@ fn session_plan(
     })
 }
 
-/// Oracle only: the exact transaction commit proof must come from an actual
-/// store effect. A planned insertion or failed/mismatched receipt is not a
-/// successful login or session. The digest record never includes raw value.
-fn status(plan: Option<&Plan>, committed_exact: Option<&Record>) -> PlanStatus {
-    match (plan, committed_exact) {
+/// A distinct test-only observation of the effect boundary. Matching record
+/// data inside an open/failed transaction is not an observed committed receipt.
+/// Production must obtain this only from the actual store transaction, binding
+/// its verified identity and exact record; this oracle is never compiled into
+/// the normal runtime.
+struct ObservedFixtureCommit<'a> {
+    identity: &'a Identity,
+    record: &'a Record,
+    committed_rows: usize,
+}
+
+enum CommitObservation<'a> {
+    NotObserved,
+    Pending,
+    RolledBack,
+    Committed(ObservedFixtureCommit<'a>),
+}
+
+fn status(plan: Option<&Plan>, observation: CommitObservation<'_>) -> PlanStatus {
+    match (plan, observation) {
         (None, _) => PlanStatus::Refused,
-        (Some(p), Some(actual)) if p.record == *actual => PlanStatus::CommittedExactRecord,
+        (Some(p), CommitObservation::Committed(actual))
+            if actual.committed_rows == 1
+                && &p.identity == actual.identity
+                && &p.record == actual.record =>
+        {
+            PlanStatus::CommittedExactRecord
+        }
         _ => PlanStatus::CommitRequired,
     }
 }
@@ -206,11 +227,58 @@ fn login_and_session_records_match_actual_fictional_python_projection() {
     assert_eq!(f64::from_bits(*created_at_bits), now);
     assert!(revoked_at.is_none() && expires_at.is_none() && scope.is_none());
     assert_eq!((*kind, *token_type), ("personal", "access"));
-    assert_eq!(status(Some(&login), None), PlanStatus::CommitRequired);
+    for observation in [
+        CommitObservation::NotObserved,
+        CommitObservation::Pending,
+        CommitObservation::RolledBack,
+    ] {
+        assert_eq!(
+            status(Some(&login), observation),
+            PlanStatus::CommitRequired
+        );
+    }
+    // Independent committed row witness: built from the legacy Python fixture,
+    // not by passing the plan's own record as a purported receipt.
+    let observed_login = Record::PersonalAccess {
+        token_id: fixture["token_id"].as_str().unwrap().to_owned(),
+        owner_id: fixture["identity"]["id"].as_str().unwrap().to_owned(),
+        digest: serde_json::from_value(fixture["token_digest"].clone()).unwrap(),
+        created_at_bits: fixture["now"].as_f64().unwrap().to_bits(),
+        revoked_at: None,
+        expires_at: None,
+        scope: None,
+        kind: "personal",
+        token_type: "access",
+    };
     assert_eq!(
-        status(Some(&login), Some(&login.record)),
+        status(
+            Some(&login),
+            CommitObservation::Committed(ObservedFixtureCommit {
+                identity: &identity,
+                record: &observed_login,
+                committed_rows: 1,
+            })
+        ),
         PlanStatus::CommittedExactRecord
     );
+    let foreign_identity = Identity {
+        role: "user".to_owned(),
+        ..identity.clone()
+    };
+    assert_ne!(foreign_identity, identity);
+    for (observed_identity, rows) in [(&identity, 0), (&identity, 2), (&foreign_identity, 1)] {
+        assert_eq!(
+            status(
+                Some(&login),
+                CommitObservation::Committed(ObservedFixtureCommit {
+                    identity: observed_identity,
+                    record: &observed_login,
+                    committed_rows: rows,
+                })
+            ),
+            PlanStatus::CommitRequired
+        );
+    }
 
     for (mode, secs) in [
         (SessionLifetime::OAuth, 600.0),
@@ -234,9 +302,32 @@ fn login_and_session_records_match_actual_fictional_python_projection() {
         assert_eq!(owner_id, &identity.user_id);
         assert_eq!(serde_json::json!(digest), fixture["session_digest"]);
         assert_eq!(f64::from_bits(*expires_at_bits), now + secs);
+        let observed_session = Record::OAuthSession {
+            owner_id: fixture["identity"]["id"].as_str().unwrap().to_owned(),
+            digest: serde_json::from_value(fixture["session_digest"].clone()).unwrap(),
+            expires_at_bits: (fixture["now"].as_f64().unwrap() + secs).to_bits(),
+        };
         assert_eq!(
-            status(Some(&login), Some(&session.record)),
+            status(
+                Some(&login),
+                CommitObservation::Committed(ObservedFixtureCommit {
+                    identity: &identity,
+                    record: &observed_session,
+                    committed_rows: 1,
+                })
+            ),
             PlanStatus::CommitRequired
+        );
+        assert_eq!(
+            status(
+                Some(&session),
+                CommitObservation::Committed(ObservedFixtureCommit {
+                    identity: &identity,
+                    record: &observed_session,
+                    committed_rows: 1,
+                })
+            ),
+            PlanStatus::CommittedExactRecord
         );
     }
 }
@@ -269,5 +360,8 @@ fn unverified_or_wrong_origin_cannot_plan_login_and_no_default_owner() {
         SessionLifetime::OAuth
     )
     .is_none());
-    assert_eq!(status(None, None), PlanStatus::Refused);
+    assert_eq!(
+        status(None, CommitObservation::NotObserved),
+        PlanStatus::Refused
+    );
 }

@@ -84,3 +84,39 @@ def test_actual_session_committed_record_and_exact_expiry(lifetime):
                 assert store.oauth_session_user(value) is None
         finally:
             store.close()
+
+@pytest.mark.parametrize("operation,table", [
+    ("login", "api_tokens"), ("session", "oauth_sessions"),
+])
+def test_actual_issuance_does_not_return_on_commit_failure(operation, table):
+    """Deferred FK forces commit failure after the INSERT, not before it."""
+    with patch.dict(os.environ, ENV, clear=True):
+        store = synthetic_store()
+        try:
+            db = store._connection
+            db.execute("PRAGMA foreign_keys=ON")
+            assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            db.executescript(f"""
+                CREATE TABLE fixture_commit_parent(id INTEGER PRIMARY KEY);
+                CREATE TABLE fixture_commit_child(
+                    parent_id INTEGER REFERENCES fixture_commit_parent(id)
+                        DEFERRABLE INITIALLY DEFERRED);
+                CREATE TRIGGER fixture_fail_commit AFTER INSERT ON {table}
+                BEGIN
+                    INSERT INTO fixture_commit_child VALUES (404);
+                END;
+            """)
+            principal = store.authenticate_credentials(F["identity"]["username"], FIXTURE_PASSWORD)
+            assert principal is not None
+            raw_fixture = F["token"][4:] if operation == "login" else F["session"]
+            with patch("universal_userio.store.secrets.token_urlsafe", return_value=raw_fixture),                  patch("universal_userio.store.uuid.uuid4", return_value=uuid.UUID(hex=F["token_id"][6:])),                  patch("universal_userio.store.time.time", return_value=F["now"]):
+                with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+                    if operation == "login":
+                        store.login(F["identity"]["username"], FIXTURE_PASSWORD)
+                    else:
+                        store.create_oauth_session(principal.user_id)
+            assert not db.in_transaction
+            assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+            assert db.execute("SELECT COUNT(*) FROM fixture_commit_child").fetchone()[0] == 0
+        finally:
+            store.close()
