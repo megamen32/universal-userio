@@ -64,6 +64,13 @@ fn select_startup(
     Ok(ProcessSelectedReadStartup { config })
 }
 
+// Private Unix composition only. No constructor for real deployment trust
+// exists in repository source; non-Unix path identity remains unavailable.
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "read_trusted_startup_composition.rs"]
+pub(super) mod trusted_composition;
+
 #[cfg(test)]
 mod tests {
     use super::*;

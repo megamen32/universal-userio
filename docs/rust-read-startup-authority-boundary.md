@@ -54,3 +54,24 @@ no live deployment file, environment value, database or credentials were read.
 The new process selection is uncalled; readiness remains Unverified.
 No listener/auth activation, permission change, real database or credential
 access, owner seeding, provider calls, or production deployment.
+
+
+## Private proof-gated composition
+
+The uncalled Unix composition now consumes an opaque same-selection startup
+path witness, rechecks the verified absolute path resolution and each ancestor
+and file identity before the existing read-only SQLite open, and checks the
+opened connection's reported main path and path identities again. Relative
+configuration requires independently verified working-directory context.
+Missing or mismatched database provenance refuses before open. Unverified
+optional release metadata is not opened and is not required for the core.
+
+No production producer for that witness is present: the existing synthetic
+tests alone build it from test-owned files. The check is not independent
+open-descriptor inode verification or protection against a malicious authorized
+directory writer. The actual deployment custody proof remains mandatory.
+This candidate has no required-schema inspector; even successful header
+access keeps the store/schema, admission and bound-effects requirements
+Unverified. No owner, route, readiness or authority is constructed.
+
+The selected-path low-level opener accepts only the private custody-checked configuration/path witness minted by the uncalled trusted composition after identity revalidation. The original raw-path entry is compiled only for disposable tests. No sibling runtime module can substitute an unrelated database or release path through that opener. This still does not establish a production custody issuer, owner trust or readiness.

@@ -6,6 +6,8 @@
 //! Normal SQLite read-only behavior can involve WAL shared-memory sidecars;
 //! never change journal mode or force immutable mode that might ignore WAL.
 
+#[cfg(unix)]
+use crate::read_process_startup::trusted_composition::ValidatedSelectedStartup;
 use crate::{
     context_model_labels::{ModelLabelSnapshotUnavailable, PublicContextModelLabels},
     read_startup_config::{ReadDependencyState, ReadStartupConfig},
@@ -13,7 +15,7 @@ use crate::{
     runtime_identity_file::load_release_identity,
     ReadStore,
 };
-use std::fs;
+use std::{fs, path::Path};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReadDependencyError {
@@ -46,12 +48,38 @@ impl OpenedReadDependencies {
     pub(crate) fn dependency_state(&self) -> ReadDependencyState {
         ReadDependencyState::Unverified
     }
+
+    /// Optional public release metadata may lose its trusted path witness
+    /// after open. Discard it without making the core store unavailable.
+    pub(super) fn discard_release_identity(&mut self) {
+        self.identity = RuntimeIdentity::default();
+    }
 }
 
+// Existing disposable tests exercise the lower-level effect only.
+#[cfg(test)]
 pub(crate) fn open_read_dependencies(
     config: &ReadStartupConfig,
 ) -> Result<OpenedReadDependencies, ReadDependencyError> {
-    let path = config.database_path();
+    open_paths(config, config.database_path(), config.release_file())
+}
+
+/// The production selected-path entry accepts only the opaque custody-checked
+/// selection from startup composition. No sibling can substitute raw paths.
+#[cfg(unix)]
+pub(super) fn open_selected_read_dependencies(
+    paths: &ValidatedSelectedStartup<'_>,
+) -> Result<OpenedReadDependencies, ReadDependencyError> {
+    open_paths(paths.config(), paths.database(), paths.release())
+}
+
+/// Shared low-level effect, accessible only through verified selection or
+/// the disposable cfg(test) direct entry above. No owner/readiness is inferred.
+fn open_paths(
+    config: &ReadStartupConfig,
+    path: &Path,
+    release: Option<&Path>,
+) -> Result<OpenedReadDependencies, ReadDependencyError> {
     let unavailable = ReadDependencyError::DatabaseUnavailable;
     let Some(text) = path.to_str() else {
         return Err(unavailable);
@@ -81,10 +109,7 @@ pub(crate) fn open_read_dependencies(
         .connection
         .query_row("PRAGMA schema_version", [], |row| row.get(0))
         .map_err(|_| unavailable)?;
-    let identity = config
-        .release_file()
-        .map(load_release_identity)
-        .unwrap_or_default();
+    let identity = release.map(load_release_identity).unwrap_or_default();
     Ok(OpenedReadDependencies {
         store,
         identity,
@@ -153,7 +178,8 @@ mod tests {
                 text: Some(" fixture-text "),
                 image: None,
             },
-        ).unwrap();
+        )
+        .unwrap();
         let opened = open_read_dependencies(&configured).unwrap();
         drop(configured);
         let labels = opened.context_model_labels().unwrap();
@@ -163,7 +189,10 @@ mod tests {
 
         let absent = ReadStartupConfig::parse(db.to_str(), Some("")).unwrap();
         let opened = open_read_dependencies(&absent).unwrap();
-        assert_eq!(opened.context_model_labels(), Err(ModelLabelSnapshotUnavailable));
+        assert_eq!(
+            opened.context_model_labels(),
+            Err(ModelLabelSnapshotUnavailable)
+        );
         assert_eq!(opened.dependency_state(), ReadDependencyState::Unverified);
     }
 

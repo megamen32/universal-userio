@@ -70,3 +70,57 @@ def test_process_selection_uses_actual_legacy_nonsecret_source_only():
     assert "select(DATABASE)" in production and "select(RELEASE)" in production
     assert "ReadDependencyState::Unverified" in production
     assert "AdmittedOwner::" not in production and "ReadStore::" not in production
+
+
+def test_actual_selection_and_owned_readonly_path_metadata(tmp_path):
+    import sqlite3
+    # Actual legacy expressions over supplied synthetic deployment settings,
+    # then a disposable SQLite read-only open. Legacy selection itself never
+    # proves path custody or core schema readiness.
+    db = tmp_path / "fixture.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE fixture(value TEXT)")
+    env, (database, release) = old_selection()
+    env["environment"] = {"USERIO_DB_PATH": " fixture.sqlite ", "USERIO_RELEASE_FILE": ""}
+    assert eval(database, env) == "fixture.sqlite"
+    assert eval(release, env) == ""
+    selected = tmp_path / eval(database, env)
+    before = selected.stat()
+    contents = selected.read_bytes()
+    with sqlite3.connect(selected.as_uri() + "?mode=ro", uri=True) as connection:
+        assert connection.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()[0] == str(selected)
+        assert connection.execute("PRAGMA schema_version").fetchone()[0] > 0
+        try:
+            connection.execute("INSERT INTO fixture VALUES ('not allowed')")
+        except sqlite3.OperationalError:
+            pass
+        else:
+            raise AssertionError("read-only fixture accepted a write")
+    after = selected.stat()
+    assert (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+    assert selected.read_bytes() == contents
+    alias = tmp_path / "alias.sqlite"
+    alias.symlink_to(selected)
+    assert alias.is_symlink() and alias.lstat().st_ino != before.st_ino
+    source = (ROOT / "rust/userio-read-store/src/read_trusted_startup_composition.rs").read_text()
+    assert "ReadDependencyState::Unverified" in source
+    assert "ReportedCoreReadFacts::default()" in source
+    assert "std::env::" not in source and "AdmittedOwner" not in source
+
+def test_only_custody_checked_selection_reaches_production_path_open():
+    base = ROOT / "rust/userio-read-store/src"
+    dependencies = (base / "read_startup_dependencies.rs").read_text()
+    composition = (base / "read_trusted_startup_composition.rs").read_text()
+    # Existing direct fixture entry point cannot be called by runtime siblings.
+    assert "#[cfg(test)]\npub(crate) fn open_read_dependencies" in dependencies
+    header = dependencies.split("fn open_selected_read_dependencies", 1)[1].split("{", 1)[0]
+    assert "paths: &ValidatedSelectedStartup" in header
+    assert "path: &Path" not in header and "release: Option<&Path>" not in header
+    assert "\nfn open_paths(" in dependencies
+    selected = composition.split("struct ValidatedSelectedStartup", 1)[1].split("}", 1)[0]
+    assert "pub " not in selected and "pub(" not in selected
+    body = composition.split("fn compose_startup(", 1)[1].split("#[cfg(test)]", 1)[0]
+    assert body.index("std::ptr::eq(selection, proof.selection)") < body.index("revalidate(config.database_path()")
+    assert body.index("revalidate(config.database_path()") < body.index("ValidatedSelectedStartup {")
+    assert body.index("ValidatedSelectedStartup {") < body.index("open_selected_read_dependencies(&paths)")
+    assert "ReportedCoreReadFacts::default()" in body
