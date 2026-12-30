@@ -90,6 +90,9 @@ mod verified_raw_read;
 // Private composition of already-opened read dependencies and verified facts.
 #[allow(dead_code)]
 mod private_read_service;
+// Existing incoming profile-share display metadata only, no grant authority.
+#[allow(dead_code)]
+mod profile_share_metadata;
 // Private concrete list/accounts effects, no phone or public listener.
 #[allow(dead_code)]
 mod concrete_owner_read_service;
