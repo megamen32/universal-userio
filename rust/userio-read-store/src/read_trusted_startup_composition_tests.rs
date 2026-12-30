@@ -299,3 +299,71 @@ fn missing_or_incompatible_required_schema_keeps_store_requirement_missing() {
         assert_eq!(fs::read(&db).unwrap(),before);
     }
 }
+
+#[test]
+fn same_proof_opened_schema_snapshot_enters_private_service_without_authority_or_ready() {
+    use crate::{
+        owner_read_router::OwnerGetReply, private_read_service::PrivateReadService,
+        workspace_chat_policy::ReadCapabilityFact,
+    };
+    let dir = Fixture::new();
+    for (name, change, expected_issue) in [
+        ("service-core.sqlite", "", None),
+        ("service-missing.sqlite", "DROP TABLE user_preferences", Some(ReadSchemaIssue::MissingTable(ReadSchemaTable::UserPreferences))),
+        ("service-incompatible.sqlite",
+            "DROP TABLE user_preferences; CREATE TABLE user_preferences(user_id TEXT COLLATE NOCASE NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(user_id,key));",
+            Some(ReadSchemaIssue::IncompatibleTable(ReadSchemaTable::UserPreferences))),
+    ] {
+        let db = dir.schema_database(name, change);
+        let before = fs::read(&db).unwrap();
+        // Keep the legacy absent-only release selection, but supply no path
+        // witness for it. It must remain unavailable, not a core prerequisite.
+        let config = selected(db.to_str().unwrap(), None);
+        let startup = compose_startup(&config, Some(proof(&config,&db,None,None))).unwrap();
+        let issues = startup.schema().unwrap().issues();
+        if let Some(issue) = expected_issue {
+            assert_eq!(issues, &[issue]);
+            assert_eq!(startup.diagnostic().missing(), &[
+                ReadCoreRequirement::StoreAndSchema,
+                ReadCoreRequirement::AdmissionBoundary,
+                ReadCoreRequirement::SameStoreReadEffects,
+            ]);
+        } else {
+            assert!(issues.is_empty());
+            assert_eq!(startup.diagnostic().missing(), &[
+                ReadCoreRequirement::AdmissionBoundary,
+                ReadCoreRequirement::SameStoreReadEffects,
+            ]);
+        }
+        assert_eq!(startup.dependency_state(), ReadDependencyState::Unverified);
+        assert_eq!(startup.dependencies().runtime_identity().public_fields()["verified"], false);
+        assert_eq!(startup.diagnostic().dependency_state(), ReadDependencyState::Unverified);
+
+        // Move the existing owned dependencies into the existing private
+        // service assembly; no second configuration, DB open, or authority.
+        // Query_only is connection-local and thus witnesses that the same
+        // selected startup connection still backs the service.
+        let service = PrivateReadService::from_opened(startup.dependencies);
+        assert_eq!(service.dependency_state(), ReadDependencyState::Unverified);
+        let connection = &service.store().connection;
+        assert!(connection.is_readonly("main").unwrap());
+        assert!(connection.query_row("PRAGMA query_only", [], |r| r.get::<_,bool>(0)).unwrap());
+        let main: String = connection.query_row(
+            "SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0)
+        ).unwrap();
+        assert_eq!(Path::new(&main), db.as_path());
+
+        // Both actual concrete owner dependencies and optional runtime
+        // metadata remain inaccessible without the existing verified fact.
+        // No new principal, read permission, or effect receipt is fabricated.
+        for target in ["/v1/conversations", "/v1/accounts", "/v1/runtime", "/readyz"] {
+            assert!(matches!(
+                service.serve_concrete_owner_reads("GET", target, None, ReadCapabilityFact::Unverified),
+                OwnerGetReply::Handled { status: 503, body }
+                    if body == json!({"error":"read service unavailable"})
+            ), "{target}");
+        }
+        drop(service);
+        assert_eq!(fs::read(&db).unwrap(), before);
+    }
+}
