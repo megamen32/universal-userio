@@ -98,3 +98,59 @@ def test_existing_verified_principal_erases_interactive_vs_proxy_origin():
             assert absent.replies == [(401, {"error": "unauthorized"})]
         finally:
             store.close()
+
+
+def test_existing_principal_stage_order_with_isolated_store():
+    # Conflicting independently valid synthetic identities establish actual
+    # precedence without mocking any verifier or touching a real account.
+    with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "python",
+                                 "USERIO_INBOUND_CONNECTORS": "[]",
+                                 "USERIO_AUTO_ACCOUNT_HOSTS": "fixture.invalid"},
+                    clear=True):
+        store = SQLiteUserIOStore(":memory:")
+        try:
+            owner = store.owner()
+            session = store.create_oauth_session(owner.user_id)
+            named = PersonalTokens(store)
+            readonly = named.create(owner.user_id, "fixture-priority", scope="read_only")
+            service = UserIOService(store, object(), object())
+            service_fixture = "synthetic-priority-service"
+            proxy_fixture = "synthetic-priority-proxy"
+            handler_type = handler(service, token=service_fixture,
+                                   trusted_proxy_token=proxy_fixture)
+
+            def request(headers):
+                req = object.__new__(handler_type)
+                req.headers = headers
+                req.command = "GET"
+                req.path = "/v1/conversations"
+                return req
+
+            common = {"Host": "fixture.invalid",
+                      "X-UserIO-Authenticated": "1",
+                      "X-UserIO-Proxy-Token": proxy_fixture}
+            session_header = {"Cookie": "userio_web_session=" + session}
+            # Upper stages prevent anonymous creation (including its cookie).
+            req = request({**common, **session_header,
+                           "Authorization": "Bearer " + service_fixture})
+            assert req._principal(allow_proxy=True).service_account
+            assert not hasattr(req, "_auto_account_cookie")
+            req = request({**common, **session_header,
+                           "Authorization": "Bearer " + readonly["token"]})
+            result = req._principal(allow_proxy=True)
+            assert result.read_only and not result.service_account
+            assert not hasattr(req, "_auto_account_cookie")
+            req = request({**common, **session_header})
+            result = req._principal(allow_proxy=True)
+            assert result.user_id == owner.user_id and not result.service_account
+            assert not hasattr(req, "_auto_account_cookie")
+            req = request(common)
+            result = req._principal(allow_proxy=True)
+            assert result is not None and result.user_id != owner.user_id
+            assert hasattr(req, "_auto_account_cookie")
+            # An ineligible visitor host leaves proxy to its own route policy.
+            req = request({**common, "Host": "other.invalid"})
+            assert req._principal(allow_proxy=False) is None
+            assert req._principal(allow_proxy=True).user_id == owner.user_id
+        finally:
+            store.close()

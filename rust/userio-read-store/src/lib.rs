@@ -32,6 +32,9 @@ mod private_read_target;
 // Private verified direct owner facts; no credential boundary or listener.
 #[allow(dead_code)]
 mod verified_read_admission;
+// Private stage ordering only; actual trusted adapters remain mandatory.
+#[allow(dead_code)]
+mod principal_resolution;
 // Private raw request composition; no public listener or credential admission.
 #[allow(dead_code)]
 mod verified_raw_read;
