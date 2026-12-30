@@ -323,12 +323,18 @@ impl App {
 
     fn answer(&self, req: &mut Request, path: &str) -> (u16, V) {
         if req.method() == &Method::Post && path == "/v1/execute" {
-            if !req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == self.accounts[&self.default].auth) {
+            if !req.headers().iter().any(|h| {
+                h.field.equiv("Authorization")
+                    && h.value.as_str() == self.accounts[&self.default].auth
+            }) {
                 return (401, V::Null);
             }
             let input: V = serde_json::from_reader(req.as_reader()).unwrap_or_default();
             let Some(account) = self.account(input["account_ref"].as_str()) else {
-                return (200, json!({"version":1,"request_id":input["request_id"],"ok":false,"error":{"code":"unknown","effect":"none"}}));
+                return (
+                    200,
+                    json!({"version":1,"request_id":input["request_id"],"ok":false,"error":{"code":"unknown","effect":"none"}}),
+                );
             };
             return (200, account.execute(input));
         }
@@ -345,14 +351,29 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE gap_pages(account TEXT,cursor TEXT,peer TEXT,mid INTEGER,body TEXT,PRIMARY KEY(account,cursor,peer,mid));").unwrap();
         db.execute("INSERT INTO gap_pages VALUES ('telegram:1','cursor-a','peer',1,'a'),('telegram:2','cursor-b','peer',1,'b')", []).unwrap();
-        let mut rows = db.prepare("SELECT account,cursor FROM gap_pages ORDER BY account").unwrap();
-        let values: Vec<(String, String)> = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect();
-        assert_eq!(values, [("telegram:1".into(), "cursor-a".into()), ("telegram:2".into(), "cursor-b".into())]);
+        let mut rows = db
+            .prepare("SELECT account,cursor FROM gap_pages ORDER BY account")
+            .unwrap();
+        let values: Vec<(String, String)> = rows
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("telegram:1".into(), "cursor-a".into()),
+                ("telegram:2".into(), "cursor-b".into())
+            ]
+        );
     }
 
     #[test]
     fn unknown_account_ref_is_refused() {
-        let app = App { accounts: std::collections::HashMap::new(), default: "telegram:1".into() };
+        let app = App {
+            accounts: std::collections::HashMap::new(),
+            default: "telegram:1".into(),
+        };
         assert!(app.account(Some("telegram:missing")).is_none());
         assert!(app.account(None).is_none());
     }
@@ -423,7 +444,9 @@ fn main() -> Result<()> {
         }
     });
     let app = App {
-        accounts: [(account_app.account.clone(), account_app.clone())].into_iter().collect(),
+        accounts: [(account_app.account.clone(), account_app.clone())]
+            .into_iter()
+            .collect(),
         default: account_app.account.clone(),
     };
     for mut req in server.incoming_requests() {
