@@ -78,26 +78,37 @@ class IdentityReadUnavailable(ValueError):
 
 
 class TelegramMirrorProvider:
-    operations=frozenset({'history','download'})
 
     def __init__(self, service, account_ref, user_id, opener=None):
         self.service=service; self.account_ref=account_ref; self.authorized_user=user_id
         self.sender_id=account_ref.split(':',1)[1]
-        self.opener=opener or urllib.request.build_opener(_NoRedirect,urllib.request.ProxyHandler({})).open
-        outbox=getattr(service,'telegram_outbox',None)
+        self._opener=opener
+
+    # A bound provider lives as long as the account binding: read the
+    # transport and the outbox's abilities from the current configuration.
+    @property
+    def opener(self):
+        return self._opener or urllib.request.build_opener(_NoRedirect,urllib.request.ProxyHandler({})).open
+
+    @property
+    def reaction_remove_supported(self):
+        return getattr(getattr(self.service,'telegram_outbox',None),'reaction_remove_supported',False) is True
+
+    @property
+    def operations(self):
+        outbox=getattr(self.service,'telegram_outbox',None)
         operations={'history','download'}
         if callable(getattr(outbox,'react',None)): operations.add('react')
         if callable(getattr(outbox,'button_click',None)) and callable(getattr(outbox,'prepare_button_click',None)):
             operations.add('button_click')
-        self.reaction_remove_supported=getattr(outbox,'reaction_remove_supported',False) is True
         if callable(getattr(outbox,'typing',None)): operations.add('typing')
         if callable(getattr(outbox,'edit_message',None)): operations.add('edit')
         supports_reply=getattr(outbox,'supports_reply',None)
-        if callable(getattr(outbox,'reply_message',None)) or (callable(supports_reply) and supports_reply(account_ref)):
+        if callable(getattr(outbox,'reply_message',None)) or (callable(supports_reply) and supports_reply(self.account_ref)):
             operations.add('reply')
         if callable(getattr(outbox,'send_file',None)):
             operations.update({'file','file_upload'})
-        self.operations=frozenset(operations)
+        return frozenset(operations)
 
     def upload_limit(self):
         outbox=getattr(self.service,'telegram_outbox',None)

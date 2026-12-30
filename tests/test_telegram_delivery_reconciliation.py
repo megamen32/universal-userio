@@ -23,6 +23,7 @@ import time
 import urllib.error
 
 from connector_probe import reachable_probe, refused_probe
+from account_bindings import enroll
 from universal_userio.adapters import TelegramQrHttpOutbox
 from universal_userio.contracts import DeliveryNotSubmittedError, InboxMessage
 from universal_userio.delivery_reconciliation import TelegramDeliveryReconciliationWorker
@@ -48,6 +49,7 @@ class RecordingOutbox:
 def _telegram_service(tmp_path, outbox) -> tuple[UserIOService, str]:
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
     service = UserIOService(store, Generator(), RecordingOutbox(), telegram_outbox=outbox)
+    enroll(store, "telegram:540308572", "telegram")
     message = InboxMessage("telegram", "telegram:540308572|-1003724214344:305", "Никита",
                            "проверка доставки", 1.0, peer_id="-1003724214344")
     conversation_id, _ = service.receive(message, route_id="telegram",

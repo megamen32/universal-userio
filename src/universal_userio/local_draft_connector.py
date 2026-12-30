@@ -1,27 +1,39 @@
-"""Registry adapter for an already validated local send."""
+"""Owned binding of an account or route to the service's configured outbox.
+
+The binding is declared once, when the account is enrolled or the service
+starts (see account_binding). Approval only selects it; nothing here builds a
+connector for one request.
+"""
 
 
-# REMOVE_AFTER 2027-01-17: delete PreparedReplyConnector and prepare_local's unregistered outbox
-# dispatch; replace with an owned, declared connector binding that receives the original draft intent.
-class PreparedReplyConnector:
-    def __init__(self, send):
-        self.send = send
+class OutboxReplyConnector:
+    """Deliver an approved draft through the service's configured outbox."""
+
+    def __init__(self, service):
+        self.service = service
+        self._pending = {}
 
     def capabilities(self):
         return ['reply']
 
+    def hold(self, request_id, send):
+        self._pending[request_id] = send
+
     def execute(self, request):
-        receipt = self.send()
+        send = self._pending.pop(request['request_id'], None)
+        if send is None:
+            return {'version': 1, 'request_id': request['request_id'], 'ok': False,
+                    'error': {'code': 'invalid_request', 'effect': 'none'}}
+        receipt = send()
         return {'version': 1, 'request_id': request['request_id'], 'ok': True,
                 'result': {'status': 'sent', 'peer_ref': request['input']['peer_ref'],
                            'message_ref': receipt}}
 
 
-def prepare_local(self, conversation, draft, user_id, scheduled):
+def outbox_send(self, conversation, draft, user_id, scheduled):
+    """Validate the draft for its outbox and return the single send it allows."""
     from functools import partial
     from .service import DeliveryUnavailableError, _outbox_reply_capable
-    from .connector_contract import ConnectorError
-    from .contracts import DeliveryNotSubmittedError
     source = conversation['source']
     if scheduled or self._store.draft_attachment_snapshot(draft.id, user_id=user_id):
         raise ValueError('connector_unavailable')
@@ -108,16 +120,38 @@ def prepare_local(self, conversation, draft, user_id, scheduled):
             route_id=str(conversation["route_id"]), conversation_id=draft.conversation_id,
             draft_id=draft.id, body=draft.body,
         )
-    key = str(conversation.get('account_ref') or source)
-    connector = PreparedReplyConnector(send)
+    return send
+
+
+def prepare_local(self, conversation, draft, user_id, scheduled):
+    """Dispatch through the outbox binding declared for this account or route."""
+    from .service import DeliveryUnavailableError
+    from .connector_contract import ConnectorError
+    from .contracts import DeliveryNotSubmittedError
+    registry = getattr(self, 'connector_registry', None)
+    account_ref = str(conversation.get('account_ref') or '') if hasattr(conversation, 'get') else ''
+    source = str(conversation.get('source') or '') if hasattr(conversation, 'get') else ''
+    if not account_ref and (source in {'sms', 'whatsapp', 'max', 'telegram', 'matrix'}
+                            or source.startswith(('chatgpt:', 'matrix:'))):
+        raise DeliveryUnavailableError('account connector binding is required')
+    binding = None if registry is None else (
+        registry.bound(user_id, account_ref, 'outbox') if account_ref else registry.route_outbox)
+    if binding is None:
+        if hasattr(conversation, 'get'):
+            # Name the exact reason when the source is known to be unavailable.
+            outbox_send(self, conversation, draft, user_id, scheduled)
+        raise DeliveryUnavailableError('account connector binding is required')
+    key = account_ref or str(conversation['source'])
+    send = outbox_send(self, conversation, draft, user_id, scheduled)
     target = {'kind': 'draft', 'conversation_id': draft.conversation_id,
               'peer_ref': str(conversation.get('peer_id') or conversation['sender']),
               'text': draft.body, 'reply_to': None, 'attachments': []}
 
     def dispatch():
+        binding.hold(draft.id, send)
         try:
-            return self.connector_registry.execute(user_id, key, 'reply', target,
-                request_id=draft.id, connector=connector)['message_ref']
+            return registry.execute(user_id, key, 'reply', target,
+                request_id=draft.id, connector=binding)['message_ref']
         except ConnectorError as error:
             if error.effect == 'none':
                 raise DeliveryNotSubmittedError('connector refused before submission') from None

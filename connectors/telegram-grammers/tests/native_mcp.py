@@ -8,10 +8,16 @@ import subprocess
 import tempfile
 from universal_userio.contracts import InboxMessage
 from universal_userio.connector_contract import ConnectorRegistry, HttpConnector
+from universal_userio.mcp_compaction import compact_tool_result
 from universal_userio.mcp_surface import UserIOMcpSurface
 from universal_userio.mcp_transport import json_rpc_response
 from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
+
+def shown(key, value):
+    """What an MCP reader gets: tool answers leave out empty fields; the connector itself answers in full."""
+    return compact_tool_result("userio.channels.read", {key: value})[key]
+
 
 with tempfile.TemporaryDirectory() as directory:
     store = SQLiteUserIOStore(Path(directory) / 'store.sqlite')
@@ -43,7 +49,7 @@ with tempfile.TemporaryDirectory() as directory:
         expected_chat['messages'][1]['received_at'] = 0
         for item in [*expected_chat['messages'], expected_message]:
             item.update(outgoing=False, edited=False, has_attachments=True)
-        assert result == expected_chat, (result, expected_chat)
+        assert result == shown('chat', expected_chat), (result, expected_chat)
         assert message['body'] == 'Synthetic message'
         assert message['poll']['question'] == 'Synthetic question?'
         assert message['poll']['options'][0] == {'text':'Yes','votes':3}
@@ -51,7 +57,7 @@ with tempfile.TemporaryDirectory() as directory:
         msg = call('userio.channels.read',{'channel':'telegram','message_id':message_id})['message']
         expected_message['body'] = 'Synthetic message'
         expected_message['received_at'] = 0
-        assert msg == expected_message, (msg, expected_message)
+        assert msg == shown('message', expected_message), (msg, expected_message)
         result = call('userio.messenger.media',{'account_ref':account,'conversation_id':chat,'message_id':message_id,'attachment_index':0})
         content = result['content']
         assert base64.b64decode(content['dataBase64']) == b'example'

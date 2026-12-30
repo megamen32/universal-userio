@@ -1,4 +1,5 @@
 """Typed identity and native terminal coverage on the real contact/history path."""
+from account_bindings import bind_messenger
 import io
 import json
 from dataclasses import replace
@@ -45,7 +46,7 @@ def setup(case, monkeypatch, pages):
         receipt.update(raw)
         return io.BytesIO(json.dumps(receipt).encode())
 
-    service.messenger_providers[ref] = TelegramMirrorProvider(service, ref, store.default_user_id, opener=read)
+    bind_messenger(service, ref, TelegramMirrorProvider(service, ref, store.default_user_id, opener=read))
     return Messenger(store, service, replace(store.owner(), read_only=True)), ref, conv['id'], calls
 
 
