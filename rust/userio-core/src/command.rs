@@ -306,6 +306,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Some(value) => value,
             None => return error(id, "invalid_request"),
         },
+        Some("mail.normalize_visible_html") => match crate::mail_display::normalize_visible_html(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
         Some("mail.present_body") => match crate::mail_display::evaluate(input) {
             Some(value) => value,
             None => return error(id, "invalid_request"),

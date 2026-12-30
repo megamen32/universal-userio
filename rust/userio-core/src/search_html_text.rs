@@ -118,7 +118,7 @@ fn python_line_break(c: char) -> bool {
         | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
-fn normalize_text(raw: &str) -> String {
+pub(crate) fn normalize_text(raw: &str) -> String {
     // Python replaces NBSP, splitlines, collapses ASCII horizontal whitespace
     // and strips each line before joining nonempty lines.
     let mut result = String::new();

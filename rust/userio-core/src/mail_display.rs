@@ -20,3 +20,28 @@ pub(crate) fn evaluate(input: &Value) -> Option<Value> {
     let body = if body.is_empty() { "Письмо без текстового содержимого." } else { body };
     Some(json!({"text":format!("Почтовый аккаунт: {identity}\nТема: {subject}\n\n{body}")}))
 }
+
+/// Reuse the exact existing accessible-text normalizer. The Gmail reader
+/// has already filtered hidden elements and discarded markup and attributes.
+pub(crate) fn normalize_visible_html(input: &Value) -> Option<Value> {
+    if !crate::command::keys(input, &["visible_text"]) {
+        return None;
+    }
+    let text = crate::search_html_text::normalize_text(input["visible_text"].as_str()?);
+    Some(json!({"text": text}))
+}
+
+#[cfg(test)]
+mod visible_html_tests {
+    use super::*;
+    #[test]
+    fn exact_python_visible_line_break_and_space_behavior() {
+        assert_eq!(normalize_visible_html(&json!({"visible_text":
+            " First\u{a0}\t word \r\n\u{1c}line\u{85}next\u{2028}final "})),
+            Some(json!({"text":"First word\nline\nnext\nfinal"})));
+        assert_eq!(normalize_visible_html(&json!({"visible_text": " \t\r\n\u{1e}"})),
+            Some(json!({"text":""})));
+        assert_eq!(normalize_visible_html(&json!({"visible_text":false})), None);
+        assert_eq!(normalize_visible_html(&json!({"visible_text":"fixture","extra":false})), None);
+    }
+}

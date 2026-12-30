@@ -216,19 +216,20 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.get("USERIO_HIMALAYA_CONFIG", "/home/roomhacker/.config/himalaya/config.toml"),
         accounts,
     )
+    from .rust_core_binding import configured_read_evaluator
+    evaluator = configured_read_evaluator()
     readers = {
         account: HimalayaReader(
             binary, account, snapshot_size=snapshot_size,
-            mailbox_address=mailbox_addresses[account],
+            mailbox_address=mailbox_addresses[account], html_text_evaluator=evaluator,
         )
         for account in accounts
     }
     # The maintained secretary dispatcher owns analysis and delivery. Notifying
     # here would send an unanalysed subject-only card before its substantive one.
-    from .rust_core_binding import configured_read_evaluator
     sink = UserIOIngressClient(
         os.environ.get("USERIO_INGRESS_URL", "http://127.0.0.1:18093"), token,
-        mail_body_evaluator=configured_read_evaluator(),
+        mail_body_evaluator=evaluator,
     )
     logging.basicConfig(level=os.environ.get("USERIO_LOG_LEVEL", "INFO"))
     stop = threading.Event()
