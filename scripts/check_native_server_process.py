@@ -89,6 +89,8 @@ def request(port, method, path, status, expected, *, host=None):
         require(response.getheader("Cache-Control") == "no-store", f"{path}: expected no-store")
         require(response.getheader("X-Content-Type-Options") == "nosniff", f"{path}: expected nosniff")
         require(response.getheader("Access-Control-Allow-Origin") is None, f"{path}: unexpected CORS allowance")
+        expected_allow = ("GET" if path in {"/healthz", "/readyz"} else "") if status == 405 else None
+        require(response.getheader("Allow") == expected_allow, f"{path}: unexpected Allow header")
         data = response.read(16_385)
         require(len(data) <= 16_384, f"{path}: response exceeded acceptance bound")
         value = json.loads(data)
@@ -137,6 +139,8 @@ def smoke(binary):
                 request(port, "GET", "/v1/conversations", 404, {"error": "route_not_available"})
                 request(port, "GET", "/mcp", 404, {"error": "route_not_available"})
                 request(port, "POST", "/healthz", 405, {"error": "method_not_allowed"})
+                request(port, "POST", "/readyz", 405, {"error": "method_not_allowed"})
+                request(port, "POST", "/v1/accounts", 405, {"error": "method_not_allowed"})
                 # Still connected only to loopback; verify the exact host gate.
                 request(port, "GET", "/healthz", 400, {"error": "local_request_required"}, host="other.invalid")
                 require(native_child(process.pid, binary) == pid, "native process changed during HTTP checks")
