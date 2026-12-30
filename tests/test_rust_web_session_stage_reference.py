@@ -87,8 +87,11 @@ def test_actual_revoked_and_orphan_join_do_not_match():
             assert principal("userio_web_session=" + FICTIONAL) is None
     source = (ROOT / "rust/userio-read-store/src/web_session_stage_fixture.rs").read_text()
     assert "Connection::open_in_memory()" in source and "PRAGMA query_only=ON" in source
-    assert "s.expires_at>?" in source and "VerifiedWebSessionMatch {" in source
-    assert "select_web_session_digest(headers)" in source
+    production = (ROOT / "rust/userio-read-store/src/web_session_projection.rs").read_text().split("#[cfg(test)]", 1)[0]
+    assert "s.expires_at>?" in production and "VerifiedWebSessionMatch {" in production
+    assert "select_web_session_digest(headers)" in production
+    assert "observe_session as observe_fixture_session" in source
+    assert "opened.store().observe_web_session(" in source
     assert "pub " not in source and "pub(crate)" not in source
 
 

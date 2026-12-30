@@ -2,11 +2,8 @@
 //! private verified projection, not a credential boundary or principal grant.
 //! Only privately owned fresh disposable memory or temporary-file fixtures are opened here.
 
-use super::{
-    project_web_session, VerifiedWebSessionMatch, WebSessionObservation, WebSessionProjection,
-};
+use super::{observe_session as observe_fixture_session, ObservedWebSession as Stage};
 use crate::private_token_digest::credential_digest;
-use crate::web_session_cookie::{select_web_session_digest, CookieDigestSelection};
 use rusqlite::{params, Connection};
 
 // Compose the same existing observer, not a second cookie verifier.
@@ -19,20 +16,6 @@ enum Scenario {
     Revoked,
     Orphan,
     Unavailable,
-}
-#[derive(Debug, PartialEq, Eq)]
-enum Stage {
-    MissingCookie,
-    RefusedCookie,
-    NoMatch,
-    Unavailable,
-    Projected {
-        user_id: String,
-        username: String,
-        role: String,
-        service_account: bool,
-        read_only: bool,
-    },
 }
 
 fn fictional_cookie() -> String {
@@ -71,60 +54,6 @@ impl Fixture {
     fn observe(&self, headers: &[&str], now: f64) -> Stage {
         observe_fixture_session(&self.connection, headers, now)
     }
-}
-
-/// Both callers below own the disposable fictional fixture connection.
-/// This test-only helper neither grants authority nor accepts identity claims.
-fn observe_fixture_session(connection: &Connection, headers: &[&str], now: f64) -> Stage {
-    match select_web_session_digest(headers) {
-        CookieDigestSelection::Missing => Stage::MissingCookie,
-        CookieDigestSelection::Refused => Stage::RefusedCookie,
-        CookieDigestSelection::Parsed(digest) => {
-            lookup_fixture(connection, digest, now).unwrap_or(Stage::Unavailable)
-        }
-    }
-}
-
-fn lookup_fixture(connection: &Connection, digest: [u8; 32], now: f64) -> rusqlite::Result<Stage> {
-    let query_only: bool = connection.query_row("PRAGMA query_only", [], |row| row.get(0))?;
-    if (!query_only && !connection.is_readonly("main")?) || !now.is_finite() {
-        return Ok(Stage::Unavailable);
-    }
-    let mut statement = connection.prepare(
-        "SELECT u.id,u.username,u.role,s.expires_at FROM main.oauth_sessions s
-         JOIN main.users u ON u.id=s.user_id
-         WHERE s.session_hash=? AND s.expires_at>? LIMIT 2",
-    )?;
-    let mut rows = statement.query(params![digest.as_slice(), now])?;
-    let Some(row) = rows.next()? else {
-        return Ok(Stage::NoMatch);
-    };
-    let user_id: String = row.get(0)?;
-    let username: String = row.get(1)?;
-    let current_role: String = row.get(2)?;
-    let expires_at: f64 = row.get(3)?;
-    if rows.next()?.is_some() {
-        return Ok(Stage::Unavailable);
-    }
-    // The fact is created exclusively after the actual matched same-store
-    // row; projection rechecks strict expiry at precisely the same time.
-    let observation = WebSessionObservation::Verified(VerifiedWebSessionMatch {
-        user_id: &user_id,
-        username: &username,
-        current_role: &current_role,
-        expires_at,
-    });
-    Ok(match project_web_session(observation, now) {
-        WebSessionProjection::Matched(row) => Stage::Projected {
-            user_id: row.user_id().to_owned(),
-            username: row.username().to_owned(),
-            role: row.role().to_owned(),
-            service_account: row.service_account(),
-            read_only: row.read_only(),
-        },
-        WebSessionProjection::NoMatch => Stage::NoMatch,
-        WebSessionProjection::Unavailable => Stage::Unavailable,
-    })
 }
 
 #[test]
@@ -260,11 +189,11 @@ fn same_opened_read_store_observes_both_fictional_credentials_without_admission(
     let connection = &opened.store().connection;
     assert!(connection.is_readonly("main").unwrap());
     // Existing read-store open is SQLite read-only, not just query_only.
-    // The test-only lookup selects the actual current user row on this
+    // The private observation selects the actual current user row on this
     // exact connection and cannot produce an admitted owner.
     let header = format!("theme=day; userio_web_session=\"{}\"", fictional_cookie());
     assert_eq!(
-        observe_fixture_session(connection, &[&header], 20.999),
+        opened.store().observe_web_session(&[&header], 20.999),
         Stage::Projected {
             user_id: "fictional-session-user".into(),
             username: "fixture-session".into(),
@@ -274,7 +203,13 @@ fn same_opened_read_store_observes_both_fictional_credentials_without_admission(
         }
     );
     assert_eq!(
-        observe_fixture_session(connection, &[&header], 21.0),
+        opened.store().observe_web_session(&[&header], 21.0),
+        Stage::NoMatch
+    );
+
+    let foreign = format!("userio_web_session=fictional_{}", "y".repeat(33));
+    assert_eq!(
+        opened.store().observe_web_session(&[&foreign], 20.999),
         Stage::NoMatch
     );
 

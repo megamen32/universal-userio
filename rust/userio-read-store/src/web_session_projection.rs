@@ -4,6 +4,9 @@
 //! same-store session lookup must still be supplied before this can be used.
 //! There is intentionally no production constructor for a successful match.
 
+use crate::web_session_cookie::{select_web_session_digest, CookieDigestSelection};
+use rusqlite::{params, Connection};
+
 /// Current joined user row from an independently checked session lookup.
 /// Neither a supplied user id nor a caller assertion can construct this fact.
 pub(crate) struct VerifiedWebSessionMatch<'a> {
@@ -84,6 +87,85 @@ pub(crate) fn project_web_session(
         username: row.username,
         role: row.current_role,
     })
+}
+
+// The result is a credential observation only; the resolver and owner admission remain separate.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ObservedWebSession {
+    MissingCookie,
+    RefusedCookie,
+    NoMatch,
+    Unavailable,
+    Projected {
+        user_id: String,
+        username: String,
+        role: String,
+        service_account: bool,
+        read_only: bool,
+    },
+}
+
+fn observe_session(connection: &Connection, headers: &[&str], now: f64) -> ObservedWebSession {
+    match select_web_session_digest(headers) {
+        CookieDigestSelection::Missing => ObservedWebSession::MissingCookie,
+        CookieDigestSelection::Refused => ObservedWebSession::RefusedCookie,
+        CookieDigestSelection::Parsed(digest) => {
+            lookup_session(connection, digest, now).unwrap_or(ObservedWebSession::Unavailable)
+        }
+    }
+}
+
+fn lookup_session(
+    connection: &Connection,
+    digest: [u8; 32],
+    now: f64,
+) -> rusqlite::Result<ObservedWebSession> {
+    let query_only: bool = connection.query_row("PRAGMA query_only", [], |row| row.get(0))?;
+    if (!query_only && !connection.is_readonly("main")?) || !now.is_finite() {
+        return Ok(ObservedWebSession::Unavailable);
+    }
+    let mut statement = connection.prepare(
+        "SELECT u.id,u.username,u.role,s.expires_at FROM main.oauth_sessions s
+         JOIN main.users u ON u.id=s.user_id
+         WHERE s.session_hash=? AND s.expires_at>? LIMIT 2",
+    )?;
+    let mut rows = statement.query(params![digest.as_slice(), now])?;
+    let Some(row) = rows.next()? else {
+        return Ok(ObservedWebSession::NoMatch);
+    };
+    let user_id: String = row.get(0)?;
+    let username: String = row.get(1)?;
+    let current_role: String = row.get(2)?;
+    let expires_at: f64 = row.get(3)?;
+    if rows.next()?.is_some() {
+        return Ok(ObservedWebSession::Unavailable);
+    }
+    // The fact is created exclusively after the actual matched same-store
+    // row; projection rechecks strict expiry at precisely the same time.
+    let observation = WebSessionObservation::Verified(VerifiedWebSessionMatch {
+        user_id: &user_id,
+        username: &username,
+        current_role: &current_role,
+        expires_at,
+    });
+    Ok(match project_web_session(observation, now) {
+        WebSessionProjection::Matched(row) => ObservedWebSession::Projected {
+            user_id: row.user_id().to_owned(),
+            username: row.username().to_owned(),
+            role: row.role().to_owned(),
+            service_account: row.service_account(),
+            read_only: row.read_only(),
+        },
+        WebSessionProjection::NoMatch => ObservedWebSession::NoMatch,
+        WebSessionProjection::Unavailable => ObservedWebSession::Unavailable,
+    })
+}
+
+impl crate::ReadStore {
+    /// Observe the existing session on this exact opened store. This is not admission.
+    pub(crate) fn observe_web_session(&self, headers: &[&str], now: f64) -> ObservedWebSession {
+        observe_session(&self.connection, headers, now)
+    }
 }
 
 #[cfg(test)]
