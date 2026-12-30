@@ -238,3 +238,23 @@ mod tests {
 // Private login challenge plan; no verification effect or route activation.
 #[allow(dead_code)]
 mod login_challenge_plan;
+
+// Explicit draft approval prerequisite, never executes approval.
+#[cfg(test)]
+mod draft_approval_prerequisite;
+
+// Legacy no-snapshot HTTP approval preflight only.
+#[cfg(test)]
+mod http_draft_approve_prerequisite;
+
+// Test-only committed historical approval replay metadata.
+#[cfg(test)]
+mod draft_approved_replay_fixture;
+
+// Test-only exact read-only draft counter-read (no expiry effect).
+#[cfg(test)]
+mod draft_status_fixture;
+
+// Test-only private stored reconciliation history fields.
+#[cfg(test)]
+mod draft_delivery_history_fixture;
