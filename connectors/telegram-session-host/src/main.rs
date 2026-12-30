@@ -26,6 +26,7 @@ mod media;
 mod notices;
 mod page;
 mod profile;
+mod settings;
 mod showcase;
 
 struct App {
@@ -374,6 +375,7 @@ fn main() -> Result<()> {
     if var("LINK_SECRET_FILE").is_ok() {
         return links::run(server);
     }
+    let _broker = settings::broker()?;
     let (db, notices) = database(Path::new(&var("CLAIMS")?))?;
     let app = Arc::new(App {
         client: http_client()?,
