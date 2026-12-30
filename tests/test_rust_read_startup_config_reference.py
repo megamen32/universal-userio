@@ -106,3 +106,21 @@ def test_actual_selection_and_owned_readonly_path_metadata(tmp_path):
     assert "ReadDependencyState::Unverified" in source
     assert "ReportedCoreReadFacts::default()" in source
     assert "std::env::" not in source and "AdmittedOwner" not in source
+
+def test_only_custody_checked_selection_reaches_production_path_open():
+    base = ROOT / "rust/userio-read-store/src"
+    dependencies = (base / "read_startup_dependencies.rs").read_text()
+    composition = (base / "read_trusted_startup_composition.rs").read_text()
+    # Existing direct fixture entry point cannot be called by runtime siblings.
+    assert "#[cfg(test)]\npub(crate) fn open_read_dependencies" in dependencies
+    header = dependencies.split("fn open_selected_read_dependencies", 1)[1].split("{", 1)[0]
+    assert "paths: &ValidatedSelectedStartup" in header
+    assert "path: &Path" not in header and "release: Option<&Path>" not in header
+    assert "\nfn open_paths(" in dependencies
+    selected = composition.split("struct ValidatedSelectedStartup", 1)[1].split("}", 1)[0]
+    assert "pub " not in selected and "pub(" not in selected
+    body = composition.split("fn compose_startup(", 1)[1].split("#[cfg(test)]", 1)[0]
+    assert body.index("std::ptr::eq(selection, proof.selection)") < body.index("revalidate(config.database_path()")
+    assert body.index("revalidate(config.database_path()") < body.index("ValidatedSelectedStartup {")
+    assert body.index("ValidatedSelectedStartup {") < body.index("open_selected_read_dependencies(&paths)")
+    assert "ReportedCoreReadFacts::default()" in body

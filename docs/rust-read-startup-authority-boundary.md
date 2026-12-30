@@ -73,3 +73,5 @@ directory writer. The actual deployment custody proof remains mandatory.
 This candidate has no required-schema inspector; even successful header
 access keeps the store/schema, admission and bound-effects requirements
 Unverified. No owner, route, readiness or authority is constructed.
+
+The selected-path low-level opener accepts only the private custody-checked configuration/path witness minted by the uncalled trusted composition after identity revalidation. The original raw-path entry is compiled only for disposable tests. No sibling runtime module can substitute an unrelated database or release path through that opener. This still does not establish a production custody issuer, owner trust or readiness.

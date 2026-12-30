@@ -8,7 +8,7 @@
 use super::ProcessSelectedReadStartup;
 use crate::{
     core_read_dependency_plan::{CoreReadDependencyPlan, ReportedCoreReadFacts},
-    read_startup_config::ReadDependencyState,
+    read_startup_config::{ReadDependencyState, ReadStartupConfig},
     read_startup_dependencies::{open_selected_read_dependencies, OpenedReadDependencies},
 };
 use std::{
@@ -54,6 +54,30 @@ struct TrustedStartupProvenance<'a> {
     working_directory: Option<PathBuf>,
     database: ValidatedPath,
     release: Option<ValidatedPath>,
+}
+
+/// The only production input to the low-level selected-path opener.
+/// Private fields: only this composition can bind the verified selected
+/// configuration to its revalidated database and optional release path.
+/// This is not a readiness/owner proof and cannot be made from raw paths.
+pub(in super::super) struct ValidatedSelectedStartup<'a> {
+    config: &'a ReadStartupConfig,
+    database: &'a Path,
+    release: Option<&'a Path>,
+}
+
+impl<'a> ValidatedSelectedStartup<'a> {
+    pub(in super::super) fn config(&self) -> &ReadStartupConfig {
+        self.config
+    }
+
+    pub(in super::super) fn database(&self) -> &Path {
+        self.database
+    }
+
+    pub(in super::super) fn release(&self) -> Option<&Path> {
+        self.release
+    }
 }
 
 struct PrivateOpenedStartup {
@@ -175,7 +199,12 @@ fn compose_startup(
 
     // Same low-level read-only SQLite open, no creation/migration or schema
     // readiness claim. A header/open success alone is not schema verification.
-    let mut dependencies = open_selected_read_dependencies(config, &database, release.as_deref())
+    let paths = ValidatedSelectedStartup {
+        config,
+        database: &database,
+        release: release.as_deref(),
+    };
+    let mut dependencies = open_selected_read_dependencies(&paths)
         .map_err(|_| StartupCompositionError::DatabaseUnavailable)?;
 
     // Verify the exact opened connection's main filename. Still require the
