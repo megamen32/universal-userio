@@ -99,6 +99,9 @@ jobs:
         working-directory: connectors/telegram-grammers
         env:
           USERIO_INCOMING_FIXTURE_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/incoming-fixture
+          USERIO_HANDOVER_FIXTURE: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/handover_fixture
+          USERIO_RUST_LOCK_FIXTURE: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/ownership_process
+          USERIO_CONNECTOR_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/userio-telegram-grammers
         run: |
           cargo build --locked --example incoming-fixture --features offline-fixture
           python -m pytest -q ../../tests/test_inbound_connector_startup.py::test_inbound_credential_is_account_and_room_bound
