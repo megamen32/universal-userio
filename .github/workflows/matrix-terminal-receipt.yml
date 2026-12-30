@@ -36,10 +36,11 @@ on:
       - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
       - 'src/universal_userio/voice/agentcall_dot.py'
       - 'src/universal_userio/voice/agentcall_phone_keys.py'
-
 permissions:
   contents: read
-
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   matrix-terminal:
     if: github.repository == 'megamen32/universal-userio' && github.event.pull_request.head.repo.full_name == github.repository

@@ -23,10 +23,11 @@ def http_download_policy(max_bytes=DEFAULT_HTTP_BYTES, max_index=99):
 
 
 class ConnectorError(ValueError):
-    def __init__(self, code, effect='unknown', *, rpc_error=None):
+    def __init__(self, code, effect='unknown', *, rpc_error=None, reason=None):
         super().__init__(code)
         self.effect = effect
         self.rpc_error = rpc_error
+        self.reason = reason
 
 
 _READ_REFUSALS = ('unsupported_operation', 'invalid_request', 'forbidden', 'not_found')
@@ -87,7 +88,7 @@ class HttpConnector:
             limit = 4 * (((download_limit or DEFAULT_HTTP_BYTES) + 2) // 3) + 65536 if body and body.get('operation') == 'download' else 2_000_000
             operation = body.get('operation') if body else None
             # A reply can spend STORED_READ_BUDGET (4 s) finding the peer before it sends.
-            floor = 120 if operation in ('schedule','media_send','group_create','set_profile') else 30 if operation == 'reply' else 0
+            floor = 120 if operation in ('schedule','media_send','group_create','set_profile','set_showcase') else 30 if operation == 'reply' else 0
             timeout = max(self.timeout, floor)
             with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
                 raw = response.read(limit + 1)
@@ -112,6 +113,21 @@ class HttpConnector:
 
     def execute_http_download(self, request, max_bytes):
         return self._request('/v1/execute', request, download_limit=max_bytes)
+
+    def prepare_button_click(self, *, account_ref, peer_id, message_id, row, column, button_text):
+        result = self._request('/button/prepare', {
+            'account_id': account_ref, 'peer_id': peer_id, 'message_id': message_id,
+            'row': row, 'column': column, 'button_text': button_text,
+        })
+        if (not isinstance(result, dict) or result.get('ok') is not True
+                or result.get('account_id') != account_ref
+                or str(result.get('peer_id')) != peer_id
+                or str(result.get('message_id')) != message_id
+                or result.get('button_text') != button_text
+                or not isinstance(result.get('callback_data_base64'), str)
+                or not result['callback_data_base64']):
+            raise ConnectorError('forbidden', effect='none')
+        return result
 
 
 class ConnectorRegistry:
@@ -246,7 +262,11 @@ class ConnectorRegistry:
             raise ConnectorError('unavailable') from None
 
     def select(self, user_id, account_ref, operation):
-        eligible = [connector for connector, capabilities in self.advertised(user_id, account_ref) if operation in capabilities]
+        return self.select_with_capabilities(user_id, account_ref, operation)[0]
+
+    def select_with_capabilities(self, user_id, account_ref, operation):
+        """One discovery for both: a linked account gets a new connector object on every lookup."""
+        eligible = [found for found in self.advertised(user_id, account_ref) if operation in found[1]]
         if not eligible:
             raise ConnectorError('unsupported_operation')
         if len(eligible) != 1:
@@ -268,6 +288,13 @@ class ConnectorRegistry:
             if operation in ('channels.read', 'history', 'history.refresh'):
                 raise ConnectorError(*_normalized_read_error(code, effect, evaluator=self._read_evaluator))
             allowed = {'unsupported_operation', 'invalid_request', 'forbidden', 'not_found'}
+            if operation in ('forum_topics.list', 'forum_topics.create') and effect == 'none':
+                # A stable connector refusal reason, shown to the caller; nothing was changed.
+                reason, name = error.get('reason'), error.get('rpc_error')
+                if code == 'provider_rejected' and isinstance(name, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}', name):
+                    raise ConnectorError(code, 'none', rpc_error=name)
+                if isinstance(reason, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', reason):
+                    raise ConnectorError(code if code in allowed | {'unavailable'} else 'unknown', 'none', reason=reason)
             if operation == 'group_create' and effect == 'none':
                 if code == 'unavailable':
                     raise ConnectorError(code, 'none')
@@ -397,6 +424,24 @@ class MessengerConnector:
         return self.registry.execute(self.authorized_user, self.account_ref, 'download',
                                      {'message': projected, 'attachment_index': attachment_index},
                                      connector=connector, http_download_limit=max_bytes)
+
+    def prepare_button_click(self, *, conversation, message, row, column, button_text):
+        """Preflight one exact Telegram callback through the shared connector."""
+        if conversation.get('source') != 'telegram' or conversation.get('account_ref') != self.account_ref:
+            raise ConnectorError('forbidden', effect='none')
+        message_id = str(message.get('message_id') or '')
+        peer_id = str(conversation.get('peer_id') or '')
+        prefix = f'{self.account_ref}|{peer_id}:'
+        legacy = f'{peer_id}:'
+        provider_id = message_id[len(prefix):] if message_id.startswith(prefix) else message_id[len(legacy):] if message_id.startswith(legacy) else ''
+        if not provider_id.isdigit() or int(provider_id) <= 0:
+            raise ConnectorError('forbidden', effect='none')
+        connector = self.registry.select(self.authorized_user, self.account_ref, 'button_click')
+        prepare = getattr(connector, 'prepare_button_click', None)
+        if not callable(prepare):
+            raise ConnectorError('unsupported_operation')
+        return prepare(account_ref=self.account_ref, peer_id=peer_id, message_id=provider_id,
+                       row=row, column=column, button_text=button_text)
 
 
 def configured_read(store, service, principal, arguments):
