@@ -1,0 +1,56 @@
+# Private Rust startup selection and remaining trust boundary
+
+The current process source is established by the existing Python runtime,
+not by the request. This document describes repository source evidence only;
+no live deployment file, environment value, database or credentials were read.
+
+## Established non-secret selection
+
+- `src/universal_userio/runtime.py` main takes `os.environ`, requires and
+  strips `USERIO_DB_PATH` before warmup, and build_service constructs its
+  store using that same selected environment key. The optional release path
+  uses absent-only defaulting. Neither selection certifies authority.
+- `deploy/universal-userio.service` uses a systemd environment file and
+  a service working directory; `scripts/container_release.py` prepare
+  captures the existing running process configuration into a private
+  deployment JSON. `container_runtime.py` launches the selected worker
+  with that environment and working directory. The checked-in example is
+  not evidence of an actual installed path or user.
+- The private Rust process startup module selects only these two exact
+  non-secret environment keys. It does not enumerate environment values,
+  inspect deployment configuration files or open a database. The selected
+  path remains distinct from trusted path/connection provenance.
+- Listener address and port in Python are separate startup settings. The
+  configured bind address is not proof of a public route origin. The
+  Rust process selector intentionally does not generate an origin from it.
+
+## Missing evidence, not something a request can assert
+
+1. **Deployment path / connection.** A real startup adapter must bind the
+   actual deployed process identity, selected path and current working
+   directory/mount context to the same opened read-only SQLite connection.
+   The current `ReadStore::open_read_only(path)` and
+   `open_read_dependencies` reject some malformed files but do not prove
+   the trusted path ancestors or prevent all path substitution. The
+   deployment should supply a reviewed, non-secret path identity contract;
+   verify opened identity against it and conservatively reject missing or
+   inconsistent evidence. Do not copy private environment or owner seed
+   values to a config fixture.
+2. **Actual owner.** The legacy `SQLiteUserIOStore.owner()` selects the
+   current owner from settings joined to users. The service seed and
+   current principal/capability checks are distinct from choosing a path.
+   Use actual verified store observations on the same connection and keep
+   route restrictions and capability checks mandatory. Never derive an
+   admitted owner from an id/role supplied by a request or a sample config.
+3. **Actual route origin.** Legacy `_base_url` evaluates request Host and
+   forwarding headers. The checked-in frontend forwards the header, and
+   installation instructions require the external proxy to overwrite
+   trust headers. The external proxy's deployed overwrite/origin evidence
+   is not in this Git tree. A future adapter must bind the verified transport
+   origin to deployment-selected public origin and the existing per-route
+   proxy eligibility, not blindly trust caller headers or infer it from
+   loopback binding. Missing evidence is unavailable, not a default grant.
+
+The new process selection is uncalled; readiness remains Unverified.
+No listener/auth activation, permission change, real database or credential
+access, owner seeding, provider calls, or production deployment.

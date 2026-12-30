@@ -43,3 +43,30 @@ def test_native_read_startup_config_reference():
             # that nonregular object; Rust explicitly avoids touching it.
             actual_release = eval(release, env)
             assert (actual_release or None) == case["expected_release"], case["name"]
+
+
+def test_process_selection_uses_actual_legacy_nonsecret_source_only():
+    tree = ast.parse((ROOT / "src/universal_userio/runtime.py").read_text())
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    build = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_service")
+    selected = main.body[0]
+    assert isinstance(selected, ast.Assign)
+    assert ast.unparse(selected.targets[0]) == "environment"
+    assert ast.unparse(selected.value) == "os.environ"
+    # Both the initial warmup and the actual service construction use the
+    # same selected non-secret environment path; neither supplies owner trust.
+    assignment = next(n for n in build.body if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == "store" for t in n.targets))
+    assert ast.unparse(assignment.value) == "SQLiteUserIOStore(_required(environment, 'USERIO_DB_PATH'))"
+
+    # Actual legacy expressions over synthetic dictionaries, never os.environ.
+    test_native_read_startup_config_reference()
+    source = (ROOT / "rust/userio-read-store/src/read_process_startup.rs").read_text()
+    production = source.split("#[cfg(test)]", 1)[0]
+    assert 'const DATABASE: &str = "USERIO_DB_PATH";' in production
+    assert 'const RELEASE: &str = "USERIO_RELEASE_FILE";' in production
+    assert "std::env::var_os(name)" in production
+    assert "std::env::vars" not in production
+    assert "select(DATABASE)" in production and "select(RELEASE)" in production
+    assert "ReadDependencyState::Unverified" in production
+    assert "AdmittedOwner::" not in production and "ReadStore::" not in production
