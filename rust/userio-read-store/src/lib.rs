@@ -238,3 +238,7 @@ mod tests {
 // Disposable read-only fictional identity lookup; no production access.
 #[cfg(test)]
 mod login_identity_lookup;
+
+// Separate synthetic MAX task-reply metadata (no activation).
+#[cfg(test)]
+mod max_task_reply_fixture;
