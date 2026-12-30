@@ -1,0 +1,114 @@
+[
+  {
+    "name": "occupied_duplicate_before_movable:fixture-foreign",
+    "owner": "fixture-foreign",
+    "rows": [
+      {"owner":"fixture-foreign","id":"dup-a","current_key":"legacy-a","source":"telegram","account_ref":"fixture-account","peer_id":"42","kind":"unknown","sender":"42"}
+    ],
+    "observed_telegram_order": ["dup-a"],
+    "expected": [
+      {"id":"dup-a","proposed_key":"telegram:fixture-account:42","proposed_kind":"direct","legacy_ambiguity_observed":false}
+    ]
+  },
+  {
+    "name": "occupied_duplicate_before_movable:fixture-owner",
+    "owner": "fixture-owner",
+    "rows": [
+      {"owner":"fixture-owner","id":"dup-a","current_key":"legacy-a","source":"telegram","account_ref":"fixture-account","peer_id":"42","kind":"direct","sender":"42"},
+      {"owner":"fixture-owner","id":"dup-b","current_key":"legacy-b","source":"telegram","account_ref":"fixture-account","peer_id":"42","kind":"unknown","sender":"42"},
+      {"owner":"fixture-owner","id":"movable","current_key":"telegram:fixture-account:42","source":"telegram","account_ref":"fixture-account","peer_id":"100","kind":"unknown","sender":"100"},
+      {"owner":"fixture-owner","id":"singleton","current_key":"legacy-s","source":"telegram","account_ref":"fixture-account","peer_id":"55","kind":"unknown","sender":"55"},
+      {"owner":"fixture-owner","id":"occupant","current_key":"telegram:fixture-account:55","source":"sms","account_ref":"fixture-sms-account","peer_id":"fixture-sms-peer","kind":"direct","sender":"fixture-sms-peer"},
+      {"owner":"fixture-owner","id":"other-account","current_key":"legacy-c","source":"telegram","account_ref":"fixture-other-account","peer_id":"42","kind":"direct","sender":"42"}
+    ],
+    "observed_telegram_order": ["dup-a", "dup-b", "movable", "singleton", "other-account"],
+    "expected": [
+      {"id":"dup-a","proposed_key":"legacy-a","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"dup-b","proposed_key":"legacy-b","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"movable","proposed_key":"telegram:fixture-account:100","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"singleton","proposed_key":"legacy-s","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"occupant","proposed_key":"telegram:fixture-account:55","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"other-account","proposed_key":"telegram:fixture-other-account:42","proposed_kind":"direct","legacy_ambiguity_observed":false}
+    ]
+  },
+  {
+    "name": "movable_before_occupied_duplicate:fixture-foreign",
+    "owner": "fixture-foreign",
+    "rows": [
+      {"owner":"fixture-foreign","id":"dup-a","current_key":"legacy-a","source":"telegram","account_ref":"fixture-account","peer_id":"42","kind":"unknown","sender":"42"}
+    ],
+    "observed_telegram_order": ["dup-a"],
+    "expected": [
+      {"id":"dup-a","proposed_key":"telegram:fixture-account:42","proposed_kind":"direct","legacy_ambiguity_observed":false}
+    ]
+  },
+  {
+    "name": "movable_before_occupied_duplicate:fixture-owner",
+    "owner": "fixture-owner",
+    "rows": [
+      {"owner":"fixture-owner","id":"movable","current_key":"telegram:fixture-account:42","source":"telegram","account_ref":"fixture-account","peer_id":"100","kind":"unknown","sender":"100"},
+      {"owner":"fixture-owner","id":"dup-a","current_key":"legacy-a","source":"telegram","account_ref":"fixture-account","peer_id":"42","kind":"direct","sender":"42"},
+      {"owner":"fixture-owner","id":"dup-b","current_key":"legacy-b","source":"telegram","account_ref":"fixture-account","peer_id":"42","kind":"unknown","sender":"42"},
+      {"owner":"fixture-owner","id":"singleton","current_key":"legacy-s","source":"telegram","account_ref":"fixture-account","peer_id":"55","kind":"unknown","sender":"55"},
+      {"owner":"fixture-owner","id":"occupant","current_key":"telegram:fixture-account:55","source":"sms","account_ref":"fixture-sms-account","peer_id":"fixture-sms-peer","kind":"direct","sender":"fixture-sms-peer"},
+      {"owner":"fixture-owner","id":"other-account","current_key":"legacy-c","source":"telegram","account_ref":"fixture-other-account","peer_id":"42","kind":"direct","sender":"42"}
+    ],
+    "observed_telegram_order": ["movable", "dup-a", "dup-b", "singleton", "other-account"],
+    "expected": [
+      {"id":"movable","proposed_key":"telegram:fixture-account:100","proposed_kind":"direct","legacy_ambiguity_observed":false},
+      {"id":"dup-a","proposed_key":"legacy-a","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"dup-b","proposed_key":"legacy-b","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"singleton","proposed_key":"legacy-s","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"occupant","proposed_key":"telegram:fixture-account:55","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"other-account","proposed_key":"telegram:fixture-other-account:42","proposed_kind":"direct","legacy_ambiguity_observed":false}
+    ]
+  },
+  {
+    "name": "singleton_swapping_occupied_keys:fixture-owner",
+    "owner": "fixture-owner",
+    "rows": [
+      {"owner":"fixture-owner","id":"fixture-first","current_key":"telegram:fixture-account:62","source":"telegram","account_ref":"fixture-account","peer_id":"61","kind":"direct","sender":"61"},
+      {"owner":"fixture-owner","id":"fixture-second","current_key":"telegram:fixture-account:61","source":"telegram","account_ref":"fixture-account","peer_id":"62","kind":"direct","sender":"62"},
+      {"owner":"fixture-owner","id":"fixture-free","current_key":"legacy-free","source":"telegram","account_ref":"fixture-account","peer_id":"63","kind":"unknown","sender":"63"},
+      {"owner":"fixture-owner","id":"fixture-already-keyed","current_key":"telegram:fixture-account:64","source":"telegram","account_ref":"fixture-account","peer_id":"64","kind":"group","sender":"64"}
+    ],
+    "observed_telegram_order": ["fixture-first", "fixture-second", "fixture-free", "fixture-already-keyed"],
+    "expected": [
+      {"id":"fixture-first","proposed_key":"telegram:fixture-account:62","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"fixture-second","proposed_key":"telegram:fixture-account:61","proposed_kind":"unknown","legacy_ambiguity_observed":true},
+      {"id":"fixture-free","proposed_key":"telegram:fixture-account:63","proposed_kind":"direct","legacy_ambiguity_observed":false},
+      {"id":"fixture-already-keyed","proposed_key":"telegram:fixture-account:64","proposed_kind":"group","legacy_ambiguity_observed":false}
+    ]
+  },
+  {
+    "name": "explicit_metadata_classification:fixture-owner",
+    "owner": "fixture-owner",
+    "rows": [
+      {"owner":"fixture-owner","id":"fixture-positive","current_key":"legacy-positive","source":"telegram","account_ref":"fixture-account","peer_id":"0071","kind":"unknown","sender":"0071"},
+      {"owner":"fixture-owner","id":"fixture-negative","current_key":"legacy-negative","source":"telegram","account_ref":"fixture-account","peer_id":"-71","kind":"unknown","sender":"-71"},
+      {"owner":"fixture-owner","id":"fixture-mail","current_key":"legacy-mail","source":"email","account_ref":"fixture-mail-account","peer_id":"fixture-peer","kind":"unknown","sender":"fixture-peer"},
+      {"owner":"fixture-owner","id":"fixture-gmail","current_key":"legacy-gmail","source":"gmail:fixture","account_ref":"fixture-mail-account","peer_id":"fixture-peer","kind":"unknown","sender":"fixture-peer"},
+      {"owner":"fixture-owner","id":"fixture-chatgpt","current_key":"legacy-chatgpt","source":"CHATGPT:fixture","account_ref":"fixture-chat-account","peer_id":"fixture-peer","kind":"unknown","sender":"fixture-peer"},
+      {"owner":"fixture-owner","id":"fixture-max","current_key":"legacy-max","source":"max","account_ref":"fixture-max-account","peer_id":"fixture-peer","kind":"unknown","sender":"fixture-peer"},
+      {"owner":"fixture-owner","id":"fixture-whatsapp-group","current_key":"legacy-wa-g","source":"whatsapp","account_ref":"fixture-wa-account","peer_id":"fixture-group@g.us","kind":"unknown","sender":"fixture-group@g.us"},
+      {"owner":"fixture-owner","id":"fixture-whatsapp-direct","current_key":"legacy-wa-d","source":"whatsapp","account_ref":"fixture-wa-account","peer_id":"fixture-direct@s.whatsapp.net","kind":"unknown","sender":"fixture-direct@s.whatsapp.net"},
+      {"owner":"fixture-owner","id":"fixture-whatsapp-lid","current_key":"legacy-wa-l","source":"whatsapp","account_ref":"fixture-wa-account","peer_id":"fixture-direct@lid","kind":"unknown","sender":"fixture-direct@lid"},
+      {"owner":"fixture-owner","id":"fixture-vk-unknown","current_key":"legacy-v","source":"vk","account_ref":"fixture-vk-account","peer_id":"fixture-peer","kind":"unknown","sender":"fixture-peer"},
+      {"owner":"fixture-owner","id":"fixture-existing-channel","current_key":"legacy-existing","source":"email","account_ref":"fixture-mail-account","peer_id":"fixture-peer","kind":"channel","sender":"fixture-peer"}
+    ],
+    "observed_telegram_order": ["fixture-positive", "fixture-negative"],
+    "expected": [
+      {"id":"fixture-positive","proposed_key":"telegram:fixture-account:0071","proposed_kind":"direct","legacy_ambiguity_observed":false},
+      {"id":"fixture-negative","proposed_key":"telegram:fixture-account:-71","proposed_kind":"unknown","legacy_ambiguity_observed":false},
+      {"id":"fixture-mail","proposed_key":"legacy-mail","proposed_kind":"direct","legacy_ambiguity_observed":false},
+      {"id":"fixture-gmail","proposed_key":"legacy-gmail","proposed_kind":"direct","legacy_ambiguity_observed":false},
+      {"id":"fixture-chatgpt","proposed_key":"legacy-chatgpt","proposed_kind":"direct","legacy_ambiguity_observed":false},
+      {"id":"fixture-max","proposed_key":"legacy-max","proposed_kind":"direct","legacy_ambiguity_observed":false},
+      {"id":"fixture-whatsapp-group","proposed_key":"legacy-wa-g","proposed_kind":"group","legacy_ambiguity_observed":false},
+      {"id":"fixture-whatsapp-direct","proposed_key":"legacy-wa-d","proposed_kind":"direct","legacy_ambiguity_observed":false},
+      {"id":"fixture-whatsapp-lid","proposed_key":"legacy-wa-l","proposed_kind":"direct","legacy_ambiguity_observed":false},
+      {"id":"fixture-vk-unknown","proposed_key":"legacy-v","proposed_kind":"unknown","legacy_ambiguity_observed":false},
+      {"id":"fixture-existing-channel","proposed_key":"legacy-existing","proposed_kind":"channel","legacy_ambiguity_observed":false}
+    ]
+  }
+]

@@ -132,6 +132,9 @@ mod mail_display;
 pub mod delivery_state;
 mod group_create_receipt;
 pub mod peer_identity;
+// Private historical metadata proposal only; no migration or admission.
+#[allow(dead_code)]
+mod historical_workspace_identity_plan;
 mod scheduling;
 mod search_distance;
 mod semantic_chunk;
