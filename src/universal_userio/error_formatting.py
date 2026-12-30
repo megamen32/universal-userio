@@ -41,7 +41,7 @@ def _channel_alias(value: Any) -> str | None:
     return {
         "telegram": "telegram", "тг": "telegram", "телеграм": "telegram", "телега": "telegram",
         "whatsapp": "whatsapp", "ватсап": "whatsapp", "вацап": "whatsapp",
-        "mail": "mail", "почта": "mail", "email": "mail",
+        "mail": "mail", "gmail": "mail", "почта": "mail", "email": "mail",
         "matrix": "matrix", "матрикс": "matrix", "sms": "sms", "смс": "sms",
         "chatgpt": "chatgpt", "чатгпт": "chatgpt", "max": "max", "макс": "max",
         "vk": "vk", "вк": "vk", "dion": "dion", "дион": "dion", "yandex": "yandex",

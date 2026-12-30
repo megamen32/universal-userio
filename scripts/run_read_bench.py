@@ -103,6 +103,14 @@ def call_http(base, name, payload):
 
 
 def base_arguments(store, old_chat, new_chat):
+    """Arguments per measured case: the "old" case reads the oldest chat."""
+    return {
+        "old": _arguments_for_chat(store, old_chat or new_chat),
+        "new": _arguments_for_chat(store, new_chat or old_chat),
+    }
+
+
+def _arguments_for_chat(store, chat):
     account = store._connection.execute(
         "SELECT id FROM provider_accounts ORDER BY id LIMIT 1"
     ).fetchone()
@@ -126,7 +134,6 @@ def base_arguments(store, old_chat, new_chat):
     attachment_source = str(attachment[0]) if attachment else "sms"
     attachment_message = str(attachment[1]) if attachment else "missing"
     event_seq = int(event[0]) if event else 1
-    chat = new_chat or old_chat
     fetch_id = _encode({
         "source": str(message[0]) if message else "sms",
         "account_ref": str(message[3] or "") if message else "",
@@ -235,9 +242,9 @@ def main():
     for name in specs:
         runs = []
         for index in range(3):
-            payload = arguments.get(name, {})
-            run = call_http(base, name, payload)
-            run["case"] = "old" if index == 2 else "new"
+            case = "old" if index == 2 else "new"
+            run = call_http(base, name, arguments[case].get(name, {}))
+            run["case"] = case
             runs.append(run)
         ordered = sorted(runs, key=lambda run: run["elapsed"])
         results.append({

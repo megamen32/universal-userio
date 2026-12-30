@@ -25,21 +25,28 @@ def test_json_rpc_error_matrix_has_plain_text_next_step(tmp_path):
     store = SQLiteUserIOStore(tmp_path / "errors.sqlite3")
     surface = UserIOMcpSurface(store, UserIOService(store, object(), object()))
     cases = [
-        {"scope": "threads"},
-        {"scope": 42},
-        {"extra": "unknown"},
-        {"conversation_id": "missing"},
-        {"channel": "Telegram", "conversation_ids": ["missing"]},
+        ({"scope": "threads"}, "field scope: expected a known value, got threads; allowed: conversation, message"),
+        ({"scope": 42}, "field scope: expected string, got integer"),
+        ({"extra": "unknown"}, "search requires query, conversation_id or message_id"),
+        ({"channel": "Telegram", "conversation_ids": ["missing"]}, "search requires query, conversation_id or message_id"),
+        ({"query": "super-secret-value", "scope": "threads"}, "field scope: expected a known value"),
     ]
-    for arguments in cases:
+    for arguments, expected in cases:
         response = McpHttpEndpoint(surface).post({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "userio.channels.search", "arguments": arguments},
         }, principal=store.owner())
         result = response["result"]
-        text = json.dumps(result, ensure_ascii=False)
-        assert "Traceback" not in text
-        assert "super-secret" not in text
+        assert result["isError"] is True
+        # The text block is what an MCP client shows; structuredContent alone is not enough.
+        blocks = [block for block in result["content"] if block.get("type") == "text"]
+        assert blocks, result
+        text = blocks[0]["text"]
+        assert json.loads(text)["error"].startswith(expected), text
+        assert result["structuredContent"]["error"] == json.loads(text)["error"]
+        everything = json.dumps(result, ensure_ascii=False)
+        assert "Traceback" not in everything
+        assert "super-secret" not in everything
     store.close()
 
 

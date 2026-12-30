@@ -995,7 +995,8 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
         candidate_sql = (
             "SELECT d.conversation_id,"
             "MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END) AS priority,"
-            "MAX(COALESCE(m.received_at,c.updated_at)) AS latest "
+            "CASE WHEN MAX(CASE WHEN d.kind='contact' THEN 1 ELSE 0 END)=1 THEN MAX(c.updated_at) "
+            "ELSE MAX(COALESCE(m.received_at,c.updated_at)) END AS latest "
             "FROM search_documents d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id "
             "LEFT JOIN messages m ON m.rowid=d.message_rowid WHERE "
             + " AND ".join(where) + " AND " + exact_clause
@@ -1038,9 +1039,11 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                     int(row[0]) for row in _rows_until(
                         deadline,
                         store._connection,
-                        "SELECT rowid FROM search_fts WHERE search_fts MATCH ?"
-                        " ORDER BY rank LIMIT 5000",
-                        (fuzzy_match,),
+                        "SELECT f.rowid FROM search_fts f CROSS JOIN search_documents d ON d.id=f.rowid"
+                        " JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id"
+                        " WHERE search_fts MATCH ? AND d.kind='message' AND " + ' AND '.join(where)
+                        + " ORDER BY f.rank LIMIT 5000",
+                        (fuzzy_match, *args),
                     )
                 ]
                 if ranked_ids:
@@ -1066,6 +1069,7 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
             near = lru_cache(maxsize=32768)(_distance)
             found={}; exact_ids={str(r['conversation_id']) for r in exact}
             for r in rows:
+                if time.monotonic() > deadline: break
                 cid=str(r['conversation_id'])
                 if cid in exact_ids: continue
                 score = _fuzzy_score(tokens, r['text'], r['text'].split(),

@@ -297,10 +297,15 @@ def test_sms_restart_after_signal_between_delivery_and_cursor_write(
 ):
     core = RealCore(tmp_path, monkeypatch)
     try:
+        before = UserIOIngressClient(core.url, core.token).cursor("sms-native-history:sms")
         child = _run_sms_signal_child(core.url, signum)
         assert child.returncode == returncode
 
         retry = UserIOIngressClient(core.url, core.token)
+        # The child stopped between delivery and the cursor write: the cursor
+        # must still be where it was, otherwise the retry proves nothing.
+        assert core.count_messages() == 1
+        assert retry.cursor("sms-native-history:sms") == before
         assert sms_poll(
             retry,
             HistoryGateway(
@@ -382,11 +387,14 @@ def test_gmail_restart_after_signal_between_delivery_and_cursor_write(
 ):
     core = RealCore(tmp_path, monkeypatch)
     try:
+        before = UserIOIngressClient(core.url, core.token).cursor("gmail:test")
         child = _run_gmail_signal_child(core.url, signum)
         assert child.returncode == returncode
 
         retry = UserIOIngressClient(core.url, core.token)
         retry._mail_account_bindings = {"gmail:test": "gmail-test"}
+        assert core.count_messages() == 1
+        assert retry.cursor("gmail:test") == before
         assert gmail_poll(
             retry,
             {"test": GmailReader([
@@ -499,12 +507,24 @@ def test_max_real_poll_restart_deduplicates_after_delivery(tmp_path, monkeypatch
 
         stop = threading.Event()
         retry = MaxIngressClient(core.url, core.token)
+        answers = []
+        send = retry.send_max_message
+
+        def recorded(**kwargs):
+            answer = send(**kwargs)  # raises on any non-2xx answer of /v1/messages
+            answers.append(answer)
+            return answer
+
+        retry.send_max_message = recorded
         run_loop(
             retry,
             FakeMax(stop),
             depth=0,
             stop=stop,
         )
+        # run_loop swallows a failed send, so a count alone cannot show that
+        # the repeated request was answered and deduplicated.
+        assert len(answers) == 1
         assert core.count_messages() == 1
         envelope = message_envelope(
             {

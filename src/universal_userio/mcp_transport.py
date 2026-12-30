@@ -118,7 +118,7 @@ def json_rpc_response(
             if method == "tools/call":
                 tool_name = params.get("name")
                 if not isinstance(tool_name, str) or not tool_name:
-                    return _tool_call_error(request_id, "field name: expected a non-empty string")
+                    return _finish(request_id, method, _tool_call_result("field name: expected a non-empty string"), modern, principal)
                 tool_arguments = params.get("arguments", {})
                 spec = next((spec for spec in TOOL_SPECS if spec.name == tool_name), None)
                 ignored_fields: tuple[str, ...] = ()
@@ -130,7 +130,7 @@ def json_rpc_response(
                         )
                         params = {**params, "arguments": normalized}
                     except ValueError as error:
-                        return _tool_call_error(request_id, format_tool_error(error, tool_arguments))
+                        return _finish(request_id, method, _tool_call_result(format_tool_error(error, tool_arguments)), modern, principal)
             result = surface.dispatch(method, params, principal=principal)
             if method == "tools/call" and ignored_fields and isinstance(result, dict):
                 known = ", ".join(spec.input_schema.get("properties", {})) if spec is not None else ""
@@ -190,6 +190,12 @@ def json_rpc_response(
         return _error(request_id, -32002, str(error).strip("'") or "resource not found")
     except (TypeError, ValueError) as error:
         return _error(request_id, -32602, str(error) or "Invalid params")
+    return _finish(request_id, method, result, modern, principal)
+
+
+def _finish(request_id: Any, method: Any, result: dict[str, Any], modern: bool,
+            principal: UserPrincipal | None) -> dict[str, Any]:
+    """Wrap one result; every modern success or tool error gets the same envelope."""
     if modern:
         result = dict(result)
         result.setdefault("resultType", "complete")
@@ -207,17 +213,14 @@ def sse_message(payload: dict[str, Any]) -> bytes:
 
 
 
-def _tool_call_error(request_id: Any, message: str) -> dict[str, Any]:
+def _tool_call_result(message: str) -> dict[str, Any]:
     payload = {"ok": False, "error": message}
     return {
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "result": {
-            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
-            "structuredContent": payload,
-            "isError": True,
-        },
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
+        "structuredContent": payload,
+        "isError": True,
     }
+
 
 def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     error = {"code": code, "message": message}

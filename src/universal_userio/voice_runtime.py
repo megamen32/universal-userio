@@ -11,6 +11,7 @@ from .question_call_core import config_from_env, config_ready
 class VoiceRuntimePlan:
     matrix_inbound: bool
     question_phone: bool
+    question_phone_drain: bool
     telemost_recorder: bool
 
 
@@ -29,5 +30,6 @@ def voice_runtime_plan(environment: Mapping[str, str]) -> VoiceRuntimePlan:
     return VoiceRuntimePlan(
         matrix_inbound=bool(accounts),
         question_phone=config_ready(config_from_env(environment)),
+        question_phone_drain=config_from_env(environment).enabled,
         telemost_recorder=telemost,
     )
