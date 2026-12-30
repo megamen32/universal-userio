@@ -289,6 +289,200 @@ fn decode_page(page: Value) -> Result<Value, MatrixHttpError> {
     Ok(json!({"chunk":slots,"end":end}))
 }
 
+/// Existing MatrixReader binding: configured joined room selection and prior
+/// cursor supplied by the existing runtime, never by a generic HTTP caller.
+pub struct ExistingMatrixSyncScope {
+    pub room_ids: Vec<String>,
+    pub prior_sync: Option<String>,
+}
+
+/// The exact admitted ordinary timeline in provider room order. It retains
+/// the limited marker for the caller's existing bounded gap composition.
+#[derive(Debug, PartialEq)]
+pub struct MatrixSyncTimeline {
+    pub room_id: String,
+    pub limited: bool,
+    pub prev_batch: Option<String>,
+    pub events: Vec<Value>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MatrixSyncReceipt {
+    pub next_batch: String,
+    pub timelines: Vec<MatrixSyncTimeline>,
+}
+
+#[derive(serde::Deserialize)]
+struct SyncEnvelope {
+    next_batch: String,
+    #[serde(default)]
+    rooms: SyncRooms,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct SyncRooms {
+    #[serde(default, deserialize_with = "ordered_join")]
+    join: Vec<(String, Value)>,
+}
+
+// JSON object ordering matters for MatrixReader.poll's batch limits and
+// output. serde_json::Value alone would sort the room IDs. Duplicate room
+// IDs retain their first position and last value, as Python dict does.
+fn ordered_join<'de, D>(de: D) -> Result<Vec<(String, Value)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{MapAccess, Visitor};
+    struct Ordered;
+    impl<'de> Visitor<'de> for Ordered {
+        type Value = Vec<(String, Value)>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a joined rooms object")
+        }
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut rows = Vec::new();
+            let mut indices = std::collections::HashMap::<String, usize>::new();
+            while let Some((id, value)) = map.next_entry::<String, Value>()? {
+                if let Some(index) = indices.get(&id) {
+                    rows[*index] = (id, value);
+                } else {
+                    indices.insert(id.clone(), rows.len());
+                    rows.push((id, value));
+                }
+            }
+            Ok(rows)
+        }
+    }
+    de.deserialize_map(Ordered)
+}
+
+fn decode_sync(
+    bytes: &[u8],
+    scope: &ExistingMatrixSyncScope,
+) -> Result<MatrixSyncReceipt, MatrixHttpError> {
+    let envelope: SyncEnvelope = serde_json::from_slice(bytes).map_err(|error| {
+        if error.is_data() {
+            MatrixHttpError::InvalidPage
+        } else {
+            MatrixHttpError::InvalidJson
+        }
+    })?;
+    let mut timelines = Vec::new();
+    if scope.prior_sync.is_none() {
+        return Ok(MatrixSyncReceipt {
+            next_batch: envelope.next_batch,
+            timelines,
+        });
+    }
+    for (room_id, room) in envelope.rooms.join {
+        if !scope.room_ids.iter().any(|id| id == "*" || id == &room_id) || !room.is_object() {
+            continue;
+        }
+        let empty = json!({});
+        let timeline = room.get("timeline").unwrap_or(&empty);
+        if !timeline.is_object() {
+            return Err(MatrixHttpError::InvalidPage);
+        }
+        let empty_events = Vec::new();
+        let raw_events = match timeline.get("events") {
+            None => &empty_events,
+            Some(Value::Array(events)) => events,
+            _ => return Err(MatrixHttpError::InvalidPage),
+        };
+        let limited = timeline.get("limited").and_then(Value::as_bool) == Some(true)
+            && scope
+                .prior_sync
+                .as_ref()
+                .is_some_and(|cursor| !cursor.is_empty());
+        // Missing or malformed prev_batch is retained as None for the
+        // existing bounded gap's MissingHistoryToken error.
+        let prev_batch = timeline
+            .get("prev_batch")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let events = raw_events
+            .iter()
+            .map(decode_event)
+            .collect::<Result<Vec<_>, _>>()?;
+        timelines.push(MatrixSyncTimeline {
+            room_id,
+            limited,
+            prev_batch,
+            events,
+        });
+    }
+    Ok(MatrixSyncReceipt {
+        next_batch: envelope.next_batch,
+        timelines,
+    })
+}
+
+/// Fixed MatrixReader sync I/O with the existing homeserver/token and room
+/// selection. No cursor commits, new room access, session setup, or writes.
+pub struct MatrixSyncHttpClient {
+    homeserver: String,
+    token: String,
+    scope: ExistingMatrixSyncScope,
+    runner: Box<dyn MatrixGapRunner>,
+}
+impl MatrixSyncHttpClient {
+    pub fn from_existing_config(
+        config: ExistingMatrixReadConfig,
+        scope: ExistingMatrixSyncScope,
+    ) -> Result<Self, MatrixHttpError> {
+        Self::with_runner(config, scope, Box::new(UreqGapRunner))
+    }
+    fn with_runner(
+        config: ExistingMatrixReadConfig,
+        scope: ExistingMatrixSyncScope,
+        runner: Box<dyn MatrixGapRunner>,
+    ) -> Result<Self, MatrixHttpError> {
+        let origin =
+            url::Url::parse(&config.homeserver).map_err(|_| MatrixHttpError::InvalidConfig)?;
+        if !matches!(origin.scheme(), "http" | "https")
+            || !origin.has_host()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || config.token.is_empty()
+            || config.token.bytes().any(|b| matches!(b, b'\r' | b'\n'))
+            || scope.room_ids.is_empty()
+        {
+            return Err(MatrixHttpError::InvalidConfig);
+        }
+        Ok(Self {
+            homeserver: config.homeserver.trim_end_matches('/').to_owned(),
+            token: config.token,
+            scope,
+            runner,
+        })
+    }
+
+    /// One actual sync read; only the selected ordinary timelines and
+    /// receipt are returned. The existing poll caller owns gap composition
+    /// and must not commit next_batch until every room completes.
+    pub fn read(&mut self) -> Result<MatrixSyncReceipt, MatrixHttpError> {
+        let mut url = format!("{}/_matrix/client/v3/sync?timeout=0", self.homeserver);
+        if let Some(cursor) = self.scope.prior_sync.as_ref().filter(|s| !s.is_empty()) {
+            url.push_str("&since=");
+            url.push_str(&encode(cursor, true));
+        }
+        let req = MatrixHttpRequest {
+            url,
+            timeout: Duration::from_secs(30),
+        };
+        let response = self.runner.fetch(&req, &self.token)?;
+        if (300..400).contains(&response.status) {
+            return Err(MatrixHttpError::RedirectRefused);
+        }
+        if !(200..300).contains(&response.status) {
+            return Err(MatrixHttpError::HttpStatus(response.status));
+        }
+        decode_sync(&response.body, &self.scope)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,5 +625,119 @@ mod tests {
         assert_eq!(bad["kind"], "invalid_message");
         ev["event_id"] = json!(true);
         assert_eq!(decode_event(&ev), Err(MatrixHttpError::InvalidDecodedEvent));
+    }
+
+    fn sync_fixture(
+        cursor: Option<&str>,
+        rooms: &[&str],
+        status: u16,
+        body: &[u8],
+    ) -> (MatrixSyncHttpClient, Trace) {
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let client = MatrixSyncHttpClient::with_runner(
+            ExistingMatrixReadConfig {
+                homeserver: "https://fixture.invalid/base/".into(),
+                token: "fictional".into(),
+            },
+            ExistingMatrixSyncScope {
+                room_ids: rooms.iter().map(|id| id.to_string()).collect(),
+                prior_sync: cursor.map(str::to_owned),
+            },
+            Box::new(FakeRunner {
+                responses: vec![MatrixHttpResponse {
+                    status,
+                    body: body.to_vec(),
+                }]
+                .into(),
+                trace: trace.clone(),
+            }),
+        )
+        .unwrap();
+        (client, trace)
+    }
+
+    #[test]
+    fn native_sync_preserves_room_order_selection_and_gap_receipt() {
+        let body = br#"{"next_batch":"next","rooms":{"join":{
+            "z":{"timeline":{"limited":true,"prev_batch":"older","events":[null,{"type":"m.room.message","event_id":"$z","sender":"fixture","content":{"msgtype":"m.text","body":"Z"}}]}},
+            "foreign":{"timeline":null},
+            "a":{"timeline":{"events":[]}}
+        }}}"#;
+        let (mut client, trace) = sync_fixture(Some("prior /?~"), &["z", "a"], 200, body);
+        let receipt = client.read().unwrap();
+        assert_eq!(receipt.next_batch, "next");
+        assert_eq!(
+            receipt
+                .timelines
+                .iter()
+                .map(|r| r.room_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["z", "a"]
+        );
+        assert!(receipt.timelines[0].limited);
+        assert_eq!(receipt.timelines[0].prev_batch.as_deref(), Some("older"));
+        assert_eq!(receipt.timelines[0].events[0], Value::Null);
+        assert_eq!(receipt.timelines[0].events[1]["body"], "Z");
+        assert!(!receipt.timelines[1].limited);
+        assert_eq!(
+            *trace.borrow(),
+            vec![(
+                "https://fixture.invalid/base/_matrix/client/v3/sync?timeout=0&since=prior+%2F%3F~"
+                    .into(),
+                Duration::from_secs(30)
+            )]
+        );
+    }
+
+    #[test]
+    fn native_sync_initial_receipt_only_and_empty_existing_cursor() {
+        let (mut client, trace) = sync_fixture(
+            None,
+            &["*"],
+            200,
+            br#"{"next_batch":"n","rooms":{"join":{"bad":{"timeline":null}}}}"#,
+        );
+        assert_eq!(
+            client.read().unwrap(),
+            MatrixSyncReceipt {
+                next_batch: "n".into(),
+                timelines: vec![]
+            }
+        );
+        assert_eq!(
+            trace.borrow()[0].0,
+            "https://fixture.invalid/base/_matrix/client/v3/sync?timeout=0"
+        );
+        let (mut client, _) = sync_fixture(
+            Some(""),
+            &["*"],
+            200,
+            br#"{"next_batch":"n","rooms":{"join":{"z":{"timeline":{"limited":true}},"a":{}}}}"#,
+        );
+        let receipt = client.read().unwrap();
+        assert_eq!(receipt.timelines.len(), 2);
+        assert!(!receipt.timelines[0].limited);
+    }
+
+    #[test]
+    fn native_sync_invalid_page_and_status_no_retry() {
+        for (status, body, expected) in [
+            (401, &b"{}"[..], MatrixHttpError::HttpStatus(401)),
+            (
+                200,
+                &b"{\"next_batch\":0}"[..],
+                MatrixHttpError::InvalidPage,
+            ),
+            (
+                200,
+                &b"{\"next_batch\":\"n\",\"rooms\":{\"join\":[]}}"[..],
+                MatrixHttpError::InvalidPage,
+            ),
+            (200, &b"bad"[..], MatrixHttpError::InvalidJson),
+        ] {
+            let (mut client, trace) = sync_fixture(None, &["*"], status, body);
+            assert_eq!(client.read(), Err(expected));
+            assert_eq!(trace.borrow().len(), 1);
+        }
     }
 }
