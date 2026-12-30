@@ -191,3 +191,162 @@ fn revalidation_refuses_other_fact_before_sql_and_removed_current_attachment() {
         .revalidate_indexed_exact_attachment(&fact, &candidate)
         .unwrap());
 }
+
+fn combined_fixture() -> ReadStore {
+    let store = fixture();
+    store
+        .connection
+        .execute_batch(include_str!("../tests/fixtures/search_exact_union.sql"))
+        .unwrap();
+    store
+}
+
+#[test]
+fn combined_page_uses_one_global_deduplicated_order_and_exact_scope() {
+    let store = combined_fixture();
+    store
+        .connection
+        .execute_batch("PRAGMA query_only=ON;")
+        .unwrap();
+    let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+    let expected: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/search_exact_union.json")).unwrap();
+    for bucket in expected["buckets"].as_array().unwrap() {
+        let ids = bucket["ids"]
+            .as_array()
+            .map(|ids| ids.iter().map(|i| i.as_str().unwrap()).collect::<Vec<_>>());
+        for page in bucket["pages"].as_array().unwrap() {
+            let scope = ExactTextScope {
+                source: bucket["source"].as_str(),
+                account_ref: bucket["account"].as_str(),
+                conversation_ids: ids.as_deref(),
+            };
+            let fact = fixture_fact(
+                &owner,
+                mask(true, true),
+                scope,
+                "needle gamma",
+                page["limit"].as_i64().unwrap(),
+                page["offset"].as_i64().unwrap(),
+            );
+            let actual = store.indexed_exact_combined_page(&fact).unwrap();
+            assert_eq!(
+                json!(actual
+                    .iter()
+                    .map(|c| c.locator().document_id)
+                    .collect::<Vec<_>>()),
+                page["expected"],
+                "{}",
+                bucket["name"]
+            );
+            for candidate in &actual {
+                assert!(store
+                    .revalidate_indexed_exact_combined(&fact, candidate)
+                    .unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn combined_page_requires_original_capabilities_before_storage() {
+    let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+    let no_schema = ReadStore {
+        connection: Connection::open_in_memory().unwrap(),
+    };
+    for caps in [mask(false, true), mask(true, false), mask(false, false)] {
+        let fact = fixture_fact(&owner, caps, full_scope(), "needle gamma", 1, 0);
+        assert!(matches!(
+            no_schema.indexed_exact_combined_page(&fact),
+            Err(ExactAttachmentError::NotAuthorized)
+        ));
+    }
+    let empty = fixture_fact(&owner, mask(true, true), full_scope(), "", 1, 0);
+    assert!(no_schema
+        .indexed_exact_combined_page(&empty)
+        .unwrap()
+        .is_empty());
+    let short = fixture_fact(&owner, mask(true, true), full_scope(), "ab cd", 1, 0);
+    assert!(matches!(
+        no_schema.indexed_exact_combined_page(&short),
+        Err(ExactAttachmentError::UnsupportedUnindexed)
+    ));
+    let invalid = fixture_fact(
+        &owner,
+        mask(true, true),
+        full_scope(),
+        "needle gamma",
+        201,
+        0,
+    );
+    assert!(matches!(
+        no_schema.indexed_exact_combined_page(&invalid),
+        Err(ExactAttachmentError::InvalidScopeOrPage)
+    ));
+}
+
+#[test]
+fn combined_recheck_binds_fact_and_store_and_keeps_only_current_matching_arm() {
+    let store = combined_fixture();
+    let other = ReadStore {
+        connection: Connection::open_in_memory().unwrap(),
+    };
+    let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+    let fact = fixture_fact(
+        &owner,
+        mask(true, true),
+        full_scope(),
+        "needle gamma",
+        200,
+        0,
+    );
+    let same_values = fixture_fact(
+        &owner,
+        mask(true, true),
+        full_scope(),
+        "needle gamma",
+        200,
+        0,
+    );
+    let page = store.indexed_exact_combined_page(&fact).unwrap();
+    let both = page
+        .iter()
+        .find(|c| c.locator().document_id == 101)
+        .unwrap();
+    let attachment_only = page
+        .iter()
+        .find(|c| c.locator().document_id == 103)
+        .unwrap();
+    let body_only = page
+        .iter()
+        .find(|c| c.locator().document_id == 102)
+        .unwrap();
+    assert!(matches!(
+        store.revalidate_indexed_exact_combined(&same_values, both),
+        Err(ExactAttachmentError::NotAuthorized)
+    ));
+    assert!(matches!(
+        other.revalidate_indexed_exact_combined(&fact, both),
+        Err(ExactAttachmentError::NotAuthorized)
+    ));
+    store.connection.execute_batch("DELETE FROM message_attachments WHERE user_id='fixture-a' AND source='telegram' AND message_id='m11';").unwrap();
+    assert!(store
+        .revalidate_indexed_exact_combined(&fact, both)
+        .unwrap());
+    store.connection.execute_batch("DELETE FROM message_attachments WHERE user_id='fixture-a' AND source='telegram' AND message_id='m13';").unwrap();
+    assert!(!store
+        .revalidate_indexed_exact_combined(&fact, attachment_only)
+        .unwrap());
+    // An orphaned indexed attachment is not a current attachment match.
+    store.connection.execute_batch("INSERT INTO attachment_search_text VALUES('fixture-a','telegram','m13',0,'needle gamma');").unwrap();
+    assert!(!store
+        .revalidate_indexed_exact_combined(&fact, attachment_only)
+        .unwrap());
+    store
+        .connection
+        .execute_batch("UPDATE messages SET deleted_at=99 WHERE rowid=12;")
+        .unwrap();
+    assert!(!store
+        .revalidate_indexed_exact_combined(&fact, body_only)
+        .unwrap());
+}

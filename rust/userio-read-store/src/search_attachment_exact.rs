@@ -3,8 +3,9 @@
 //! No raw attachment/source/path/transcript output, download, provider,
 //! writing, public route or permission creation. Indexed text is only used
 //! in a bound predicate; live message/attachment identity must still exist.
-//! This is an attachment arm, NOT a merged body/attachment page. The eventual
-//! exact search composer must UNION the arms before applying global paging.
+//! The attachment-only arm and private combined indexed candidate pager share
+//! the same admission requirements. Combined SQL UNIONs document IDs before
+//! global order/paging. Neither yields a public search response.
 use crate::{
     search_exact_page::{ExactTextCandidate, ExactTextScope},
     verified_read_admission::VerifiedCapabilityMask,
@@ -57,7 +58,33 @@ impl ScopedExactAttachmentCandidate<'_, '_, '_> {
     }
 }
 
-const QUERY: &str = include_str!("search_attachment_exact.sql");
+/// Combined candidates are scoped to one exact fact AND the opened store.
+/// This is an indexed metadata locator, not a live hit or a download permit.
+pub(crate) struct ScopedCombinedExactCandidate<'s, 'f, 'a, 'r> {
+    store: &'s ReadStore,
+    fact: &'f VerifiedAttachmentRead<'a, 'r>,
+    locator: ExactTextCandidate,
+}
+
+impl ScopedCombinedExactCandidate<'_, '_, '_, '_> {
+    pub(crate) fn locator(&self) -> &ExactTextCandidate {
+        &self.locator
+    }
+}
+
+enum IndexedArms {
+    AttachmentOnly,
+    BodyAndAttachment,
+}
+
+impl IndexedArms {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::AttachmentOnly => include_str!("search_attachment_exact.sql"),
+            Self::BodyAndAttachment => include_str!("search_combined_exact.sql"),
+        }
+    }
+}
 
 fn valid(value: &str, max_chars: usize) -> bool {
     !value.is_empty()
@@ -95,10 +122,60 @@ impl ReadStore {
             .is_empty())
     }
 
+    /// One global read-only page, with duplicate document identities removed
+    /// inside the SQL statement before ORDER/LIMIT/OFFSET. Both capabilities
+    /// are mandatory; missing admission never falls back to another search.
+    pub(crate) fn indexed_exact_combined_page<'s, 'f, 'a, 'r>(
+        &'s self,
+        fact: &'f VerifiedAttachmentRead<'a, 'r>,
+    ) -> Result<Vec<ScopedCombinedExactCandidate<'s, 'f, 'a, 'r>>, ExactAttachmentError> {
+        Ok(self
+            .indexed_matches(fact, None, IndexedArms::BodyAndAttachment)?
+            .into_iter()
+            .map(|locator| ScopedCombinedExactCandidate {
+                store: self,
+                fact,
+                locator,
+            })
+            .collect())
+    }
+
+    /// Indexed eligibility only. The same candidate can still match either
+    /// index arm, but its exact current live identity and scope must match.
+    /// Final live-row/body/attachment evidence and response policy are
+    /// separate mandatory steps; this must not emit a search result.
+    pub(crate) fn revalidate_indexed_exact_combined<'a, 'r>(
+        &self,
+        fact: &VerifiedAttachmentRead<'a, 'r>,
+        candidate: &ScopedCombinedExactCandidate<'_, '_, 'a, 'r>,
+    ) -> Result<bool, ExactAttachmentError> {
+        if !std::ptr::eq(self, candidate.store) || !std::ptr::eq(fact, candidate.fact) {
+            return Err(ExactAttachmentError::NotAuthorized);
+        }
+        Ok(!self
+            .indexed_matches(
+                fact,
+                Some(&candidate.locator),
+                IndexedArms::BodyAndAttachment,
+            )?
+            .is_empty())
+    }
+
     fn attachment_matches(
         &self,
         fact: &VerifiedAttachmentRead<'_, '_>,
         candidate: Option<&ExactTextCandidate>,
+    ) -> Result<Vec<ExactTextCandidate>, ExactAttachmentError> {
+        self.indexed_matches(fact, candidate, IndexedArms::AttachmentOnly)
+    }
+
+    // Shared, deliberately private authorization/validation and bound SQL
+    // arguments. The only possible statements are the two fixed index arms.
+    fn indexed_matches(
+        &self,
+        fact: &VerifiedAttachmentRead<'_, '_>,
+        candidate: Option<&ExactTextCandidate>,
+        arms: IndexedArms,
     ) -> Result<Vec<ExactTextCandidate>, ExactAttachmentError> {
         if !fact.capabilities.read || !fact.capabilities.download {
             return Err(ExactAttachmentError::NotAuthorized);
@@ -146,7 +223,7 @@ impl ReadStore {
         } else {
             (fact.limit, fact.offset)
         };
-        let mut stmt = self.connection.prepare(QUERY)?;
+        let mut stmt = self.connection.prepare(arms.sql())?;
         let rows = stmt
             .query_map(
                 params![
