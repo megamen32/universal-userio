@@ -171,3 +171,7 @@ fn status<'a>(
 #[cfg(test)]
 #[path = "oauth_refresh_plan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "oauth_refresh_same_store_fixture_tests.rs"]
+mod same_store_fixture_tests;

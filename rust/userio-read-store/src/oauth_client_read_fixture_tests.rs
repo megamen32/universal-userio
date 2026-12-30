@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use subtle::ConstantTimeEq;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ClientMethod {
+pub(crate) enum ClientMethod {
     PublicNone,
     ConfidentialBasic,
     ConfidentialPost,
@@ -26,7 +26,7 @@ impl ClientMethod {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ClientReadRefusal {
+pub(crate) enum ClientReadRefusal {
     InvalidClient,
     Unavailable,
 }
@@ -54,19 +54,29 @@ fn select_credentials<'a>(
 
 /// Private observation from the exact selected fictional row/connection.
 /// Does not retain a credential or digest and cannot create an admitted user.
-struct VerifiedFixtureClient<'s> {
+pub(crate) struct VerifiedFixtureClient<'s> {
     store: &'s FixtureClientDb,
     id: String,
     method: ClientMethod,
     registered_redirects: Vec<String>,
 }
 
-struct FixtureClientDb {
+pub(crate) struct FixtureClientDb {
     db: Connection,
 }
 
 impl FixtureClientDb {
     fn new(case: &Value) -> Self {
+        Self::new_inner(case, false)
+    }
+
+    /// Same owned disposable connection, seeded before query_only. The
+    /// code/refresh values are fixed fictional fixture values, never issued.
+    pub(crate) fn new_with_read_rows(case: &Value) -> Self {
+        Self::new_inner(case, true)
+    }
+
+    fn new_inner(case: &Value, with_read_rows: bool) -> Self {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE oauth_clients (id TEXT PRIMARY KEY, secret_hash BLOB,
@@ -82,11 +92,32 @@ impl FixtureClientDb {
             params![digest, case["redirect_json"].as_str().unwrap(), case["method"].as_str().unwrap(),
                     case["created_at"].as_f64().unwrap()],
         ).unwrap();
+        if with_read_rows {
+            db.execute_batch(
+                "CREATE TABLE oauth_authorization_codes (
+                 code_hash BLOB PRIMARY KEY, user_id TEXT, client_id TEXT, redirect_uri TEXT,
+                 code_challenge TEXT, scope TEXT, expires_at REAL, used_at REAL);
+                 CREATE TABLE api_tokens (id TEXT PRIMARY KEY, user_id TEXT, token_hash BLOB UNIQUE,
+                 kind TEXT, token_type TEXT, revoked_at REAL, expires_at REAL, oauth_client_id TEXT, scope TEXT);"
+            ).unwrap();
+            use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+            let challenge = URL_SAFE_NO_PAD.encode(credential_digest("fictional-combined-verifier-é"));
+            db.execute(
+                "INSERT INTO oauth_authorization_codes VALUES (?1,'fixture-owner','fixture-client',
+                  'https://fixture.invalid/callback?a=1',?2,'userio',20,NULL)",
+                params![credential_digest("fictional-combined-code").as_slice(), challenge],
+            ).unwrap();
+            db.execute(
+                "INSERT INTO api_tokens VALUES ('fixture-refresh-id','fixture-owner',?1,
+                  'oauth','refresh',NULL,20,'fixture-client','userio')",
+                params![credential_digest("fictional-combined-refresh").as_slice()],
+            ).unwrap();
+        }
         db.pragma_update(None, "query_only", true).unwrap();
         Self { db }
     }
 
-    fn authenticate(
+    pub(crate) fn authenticate(
         &self,
         id: &str,
         secret: Option<&str>,
@@ -143,6 +174,18 @@ impl FixtureClientDb {
         // Preserve exact raw strings. URI syntactic registration validation
         // remains a separate reviewed contract, never canonicalize equality.
         Ok(VerifiedFixtureClient { store: self, id: row_id, method, registered_redirects })
+    }
+}
+
+// Only compiled in the fixture module. The proof cannot be constructed by
+// siblings; accessors expose exact selected metadata and its owned read store.
+impl VerifiedFixtureClient<'_> {
+    pub(crate) fn id(&self) -> &str { &self.id }
+    pub(crate) fn method(&self) -> ClientMethod { self.method }
+    pub(crate) fn registered_redirects(&self) -> &[String] { &self.registered_redirects }
+    pub(crate) fn read_connection(&self) -> &Connection {
+        assert!(self.store.db.pragma_query_value(None, "query_only", |row| row.get::<_, bool>(0)).unwrap());
+        &self.store.db
     }
 }
 
