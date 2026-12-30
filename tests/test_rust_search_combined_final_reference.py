@@ -33,16 +33,16 @@ def store_fixture():
     return store
 
 
-def reference(store):
+def reference(store, *, offset=0, limit=200):
     db = store._connection
     exact, _ = _fts_terms(TOKENS)
     where, args = _message_scope(None, user_id=OWNER, source="telegram", account_ref=None,
                                  conversation_ids=[])
-    legacy = _exact_message_rows(store, where, args, TOKENS, offset=0, limit=200,
+    legacy = _exact_message_rows(store, where, args, TOKENS, offset=offset, limit=limit,
                                  db=db, exact_match=exact, include_attachments=True)
     candidates = db.execute((SOURCE / "search_combined_exact.sql").read_text(),
                             (OWNER, exact, json.dumps(TOKENS), "telegram", None, None,
-                             None, 200, 0)).fetchall()
+                             None, limit, offset)).fetchall()
     assert [r["document_id"] for r in legacy] == [r[0] for r in candidates]
     # Execute the actual existing current-row SQL; its locators do not include
     # index/body text, only stable scoped identity metadata.
@@ -129,3 +129,41 @@ def test_private_source_never_projects_unverified_attachment_or_replaces_authori
     # extraction text, transcript, file location or attachment bytes.
     sql = (SOURCE / "search_attachment_recheck_page.sql").read_text()
     assert sql.splitlines()[0] == "SELECT DISTINCT d.id"
+
+def test_combined_page_complete_or_explicitly_unavailable():
+    store = store_fixture()
+    try:
+        store._connection.execute("PRAGMA query_only=ON")
+        whole = reference(store)
+        assert [row["document_id"] for row in whole] == [105, 104, 102, 101]
+        # Real legacy query with the original global offset and limit.
+        for offset, limit, ids in [(0, 4, [105,104,102,101]), (0, 1, [105]),
+                                    (1, 1, [104]), (2, 1, [102]), (3, 1, [101]),
+                                    (4, 1, [])]:
+            rows = reference(store, offset=offset, limit=limit)
+            assert [row["document_id"] for row in rows] == ids
+            issues = [row for row in rows if "body_hit" not in row]
+            if issues:
+                # The candidate count/legacy next_offset cannot substitute for
+                # a complete live page. No backfill or partial success.
+                assert offset in (0, 2)
+            else:
+                assert all(row["body_hit"] == whole[ids.index(row["document_id"]) + offset]["body_hit"]
+                           for row in rows)
+    finally:
+        store._connection.close()
+
+
+def test_private_completeness_source_has_no_partial_success_or_public_serialization():
+    source = (SOURCE / "search_combined_final.rs").read_text()
+    start = source.index("fn complete_private_combined_exact_page")
+    end = source.index("fn current_attachment_index_evidence", start)
+    body = source[start:end]
+    assert "project_private_combined_exact_page(fact)" in body
+    assert "CombinedProjectionRow::BodyProjected" in body
+    assert "CombinedProjectionRow::AttachmentEvidenceRequired" in body
+    assert "CombinedProjectionRow::Unavailable" in body
+    assert "if !issues.is_empty()" in body
+    assert body.index("if !issues.is_empty()") < body.index("checked_add")
+    assert "CombinedPageOutcome::Incomplete" in body and "CombinedPageOutcome::Complete" in body
+    assert "serde::Serialize" not in body

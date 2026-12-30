@@ -115,3 +115,82 @@ fn missing_live_body_and_removed_attachment_never_become_a_projected_hit() {
     assert!(!outcomes.iter().any(|entry| matches!(entry,
         CombinedProjectionRow::AttachmentEvidenceRequired(candidate) if candidate.locator().document_id==102)));
 }
+
+#[test]
+fn combined_completeness_preserves_global_page_and_refuses_partial_success() {
+    let store = fixture();
+    store
+        .connection
+        .execute_batch("PRAGMA query_only=ON;")
+        .unwrap();
+    let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
+    let other = fixture();
+    for (offset, limit, missing, expected) in [
+        (0, 4, vec![105, 102], vec![]),
+        (0, 1, vec![105], vec![]),
+        (1, 1, vec![], vec!["telegram:b|43:3"]),
+        (2, 1, vec![102], vec![]),
+        (3, 1, vec![], vec!["telegram:a|42:1"]),
+        (4, 1, vec![], vec![]),
+    ] {
+        let mut admitted = fact(&owner, true, true);
+        admitted.offset = offset;
+        admitted.limit = limit;
+        let page = store
+            .complete_private_combined_exact_page(&admitted)
+            .unwrap();
+        assert!(page.matches(&store, &admitted));
+        assert!(!page.matches(&other, &admitted));
+        let identical = VerifiedAttachmentRead {
+            offset,
+            limit,
+            ..fact(&owner, true, true)
+        };
+        assert!(!page.matches(&store, &identical));
+        assert_eq!((page.offset(), page.limit()), (offset, limit));
+        match page.outcome() {
+            CombinedPageOutcome::Complete {
+                results,
+                next_offset,
+            } => {
+                assert!(missing.is_empty());
+                assert_eq!(*next_offset, offset + expected.len() as i64);
+                let actual: Vec<_> = results
+                    .iter()
+                    .map(|hit| hit["message_id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+            CombinedPageOutcome::Incomplete { issues } => {
+                assert!(!missing.is_empty());
+                let actual: Vec<_> = issues
+                    .iter()
+                    .map(|(index, issue)| match issue {
+                        CombinedPageIssue::Attachment(candidate) => {
+                            assert_eq!(*index, if limit == 4 { 2 } else { 0 });
+                            candidate.locator().document_id
+                        }
+                        CombinedPageIssue::Unavailable { document_id, .. } => {
+                            assert_eq!(*index, 0);
+                            *document_id
+                        }
+                    })
+                    .collect();
+                assert_eq!(actual, missing);
+            }
+        }
+    }
+}
+
+#[test]
+fn incomplete_authority_has_no_private_envelope() {
+    let store = fixture();
+    let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
+    let admitted = fact(&owner, true, false);
+    assert!(matches!(
+        store.complete_private_combined_exact_page(&admitted),
+        Err(CombinedProjectionError::Candidate(
+            ExactAttachmentError::NotAuthorized
+        ))
+    ));
+}

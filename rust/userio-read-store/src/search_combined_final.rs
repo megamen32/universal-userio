@@ -51,6 +51,54 @@ pub(crate) enum CombinedProjectionRow<'s, 'f, 'a, 'r> {
     },
 }
 
+/// Internal completeness status, not a serializable HTTP/MCP response.
+/// Even a complete hit page still needs independently verified coverage and
+/// HTTP policy (or the different MCP envelope) before it can be returned.
+pub(crate) struct CombinedPrivatePage<'s, 'f, 'a, 'r> {
+    store: &'s ReadStore,
+    fact: &'f VerifiedAttachmentRead<'a, 'r>,
+    outcome: CombinedPageOutcome<'s, 'f, 'a, 'r>,
+}
+
+pub(crate) enum CombinedPageOutcome<'s, 'f, 'a, 'r> {
+    Complete {
+        results: Vec<Value>,
+        // Legacy MCP page metadata only. HTTP does not contain next_offset.
+        next_offset: i64,
+    },
+    Incomplete {
+        // Preserve the original unresolved slot positions; no successful
+        // partial results, new offset, count or backfill is exposed.
+        issues: Vec<(usize, CombinedPageIssue<'s, 'f, 'a, 'r>)>,
+    },
+}
+
+pub(crate) enum CombinedPageIssue<'s, 'f, 'a, 'r> {
+    Attachment(ScopedCombinedExactCandidate<'s, 'f, 'a, 'r>),
+    Unavailable {
+        document_id: i64,
+        reason: CombinedRowUnavailable,
+    },
+}
+
+impl<'s, 'f, 'a, 'r> CombinedPrivatePage<'s, 'f, 'a, 'r> {
+    pub(crate) fn outcome(&self) -> &CombinedPageOutcome<'s, 'f, 'a, 'r> {
+        &self.outcome
+    }
+
+    pub(crate) fn matches(&self, store: &ReadStore, fact: &VerifiedAttachmentRead<'_, '_>) -> bool {
+        std::ptr::eq(self.store, store) && std::ptr::eq(self.fact, fact)
+    }
+
+    pub(crate) fn offset(&self) -> i64 {
+        self.fact.offset
+    }
+
+    pub(crate) fn limit(&self) -> i64 {
+        self.fact.limit
+    }
+}
+
 enum Slot<'s, 'f, 'a, 'r> {
     Body(i64),
     PotentialAttachment(ScopedCombinedExactCandidate<'s, 'f, 'a, 'r>),
@@ -211,6 +259,61 @@ impl ReadStore {
             .commit()
             .map_err(CombinedProjectionError::Storage)?;
         Ok(outcomes)
+    }
+
+    /// Obtain the actual combined page and its current projections in the
+    /// existing single read transaction. No caller-supplied hits or locators:
+    /// the exact fact and store remain bound to the returned private status.
+    pub(crate) fn complete_private_combined_exact_page<'s, 'f, 'a, 'r>(
+        &'s self,
+        fact: &'f VerifiedAttachmentRead<'a, 'r>,
+    ) -> Result<CombinedPrivatePage<'s, 'f, 'a, 'r>, CombinedProjectionError> {
+        let rows = self.project_private_combined_exact_page(fact)?;
+        if rows.len() > 200 || rows.len() as i64 > fact.limit {
+            return Err(CombinedProjectionError::InvalidCorrelation);
+        }
+        let mut results = Vec::with_capacity(rows.len());
+        let mut issues = Vec::new();
+        for (index, row) in rows.into_iter().enumerate() {
+            match row {
+                CombinedProjectionRow::BodyProjected { hit, .. } => results.push(hit),
+                CombinedProjectionRow::AttachmentEvidenceRequired(candidate) => {
+                    if !std::ptr::eq(self, candidate.store) || !std::ptr::eq(fact, candidate.fact) {
+                        return Err(CombinedProjectionError::InvalidCorrelation);
+                    }
+                    issues.push((index, CombinedPageIssue::Attachment(candidate)));
+                }
+                CombinedProjectionRow::Unavailable {
+                    document_id,
+                    reason,
+                } => {
+                    issues.push((
+                        index,
+                        CombinedPageIssue::Unavailable {
+                            document_id,
+                            reason,
+                        },
+                    ));
+                }
+            }
+        }
+        let outcome = if !issues.is_empty() {
+            CombinedPageOutcome::Incomplete { issues }
+        } else {
+            let next_offset = fact
+                .offset
+                .checked_add(results.len() as i64)
+                .ok_or(CombinedProjectionError::InvalidCorrelation)?;
+            CombinedPageOutcome::Complete {
+                results,
+                next_offset,
+            }
+        };
+        Ok(CombinedPrivatePage {
+            store: self,
+            fact,
+            outcome,
+        })
     }
 
     /// One metadata-only indexed attachment recheck, bounded by the selected
