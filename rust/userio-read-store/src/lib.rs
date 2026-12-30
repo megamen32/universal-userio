@@ -242,3 +242,7 @@ mod login_identity_lookup;
 // Explicit draft approval prerequisite, never executes approval.
 #[cfg(test)]
 mod draft_approval_prerequisite;
+
+// Legacy no-snapshot HTTP approval preflight only.
+#[cfg(test)]
+mod http_draft_approve_prerequisite;
