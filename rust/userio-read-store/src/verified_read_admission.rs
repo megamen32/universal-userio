@@ -72,6 +72,9 @@ pub(crate) enum VerifiedOwnerTarget<'r> {
     CapabilityPreferences {
         query: &'r [(&'r str, &'r str)],
     },
+    ContextPreference {
+        query: &'r [(&'r str, &'r str)],
+    },
     Conversations {
         query: &'r [(&'r str, &'r str)],
     },
@@ -218,6 +221,20 @@ impl<'a> OwnerGetAdmission<'a> for VerifiedReadAdmission<'a, '_> {
             return Err(OwnerReadError::Denied);
         }
         // Display-only; never replace the immutable verified capability facts.
+        Ok(self.owner)
+    }
+
+    fn admit_context_preference(
+        &self,
+        query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        let VerifiedOwnerTarget::ContextPreference { query: bound } = &self.target else {
+            return Err(OwnerReadError::Denied);
+        };
+        if *bound != query {
+            return Err(OwnerReadError::Denied);
+        }
+        // Display-only metadata; neither store nor labels establish authority.
         Ok(self.owner)
     }
 

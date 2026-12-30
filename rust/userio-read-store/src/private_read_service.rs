@@ -10,7 +10,7 @@ use crate::{
     private_read_http::OwnerRouteDependencies,
     read_startup_config::ReadDependencyState,
     read_startup_dependencies::OpenedReadDependencies,
-    verified_raw_read::{serve_verified_raw_read, VerifiedRawReadFact},
+    verified_raw_read::{serve_verified_raw_read_with_context, VerifiedRawReadFact},
     ReadStore,
 };
 
@@ -87,15 +87,20 @@ impl PrivateReadService {
                 phone: effects.phone,
             })
         });
-        serve_verified_raw_read(
+        serve_verified_raw_read_with_context(
             method,
             raw_target,
             fact,
             owner_dependencies,
             Some(self.opened.runtime_identity()),
+            Some(&self.opened),
         )
     }
 }
+
+#[cfg(test)]
+#[path = "private_context_route_tests.rs"]
+mod context_route_tests;
 
 #[cfg(test)]
 mod tests {
