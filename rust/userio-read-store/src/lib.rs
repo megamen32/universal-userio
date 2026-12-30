@@ -290,6 +290,7 @@ mod draft_browser_mark;
 // Private poll observation effect; no writable runtime composition.
 #[allow(dead_code)]
 mod poll_observation_effect;
+mod poll_observation_base_schema;
 mod call_audio_projection;
 // Private phone audio eligibility and archive metadata; no recording availability.
 #[allow(dead_code)]
