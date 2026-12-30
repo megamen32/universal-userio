@@ -1,6 +1,6 @@
 //! Test-only adapter proving parser -> shared digest -> exact SQLite join ->
 //! private verified projection, not a credential boundary or principal grant.
-//! Only a privately owned fresh disposable memory DB can be opened here.
+//! Only privately owned fresh disposable memory or temporary-file fixtures are opened here.
 
 use super::{
     project_web_session, VerifiedWebSessionMatch, WebSessionObservation, WebSessionProjection,
