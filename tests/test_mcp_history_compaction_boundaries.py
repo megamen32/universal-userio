@@ -335,3 +335,359 @@ def test_declared_nested_four_metadata_keys_stay_row_local():
             "transport": "native",
         },
     ]
+
+
+
+def test_declared_nested_six_metadata_keys_stay_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "events": [
+            {
+                "event_id": "e-2",
+                "metadata": {
+                    "source": "sms",
+                    "kind": "group",
+                    "channel": "secondary",
+                    "transport": "fallback",
+                    "account": "secondary-account",
+                    "region": "eu",
+                },
+            },
+            {
+                "event_id": "e-1",
+                "metadata": {
+                    "source": "telegram",
+                    "kind": "direct",
+                    "channel": "primary",
+                    "transport": "native",
+                    "account": "primary-account",
+                    "region": "us",
+                },
+            },
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        {
+            "source": "sms",
+            "kind": "group",
+            "channel": "secondary",
+            "transport": "fallback",
+            "account": "secondary-account",
+            "region": "eu",
+        },
+        {
+            "source": "telegram",
+            "kind": "direct",
+            "channel": "primary",
+            "transport": "native",
+            "account": "primary-account",
+            "region": "us",
+        },
+    ]
+
+
+
+def test_declared_nested_seven_metadata_keys_stay_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "events": [
+            {
+                "event_id": "e-2",
+                "metadata": {
+                    "source": "sms",
+                    "kind": "group",
+                    "channel": "secondary",
+                    "transport": "fallback",
+                    "account": "secondary-account",
+                    "region": "eu",
+                    "provider": "backup",
+                },
+            },
+            {
+                "event_id": "e-1",
+                "metadata": {
+                    "source": "telegram",
+                    "kind": "direct",
+                    "channel": "primary",
+                    "transport": "native",
+                    "account": "primary-account",
+                    "region": "us",
+                    "provider": "official",
+                },
+            },
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        {
+            "source": "sms",
+            "kind": "group",
+            "channel": "secondary",
+            "transport": "fallback",
+            "account": "secondary-account",
+            "region": "eu",
+            "provider": "backup",
+        },
+        {
+            "source": "telegram",
+            "kind": "direct",
+            "channel": "primary",
+            "transport": "native",
+            "account": "primary-account",
+            "region": "us",
+            "provider": "official",
+        },
+    ]
+
+
+def test_declared_nested_eight_metadata_keys_stay_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "events": [
+            {
+                "event_id": "e-2",
+                "metadata": {
+                    "source": "sms",
+                    "kind": "group",
+                    "channel": "secondary",
+                    "transport": "fallback",
+                    "account": "secondary-account",
+                    "region": "eu",
+                    "provider": "backup",
+                    "tenant": "tenant-b",
+                },
+            },
+            {
+                "event_id": "e-1",
+                "metadata": {
+                    "source": "telegram",
+                    "kind": "direct",
+                    "channel": "primary",
+                    "transport": "native",
+                    "account": "primary-account",
+                    "region": "us",
+                    "provider": "official",
+                    "tenant": "tenant-a",
+                },
+            },
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        {
+            "source": "sms",
+            "kind": "group",
+            "channel": "secondary",
+            "transport": "fallback",
+            "account": "secondary-account",
+            "region": "eu",
+            "provider": "backup",
+            "tenant": "tenant-b",
+        },
+        {
+            "source": "telegram",
+            "kind": "direct",
+            "channel": "primary",
+            "transport": "native",
+            "account": "primary-account",
+            "region": "us",
+            "provider": "official",
+            "tenant": "tenant-a",
+        },
+    ]
+
+
+
+def test_declared_nested_eight_metadata_keys_stay_row_local_across_lists_and_order():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {"type": "object", "properties": {"metadata": {"type": "object"}}},
+    )
+    payload = {
+        "claims": [
+            {"event_id": "c-2", "metadata": {"source": "sms", "kind": "group", "channel": "secondary", "transport": "fallback", "account": "secondary-account", "region": "eu", "provider": "backup", "tenant": "tenant-b"}},
+            {"event_id": "c-1", "metadata": {"source": "telegram", "kind": "direct", "channel": "primary", "transport": "native", "account": "primary-account", "region": "us", "provider": "official", "tenant": "tenant-a"}},
+        ],
+        "events": [
+            {"event_id": "e-2", "metadata": {"source": "email", "kind": "broadcast", "channel": "tertiary", "transport": "relay", "account": "tertiary-account", "region": "ap", "provider": "partner", "tenant": "tenant-c"}},
+            {"event_id": "e-1", "metadata": {"source": "matrix", "kind": "room", "channel": "quaternary", "transport": "bridge", "account": "quaternary-account", "region": "sa", "provider": "community", "tenant": "tenant-d"}},
+        ],
+    }
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["claims"]] == [row["metadata"] for row in payload["claims"]]
+    assert [row["metadata"] for row in compact["events"]] == [row["metadata"] for row in payload["events"]]
+
+
+
+def test_declared_nested_nine_metadata_keys_stay_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {
+            "type": "object",
+            "properties": {"metadata": {"type": "object"}},
+        },
+    )
+    payload = {
+        "events": [
+            {
+                "event_id": "e-2",
+                "metadata": {
+                    "source": "sms",
+                    "kind": "group",
+                    "channel": "secondary",
+                    "transport": "fallback",
+                    "account": "secondary-account",
+                    "region": "eu",
+                    "provider": "backup",
+                    "tenant": "tenant-b",
+                    "workspace": "workspace-b",
+                },
+            },
+            {
+                "event_id": "e-1",
+                "metadata": {
+                    "source": "telegram",
+                    "kind": "direct",
+                    "channel": "primary",
+                    "transport": "native",
+                    "account": "primary-account",
+                    "region": "us",
+                    "provider": "official",
+                    "tenant": "tenant-a",
+                    "workspace": "workspace-a",
+                },
+            },
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        payload["events"][0]["metadata"],
+        payload["events"][1]["metadata"],
+    ]
+
+
+def test_declared_nested_ten_metadata_keys_stay_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {"type": "object", "properties": {"metadata": {"type": "object"}}},
+    )
+    payload = {
+        "events": [
+            {
+                "event_id": "e-2",
+                "metadata": {
+                    "source": "sms",
+                    "kind": "group",
+                    "channel": "secondary",
+                    "transport": "fallback",
+                    "account": "secondary-account",
+                    "region": "eu",
+                    "provider": "backup",
+                    "tenant": "tenant-b",
+                    "scope": "external",
+                    "priority": "low",
+                },
+            },
+            {
+                "event_id": "e-1",
+                "metadata": {
+                    "source": "telegram",
+                    "kind": "direct",
+                    "channel": "primary",
+                    "transport": "native",
+                    "account": "primary-account",
+                    "region": "us",
+                    "provider": "official",
+                    "tenant": "tenant-a",
+                    "scope": "internal",
+                    "priority": "high",
+                },
+            },
+        ]
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        payload["events"][0]["metadata"],
+        payload["events"][1]["metadata"],
+    ]
+
+
+def test_declared_nested_eleven_metadata_keys_stay_row_local():
+    spec = ToolSpec(
+        "userio.channels.list",
+        "",
+        {"type": "object", "properties": {"metadata": {"type": "object"}}},
+    )
+    payload = {
+        "events": [
+            {"event_id": "e-2", "metadata": {
+                "source": "sms", "kind": "group", "channel": "secondary",
+                "transport": "fallback", "account": "secondary-account",
+                "region": "eu", "provider": "backup", "tenant": "tenant-b",
+                "workspace": "workspace-b", "visibility": "private",
+                "priority": "low",
+            }},
+            {"event_id": "e-1", "metadata": {
+                "source": "telegram", "kind": "direct", "channel": "primary",
+                "transport": "native", "account": "primary-account",
+                "region": "us", "provider": "official", "tenant": "tenant-a",
+                "workspace": "workspace-a", "visibility": "public",
+                "priority": "high",
+            }},
+        ],
+    }
+
+    compact = compact_mcp_answer("userio.channels.list", payload, tool_specs=[spec])
+    assert "common" not in compact
+    assert [row["metadata"] for row in compact["events"]] == [
+        {
+            "source": "sms", "kind": "group", "channel": "secondary",
+            "transport": "fallback", "account": "secondary-account",
+            "region": "eu", "provider": "backup", "tenant": "tenant-b",
+            "workspace": "workspace-b", "visibility": "private",
+            "priority": "low",
+        },
+        {
+            "source": "telegram", "kind": "direct", "channel": "primary",
+            "transport": "native", "account": "primary-account",
+            "region": "us", "provider": "official", "tenant": "tenant-a",
+            "workspace": "workspace-a", "visibility": "public",
+            "priority": "high",
+        },
+    ]
