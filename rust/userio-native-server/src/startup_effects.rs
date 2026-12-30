@@ -1,0 +1,483 @@
+//! Fixed Telegram worker launch for the existing operator-generated release
+//! configuration. Not reachable from HTTP/CLI, no runtime activation here.
+//! Input is the trusted existing process spec, never a request/env/argv from a
+//! caller. The native image must first provide this exact deployed binary and
+//! the existing operator-bound configuration/identity.
+
+use crate::{
+    owned_child::{ChildAttachError, OwnedChild},
+    worker_lifecycle::{
+        OwnedWorkerHandle, RegistrationError, RejectedWorker, ReplacementTicket, StopClock,
+        WorkerGeneration, WorkerSupervisor,
+    },
+};
+use serde_json::Value;
+use std::{collections::BTreeMap, io, os::unix::process::CommandExt, process::Command};
+
+const ID: &str = "telegram";
+const EXECUTABLE: &str = "/usr/local/bin/userio-telegram-grammers";
+const DEFAULT_CWD: &str = "/opt/universal-userio";
+const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
+struct Credentials {
+    uid: u32,
+    gid: u32,
+    groups: Vec<u32>,
+}
+
+/// Existing release-generator fields; no arbitrary executable or arguments.
+pub(crate) struct TelegramProcessSpec {
+    cwd: String,
+    environment: BTreeMap<String, String>,
+    credentials: Option<Credentials>,
+}
+
+fn numeric(value: &Value) -> Result<u32, &'static str> {
+    value
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or("invalid worker identity")
+}
+
+impl TelegramProcessSpec {
+    /// Translate the already-admitted release spec. The release generator
+    /// emits string-valued environment entries and numeric credentials.
+    /// No file is loaded or inferred, and errors never echo configuration.
+    pub(crate) fn from_existing_process(spec: &Value) -> Result<Self, &'static str> {
+        if spec.get("name").and_then(Value::as_str) != Some(ID)
+            || spec
+                .get("command")
+                .and_then(Value::as_array)
+                .is_none_or(|argv| argv.len() != 1 || argv[0].as_str() != Some(EXECUTABLE))
+        {
+            return Err("not the existing fixed Telegram worker");
+        }
+        let cwd = match spec.get("cwd") {
+            Some(value) => value.as_str().ok_or("invalid worker directory")?,
+            None => DEFAULT_CWD,
+        }
+        .to_owned();
+        let mut environment = BTreeMap::new();
+        if let Some(values) = spec.get("environment") {
+            for (key, value) in values.as_object().ok_or("invalid worker environment")? {
+                environment.insert(
+                    key.clone(),
+                    value
+                        .as_str()
+                        .ok_or("invalid worker environment")?
+                        .to_owned(),
+                );
+            }
+        }
+        environment
+            .entry("PATH".into())
+            .or_insert_with(|| DEFAULT_PATH.into());
+        environment.insert("PYTHONUNBUFFERED".into(), "1".into());
+        let uid = spec.get("uid").map(numeric).transpose()?.unwrap_or(0);
+        let credentials = if uid == 0 {
+            None
+        } else {
+            let gid = spec.get("gid").map(numeric).transpose()?.unwrap_or(uid);
+            let groups = match spec.get("groups") {
+                Some(values) => values
+                    .as_array()
+                    .ok_or("invalid worker groups")?
+                    .iter()
+                    .map(numeric)
+                    .collect::<Result<Vec<_>, _>>()?,
+                None => Vec::new(),
+            };
+            Some(Credentials { uid, gid, groups })
+        };
+        Ok(Self {
+            cwd,
+            environment,
+            credentials,
+        })
+    }
+
+    /// Preserve Popen's explicit environment, working directory, new session,
+    /// and existing root-to-worker identity drop. An already unprivileged
+    /// supervisor does not acquire or switch privileges (legacy condition).
+    fn command(&self, parent_uid: u32) -> Command {
+        let mut command = Command::new(EXECUTABLE);
+        command
+            .current_dir(&self.cwd)
+            .env_clear()
+            .envs(&self.environment);
+        let drop_identity = self
+            .credentials
+            .as_ref()
+            .filter(|_| parent_uid == 0)
+            .map(|credentials| (credentials.uid, credentials.gid, credentials.groups.clone()));
+        // SAFETY: this closure executes only in the forked child before exec.
+        // Capture owned values first; only fixed signal-safe system calls and
+        // errno conversion occur inside. No shell, allocation, or parent
+        // identity changes. Supplementary groups precede dropping gid/uid.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if let Some((uid, gid, groups)) = &drop_identity {
+                    if libc::syscall(libc::SYS_setgroups, groups.len(), groups.as_ptr()) != 0
+                        || libc::setgid(*gid) != 0
+                        || libc::setuid(*uid) != 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        command
+    }
+}
+
+enum LaunchError<U> {
+    Spawn(io::Error),
+    Unattached(U),
+}
+
+fn launch_telegram(
+    spec: &TelegramProcessSpec,
+) -> Result<OwnedChild, LaunchError<ChildAttachError>> {
+    // SAFETY: read the existing real supervisor UID; no privilege change.
+    let uid = unsafe { libc::getuid() };
+    let child = spec.command(uid).spawn().map_err(LaunchError::Spawn)?;
+    OwnedChild::attach(child).map_err(LaunchError::Unattached)
+}
+
+/// A failed spawn has no child; an attachment/adoption failure retains the
+/// actual returned handle and pending reservation until the caller reaps it.
+pub(crate) enum StartError<H, U> {
+    Registration(RegistrationError),
+    Spawn(io::Error),
+    Resolution {
+        cause: io::Error,
+        reason: RegistrationError,
+        ticket: Option<ReplacementTicket>,
+    },
+    Unattached {
+        child: U,
+        ticket: Option<ReplacementTicket>,
+    },
+    Rejected {
+        worker: RejectedWorker<H>,
+        ticket: Option<ReplacementTicket>,
+    },
+}
+
+pub(crate) fn start_telegram<C: StopClock>(
+    supervisor: &mut WorkerSupervisor<OwnedChild, C>,
+    spec: &TelegramProcessSpec,
+) -> Result<(), StartError<OwnedChild, ChildAttachError>> {
+    start_with(supervisor, spec, None, launch_telegram)
+}
+
+pub(crate) fn restart_telegram<C: StopClock>(
+    supervisor: &mut WorkerSupervisor<OwnedChild, C>,
+    spec: &TelegramProcessSpec,
+    generation: &WorkerGeneration,
+) -> Result<(), StartError<OwnedChild, ChildAttachError>> {
+    start_with(supervisor, spec, Some(generation), launch_telegram)
+}
+
+/// Shared real effect path, with a private fake launcher for deterministic
+/// fixtures. The existing supervisor reserves before calling the launcher.
+fn start_with<H: OwnedWorkerHandle, C: StopClock, U>(
+    supervisor: &mut WorkerSupervisor<H, C>,
+    spec: &TelegramProcessSpec,
+    generation: Option<&WorkerGeneration>,
+    launch: impl FnOnce(&TelegramProcessSpec) -> Result<H, LaunchError<U>>,
+) -> Result<(), StartError<H, U>> {
+    let ticket = match generation {
+        Some(generation) => Some(
+            supervisor
+                .reserve_replacement(ID, generation)
+                .map_err(StartError::Registration)?,
+        ),
+        None => {
+            supervisor
+                .reserve_initial(ID)
+                .map_err(StartError::Registration)?;
+            None
+        }
+    };
+    match launch(spec) {
+        Ok(handle) => {
+            let registered = match &ticket {
+                Some(ticket) => supervisor.register_replacement(ticket, handle),
+                None => supervisor.register_reserved_initial(ID, handle),
+            };
+            registered.map_err(|worker| {
+                supervisor.request_shutdown();
+                StartError::Rejected { worker, ticket }
+            })
+        }
+        Err(LaunchError::Spawn(cause)) => {
+            let resolved = match &ticket {
+                Some(ticket) => supervisor.cancel_replacement(ticket),
+                None => supervisor.resolve_initial_failure(ID),
+            };
+            // Legacy initial/restart start error raises and enters shutdown.
+            supervisor.request_shutdown();
+            match resolved {
+                Ok(()) => Err(StartError::Spawn(cause)),
+                Err(reason) => Err(StartError::Resolution {
+                    cause,
+                    reason,
+                    ticket,
+                }),
+            }
+        }
+        Err(LaunchError::Unattached(child)) => {
+            supervisor.request_shutdown();
+            // The returned child is still owned by the caller; never mark
+            // this startup resolved until actual reap.
+            Err(StartError::Unattached { child, ticket })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    #[derive(Default)]
+    struct State {
+        exit: Cell<Option<bool>>,
+        dropped: Cell<usize>,
+    }
+
+    struct Fake(Rc<State>);
+    impl OwnedWorkerHandle for Fake {
+        fn try_reap(&mut self) -> io::Result<Option<bool>> {
+            Ok(self.0.exit.get())
+        }
+        fn request_graceful_stop(&mut self) -> io::Result<()> {
+            panic!("no actual stop expected")
+        }
+        fn force_stop(&mut self) -> io::Result<()> {
+            panic!("no actual stop expected")
+        }
+    }
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.0.dropped.set(self.0.dropped.get() + 1);
+        }
+    }
+
+    struct Clock(Rc<Cell<Duration>>);
+    impl StopClock for Clock {
+        fn now(&self) -> Duration {
+            self.0.get()
+        }
+        fn sleep(&mut self, time: Duration) {
+            self.0.set(self.0.get() + time);
+        }
+    }
+
+    fn supervisor() -> (WorkerSupervisor<Fake, Clock>, Rc<Cell<Duration>>) {
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        (
+            WorkerSupervisor::with_clock(vec![ID.to_owned()], ID, Clock(clock.clone())).unwrap(),
+            clock,
+        )
+    }
+
+    fn spec() -> TelegramProcessSpec {
+        let value: Value = serde_json::from_str(include_str!(
+            "../../../deploy/containers/telegram-rust.process.example.json"
+        ))
+        .unwrap();
+        TelegramProcessSpec::from_existing_process(&value)
+            .ok()
+            .unwrap()
+    }
+
+    fn generation(supervisor: &WorkerSupervisor<Fake, Clock>) -> WorkerGeneration {
+        supervisor.report().workers[0].generation.clone().unwrap()
+    }
+
+    #[test]
+    fn exact_existing_command_defaults_and_configures_without_launch() {
+        let spec = spec();
+        let command = spec.command(0);
+        assert_eq!(command.get_program(), EXECUTABLE);
+        assert_eq!(command.get_args().count(), 0);
+        assert_eq!(
+            command.get_current_dir(),
+            Some(std::path::Path::new(DEFAULT_CWD))
+        );
+        assert_eq!(spec.environment.get("PATH").unwrap(), DEFAULT_PATH);
+        assert_eq!(spec.environment.get("PYTHONUNBUFFERED").unwrap(), "1");
+        assert_eq!(command.get_envs().count(), 3); // example journal + two defaults
+        let credentials = spec.credentials.as_ref().unwrap();
+        assert_eq!((credentials.uid, credentials.gid), (1000, 1000));
+        assert!(credentials.groups.is_empty());
+        let synthetic = TelegramProcessSpec::from_existing_process(&json!({
+            "name": ID, "command": [EXECUTABLE], "cwd": "/fixture",
+            "uid": 1000, "gid": 1001, "groups": [1002],
+            "environment": {"PATH": "/fixture/bin", "PYTHONUNBUFFERED": "old"}
+        }))
+        .ok()
+        .unwrap();
+        assert_eq!(synthetic.environment.get("PATH").unwrap(), "/fixture/bin");
+        assert_eq!(synthetic.environment.get("PYTHONUNBUFFERED").unwrap(), "1");
+        assert_eq!(synthetic.credentials.as_ref().unwrap().groups, [1002]);
+        assert!(TelegramProcessSpec::from_existing_process(&json!({
+            "name": ID, "command": [EXECUTABLE, "unexpected"]
+        }))
+        .is_err());
+        assert!(TelegramProcessSpec::from_existing_process(&json!({
+            "name": "unknown", "command": [EXECUTABLE]
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn starts_once_and_restarts_only_owned_reaped_generation_after_delay() {
+        let (mut supervisor, clock) = supervisor();
+        let spec = spec();
+        let first = Rc::new(State::default());
+        let launches = Cell::new(0);
+        assert!(start_with(&mut supervisor, &spec, None, |_| {
+            launches.set(launches.get() + 1);
+            Ok::<_, LaunchError<()>>(Fake(first.clone()))
+        })
+        .is_ok());
+        let prior = generation(&supervisor);
+        let duplicate = start_with(
+            &mut supervisor,
+            &spec,
+            None,
+            |_| -> Result<Fake, LaunchError<()>> { panic!("duplicate initial launch") },
+        );
+        assert!(matches!(
+            duplicate,
+            Err(StartError::Registration(
+                RegistrationError::AlreadyRegistered
+            ))
+        ));
+        let denied = start_with(
+            &mut supervisor,
+            &spec,
+            Some(&prior),
+            |_| -> Result<Fake, LaunchError<()>> { panic!("prior active") },
+        );
+        assert!(matches!(
+            denied,
+            Err(StartError::Registration(RegistrationError::NotReaped))
+        ));
+        first.exit.set(Some(false));
+        supervisor.reconcile().unwrap();
+        let premature = start_with(
+            &mut supervisor,
+            &spec,
+            Some(&prior),
+            |_| -> Result<Fake, LaunchError<()>> { panic!("backoff") },
+        );
+        assert!(matches!(
+            premature,
+            Err(StartError::Registration(RegistrationError::Backoff { .. }))
+        ));
+        clock.set(Duration::from_secs(3));
+        let next = Rc::new(State::default());
+        assert!(start_with(&mut supervisor, &spec, Some(&prior), |_| {
+            launches.set(launches.get() + 1);
+            Ok::<_, LaunchError<()>>(Fake(next.clone()))
+        })
+        .is_ok());
+        assert_eq!(launches.get(), 2);
+        assert_eq!(first.dropped.get(), 1);
+        assert_eq!(generation(&supervisor).number(), 2);
+    }
+
+    #[test]
+    fn failed_initial_launch_enters_shutdown_without_unowned_child() {
+        let (mut supervisor, _) = supervisor();
+        let spec = spec();
+        let failure = start_with(&mut supervisor, &spec, None, |_| {
+            Err::<Fake, _>(LaunchError::<()>::Spawn(io::Error::other(
+                "fixture failure",
+            )))
+        });
+        assert!(matches!(failure, Err(StartError::Spawn(_))));
+        assert!(supervisor.stop().unwrap().clean());
+        let denied = start_with(
+            &mut supervisor,
+            &spec,
+            None,
+            |_| -> Result<Fake, LaunchError<()>> { panic!("stopping") },
+        );
+        assert!(matches!(
+            denied,
+            Err(StartError::Registration(RegistrationError::Stopping))
+        ));
+    }
+
+    #[test]
+    fn attachment_failure_retains_owned_handle_and_initial_pending() {
+        let (mut supervisor, _) = supervisor();
+        let state = Rc::new(State::default());
+        let failure = start_with(&mut supervisor, &spec(), None, |_| {
+            Err::<Fake, _>(LaunchError::Unattached(Fake(state.clone())))
+        });
+        let Err(StartError::Unattached {
+            child: mut owned,
+            ticket: None,
+        }) = failure
+        else {
+            panic!("must retain unattached owned handle")
+        };
+        let report = supervisor.stop().unwrap();
+        assert!(!report.complete());
+        assert!(!report.clean());
+        assert!(report.workers[0].initial_start_pending);
+        assert_eq!(state.dropped.get(), 0);
+        // Caller reconciles the returned child, then resolves the reservation.
+        state.exit.set(Some(false));
+        assert_eq!(owned.try_reap().unwrap(), Some(false));
+        drop(owned);
+        supervisor.resolve_initial_failure(ID).unwrap();
+        assert!(supervisor.stop().unwrap().complete());
+        assert_eq!(state.dropped.get(), 1);
+    }
+
+    #[test]
+    fn attachment_failure_during_restart_retains_exact_reservation() {
+        let (mut supervisor, clock) = supervisor();
+        let spec = spec();
+        let first = Rc::new(State::default());
+        assert!(start_with(&mut supervisor, &spec, None, |_| {
+            Ok::<_, LaunchError<Fake>>(Fake(first.clone()))
+        })
+        .is_ok());
+        let prior = generation(&supervisor);
+        first.exit.set(Some(false));
+        supervisor.reconcile().unwrap();
+        clock.set(Duration::from_secs(3));
+        let state = Rc::new(State::default());
+        let failure = start_with(&mut supervisor, &spec, Some(&prior), |_| {
+            Err::<Fake, _>(LaunchError::Unattached(Fake(state.clone())))
+        });
+        let Err(StartError::Unattached {
+            child: mut owned,
+            ticket: Some(ticket),
+        }) = failure
+        else {
+            panic!("must retain owned handle and exact ticket")
+        };
+        assert_eq!(generation(&supervisor), prior);
+        assert!(!supervisor.stop().unwrap().complete());
+        state.exit.set(Some(false));
+        assert_eq!(owned.try_reap().unwrap(), Some(false));
+        drop(owned);
+        supervisor.cancel_replacement(&ticket).unwrap();
+        assert!(supervisor.stop().unwrap().complete());
+        assert_eq!(state.dropped.get(), 1);
+    }
+}

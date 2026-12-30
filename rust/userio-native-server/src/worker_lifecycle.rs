@@ -231,6 +231,7 @@ pub struct WorkerReport {
     pub id: String,
     pub generation: Option<WorkerGeneration>,
     pub replacement_pending: bool,
+    pub initial_start_pending: bool,
     pub status: WorkerStatus,
 }
 
@@ -243,6 +244,7 @@ impl SupervisorReport {
     pub fn complete(&self) -> bool {
         self.workers.iter().all(|row| {
             !row.replacement_pending
+                && !row.initial_start_pending
                 && matches!(
                     row.status,
                     WorkerStatus::NotStarted | WorkerStatus::Owned(StopOutcome::Exited { .. })
@@ -253,6 +255,7 @@ impl SupervisorReport {
     pub fn clean(&self) -> bool {
         self.workers.iter().all(|row| {
             !row.replacement_pending
+                && !row.initial_start_pending
                 && match row.status {
                     WorkerStatus::NotStarted => true,
                     WorkerStatus::Owned(outcome) => outcome.clean(),
@@ -272,6 +275,7 @@ pub enum RegistrationError {
     Backoff { remaining: Duration },
     RestartLimit,
     PendingReplacement,
+    PendingInitial,
     InvalidTicket,
     GenerationExhausted,
 }
@@ -300,6 +304,7 @@ struct WorkerSlot<H> {
     observed_exit: Option<Duration>,
     starts: VecDeque<Duration>,
     pending_attempt: Option<u64>,
+    initial_pending: bool,
 }
 
 impl<H: OwnedWorkerHandle> WorkerSlot<H> {
@@ -324,6 +329,7 @@ impl<H: OwnedWorkerHandle> WorkerSlot<H> {
         self.generation = Some(WorkerGeneration::new(number));
         self.observed_exit = None;
         self.pending_attempt = None;
+        self.initial_pending = false;
     }
 }
 
@@ -381,6 +387,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                     observed_exit: None,
                     starts: VecDeque::new(),
                     pending_attempt: None,
+                    initial_pending: false,
                 })
                 .collect(),
             primary,
@@ -396,6 +403,12 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
         let reason = if self.stopping {
             RegistrationError::Stopping
         } else if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
+            if slot.initial_pending {
+                return Err(RejectedWorker {
+                    reason: RegistrationError::PendingInitial,
+                    handle,
+                });
+            }
             if slot.lifecycle.is_none() {
                 // The caller already owns this first successfully started
                 // worker. All subsequent startup attempts are reserved first.
@@ -408,6 +421,66 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
             RegistrationError::UnknownWorker
         };
         Err(RejectedWorker { reason, handle })
+    }
+
+    /// Reserve an initial start before the fixed private launch effect.
+    /// No arbitrary command or process is accepted here.
+    pub(crate) fn reserve_initial(&mut self, id: &str) -> Result<(), RegistrationError> {
+        if self.stopping {
+            return Err(RegistrationError::Stopping);
+        }
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.id == id)
+            .ok_or(RegistrationError::UnknownWorker)?;
+        if slot.lifecycle.is_some() {
+            return Err(RegistrationError::AlreadyRegistered);
+        }
+        if slot.initial_pending {
+            return Err(RegistrationError::PendingInitial);
+        }
+        slot.initial_pending = true;
+        slot.starts.push_back(self.clock.now());
+        Ok(())
+    }
+
+    pub(crate) fn register_reserved_initial(
+        &mut self,
+        id: &str,
+        handle: H,
+    ) -> Result<(), RejectedWorker<H>> {
+        let reason = if self.stopping {
+            RegistrationError::Stopping
+        } else if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
+            if slot.initial_pending && slot.lifecycle.is_none() {
+                slot.install(handle, 1);
+                return Ok(());
+            }
+            RegistrationError::InvalidTicket
+        } else {
+            RegistrationError::UnknownWorker
+        };
+        Err(RejectedWorker { reason, handle })
+    }
+
+    /// The caller resolves only a failed launch with no child, or an already
+    /// reaped child returned by attachment/adoption failure.
+    pub(crate) fn resolve_initial_failure(&mut self, id: &str) -> Result<(), RegistrationError> {
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.id == id)
+            .ok_or(RegistrationError::UnknownWorker)?;
+        if !slot.initial_pending {
+            return Err(RegistrationError::InvalidTicket);
+        }
+        slot.initial_pending = false;
+        Ok(())
+    }
+
+    pub(crate) fn request_shutdown(&mut self) {
+        self.stopping = true;
     }
 
     /// Reconcile the current handle first, then reserve once per observed
@@ -530,6 +603,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                     id: slot.id.clone(),
                     generation: slot.generation.clone(),
                     replacement_pending: slot.pending_attempt.is_some(),
+                    initial_start_pending: slot.initial_pending,
                     status: slot
                         .lifecycle
                         .as_ref()

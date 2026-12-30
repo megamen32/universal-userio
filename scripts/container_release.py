@@ -96,6 +96,9 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/core_read_schema.rs',
     'rust/userio-read-store/src/core_read_schema_tests.rs',
     'rust/userio-read-store/src/cursor_reads.rs',
+    'rust/userio-read-store/src/draft_add_text.rs',
+    'rust/userio-read-store/src/draft_add_text_alias.sql',
+    'rust/userio-read-store/src/draft_add_text_insert.sql',
     'rust/userio-read-store/src/draft_approval_prerequisite.rs',
     'rust/userio-read-store/src/draft_approved_replay_fixture.rs',
     'rust/userio-read-store/src/draft_browser_mark.rs',
@@ -289,6 +292,7 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/main.rs',
     'rust/userio-native-server/src/worker_lifecycle.rs',
     'rust/userio-native-server/src/owned_child.rs',
+    'rust/userio-native-server/src/startup_effects.rs',
     NATIVE_READ_STORE_MARKER,
 ) + BACKEND_NATIVE_READ_STORE_HASH_PATHS
 BACKEND_NATIVE_CORE_HASH_PATHS = (

@@ -6,6 +6,8 @@ pub use read_store_startup::BootstrapRuntime;
 
 #[cfg(target_os = "linux")]
 pub mod owned_child;
+#[cfg(target_os = "linux")]
+mod startup_effects;
 pub mod worker_lifecycle;
 
 #[derive(Debug, PartialEq)]

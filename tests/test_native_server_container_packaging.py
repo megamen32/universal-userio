@@ -23,6 +23,7 @@ SOURCES = (
     "rust/userio-native-server/src/main.rs",
     "rust/userio-native-server/src/worker_lifecycle.rs",
     "rust/userio-native-server/src/owned_child.rs",
+    "rust/userio-native-server/src/startup_effects.rs",
 )
 NOT_COPIED = ("rust/userio-native-server/tests/transport.rs",
               "rust/userio-native-server/tests/worker_generation.rs",
@@ -231,11 +232,11 @@ def test_marker_gates_historical_manifest_context_and_source_hash_order(tmp_path
         assert container_release.backend_source_target(MARKER) == "/opt/universal-userio/native-core-source/check_userio_native_server.py"
 
 
-@pytest.mark.parametrize("module", ["worker_lifecycle", "owned_child"])
+@pytest.mark.parametrize("module", ["worker_lifecycle", "owned_child", "startup_effects"])
 def test_owned_worker_lifecycle_is_revision_added_source(tmp_path, module):
     path = f"rust/userio-native-server/src/{module}.rs"
     assert (ROOT / path).is_file()
-    assert f"pub mod {module};" in (ROOT / "rust/userio-native-server/src/lib.rs").read_text()
+    assert f"mod {module};" in (ROOT / "rust/userio-native-server/src/lib.rs").read_text()
     assert runtime_release.native_server_source(path)
     assert path in container_release.BACKEND_NATIVE_SERVER_HASH_PATHS
     assert path in container_release.BACKEND_REVISION_ADDED_SOURCES
