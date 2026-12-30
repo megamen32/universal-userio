@@ -27,6 +27,9 @@ mod secretary_schema_migration;
 // Private rollback-only ordinary startup prefix observation.
 #[allow(dead_code)]
 mod ordinary_schema_prefix;
+// Unactivated deterministic SQLite text scalar for isolated fixtures.
+#[allow(dead_code)]
+mod search_text_udf;
 // Unactivated fixed ordinary base table creation; no writable initializer.
 #[allow(dead_code)]
 mod ordinary_message_base_schema;
