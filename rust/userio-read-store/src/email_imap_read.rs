@@ -239,6 +239,41 @@ mod tests {
         }
     }
 
+    struct RejectingFixtureMime;
+
+    impl EmailRfc822Decoder for RejectingFixtureMime {
+        type Error = &'static str;
+
+        fn decode(&mut self, uid: u32, raw: &[u8]) -> Result<EmailHistoryRow<String>, Self::Error> {
+            if raw == b"synthetic decoder rejection" {
+                return Err("fixture decode");
+            }
+            FakeMime.decode(uid, raw)
+        }
+    }
+
+    #[test]
+    fn decoder_error_logs_out_and_next_independent_read_succeeds() {
+        let row: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/email_imap_decode_recovery_v1.json"
+        )).unwrap();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut effect = NativeEmailImapRead::from_existing_transport(
+            FakeFactory { row: row.clone(), calls: Rc::clone(&calls) },
+            RejectingFixtureMime,
+        );
+        assert_eq!(
+            effect.fetch_page(EmailPageRequest { limit: 2 }).unwrap_err(),
+            EmailImapError::Decode("fixture decode")
+        );
+        assert_eq!(serde_json::json!(&*calls.borrow()), row["failed_calls"]);
+        calls.borrow_mut().clear();
+        let next = effect.fetch_one(EmailOneRequest { uid: 3 }).unwrap().unwrap();
+        assert_eq!(next.uid, 3);
+        assert_eq!(next.body, "fixture body");
+        assert_eq!(serde_json::json!(&*calls.borrow()), row["next_calls"]);
+    }
+
     #[test]
     fn actual_native_sdk_entry_uses_new_imap_effect() {
         let cases: Vec<Value> = serde_json::from_str(include_str!("../tests/fixtures/email_imap_read_v1.json")).unwrap();
