@@ -1,3 +1,5 @@
+#![allow(clippy::items_after_test_module)]
+
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use reqwest::blocking::{Client, RequestBuilder};
@@ -18,14 +20,17 @@ use std::{
 use tiny_http::{Header, Method, Request, Response, Server};
 
 mod account;
-mod claim;
-mod discovery;
-mod visibility;
+#[allow(dead_code)]
 mod accounts;
+#[allow(dead_code)]
+mod claim;
+#[allow(dead_code)]
+mod discovery;
 mod events;
 mod format;
-mod links;
+#[allow(dead_code)]
 mod lifecycle;
+mod links;
 mod login;
 mod media;
 mod notices;
@@ -33,6 +38,8 @@ mod page;
 mod profile;
 mod settings;
 mod showcase;
+#[allow(dead_code)]
+mod visibility;
 
 struct AccountApp {
     client: Client,
@@ -353,18 +360,23 @@ struct Router {
 }
 
 impl Router {
-    fn account_for(&self, account_ref: &str) -> Option<&Arc<AccountApp>> {
-        self.accounts.get(account_ref)
-    }
-
     fn answer(&self, req: &mut Request, path: &str) -> (u16, V) {
         if req.method() == &Method::Post && path == "/v1/execute" {
-            if !req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == self.accounts[&self.default].auth) {
+            if !req.headers().iter().any(|h| {
+                h.field.equiv("Authorization")
+                    && h.value.as_str() == self.accounts[&self.default].auth
+            }) {
                 return (401, V::Null);
             }
             let input: V = serde_json::from_reader(req.as_reader()).unwrap_or_default();
-            let Some(account) = input["account_ref"].as_str().and_then(|r| self.accounts.get(r)) else {
-                return (200, json!({"version":1,"request_id":input["request_id"],"ok":false,"error":{"code":"unknown","effect":"none"}}));
+            let Some(account) = input["account_ref"]
+                .as_str()
+                .and_then(|r| self.accounts.get(r))
+            else {
+                return (
+                    200,
+                    json!({"version":1,"request_id":input["request_id"],"ok":false,"error":{"code":"unknown","effect":"none"}}),
+                );
             };
             return (200, account.execute(input));
         }
@@ -381,17 +393,33 @@ mod router_tests {
         cursor: String,
     }
 
-    fn route<'a>(accounts: &'a HashMap<String, Arc<CursorState>>, account_ref: &str) -> Option<&'a Arc<CursorState>> {
+    fn route<'a>(
+        accounts: &'a HashMap<String, Arc<CursorState>>,
+        account_ref: &str,
+    ) -> Option<&'a Arc<CursorState>> {
         accounts.get(account_ref)
     }
 
     #[test]
     fn two_accounts_are_served_by_one_app_with_separate_cursors() {
-        let first = Arc::new(CursorState { cursor: "first-cursor".into() });
-        let second = Arc::new(CursorState { cursor: "second-cursor".into() });
-        let accounts = HashMap::from([(String::from("telegram:1"), first), (String::from("telegram:2"), second)]);
-        assert_eq!(route(&accounts, "telegram:1").unwrap().cursor, "first-cursor");
-        assert_eq!(route(&accounts, "telegram:2").unwrap().cursor, "second-cursor");
+        let first = Arc::new(CursorState {
+            cursor: "first-cursor".into(),
+        });
+        let second = Arc::new(CursorState {
+            cursor: "second-cursor".into(),
+        });
+        let accounts = HashMap::from([
+            (String::from("telegram:1"), first),
+            (String::from("telegram:2"), second),
+        ]);
+        assert_eq!(
+            route(&accounts, "telegram:1").unwrap().cursor,
+            "first-cursor"
+        );
+        assert_eq!(
+            route(&accounts, "telegram:2").unwrap().cursor,
+            "second-cursor"
+        );
     }
 
     #[test]
@@ -467,7 +495,9 @@ fn main() -> Result<()> {
         }
     });
     let app = Router {
-        accounts: [(account_app.account.clone(), account_app.clone())].into_iter().collect(),
+        accounts: [(account_app.account.clone(), account_app.clone())]
+            .into_iter()
+            .collect(),
         default: account_app.account.clone(),
     };
     for mut req in server.incoming_requests() {
