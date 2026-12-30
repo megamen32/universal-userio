@@ -1987,15 +1987,25 @@ class SQLiteUserIOStore:
     ) -> None:
         if not account_id.strip() or not provider.strip() or not credential_ref.strip():
             raise ValueError("account id, provider and credential reference are required")
+        uid, normalized_provider = self._user(user_id), provider.lower()
         with self._lock, self._connection:
+            # Replacing an enrolled account with a different provider is also
+            # an explicit removal of its old provider identity. Preserve the
+            # same durable default-enrollment refusal as delete_account.
+            self._connection.execute(
+                """INSERT OR IGNORE INTO legacy_default_account_enrollments(user_id,provider)
+                SELECT user_id,provider FROM provider_accounts
+                WHERE user_id=? AND id=? AND provider IN ('sms','chatgpt') AND provider<>?""",
+                (uid, account_id, normalized_provider),
+            )
             self._connection.execute(
                 "INSERT OR REPLACE INTO provider_accounts VALUES (?,?,?,?,?,?,?,?)",
                 (
-                    self._user(user_id), account_id, provider.lower(), display_name or account_id,
+                    uid, account_id, normalized_provider, display_name or account_id,
                     int(can_read), int(can_reply), credential_ref, int(enabled),
                 ),
             )
-        self._account_changed(self._user(user_id), account_id)
+        self._account_changed(uid, account_id)
 
     def enroll_legacy_default_account(
         self, *, provider: str, display_name: str, credential_ref: str,
