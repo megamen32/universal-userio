@@ -3,14 +3,22 @@
 //! An exact hit page is NOT a complete /v1/search success: actual coverage and
 //! per-hit workspace policy effects are still mandatory before public output.
 use crate::{
+    search_coverage_projection::{
+        project_search_coverage, CoverageConfiguration, SemanticCoverageFacts, TextCoverageFacts,
+    },
     search_exact_composition::ExactSearchError,
     search_exact_page::ExactTextScope,
     search_request_params::{
-        prepare_text_message_search, SearchMatchType, SearchRequestError, VerifiedSearchQuery,
+        prepare_text_message_search, PreparedTextMessageSearch, SearchMatchType,
+        SearchRequestError, VerifiedSearchQuery,
     },
+    workspace_chat_policy::ReadCapabilityFact,
     AdmittedOwner, ReadStore,
 };
 use serde_json::{json, Value};
+use userio_core::{
+    search_normalized_terms::prepare_normalized_query, search_raw_normalize::normalize_search_text,
+};
 
 /// Intentionally no status/response serialization. The future public envelope
 /// must obtain actual scoped coverage and analysis_policy and correlate them
@@ -55,13 +63,32 @@ pub(crate) fn handle_verified_exact_search<'a, 'r>(
     query: &'r [(&'r str, &'r str)],
     trusted_base_url: &str,
 ) -> PrivateSearchEntryReply<'a, 'r> {
-    let prepared = match prepare_text_message_search(fact, query) {
+    let prepared = match prepare_exact_search(fact, query) {
         Ok(params) => params,
         Err(error) => return request_error(error),
     };
+    execute_prepared_page(store, prepared, query, trusted_base_url)
+}
+
+fn prepare_exact_search<'a, 'r>(
+    fact: VerifiedSearchQuery<'a, 'r>,
+    query: &'r [(&'r str, &'r str)],
+) -> Result<PreparedTextMessageSearch<'a, 'r>, SearchRequestError> {
+    let prepared = prepare_text_message_search(fact, query)?;
     if prepared.match_type != SearchMatchType::Exact {
-        return request_error(SearchRequestError::UnsupportedScopeOrMode);
+        return Err(SearchRequestError::UnsupportedScopeOrMode);
     }
+    Ok(prepared)
+}
+
+/// Only called with the private, already-verified preparation above. Neither
+/// this function nor the envelope below constructs a new admission fact.
+fn execute_prepared_page<'a, 'r>(
+    store: &ReadStore,
+    prepared: PreparedTextMessageSearch<'a, 'r>,
+    query: &'r [(&'r str, &'r str)],
+    trusted_base_url: &str,
+) -> PrivateSearchEntryReply<'a, 'r> {
     let scope = ExactTextScope {
         source: prepared.source.as_deref(),
         account_ref: prepared.account_ref,
@@ -95,6 +122,178 @@ pub(crate) fn handle_verified_exact_search<'a, 'r>(
         results,
     })
 }
+
+/// Download is a separate capability decision. Python defaults it to enabled,
+/// which adds attachment text to exact search. A body-only page may not be
+/// exposed as a complete HTTP envelope unless that decision is verified off.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SearchDownloadCapability {
+    Disabled,
+    Enabled,
+    Unverified,
+}
+
+/// Mandatory independently obtained facts for this exact private request and
+/// opened store. These are existing verified boundary results, never decoded
+/// request parameters. The coverage projector additionally checks owner,
+/// configuration fingerprint, selected scope and freshness.
+pub(crate) struct VerifiedSearchResponseFacts<'s, 'a, 'r, 'c> {
+    pub(crate) store: &'s ReadStore,
+    pub(crate) owner: &'a AdmittedOwner<'a>,
+    pub(crate) decoded_query: &'r [(&'r str, &'r str)],
+    pub(crate) download: SearchDownloadCapability,
+    pub(crate) configuration: CoverageConfiguration<'c>,
+    pub(crate) text: Option<&'c TextCoverageFacts<'c>>,
+    pub(crate) semantic: Option<&'c SemanticCoverageFacts<'c>>,
+    pub(crate) scoped: Option<&'c SemanticCoverageFacts<'c>>,
+}
+
+/// Complete private response body, deliberately not wired to public HTTP or MCP
+/// dispatch. MCP search has different argument, paging and ignored-chat
+/// semantics and is not representable by the GET query admission.
+pub(crate) enum PrivateExactSearchHttpReply {
+    Refused { status: u16, body: Value },
+    Envelope { body: Value },
+}
+
+fn http_refused(status: u16, reason: &str) -> PrivateExactSearchHttpReply {
+    PrivateExactSearchHttpReply::Refused {
+        status,
+        body: json!({"error":reason}),
+    }
+}
+
+fn http_request_error(error: SearchRequestError) -> PrivateExactSearchHttpReply {
+    let (status, reason) = error.response();
+    http_refused(status, reason)
+}
+
+fn http_unavailable() -> PrivateExactSearchHttpReply {
+    http_refused(503, "search unavailable")
+}
+
+/// Supported private GET slice only: indexed exact text messages with
+/// independently verified download-disabled capability. Missing/foreign facts,
+/// attachment/other match modes and policy read failures are explicit refusals.
+/// An empty normalized query still has actual coverage and legacy mode "none".
+/// The existing conservative live-row revalidation may omit a stale index hit
+/// that Python would still display. That is not broad exact-search parity or a
+/// reason to weaken the native revalidation; public activation remains separate.
+pub(crate) fn handle_verified_exact_search_http<'s, 'a, 'r, 'c>(
+    store: &'s ReadStore,
+    fact: VerifiedSearchQuery<'a, 'r>,
+    query: &'r [(&'r str, &'r str)],
+    response_facts: Option<VerifiedSearchResponseFacts<'s, 'a, 'r, 'c>>,
+) -> PrivateExactSearchHttpReply {
+    // Translate the supplied capability for the policy reader, rather than
+    // manufacturing a new authority decision. Preparation still verifies it.
+    let policy_read = if fact.read {
+        ReadCapabilityFact::Enabled
+    } else {
+        ReadCapabilityFact::Disabled
+    };
+    let prepared = match prepare_exact_search(fact, query) {
+        Ok(params) => params,
+        Err(error) => return http_request_error(error),
+    };
+    let Some(facts) = response_facts else {
+        return http_unavailable();
+    };
+    if !std::ptr::eq(store, facts.store)
+        || !std::ptr::eq(prepared.owner, facts.owner)
+        || query != facts.decoded_query
+    {
+        return http_unavailable();
+    }
+    if facts.download != SearchDownloadCapability::Disabled {
+        return http_refused(503, "attachment search unavailable");
+    }
+    let normalized = normalize_search_text(prepared.text);
+    let has_query = match prepare_normalized_query(&normalized) {
+        Ok(Some(terms)) if terms.requires_unindexed() => {
+            return http_request_error(SearchRequestError::UnsupportedScopeOrMode);
+        }
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(_) => return http_unavailable(),
+    };
+    let coverage = match project_search_coverage(
+        prepared.owner,
+        facts.configuration,
+        prepared.conversation_ids.as_deref().unwrap_or(&[]),
+        facts.text,
+        facts.semantic,
+        facts.scoped,
+    ) {
+        Ok(coverage) => coverage,
+        Err(_) => return http_unavailable(),
+    };
+    // This is the existing fixed PUBLIC_WEB_URL for the HTTP route, not a
+    // request-supplied host. The private page keeps live-row revalidation.
+    let pending = match execute_prepared_page(store, prepared, query, "https://msg.bezrabotnyi.com")
+    {
+        PrivateSearchEntryReply::ExactPagePendingEnvelope(pending) => pending,
+        PrivateSearchEntryReply::Refused { status, body } => {
+            return PrivateExactSearchHttpReply::Refused { status, body };
+        }
+    };
+    let mut results = pending.results;
+    for entry in &mut results {
+        let Some(conversation_id) = entry.get("conversation_id").and_then(Value::as_str) else {
+            return http_unavailable();
+        };
+        // A successful prepare_exact_search already checked the trusted read
+        // capability. The policy read is from this same opened store and
+        // exact admitted owner, never a request-supplied policy or principal.
+        let policy = match store.workspace_policy_for_conversation_id(
+            pending.owner,
+            conversation_id,
+            policy_read,
+        ) {
+            Ok(policy) => policy,
+            Err(_) => return http_unavailable(),
+        };
+        // If a conversation changes between page and policy snapshots, do not
+        // attach another conversation/account's policy to these live hits.
+        if [
+            ("conversation_id", "conversation_id"),
+            ("source", "source"),
+            ("account_ref", "account_ref"),
+            ("peer_id", "peer_id"),
+            ("sender", "chat_name"),
+        ]
+        .into_iter()
+        .any(|(hit_key, policy_key)| {
+            let hit = entry.get(hit_key).and_then(Value::as_str);
+            hit.is_none() || hit != policy.get(policy_key).and_then(Value::as_str)
+        }) {
+            return http_unavailable();
+        }
+        let Some(object) = entry.as_object_mut() else {
+            return http_unavailable();
+        };
+        if object.insert("analysis_policy".into(), policy).is_some() {
+            return http_unavailable();
+        }
+    }
+    // Analysis policy is metadata, not a search hit filter: preserve the old
+    // HTTP response even for a hit with analysis_policy.allowed == false.
+    let semantic = if has_query {
+        json!({"available":false,"reason":"not_requested"})
+    } else {
+        json!({"available":false})
+    };
+    PrivateExactSearchHttpReply::Envelope {
+        body: json!({
+            "results":results,"scope":"message","coverage":coverage,"semantic":semantic,
+            "mode_used":if has_query {"text"} else {"none"}
+        }),
+    }
+}
+
+#[cfg(test)]
+#[path = "search_private_http_envelope_tests.rs"]
+mod http_envelope_tests;
 
 #[cfg(test)]
 mod tests {
@@ -250,13 +449,15 @@ mod tests {
     #[test]
     fn actual_exact_page_keeps_verified_owner_filters_and_result_shape() {
         let db = fixture();
-        let cases: Value = Value::Array([
-            include_str!("../tests/fixtures/search_exact_composition.json"),
-            include_str!("../tests/fixtures/search_exact_composition_filters.json"),
-        ]
-        .into_iter()
-        .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
-        .collect());
+        let cases: Value = Value::Array(
+            [
+                include_str!("../tests/fixtures/search_exact_composition.json"),
+                include_str!("../tests/fixtures/search_exact_composition_filters.json"),
+            ]
+            .into_iter()
+            .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
+            .collect(),
+        );
         for case in cases.as_array().unwrap() {
             let owner = AdmittedOwner::from_admission(text(case, "owner")).unwrap();
             let limit = case["limit"].as_i64().unwrap().to_string();
