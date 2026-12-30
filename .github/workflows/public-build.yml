@@ -92,6 +92,7 @@ jobs:
           set -euo pipefail
           cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml
           cargo +1.95.0 test --locked --manifest-path rust/userio-max-adapter/Cargo.toml
+          cargo +1.95.0 test --locked --manifest-path rust/userio-provider-http/Cargo.toml
           python rust/userio-core/tests/fixtures/email_read_adapter_legacy_reference.py
           python rust/userio-core/tests/fixtures/email_read_projection_runtime_reference.py
           python rust/userio-core/tests/fixtures/email_chat_summary_runtime_reference.py
