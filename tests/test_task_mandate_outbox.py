@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from account_bindings import bind_outbox_provider
 from universal_userio.contracts import DeliveryNotSubmittedError
 from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
@@ -186,6 +187,7 @@ def case(tmp_path):
         store, object(), outbox, task_catalog_origin=catalog,
         task_contact_provider_resolvers={PROVIDER: resolver},
     )
+    bind_outbox_provider(service, PROVIDER)
     qualification = service.qualify_task_contact(
         issuer=owner, task_id=TASK, actor_id=ACTOR,
         contact_ref="contact-ref", account_ref=ACCOUNT,
@@ -725,6 +727,7 @@ def _parallel_claim_case(case, separate_connection):
             peer_store, object(), outbox, task_catalog_origin=catalog,
             task_contact_provider_resolvers={PROVIDER: FakeProviderResolver()},
         )
+        bind_outbox_provider(peer, PROVIDER)
         yield peer_store, owner, peer, catalog, outbox, qualification, mandate, authority
     finally:
         peer_store.close()
@@ -859,6 +862,7 @@ def test_restart_never_replays_a_draft_claim(case, state, tmp_path):
             reopened, object(), outbox, task_catalog_origin=catalog,
             task_contact_provider_resolvers={PROVIDER: FakeProviderResolver()},
         )
+        bind_outbox_provider(new_service, PROVIDER)
         new_qualification = TaskContactQualification(
             reopened, catalog_origin=catalog,
             provider_resolvers={PROVIDER: FakeProviderResolver()},
