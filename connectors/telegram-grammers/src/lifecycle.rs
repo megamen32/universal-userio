@@ -206,6 +206,7 @@ pub enum Command {
     ReadAckStored(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     TypingStored(crate::store::Config,String,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     GroupCreate(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,crate::group_create::GroupCreateError>>),
+    ForumTopics(crate::store::Config,&'static str,serde_json::Value,oneshot::Sender<Result<serde_json::Value,crate::forum_topics::TopicError>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -425,6 +426,23 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     tokio::time::timeout(std::time::Duration::from_secs(45),
                         crate::group_create::execute(&invoker,session.as_ref(),&config,expected,&input))
                         .await.map_err(|_| "unknown")?
+                }.await;
+                let _=reply.send(result);
+            }
+            Command::ForumTopics(config,operation,input,reply) => {
+                let result=async {
+                    use crate::forum_topics::TopicError;
+                    if !guard.matches(expected) || config.account!=format!("telegram:{expected}") { return Err(TopicError::from("forbidden")) }
+                    let chat=input["conversation_id"].as_str().ok_or("invalid_request")?;
+                    let reference=config.scoped_conversation(chat).map_err(|_| "unavailable")?.ok_or("not_found")?;
+                    crate::forum_topics::channel_peer(&reference.peer_id)?;
+                    let session=session.as_ref().ok_or("unavailable")?;
+                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref(),&reference).await.map_err(|_| "unavailable")?;
+                    let channel=crate::forum_topics::input_channel(peer)?;
+                    // A create past its claim may have reached Telegram: never report it as not sent.
+                    tokio::time::timeout(std::time::Duration::from_secs(45),
+                        crate::forum_topics::run(&invoker,&config,operation,&channel,&input))
+                        .await.map_err(|_| TopicError::from(if operation=="forum_topics.create" {"unknown"} else {"unavailable"}))?
                 }.await;
                 let _=reply.send(result);
             }

@@ -337,13 +337,15 @@ def main() -> None:
     from .account_connections import UserAccountPoller
     connected_poller = UserAccountPoller(service)
     connected_poller.start()
-    # The connected-account lifecycle also owns the inbound Matrix call intake:
-    # an incoming call for an allowed account is answered on the voice host.
+    # Voice workers are optional. Base-only installations must not import or
+    # start any voice component; each worker is gated by its own pure plan.
+    from .voice_runtime import voice_runtime_plan
+    voice_plan = voice_runtime_plan(environment)
     inbound_calls = None
     allowed_accounts = tuple(
         item.strip() for item in
         (environment.get("USERIO_MATRIX_INBOUND_ACCOUNTS", "") or "").split(",") if item.strip())
-    if allowed_accounts:
+    if voice_plan.matrix_inbound:
         from .matrix_inbound_calls import MatrixInboundCallWorker
         inbound_calls = MatrixInboundCallWorker(
             service,
@@ -358,17 +360,19 @@ def main() -> None:
     )
     telegram_delivery_reconciliation.start()
     # Owner question calls: off unless enabled; drains waiting attempts once.
-    from .question_phone_gateway import install as install_question_phone
-    install_question_phone(service, environment)
+    if voice_plan.question_phone:
+        from .question_phone_gateway import install as install_question_phone
+        install_question_phone(service, environment)
     from .webhooks import WebhookDeliveryWorker
     webhook_delivery = WebhookDeliveryWorker(service._store)
     webhook_delivery.start()
     # A backend restart must not abandon a recording the worker is still making.
-    try:
-        from .telemost.meetings import meetings_for
-        meetings_for(service).resume()
-    except Exception:
-        pass
+    if voice_plan.telemost_recorder:
+        try:
+            from .telemost.meetings import meetings_for
+            meetings_for(service).resume()
+        except Exception:
+            pass
     # SIGTERM stops accepting; serve_forever returns and running requests get a
     # bounded drain. A send still running after it stays durably "sending",
     # which reconciliation resolves as unknown and never resends.

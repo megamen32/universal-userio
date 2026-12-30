@@ -4,9 +4,12 @@ import hashlib
 from . import connector_source, stored_account
 from .rust_core_binding import store_read_evaluator
 
-READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation', 'own_profile')
-WRITE = ('delete_own', 'join_group', 'forward', 'set_profile')
-FLAGS = (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts', 'formatting')
+READ = ('account_events', 'reconcile', 'history_page', 'search_groups', 'profile', 'conversation', 'own_profile',
+        'own_showcase')
+WRITE = ('delete_own', 'join_group', 'forward', 'set_profile', 'set_showcase')
+# These concern the account itself and name no chat with a person.
+ACCOUNT_WIDE = ('account_events', 'search_groups', 'own_profile', 'set_profile', 'own_showcase', 'set_showcase')
+FLAGS = (*READ, *WRITE, 'first_contact', 'group_reply', 'read_receipts', 'formatting', 'media_send')
 
 
 def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=False, **data):
@@ -30,12 +33,13 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
     elif operation == 'flags':
         if not registered:
             can = stored_account.offered(api, account_ref)
+            can['media_send'] = writable and sum('media_send' in caps for _, caps in routes) == 1
             return {'ok': True, 'flags': {name: can.get(name, False) for name in FLAGS}}
         flags = {name: sum(name in caps for _, caps in routes) == 1 and (name in READ or name == 'read_receipts' or writable)
                  for name in FLAGS}
         if grant and grant.get('linked'):
             # The core opens a chat by itself; for a person only seen so far it asks who that is.
-            flags.update(set_profile=False, conversation=flags['profile'])
+            flags.update(set_profile=False, set_showcase=False, conversation=flags['profile'])
         return {'ok': True, 'flags': flags}
     elif operation not in READ:
         raise ValueError('unsupported_operation')
@@ -44,7 +48,7 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
         if 'peer_ref' in data and data['peer_ref'] != str(chat['peer_id']):
             raise ValueError('chat_mismatch')
         data['peer_ref'] = str(chat['peer_id'])
-    if operation not in ('account_events', 'search_groups', 'own_profile', 'set_profile') and not data.get('peer_ref'):
+    if operation not in ACCOUNT_WIDE and not data.get('peer_ref'):
         raise ValueError('peer_required')
     if operation in WRITE or operation == 'reconcile':
         key = data.get('request_id')

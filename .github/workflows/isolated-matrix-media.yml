@@ -14,8 +14,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: matrix-media-qa-${{ github.event.pull_request.head.sha || github.sha }}
-  cancel-in-progress: false
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   matrix-media:
     if: github.repository == 'megamen32/universal-userio' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

@@ -9,6 +9,7 @@ READ_ONLY_TOOLS = frozenset({
     'userio.calls.dion.get',
     'userio.messenger.account_read',
     'userio.messenger.events',
+    'userio.messenger.forum_topics.list',
     'userio.messenger.capabilities', 'userio.messenger.history', 'userio.messenger.get', 'userio.messenger.resolve', 'userio.messenger.media',
     "userio.accounts.list", "userio.channels.list", "userio.channels.search",
     "userio.channels.export", "userio.channels.read",
