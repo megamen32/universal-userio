@@ -91,6 +91,9 @@ def test_read_bench_measures_the_old_case_on_the_old_chat(tmp_path):
     old, _ = service.receive(InboxMessage("sms", "o1", "old", "first", 1.0), route_id="sms")
     new, _ = service.receive(InboxMessage("sms", "n1", "new", "second", 9.0), route_id="sms")
     cases = run_read_bench.base_arguments(store, old, new)
+    assert cases["old"]["fetch"]["id"] != cases["new"]["fetch"]["id"]
+    assert cases["old"]["userio.channels.read"]["chat_id"] == old
+    assert cases["new"]["userio.channels.read"]["chat_id"] == new
     for name, key in [("userio.conversation.get", "conversation_id"),
                       ("userio.diagnostic.get", "conversation_id"),
                       ("userio.channels.export", "conversation_id")]:
