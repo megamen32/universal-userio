@@ -139,6 +139,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/draft_rejection_select.sql',
     'rust/userio-read-store/src/draft_rejection_store.rs',
     'rust/userio-read-store/src/draft_rejection_update.sql',
+    'rust/userio-read-store/src/draft_schema_migration.rs',
+    'rust/userio-read-store/src/draft_schema_migration_tests.rs',
     'rust/userio-read-store/src/draft_status_fixture.rs',
     'rust/userio-read-store/src/email_imap_read.rs',
     'rust/userio-read-store/src/email_rfc822_decode.rs',
