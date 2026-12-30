@@ -284,6 +284,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_routing.rs',
     'rust/userio-read-store/src/secretary_store_get.sql',
     'rust/userio-read-store/src/secretary_store_list.sql',
+    'rust/userio-read-store/src/secretary_migration_copy_intermediate_additive.sql',
+    'rust/userio-read-store/src/secretary_migration_copy_pre_additive.sql',
     'rust/userio-read-store/src/secretary_schema_migration.rs',
     'rust/userio-read-store/src/secretary_schema_migration_tests.rs',
     'rust/userio-read-store/src/secretary_store_read.rs',
