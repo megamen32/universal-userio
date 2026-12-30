@@ -238,3 +238,7 @@ mod tests {
 // Disposable read-only fictional identity lookup; no production access.
 #[cfg(test)]
 mod login_identity_lookup;
+
+// Test-only committed historical approval replay metadata.
+#[cfg(test)]
+mod draft_approved_replay_fixture;
