@@ -241,6 +241,40 @@ def test_explicit_legacy_provider_removal_before_config_is_not_undone(tmp_path) 
         store.close()
 
 
+def test_legacy_provider_replacement_before_config_does_not_restore_removed_identity(tmp_path) -> None:
+    from universal_userio.runtime import enroll_configured_legacy_accounts
+    from universal_userio.store import SQLiteUserIOStore
+
+    path = tmp_path / "replacement.sqlite3"
+    environment = {"USERIO_CHATGPT_SESSION_FILE": str(tmp_path / "synthetic-session.json")}
+    store = SQLiteUserIOStore(path)
+    owner = store.default_user_id
+    other, _ = store.create_user("other-fixture", "synthetic-password")
+    for provider in ("sms", "chatgpt"):
+        ref = provider + ":manual"
+        store.register_account(account_id=ref, provider=provider, display_name="old",
+                               can_read=True, can_reply=False, credential_ref="test-binding:old",
+                               user_id=owner)
+        store.register_account(account_id=ref, provider="telegram", display_name="replacement",
+                               can_read=True, can_reply=False, credential_ref="test-binding:replacement",
+                               user_id=owner)
+    replacement = store.accounts(user_id=owner)
+    store.close()
+    store = SQLiteUserIOStore(path)
+    try:
+        enroll_configured_legacy_accounts(store, environment, sms_gateway=object())
+        assert store.accounts(user_id=owner) == replacement
+        assert store.accounts(user_id=other.user_id) == []
+        enroll_configured_legacy_accounts(store, {
+            **environment, "USERIO_SMS_USER_ID": other.user_id,
+            "USERIO_CHATGPT_USER_ID": other.user_id,
+        }, sms_gateway=object())
+        assert {account["id"] for account in store.accounts(user_id=other.user_id)} == {"sms", "chatgpt"}
+        assert store.accounts(user_id=owner) == replacement
+    finally:
+        store.close()
+
+
 def test_legacy_default_enrollment_never_overwrites_same_id_or_other_user(tmp_path) -> None:
     from universal_userio.runtime import enroll_configured_legacy_accounts
     from universal_userio.store import SQLiteUserIOStore
