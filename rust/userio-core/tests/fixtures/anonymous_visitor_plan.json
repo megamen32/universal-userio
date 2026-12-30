@@ -1,0 +1,260 @@
+{
+  "host_cases": [
+    {
+      "name": "default empty config",
+      "config": "",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "allowed": false,
+      "legacy_enabled": false
+    },
+    {
+      "name": "normalized explicit host",
+      "config": "  PORTAL.EXAMPLE.INVALID. , other.example.invalid ",
+      "headers": [
+        "Portal.Example.Invalid.:443"
+      ],
+      "allowed": true,
+      "legacy_enabled": true
+    },
+    {
+      "name": "second explicit host",
+      "config": "portal.example.invalid,other.example.invalid",
+      "headers": [
+        "OTHER.EXAMPLE.INVALID"
+      ],
+      "allowed": true,
+      "legacy_enabled": true
+    },
+    {
+      "name": "exact host not suffix",
+      "config": "portal.example.invalid",
+      "headers": [
+        "x.portal.example.invalid"
+      ],
+      "allowed": false,
+      "legacy_enabled": false
+    },
+    {
+      "name": "wildcard is not allowlist syntax",
+      "config": "*.example.invalid",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "allowed": false,
+      "legacy_enabled": false
+    },
+    {
+      "name": "missing Host",
+      "config": "portal.example.invalid",
+      "headers": [],
+      "allowed": false,
+      "legacy_enabled": false
+    },
+    {
+      "name": "duplicate Host refused",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid",
+        "other.example.invalid"
+      ],
+      "allowed": false,
+      "legacy_enabled": true
+    },
+    {
+      "name": "empty normalized config refused",
+      "config": ".",
+      "headers": [],
+      "allowed": false,
+      "legacy_enabled": true
+    },
+    {
+      "name": "malformed port refused",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid:not-a-port"
+      ],
+      "allowed": false,
+      "legacy_enabled": true
+    },
+    {
+      "name": "userinfo is not a Host authority",
+      "config": "portal.example.invalid",
+      "headers": [
+        "name@portal.example.invalid"
+      ],
+      "allowed": false,
+      "legacy_enabled": true
+    },
+    {
+      "name": "path is not a Host authority",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid/path"
+      ],
+      "allowed": false,
+      "legacy_enabled": true
+    },
+    {
+      "name": "configured IPv6 literal",
+      "config": "2001:DB8::1",
+      "headers": [
+        "[2001:DB8::1]:443"
+      ],
+      "allowed": true,
+      "legacy_enabled": true
+    },
+    {
+      "name": "unbracketed IPv6 is malformed",
+      "config": "2001",
+      "headers": [
+        "2001:db8::1"
+      ],
+      "allowed": false,
+      "legacy_enabled": true
+    },
+    {
+      "name": "trailing root dots normalized",
+      "config": "portal.example.invalid...",
+      "headers": [
+        "PORTAL.EXAMPLE.INVALID..."
+      ],
+      "allowed": true,
+      "legacy_enabled": true
+    }
+  ],
+  "request_cases": [
+    {
+      "name": "disabled host even cached",
+      "config": "portal.example.invalid",
+      "headers": [
+        "other.example.invalid"
+      ],
+      "cookie": "userio_visitor=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "decoded": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "cached": true,
+      "step": "DisabledByHost"
+    },
+    {
+      "name": "existing request cache",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "cookie": "",
+      "decoded": null,
+      "cached": true,
+      "step": "ReuseRequestCache"
+    },
+    {
+      "name": "valid lower bound cookie",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "cookie": "userio_visitor=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "decoded": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "cached": false,
+      "step": "LookupUsingValidCookie"
+    },
+    {
+      "name": "quoted valid upper bound cookie",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "cookie": "userio_visitor=\"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\"",
+      "decoded": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "cached": false,
+      "step": "LookupUsingValidCookie"
+    },
+    {
+      "name": "missing cookie",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "cookie": "other=fixture",
+      "decoded": null,
+      "cached": false,
+      "step": "NeedFreshOpaqueToken"
+    },
+    {
+      "name": "short token",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "cookie": "userio_visitor=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "decoded": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "cached": false,
+      "step": "NeedFreshOpaqueToken"
+    },
+    {
+      "name": "long token",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "cookie": "userio_visitor=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "decoded": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "cached": false,
+      "step": "NeedFreshOpaqueToken"
+    },
+    {
+      "name": "invalid decoded character",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "cookie": "userio_visitor=\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.\"",
+      "decoded": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.",
+      "cached": false,
+      "step": "NeedFreshOpaqueToken"
+    },
+    {
+      "name": "no HTTP trimming",
+      "config": "portal.example.invalid",
+      "headers": [
+        "portal.example.invalid"
+      ],
+      "cookie": "userio_visitor=\" AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \"",
+      "decoded": " AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ",
+      "cached": false,
+      "step": "NeedFreshOpaqueToken"
+    }
+  ],
+  "store_tokens": [
+    {
+      "name": "valid token",
+      "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": true
+    },
+    {
+      "name": "store strips whitespace",
+      "value": "\u001c AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\u001f",
+      "valid": true
+    },
+    {
+      "name": "too short",
+      "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": false
+    },
+    {
+      "name": "too long",
+      "value": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "valid": false
+    },
+    {
+      "name": "invalid punctuation",
+      "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.",
+      "valid": false
+    },
+    {
+      "name": "non-ASCII",
+      "value": "ЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯ",
+      "valid": false
+    }
+  ]
+}
