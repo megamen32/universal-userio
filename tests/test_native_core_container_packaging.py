@@ -307,6 +307,18 @@ class CoreContainerPackaging(unittest.TestCase):
         with patch.object(container_release, 'output', return_value='\n'.join([MARKER, path])):
             self.assertIn(path, container_release.backend_recovery_hash_paths('with-search-presentation', {}))
 
+    def test_search_hit_and_score_are_revision_added_provenance(self):
+        for name in ('search_hit_projection', 'search_score'):
+            with self.subTest(name=name):
+                path = f'rust/userio-core/src/{name}.rs'
+                self.assertIn(path, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+                self.assertIn(path, container_release.BACKEND_REVISION_ADDED_SOURCES)
+                self.assertTrue(container_release.backend_source_target(path).startswith('/opt/universal-userio/native-core-source/'))
+                with patch.object(container_release, 'output', return_value=MARKER):
+                    self.assertNotIn(path, container_release.backend_recovery_hash_paths('before-search-hit', {}))
+                with patch.object(container_release, 'output', return_value='\n'.join([MARKER, path])):
+                    self.assertIn(path, container_release.backend_recovery_hash_paths('with-search-hit', {}))
+
     def test_connector_button_prepare_is_revision_added_provenance(self):
         path = 'connectors/telegram-grammers/src/button_prepare.rs'
         self.assertIn(path, container_release.BACKEND_SOURCE_HASH_PATHS)

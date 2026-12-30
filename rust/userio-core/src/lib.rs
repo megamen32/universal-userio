@@ -9,6 +9,11 @@ mod live_history_identity_plan;
 // Internal pure display projection; no dispatcher activation.
 #[allow(dead_code)]
 mod search_presentation;
+// Internal prepared search result projections; no dispatcher activation.
+#[allow(dead_code)]
+mod search_hit_projection;
+#[allow(dead_code)]
+mod search_score;
 // Internal live-page validation; no command or route until reviewed integration.
 #[allow(dead_code)]
 mod live_history_header;
