@@ -162,6 +162,9 @@ mod draft_expiry_effect;
 // Disposable draft edit composition is a synthetic test only.
 #[cfg(test)]
 mod draft_edit_effect;
+// Disposable test-only distinct DELETE, never a production writer.
+#[cfg(test)]
+mod draft_delete_contract;
 // Private pending list projection after separate verified owner-wide expiry.
 #[allow(dead_code)]
 mod pending_draft_list;
