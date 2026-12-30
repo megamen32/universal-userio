@@ -9,6 +9,12 @@ pub mod mcp_compaction;
 // Private restricted route gates only; no principal construction or admission.
 #[allow(dead_code)]
 mod restricted_route_policy;
+// Pure negative-only observation surface for the receipt-owning read-store.
+// No principal, route admission or capability constructors are exported.
+pub use restricted_route_policy::{
+    observe_stored_http_refusal, observe_stored_mcp_refusal, HttpRestrictionRefusal,
+    RestrictionRefusalObservation, StoredHttpStage, StoredRestrictionScope,
+};
 // Internal live-page identity planning; no dispatcher or store effect.
 #[allow(dead_code)]
 mod live_history_identity_plan;

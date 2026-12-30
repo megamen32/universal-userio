@@ -6,6 +6,10 @@ use crate::private_token_digest::credential_digest;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use userio_core::{
+    observe_stored_http_refusal, observe_stored_mcp_refusal, HttpRestrictionRefusal,
+    RestrictionRefusalObservation, StoredHttpStage, StoredRestrictionScope,
+};
 
 #[derive(Debug)]
 pub(crate) enum StoredTokenError {
@@ -206,6 +210,21 @@ FROM main.api_tokens t JOIN main.users u ON u.id=t.user_id COLLATE BINARY
 WHERE t.id=?1 COLLATE BINARY AND t.token_hash=?3 AND t.revoked_at IS NULL AND t.token_type='access'
   AND t.kind<>'task_mandate' AND (t.expires_at IS NULL OR t.expires_at>?2)";
 
+/// The trusted store must resolve a current matched receipt first. Unlike
+/// NoRefusalObserved, Unavailable means the negative gate did not run at
+/// all. Neither result grants admission or authorizes a route or tool.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StoredGateObservation<T> {
+    Unavailable,
+    Observed(RestrictionRefusalObservation<T>),
+}
+
+#[derive(Debug)]
+pub(crate) enum StoredTokenGateError {
+    StoreMismatch,
+    Verification(StoredTokenError),
+}
+
 /// Receipt bound to exactly the connection which performed bearer matching.
 /// Only this module can construct one. Metadata is not an admitted owner.
 pub(crate) struct VerifiedStoredToken<'s> {
@@ -230,6 +249,69 @@ impl<'s> VerifiedStoredToken<'s> {
     }
     pub(crate) fn metadata(&self) -> &StoredTokenMetadata {
         &self.metadata
+    }
+
+    /// Derive the pure negative-only input only from a freshly rechecked
+    /// matched receipt on the exact same connection. No raw request flags,
+    /// alternate owner, caller-provided capability mask or fallback scope.
+    fn current_gate_scope(
+        &self,
+        connection: &Connection,
+        now: f64,
+    ) -> Result<Option<StoredRestrictionScope>, StoredTokenGateError> {
+        if !std::ptr::eq(self.db, connection) {
+            return Err(StoredTokenGateError::StoreMismatch);
+        }
+        let Some(facts) = self
+            .restriction_facts(now)
+            .map_err(StoredTokenGateError::Verification)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(match facts.metadata().scope() {
+            Scope::PersonalFull => StoredRestrictionScope::PersonalFull,
+            Scope::PersonalReadOnly => StoredRestrictionScope::PersonalReadOnly,
+            Scope::LegacyTelegramAdmin(_) => StoredRestrictionScope::LegacyTelegramAdmin,
+            Scope::MessengerActions(_) => StoredRestrictionScope::MessengerActions,
+            Scope::MeetingRecorder => StoredRestrictionScope::MeetingRecorder,
+            Scope::ScopedMessenger(_) => StoredRestrictionScope::ScopedMessenger,
+            Scope::OAuthUserio => StoredRestrictionScope::OAuthUserio,
+        }))
+    }
+
+    /// The caller's actual legacy boundary must already have selected the
+    /// canonical path and exact outer/authenticated stage. This only records
+    /// a restriction refusal, never an owner, admission or route decision.
+    pub(crate) fn observe_http_refusal(
+        &self,
+        connection: &Connection,
+        now: f64,
+        stage: StoredHttpStage,
+        parsed_path: &str,
+    ) -> Result<StoredGateObservation<HttpRestrictionRefusal>, StoredTokenGateError> {
+        let Some(scope) = self.current_gate_scope(connection, now)? else {
+            return Ok(StoredGateObservation::Unavailable);
+        };
+        Ok(StoredGateObservation::Observed(
+            observe_stored_http_refusal(scope, stage, parsed_path),
+        ))
+    }
+
+    /// Observe only the legacy MCP restricted tail. The original exact
+    /// grants remain on this receipt for later checks; this deliberately
+    /// does not infer a grant, capability, or tool permission from the tail.
+    pub(crate) fn observe_mcp_tail_refusal(
+        &self,
+        connection: &Connection,
+        now: f64,
+        tool_name: &str,
+    ) -> Result<StoredGateObservation<&'static str>, StoredTokenGateError> {
+        let Some(scope) = self.current_gate_scope(connection, now)? else {
+            return Ok(StoredGateObservation::Unavailable);
+        };
+        Ok(StoredGateObservation::Observed(observe_stored_mcp_refusal(
+            scope, tool_name,
+        )))
     }
 
     /// The private counterpart of the existing legacy token restriction
@@ -363,3 +445,7 @@ pub(crate) fn match_stored_bearer<'s>(
 #[cfg(test)]
 #[path = "private_stored_token_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "private_stored_token_gate_tests.rs"]
+mod gate_tests;

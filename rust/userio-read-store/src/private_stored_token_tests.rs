@@ -1,6 +1,6 @@
 use super::*;
 
-fn fixture() -> Connection {
+pub(super) fn fixture() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
        CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
@@ -9,7 +9,7 @@ fn fixture() -> Connection {
     db
 }
 
-fn insert(
+pub(super) fn insert(
     db: &Connection,
     id: &str,
     bearer: &str,

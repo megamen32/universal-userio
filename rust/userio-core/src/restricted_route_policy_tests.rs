@@ -79,3 +79,54 @@ fn missing_principal_is_not_an_authenticated_get() {
         GateDecision::ContinueToNextGate
     );
 }
+
+
+#[test]
+fn stored_scope_negative_bridge_matches_existing_complete_legacy_matrix() {
+    use StoredRestrictionScope::*;
+    let fixture = expected();
+    let masks = fixture["masks"].as_array().unwrap();
+    let profiles = [
+        (PersonalFull, 0),
+        (PersonalReadOnly, 4),
+        (LegacyTelegramAdmin, 6),
+        (MessengerActions, 2),
+        (MeetingRecorder, 1),
+        (ScopedMessenger, 2),
+        (OAuthUserio, 0),
+    ];
+    let stages = [
+        ("GetOuter", StoredHttpStage::GetOuter),
+        ("GetAuthenticated", StoredHttpStage::GetAuthenticated),
+        ("PostOuter", StoredHttpStage::PostOuter),
+        ("PatchOuter", StoredHttpStage::PatchOuter),
+        ("DeleteOuter", StoredHttpStage::DeleteOuter),
+    ];
+    for (stage_name, stage) in stages {
+        for row in fixture["http"][stage_name].as_array().unwrap() {
+            let path = row[0].as_str().unwrap();
+            let outcomes = row[1].as_array().unwrap();
+            for (profile, mask) in profiles {
+                let index = masks.iter().position(|m| m.as_u64() == Some(mask)).unwrap();
+                let actual = match observe_stored_http_refusal(profile, stage, path) {
+                    RestrictionRefusalObservation::Refused(refusal) => {
+                        json!([refusal.status, refusal.error])
+                    }
+                    RestrictionRefusalObservation::NoRefusalObserved => Value::Null,
+                };
+                assert_eq!(actual, outcomes[index], "{stage_name} {path} mask={mask}");
+            }
+        }
+    }
+    for row in fixture["mcp"].as_array().unwrap() {
+        let tool = row[0].as_str().unwrap();
+        let outcomes = row[1].as_array().unwrap();
+        for (profile, mask) in profiles {
+            let actual = match observe_stored_mcp_refusal(profile, tool) {
+                RestrictionRefusalObservation::Refused(reason) => json!(reason),
+                RestrictionRefusalObservation::NoRefusalObserved => Value::Null,
+            };
+            assert_eq!(actual, outcomes[mask as usize], "{tool} mask={mask}");
+        }
+    }
+}
