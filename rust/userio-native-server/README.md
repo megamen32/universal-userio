@@ -5,7 +5,12 @@ It binds only IPv4 loopback, with the explicit CLI `--port <0..65535>`;
 port 0 selects an ephemeral port. No environment fallback, configurable
 bind address, proxy, provider connection, store opening, or credentials.
 After binding, it flushes one listener line on stdout. Normal OS process
-termination stops this stateless bootstrap.
+shutdown on Linux handles SIGTERM/SIGINT even as container PID 1: the signal
+only sets a stop flag, idle receive polls at 100 ms, an already admitted
+synchronous probe completes and the owned listener is dropped. No new request
+is admitted after shutdown is observed. Other platforms explicitly refuse
+startup because this lifecycle is Linux-specific. No provider or store handles
+are composed yet; their drain/cleanup and full readiness remain pending.
 
 - GET /healthz: 200 process liveness only.
 - GET /readyz: 503 unconditionally; the trusted admission and real service
@@ -45,7 +50,7 @@ docker run --rm --network none --read-only userio-native-server-fixture --port 0
 The CLI still requires an explicit port. No port is published or exposed; the
 listener is loopback-only inside the isolated container. The hosted image smoke
 checks the actual PID 1 executable, source and binary receipts, liveness,
-refused data route, and **503 readiness**. This is executable bootstrap
+refused data route, **503 readiness**, and a clean exit on bounded SIGTERM. This is executable bootstrap
 acceptance, not full native UserIO parity, service readiness, an authorized
 production deployment, or a replacement for Python yet. No runtime fallback is
 selected by the image target.

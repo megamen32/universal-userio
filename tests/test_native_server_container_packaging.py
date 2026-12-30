@@ -114,6 +114,11 @@ if args[:2] == ['run','-d']:
     print('fixture-container'); sys.exit(0)
 if args[0] == 'logs':
     print('USERIO_NATIVE_LISTEN=127.0.0.1:12345'); sys.exit(0)
+if args[0] == 'stop':
+    assert args[:3] == ['stop','--time','5']
+    open(os.environ['FIXTURE_STOPPED'],'w').close(); sys.exit(0)
+if args[0] == 'inspect':
+    print('137' if os.environ.get('FIXTURE_FORCED_STOP') else '0'); sys.exit(0)
 if args[0] == 'rm': sys.exit(0)
 assert args[0] == 'exec'
 if '/bin/sh' in args:
@@ -131,9 +136,13 @@ header = 'HTTP/1.1 %d fixture\\r\\nContent-Type: application/json\\r\\nCache-Con
 sys.stdout.buffer.write(header.encode()+raw)
 """)
     fake.chmod(0o755)
-    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
+    stop_marker = tmp_path / "stopped"
+    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], FIXTURE_STOPPED=str(stop_marker))
     cmd = ["sh", str(ROOT / "tests/public_image_smoke.sh"), "native-server", "fictional-image"]
     subprocess.run(cmd, check=True, env=env, capture_output=True, timeout=15)
+    assert stop_marker.is_file(), "native smoke must check graceful stop"
+    killed = subprocess.run(cmd, env=dict(env, FIXTURE_FORCED_STOP="1"), capture_output=True, timeout=15)
+    assert killed.returncode != 0, "forced termination is not graceful"
     failed = subprocess.run(cmd, env=dict(env, FIXTURE_WRONG_READY="1"), capture_output=True, timeout=15)
     assert failed.returncode != 0
 

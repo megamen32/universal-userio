@@ -80,6 +80,8 @@ serves_native_bootstrap() {
     native_request 200 /healthz '{"status":"ok","service":"userio-native-server"}'
     native_request 503 /readyz '{"status":"unavailable","error":"dependencies_unavailable"}'
     native_request 404 /v1/accounts '{"error":"route_not_available"}'
+    docker stop --time 5 "$name" >/dev/null
+    test "$(docker inspect --format '{{.State.ExitCode}}' "$name")" -eq 0
 }
 
 case "$target" in

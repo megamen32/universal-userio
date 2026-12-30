@@ -131,6 +131,8 @@ def smoke(binary):
                 stderr=errors, start_new_session=True,
             )
             pid = None
+            requested_stop = False
+            forced_stop = False
             try:
                 port = wait_for_listener(process, time.monotonic() + 8)
                 pid = native_child(process.pid, binary)
@@ -148,14 +150,18 @@ def smoke(binary):
                 if pid is not None and process.poll() is None:
                     try:
                         os.kill(pid, signal.SIGTERM)
+                        requested_stop = True
                     except ProcessLookupError:
                         pass
                 try:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
+                    forced_stop = True
                     os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=5)
                 process.stdout.close()
+            require(requested_stop and not forced_stop and process.returncode == 0,
+                    "native listener did not exit cleanly after SIGTERM")
         verify_exec_trace(trace, binary)
     digest = hashlib.sha256()
     with binary.open("rb") as stream:
@@ -165,7 +171,7 @@ def smoke(binary):
         "binary_sha256": digest.hexdigest(),
         "process_native_elf": True, "execve_count": 1, "libpython_mapped": False,
         "health": health, "readiness": readiness,
-        "protected_routes_not_activated": True,
+        "protected_routes_not_activated": True, "graceful_sigterm": True,
         "userio_data_read_parity": "pending: no admitted fixture-backed data route in this transport slice",
     }, sort_keys=True))
 

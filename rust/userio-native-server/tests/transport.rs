@@ -57,3 +57,43 @@ fn no_data_route_or_alternate_path_is_admitted() {
         assert_eq!(reply.body, json!({"error":"method_not_allowed"}));
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn real_idle_listener_exits_cleanly_on_term_and_int() {
+    use std::{io::{BufRead, BufReader}, process::{Child, Command, Stdio}, sync::mpsc, thread, time::{Duration, Instant}};
+    struct OwnedChild(Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let mut child = OwnedChild(Command::new(env!("CARGO_BIN_EXE_userio-native-server"))
+            .args(["--port", "0"]).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().expect("start owned fixture"));
+        let output = child.0.stdout.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let mut line = String::new();
+            let result = BufReader::new(output).read_line(&mut line).map(|_| line);
+            let _ = send.send(result);
+        });
+        let listener = receive.recv_timeout(Duration::from_secs(5)).expect("listener timeout").unwrap();
+        assert!(listener.starts_with("USERIO_NATIVE_LISTEN=127.0.0.1:"));
+        assert!(child.0.try_wait().unwrap().is_none());
+        // SAFETY: send a single termination signal to this exact owned child;
+        // before wait/reap its PID cannot be reused by an unrelated process.
+        assert_eq!(unsafe { libc::kill(child.0.id() as libc::pid_t, signal) }, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.0.try_wait().expect("wait owned fixture") {
+                assert!(status.success(), "signal {signal} exited {status}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "signal {signal} did not stop idle listener");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
