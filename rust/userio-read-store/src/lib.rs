@@ -101,6 +101,9 @@ mod http_credential_dispatch;
 // Private planning only; no verified visitor adapter or admission.
 #[allow(dead_code)]
 mod anonymous_visitor_plan;
+// Private existing-visitor reuse transaction; no creation or admission.
+#[allow(dead_code)]
+mod visitor_reuse_effect;
 // Unactivated stored bearer verification and shared digest.
 #[allow(dead_code)]
 mod private_token_digest;
