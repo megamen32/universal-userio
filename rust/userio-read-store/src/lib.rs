@@ -14,6 +14,9 @@ mod message_history;
 mod message_reads;
 mod owner_read_service;
 mod owner_read_router;
+// Private release identity projection, awaiting trusted startup/admission.
+#[allow(dead_code)]
+mod runtime_identity;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;

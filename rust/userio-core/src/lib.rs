@@ -6,6 +6,9 @@ pub mod read_contract;
 // Internal live-page identity planning; no dispatcher or store effect.
 #[allow(dead_code)]
 mod live_history_identity_plan;
+// Internal pure display projection; no dispatcher activation.
+#[allow(dead_code)]
+mod search_presentation;
 // Internal live-page validation; no command or route until reviewed integration.
 #[allow(dead_code)]
 mod live_history_header;
