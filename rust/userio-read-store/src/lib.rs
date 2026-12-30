@@ -209,6 +209,9 @@ mod draft_expiry_effect;
 // Disposable draft edit composition is a synthetic test only.
 #[cfg(test)]
 mod draft_edit_effect;
+// Direct existing body-only edit and separately committed expiry.
+#[allow(dead_code)]
+mod draft_edit_store;
 // Disposable test-only distinct DELETE, never a production writer.
 #[cfg(test)]
 mod draft_delete_contract;

@@ -4,13 +4,13 @@
 //! must supply both already verified exact draft and owner-wide expiry facts.
 
 use crate::{
-    draft_expiry_effect::{apply_existing_owner_expiry, AdmittedDraftExpiry, DraftExpiryError},
+    draft_edit_store::{update_draft, DraftEditStoreError},
+    draft_expiry_effect::{AdmittedDraftExpiry, DraftExpiryError},
     AdmittedOwner,
 };
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection};
 use userio_core::draft_edit_transition::{
-    plan_draft_edit_after_expiry, prepare_draft_edit_body, DraftEditError, DraftEditProjection,
-    DraftEditSnapshot,
+    prepare_draft_edit_body, DraftEditError, DraftEditProjection,
 };
 
 #[derive(Debug)]
@@ -91,47 +91,29 @@ impl DraftEditEffect<'_> {
         raw_body: &str,
         now: f64,
     ) -> Result<DraftEditProjection, DraftEditEffectError> {
-        // Legacy trim/required validation is before any expiry or lookup.
-        let prepared = prepare_draft_edit_body(raw_body)?;
+        // Fixture safety and original validation order remain unchanged.
+        prepare_draft_edit_body(raw_body)?;
         let expiry = expiry.ok_or(DraftEditEffectError::MissingExpiryScope)?;
         if !expiry.matches_owner(admitted.owner) {
             return Err(DraftEditEffectError::ExpiryScopeMismatch);
         }
         let connection = &mut self.fixture.connection;
         require_isolated_memory(connection)?;
-        // Existing expiry is a separate committed owner-wide transaction.
-        // Its successful removal remains committed even if the later edit
-        // is missing, not proposed, loses its CAS or fails commit.
-        apply_existing_owner_expiry(connection, expiry, admitted.owner, now)
-            .map_err(DraftEditEffectError::Expiry)?;
-
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let selected: Option<(String, String, String)> = tx.query_row(
-            "SELECT id,conversation_id,status FROM drafts WHERE user_id=?1 AND id=?2",
-            params![admitted.owner.user_id(), admitted.draft_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        ).optional()?;
-        let row = selected.as_ref().map(|(id, conversation_id, status)| DraftEditSnapshot {
-            id,
-            conversation_id,
-            status,
-        });
-        let plan = plan_draft_edit_after_expiry(prepared, row)?;
-        if plan.id() != admitted.draft_id {
-            return Err(DraftEditEffectError::Plan(DraftEditError::DraftNotFound));
-        }
-        let changed = tx.execute(
-            "UPDATE drafts SET body=?1 WHERE user_id=?2 AND id=?3 AND status=?4",
-            params![plan.body(), admitted.owner.user_id(), plan.id(), plan.expected_status()],
-        )?;
-        if changed != 1 {
-            return Err(DraftEditEffectError::Plan(DraftEditError::OnlyProposed));
-        }
-        // Never project an edit success before SQLite actually commits it.
-        // Failed commit/statement/CAS drops the edit transaction; the prior
-        // owner-wide expiry transaction is intentionally not rolled back.
-        tx.commit()?;
-        Ok(plan.project_observed_edit(changed)?)
+        // Execute the actual translated store transaction, not duplicate it
+        // in a test-only implementation.
+        update_draft(
+            connection,
+            admitted.owner,
+            expiry,
+            admitted.draft_id,
+            raw_body,
+            now,
+        )
+        .map_err(|error| match error {
+            DraftEditStoreError::Plan(error) => DraftEditEffectError::Plan(error),
+            DraftEditStoreError::Expiry(error) => DraftEditEffectError::Expiry(error),
+            DraftEditStoreError::Storage(error) => DraftEditEffectError::Storage(error),
+        })
     }
 }
 
