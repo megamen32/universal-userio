@@ -16,7 +16,10 @@ def result(message_id="synthetic", *, age=None):
     return {"ok": True, "scope": "message", "results": [{
         "message_id": message_id, "conversation_id": "chat", "source": "sms",
         "account_ref": "fixture", "match_type": "exact",
-    }], "coverage": {"text": text}, "mode_used": "text"}
+        "snippet": "fixture text", "score": 1.0, "author": {"id": "peer", "role": "interlocutor"},
+        "provider_message_id": "provider-id", "deep_link": "https://fixture.invalid/app/chat/chat?m=synthetic",
+    }], "coverage": {"text": text}, "mode_used": "text",
+        "semantic": {"available": False, "reason": "not_requested"}, "offset": 0, "limit": 50, "next_offset": 1}
 
 
 def test_signature_ignores_only_coverage_age_and_rejects_empty_or_error_results():
@@ -26,6 +29,22 @@ def test_signature_ignores_only_coverage_age_and_rejects_empty_or_error_results(
         signature({"ok": True, "scope": "message", "results": [], "coverage": {}})
     with pytest.raises(ValueError):
         signature({"ok": False})
+
+
+@pytest.mark.parametrize("change", ["snippet", "score", "author", "provider_message_id", "deep_link",
+                                    "next_offset", "semantic", "extra"])
+def test_signature_detects_every_deterministic_response_change(change):
+    original = result(age=1)
+    altered = result(age=9)
+    if change == "next_offset":
+        del altered["next_offset"]
+    elif change == "semantic":
+        altered["semantic"]["reason"] = "other"
+    elif change == "extra":
+        altered["unexpected_field"] = True
+    else:
+        altered["results"][0][change] = "changed"
+    assert signature(original) != signature(altered)
 
 
 def test_disjoint_profile_uses_self_not_cumulative_and_includes_fetching():
@@ -100,15 +119,33 @@ class Handler(BaseHTTPRequestHandler):
         prefix="attachment" if args["query"] == "кварцитовый" else "exact"
         match="fuzzy" if args["match_type"] == "fuzzy" else "exact"
         db=sqlite3.connect(os.environ["USERIO_DB_PATH"])
-        rows=db.execute("SELECT source,conversation_id,message_id FROM messages WHERE message_id LIKE ? ORDER BY received_at DESC",
+        rows=db.execute("SELECT source,conversation_id,message_id,sender,received_at,body,direction,provider_reply_to,provider_thread_id "
+                        "FROM messages WHERE message_id LIKE ? ORDER BY received_at DESC",
                         (prefix+"-%",)).fetchall()
         count=db.execute("SELECT count(*) FROM messages").fetchone()[0]
         chats=db.execute("SELECT count(*) FROM conversations").fetchone()[0]
         db.close()
-        results=[{"source":source,"account_ref":"","conversation_id":cid if PARITY else "wrong-"+cid,
-                  "message_id":mid,"match_type":match} for source,cid,mid in rows]
+        # Model only this synthetic SMS fixture; no runtime binding, no
+        # transport fallback, no production data. Every presentation field is
+        # independently read or derived from the exact copied fixture rows.
+        results=[{"source":source,"channel":source,"account_ref":"","peer_id":"","display_name":"",
+                  "conversation_id":cid if PARITY else "wrong-"+cid,"message_id":mid,
+                  "sender":sender,"received_at":received,"direction":direction,
+                  "author":{"id":sender,"name":sender,"username":"","first_name":"","last_name":"","role":"interlocutor"},
+                  "provider_message_id":"","thread_id":thread,"reply_to_provider_message_id":reply,
+                  "snippet":body,"match_type":match,"score":0.5 if match=="fuzzy" else 1.0,
+                  "deep_link":"https://msg.bezrabotnyi.com/app/chat/"+cid+"?m="+mid,
+                  "provider_link":""} for source,cid,mid,sender,received,body,direction,reply,thread in rows]
         response={"ok":True,"scope":"message","mode_used":"text","results":results,
-                  "coverage":{"text":{"messages":count,"conversations":chats,"exact":True}}}
+                  "coverage":{"text":{"messages":count,"conversations":chats,"exact":True}},
+                  "semantic":{"available":False,"reason":"not_requested"},
+                  "offset":0,"limit":args["limit"],"next_offset":len(results)}
+        if CHANGE == "snippet":
+            results[0]["snippet"]="wrong snippet"
+        elif CHANGE == "missing_snippet":
+            del results[0]["snippet"]
+        elif CHANGE == "next_offset":
+            del response["next_offset"]
         self.reply({"jsonrpc":"2.0","id":1,"result":{"isError":False,"structuredContent":response}})
 server=HTTPServer(("127.0.0.1",0),Handler)
 print("USERIO_NATIVE_LISTEN=127.0.0.1:"+str(server.server_port),flush=True)
@@ -116,10 +153,10 @@ server.serve_forever()
 """
 
 
-def fake_standalone(tmp_path, *, ready=True, service="userio-native-server", search=True, parity=True):
+def fake_standalone(tmp_path, *, ready=True, service="userio-native-server", search=True, parity=True, change=None):
     import sys
     binary = tmp_path / "fake"
-    binary.write_text(f"#!{sys.executable}\nREADY={ready!r}\nSERVICE={service!r}\nSEARCH={search!r}\nPARITY={parity!r}\n" + FAKE)
+    binary.write_text(f"#!{sys.executable}\nREADY={ready!r}\nSERVICE={service!r}\nSEARCH={search!r}\nPARITY={parity!r}\nCHANGE={change!r}\n" + FAKE)
     binary.chmod(0o700)
     return binary
 
@@ -160,6 +197,16 @@ def test_standalone_results_from_wrong_identity_fail_cross_process_parity(tmp_pa
     external = bench["standalone_worker"](snapshot, 1, 1, binary)
     with pytest.raises(ValueError, match="search parity mismatch"):
         bench["compare_cases"](python, external)
+
+
+@pytest.mark.parametrize("change", ["snippet", "missing_snippet", "next_offset"])
+def test_standalone_presentation_or_pagination_mismatch_fails_against_python(tmp_path, monkeypatch, change):
+    monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "python")
+    snapshot = bench["build_fixture"](tmp_path / "fixture.sqlite3", 1)
+    python = bench["worker"](snapshot, 1, 1, "python")
+    external = bench["standalone_worker"](snapshot, 1, 1, fake_standalone(tmp_path, change=change))
+    with pytest.raises(ValueError, match="search parity mismatch"):
+        pair(python, external)
 
 
 @pytest.mark.parametrize("base", ["https://127.0.0.1:1234", "http://localhost:1234",

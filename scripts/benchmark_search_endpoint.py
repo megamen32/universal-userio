@@ -61,20 +61,29 @@ def signature(payload):
     text = coverage.get("text")
     if not isinstance(text, dict) or type(text.get("messages")) is not int or type(text.get("conversations")) is not int:
         raise ValueError("missing text coverage")
-    # Age is clock-dependent. Preserve every other coverage field, including
-    # semantic/scope counts if present, plus ordered source-qualified hit IDs.
+    # Coverage age is clock-dependent. Preserve every other field in the
+    # structured response, including all hit contents, ordered results,
+    # links, unknown/new fields, semantic status and pagination.
     coverage = {key: {k: v for k, v in value.items() if k != "age_seconds"}
                 if isinstance(value, dict) else value for key, value in coverage.items()}
     keys = ("source", "account_ref", "conversation_id", "message_id", "match_type")
     identities = []
     for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("invalid search hit")
         identity = [row.get(k) for k in keys]
         if not all(isinstance(part, str) for part in identity) or not identity[2] or not identity[3]:
             raise ValueError("missing hit identity")
         identities.append(identity)
     if len({tuple(row[:4]) for row in identities}) != len(identities):
         raise ValueError("duplicate search hits")
-    return {"count": len(rows), "ids": identities, "coverage": coverage}
+    # Sorting object keys does not reorder hit arrays or mask missing fields;
+    # canonical JSON also distinguishes booleans from numeric fields. The
+    # measured HTTP wall time has already ended before this comparison.
+    response = json.dumps({**payload, "coverage": coverage}, sort_keys=True,
+                          ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return {"count": len(rows), "ids": identities, "coverage": coverage,
+            "response_json": response}
 
 
 def partition_profile(stats):
