@@ -12,7 +12,7 @@ pub(crate) struct SearchPresentation {
     pub(crate) deep_link: String,
 }
 
-fn channel(source: &str) -> &str {
+pub(crate) fn channel(source: &str) -> &str {
     let prefix = source.split_once(':').map_or(source, |(prefix, _)| prefix);
     if matches!(prefix, "gmail" | "mail" | "email" | "telegram" | "vk" |
                 "max" | "sms" | "chatgpt" | "whatsapp" | "matrix") {
