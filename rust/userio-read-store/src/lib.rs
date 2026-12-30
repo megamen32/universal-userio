@@ -9,6 +9,9 @@ use std::{path::Path, time::Duration};
 // Private fixed index migration stage; global marker awaits writable owner phase proof.
 #[allow(dead_code)]
 mod sqlite_index_overhead_migration;
+// Private additive workspace flag stage; the later policy phase remains separate.
+#[allow(dead_code)]
+mod workspace_events_additive_migration;
 mod accounts;
 mod conversation_identity;
 mod conversations;
