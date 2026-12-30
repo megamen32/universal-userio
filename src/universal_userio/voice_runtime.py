@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from collections.abc import Mapping
 
-from .telemost.recorder_config import recorder_mode
+from .telemost_recorder_config import recorder_mode
 from .question_call_core import config_from_env, config_ready
 
 
