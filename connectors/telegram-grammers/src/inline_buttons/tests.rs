@@ -4,7 +4,8 @@ use serde_json::json;
 fn intent() -> Intent {
     Intent::parse(&json!({"text":"Reminder","buttons":[
         {"id":"done","text":"Done"},{"id":"later","text":"Later"}
-    ]})).unwrap()
+    ]}))
+    .unwrap()
 }
 
 #[test]
@@ -19,10 +20,13 @@ fn the_inline_query_is_private_and_contains_two_correlated_buttons() {
     let result = &response["results"][0];
     assert_eq!(result["id"], key);
     assert_eq!(result["input_message_content"]["message_text"], "Reminder");
-    assert_eq!(result["reply_markup"]["inline_keyboard"], json!([[
-        {"text":"Done","callback_data":format!("{key}:0")},
-        {"text":"Later","callback_data":format!("{key}:1")}
-    ]]));
+    assert_eq!(
+        result["reply_markup"]["inline_keyboard"],
+        json!([[
+            {"text":"Done","callback_data":format!("{key}:0")},
+            {"text":"Later","callback_data":format!("{key}:1")}
+        ]])
+    );
 }
 
 #[test]
@@ -32,8 +36,14 @@ fn replay_after_restart_keeps_one_tap_and_exact_request_identity() {
     let scope = r#"["user","account","chat","peer"]"#;
     let j = journal::Journal::open(&path, scope).unwrap();
     let original = j.prepare("reminder-1", &intent(), 123).unwrap();
-    assert_eq!(j.prepare("reminder-1", &intent(), 123).unwrap().key, original.key);
-    assert!(matches!(j.prepare("reminder-1", &intent(), 456), Err("invalid_request")));
+    assert_eq!(
+        j.prepare("reminder-1", &intent(), 123).unwrap().key,
+        original.key
+    );
+    assert!(matches!(
+        j.prepare("reminder-1", &intent(), 456),
+        Err("invalid_request")
+    ));
     assert!(!original.attempted);
     j.begin("reminder-1").unwrap();
     assert!(j.find("reminder-1").unwrap().unwrap().attempted);
@@ -56,6 +66,15 @@ fn replay_after_restart_keeps_one_tap_and_exact_request_identity() {
     assert_eq!(events["events"][0]["request_id"], "reminder-1");
     assert_eq!(events["events"][0]["button_id"], "done");
     assert_eq!(events["events"][0]["message_ref"], "99");
-    assert_eq!(j.events(events["next_cursor"].as_i64().unwrap()).unwrap()["events"], json!([]));
-    assert_eq!(journal::Journal::open(&path, "other-account").unwrap().events(0).unwrap()["events"], json!([]));
+    assert_eq!(
+        j.events(events["next_cursor"].as_i64().unwrap()).unwrap()["events"],
+        json!([])
+    );
+    assert_eq!(
+        journal::Journal::open(&path, "other-account")
+            .unwrap()
+            .events(0)
+            .unwrap()["events"],
+        json!([])
+    );
 }

@@ -97,6 +97,7 @@ impl Facade {
         };
         match tool.kind {
             Kind::Read => self.read(&seen, i, &account, tool.operation, input, base),
+            Kind::Buttons => self.buttons(&seen, i, &account, args, input, base),
             Kind::Send => self.send(&seen, i, &account, args, input, base),
             Kind::Status => {
                 let rid = args["request_id"].as_str().unwrap_or_default();
@@ -127,6 +128,42 @@ impl Facade {
             }
             Outcome::Refused(code) => refusal(body, &code, "none"),
             Outcome::Unknown => refusal(body, "unknown", "none"),
+        }
+    }
+
+    fn buttons(&self, seen: &[Seen], i: usize, account: &str, args: &Value, input: Value, mut body: Value) -> Reply {
+        let mode = input["mode"].as_str().unwrap_or_default();
+        let chat = &input["chat_id"];
+        let rid = args["request_id"].as_str().map(str::to_owned).unwrap_or_else(||self.fresh_id());
+        body["request_id"] = json!(rid);
+        let valid = |result: &Value| {
+            &result["chat_id"] == chat && match mode {
+                "poll" => result["events"].is_array() && result["next_cursor"].as_i64().is_some(),
+                "status" if result["status"] == "not_sent" => result["request_id"] == rid,
+                _ => result["status"] == "sent" && result["request_id"] == rid &&
+                    result["message_ref"].as_str().is_some_and(|id| !id.is_empty()),
+            }
+        };
+        let unpack = |wire| match outcome::read(&wire,&rid) {
+            Outcome::Done(result) if !valid(&result) => Outcome::Unknown,
+            other => other,
+        };
+        let first = unpack(self.exec(seen,i,&rid,account,catalog::BUTTONS,input.clone()));
+        let result = if mode == "send" && first == Outcome::Unknown {
+            body["resent"] = json!(false);
+            match unpack(self.exec(seen,i,&rid,account,catalog::BUTTONS,json!({"mode":"status","chat_id":chat}))) {
+                result @ Outcome::Done(_) => result,
+                _ => Outcome::Unknown,
+            }
+        } else { first };
+        match result {
+            Outcome::Done(result) => {
+                body["ok"] = json!(true);
+                body["result"] = result;
+                Reply { body, is_error:false }
+            }
+            Outcome::Refused(code) => refusal(body,&code,"none"),
+            Outcome::Unknown => refusal(body,"unknown",if mode == "send" {"unknown"} else {"none"}),
         }
     }
 

@@ -9,6 +9,7 @@ pub enum Kind {
     Read,
     Send,
     Status,
+    Buttons,
 }
 
 pub struct Tool {
@@ -19,6 +20,7 @@ pub struct Tool {
 }
 
 pub const ACCOUNTS: &str = "accounts";
+pub const BUTTONS: &str = "message.buttons";
 pub const READBACK: &str = "reconcile";
 
 pub const TOOLS: &[Tool] = &[
@@ -28,6 +30,8 @@ pub const TOOLS: &[Tool] = &[
            description: "Read stored message history of a conversation, newest page first." },
     Tool { name: "send_text", operation: "reply", kind: Kind::Send,
            description: "Send plain text once under a stable request_id; a lost answer is read back, never resent." },
+    Tool { name: "message_buttons", operation: BUTTONS, kind: Kind::Buttons,
+           description: "Send a text message with buttons, read its send status, or poll button taps for a permitted chat." },
     Tool { name: "send_status", operation: READBACK, kind: Kind::Status,
            description: "Read back what became of an earlier send by its request_id." },
 ];
@@ -56,6 +60,19 @@ fn schema(tool: &Tool, accounts: &[&str]) -> Value {
             p.insert("cursor".into(), json!({"type":"string","default":"",
                 "description":"Opaque continuation from next_cursor."}));
             &["account_ref", "conversation_id"]
+        }
+        "message_buttons" => {
+            p.insert("mode".into(), json!({"enum":["send","status","poll"]}));
+            p.insert("chat_id".into(), prop("Exact permitted conversation."));
+            p.insert("request_id".into(), prop("Stable send id. Required for send and status."));
+            p.insert("text".into(), prop("Plain text. Required for send."));
+            p.insert("buttons".into(), json!({"type":"array","minItems":1,"maxItems":8,
+                "items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":64},
+                    "text":{"type":"string","minLength":1,"maxLength":64}},
+                    "required":["id","text"],"additionalProperties":false}}));
+            p.insert("cursor".into(), json!({"type":"integer","minimum":0,"default":0,
+                "description":"Poll only. Pass the last durably consumed next_cursor."}));
+            &["account_ref","mode","chat_id"]
         }
         "send_text" => {
             p.insert("request_id".into(), prop("Stable id of this one send; reuse it, never a new one, to ask again."));
@@ -123,12 +140,54 @@ pub fn input(tool: &Tool, args: &Value) -> Result<Value, String> {
             };
             Ok(json!({"conversation_id":need(args, "conversation_id")?,"limit":limit,"cursor":cursor}))
         }
+        "message_buttons" => buttons_input(args),
         "send_text" => Ok(json!({"kind":"draft","conversation_id":need(args, "conversation_id")?,
             "peer_ref":need(args, "peer_ref")?,"text":need(args, "text")?,
             "reply_to":null,"attachments":[]})),
         _ => readback_input(&need(args, "request_id")?, &need(args, "peer_ref")?,
                             string(args, "conversation_id")?),
     }
+}
+
+fn buttons_input(args: &Value) -> Result<Value,String> {
+    let chat = need(args,"chat_id")?;
+    let mode = need(args,"mode")?;
+    let allowed: &[&str] = match mode.as_str() {
+        "send" => &["request_id","text","buttons"],
+        "status" => &["request_id"],
+        "poll" => &["cursor"],
+        _ => return Err("\`mode\` must be send, status, or poll".into()),
+    };
+    if args.as_object().is_some_and(|o| o.keys().any(|k|
+        !["account_ref","chat_id","mode"].contains(&k.as_str()) && !allowed.contains(&k.as_str()))) {
+        return Err("argument not allowed for this mode".into());
+    }
+    let mut input = json!({"mode":mode,"chat_id":chat});
+    if mode == "poll" {
+        let cursor = match args.get("cursor") {
+            None => 0,
+            Some(c) => c.as_i64().filter(|n| *n >= 0).ok_or("\`cursor\` must be a non-negative integer")?,
+        };
+        input["cursor"] = json!(cursor);
+    } else {
+        if need(args,"request_id")?.len() > 160 { return Err("\`request_id\` exceeds 160 bytes".into()); }
+        if mode == "send" {
+            let text = need(args,"text")?;
+            let buttons = args["buttons"].as_array().filter(|v| (1..=8).contains(&v.len()))
+                .ok_or("send requires one to eight buttons")?;
+            let mut ids = std::collections::BTreeSet::new();
+            for button in buttons {
+                let id = need(button,"id")?;
+                if id.len() > 64 || need(button,"text")?.len() > 64 ||
+                    button.as_object().map(|o| o.len()) != Some(2) || !ids.insert(id) {
+                    return Err("button ids must be unique; button ids and labels are at most 64 bytes".into());
+                }
+            }
+            input["text"] = json!(text);
+            input["buttons"] = args["buttons"].clone();
+        }
+    }
+    Ok(input)
 }
 
 /// Input of the read-only readback for an earlier send.
