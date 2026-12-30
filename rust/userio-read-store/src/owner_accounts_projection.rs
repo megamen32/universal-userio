@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 
 #[path = "owner_account_classifier.rs"]
 pub(crate) mod owner_account_classifier;
+#[path = "owner_account_public_facts.rs"]
+pub(crate) mod owner_account_public_facts;
 
 /// Existing owner-session admission and capability mask, not a credential.
 /// The legacy endpoint returns visible account metadata even when read is

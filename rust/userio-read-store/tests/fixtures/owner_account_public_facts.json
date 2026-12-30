@@ -1,0 +1,21 @@
+[
+  {"id":"phone-sip","provider":"phone","account_id":"phone:sip:fixture","expected":{"source":"phone","can_disconnect":true,"disconnect_reason":""}},
+  {"id":"phone-managed","provider":"phone","account_id":"phone:fixture","expected":{"source":"phone","can_disconnect":false,"disconnect_reason":"Общее подключение, управляемое сервером"}},
+  {"id":"phone-uppercase-provider","provider":"PHONE","account_id":"phone:sip:fixture","expected":{"source":"PHONE","can_disconnect":true,"disconnect_reason":""}},
+  {"id":"phone-case-sensitive-id","provider":"phone","account_id":"PHONE:SIP:fixture","expected":{"source":"phone","can_disconnect":false,"disconnect_reason":"Общее подключение, управляемое сервером"}},
+  {"id":"telemost","provider":"telemost","account_id":"telemost:fixture","expected":{"source":"telemost","can_disconnect":false,"disconnect_reason":"Общее подключение, управляемое сервером"}},
+  {"id":"telemost-uppercase","provider":"TELEMOST","account_id":"fixture","expected":{"source":"TELEMOST","can_disconnect":false,"disconnect_reason":"Общее подключение, управляемое сервером"}},
+  {"id":"whatsapp-personal","provider":"whatsapp","account_id":"whatsapp:account-fixture","expected":{"source":"whatsapp","can_disconnect":true,"disconnect_reason":""}},
+  {"id":"whatsapp-uppercase-provider","provider":"WHATSAPP","account_id":"whatsapp:account-fixture","expected":{"source":"WHATSAPP","can_disconnect":true,"disconnect_reason":""}},
+  {"id":"gmail","provider":"gmail","account_id":"gmail-fallback","expected":null},
+  {"id":"gmail-uppercase","provider":"GMAIL","account_id":"gmail-fallback","expected":null},
+  {"id":"sms","provider":"sms","account_id":"sms:fixture","expected":null},
+  {"id":"sms-uppercase","provider":"SMS","account_id":"sms:fixture","expected":null},
+  {"id":"telegram","provider":"telegram","account_id":"telegram:fixture","expected":null},
+  {"id":"chatgpt","provider":"chatgpt","account_id":"chatgpt:fixture","expected":null},
+  {"id":"matrix","provider":"matrix","account_id":"matrix:fixture","expected":null},
+  {"id":"email","provider":"email","account_id":"email:fixture","expected":null},
+  {"id":"vk","provider":"vk","account_id":"vk:fixture","expected":null},
+  {"id":"whatsapp-other","provider":"whatsapp","account_id":"whatsapp:fixture","expected":null},
+  {"id":"unknown","provider":"custom","account_id":"fixture","expected":null}
+]

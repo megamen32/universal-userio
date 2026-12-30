@@ -47,29 +47,50 @@ fn gmail_id_alias(id: &str) -> Option<&str> {
     (!suffix.contains('\n')).then_some(suffix)
 }
 
-fn source(row: &PublicAccountRow, binding: VerifiedBindingKind<'_>) -> String {
+/// Source independent of a binding fact. Gmail is intentionally excluded.
+pub(super) fn source_without_binding(row: &PublicAccountRow) -> Option<String> {
     if row.provider == "gmail" {
-        let alias = match binding {
-            VerifiedBindingKind::Himalaya { public_alias } if !public_alias.is_empty() => {
-                public_alias
-            }
-            _ => gmail_id_alias(&row.id).unwrap_or(""),
-        };
-        return if alias.is_empty() || alias == "gmail" {
-            "gmail".into()
-        } else {
-            format!("gmail:{alias}")
-        };
+        return None;
     }
     if matches!(row.provider.as_str(), "matrix" | "email" | "chatgpt")
         && row.id.starts_with(&format!("{}:", row.provider))
     {
-        return row.id.clone();
+        return Some(row.id.clone());
     }
-    row.provider.clone()
+    Some(row.provider.clone())
+}
+
+fn source(row: &PublicAccountRow, binding: VerifiedBindingKind<'_>) -> String {
+    if let Some(public) = source_without_binding(row) {
+        return public;
+    }
+    let alias = match binding {
+        VerifiedBindingKind::Himalaya { public_alias } if !public_alias.is_empty() => public_alias,
+        _ => gmail_id_alias(&row.id).unwrap_or(""),
+    };
+    if alias.is_empty() || alias == "gmail" {
+        "gmail".into()
+    } else {
+        format!("gmail:{alias}")
+    }
+}
+
+/// These cases are invariant across every possible existing binding class.
+/// Never infer the Other class merely because a binding fact is unavailable.
+pub(super) fn disconnect_without_binding(row: &PublicAccountRow) -> Option<DisconnectReason> {
+    let provider = row.provider.to_lowercase();
+    match provider.as_str() {
+        "whatsapp" if row.id.contains(":account-") => Some(DisconnectReason::Allowed),
+        "phone" if row.id.starts_with("phone:sip:") => Some(DisconnectReason::Allowed),
+        "phone" | "telemost" => Some(DisconnectReason::ServerManaged),
+        _ => None,
+    }
 }
 
 fn disconnect(row: &PublicAccountRow, binding: VerifiedBindingKind<'_>) -> DisconnectReason {
+    if let Some(public) = disconnect_without_binding(row) {
+        return public;
+    }
     // The existing disconnect policy lowercases provider, unlike source and
     // transport (which compare the stored provider exactly).
     let provider = row.provider.to_lowercase();
@@ -81,10 +102,8 @@ fn disconnect(row: &PublicAccountRow, binding: VerifiedBindingKind<'_>) -> Disco
         | ("matrix" | "email" | "vk" | "yandex" | "max" | "dion", Kind::Connector) => {
             DisconnectReason::Allowed
         }
-        ("whatsapp", _) if row.id.contains(":account-") => DisconnectReason::Allowed,
-        ("phone", _) if row.id.starts_with("phone:sip:") => DisconnectReason::Allowed,
         ("sms", Kind::SmsAgent) => DisconnectReason::SmsAgent,
-        ("phone" | "sms" | "telemost", _) => DisconnectReason::ServerManaged,
+        ("sms", _) => DisconnectReason::ServerManaged,
         (_, Kind::Environment | Kind::SmsNativeDefault | Kind::SmsNativeOther | Kind::Telemost) => {
             DisconnectReason::ServerManaged
         }
