@@ -238,3 +238,7 @@ mod tests {
 // Disposable read-only fictional identity lookup; no production access.
 #[cfg(test)]
 mod login_identity_lookup;
+
+// Test-only private stored reconciliation history fields.
+#[cfg(test)]
+mod draft_delivery_history_fixture;
