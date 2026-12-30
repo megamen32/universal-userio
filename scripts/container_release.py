@@ -301,6 +301,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/source_cursor_read.rs',
     'rust/userio-read-store/src/source_cursor_read_tests.rs',
     'rust/userio-read-store/src/telegram_delivery_hint.rs',
+    'rust/userio-read-store/src/telegram_state_schema_migration.rs',
+    'rust/userio-read-store/src/telegram_state_schema_migration_tests.rs',
     'rust/userio-read-store/src/telegram_delivery_hint_anchor.sql',
     'rust/userio-read-store/src/telegram_delivery_hint_competing.sql',
     'rust/userio-read-store/src/telegram_delivery_hint_scope.sql',
