@@ -480,6 +480,9 @@ fn compose_read_runtime(
     compose_startup(selection, proof)?.into_read_runtime()
 }
 
+#[path = "read_configured_metadata.rs"]
+mod configured_metadata;
+
 #[cfg(test)]
 #[path = "read_trusted_startup_composition_tests.rs"]
 mod tests;

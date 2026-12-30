@@ -174,6 +174,21 @@ pub(crate) fn fictional_auth_startup_with_proxy(
 }
 
 #[cfg(test)]
+pub(crate) fn fictional_auth_startup_with_inbound(
+    service: &str,
+    inbound: Option<&str>,
+) -> Result<SelectedAuthStartup, AuthStartupError> {
+    select_auth_startup(|name| {
+        Ok(match name {
+            SERVICE => Some(OsString::from(service)),
+            VISITORS | PROXY => None,
+            INBOUND => inbound.map(OsString::from),
+            _ => unreachable!(),
+        })
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
