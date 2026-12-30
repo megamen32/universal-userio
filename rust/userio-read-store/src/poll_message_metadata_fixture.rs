@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 pub(super) enum Association {
-    KnownAbsent,
+    ObserveStored,
     Unavailable,
 }
 pub(super) struct MetadataFact<'a> {
@@ -45,9 +45,12 @@ pub(super) fn project_metadata(
 ) -> Result<Value, FieldError> {
     if !std::ptr::eq(fact, metadata.request)
         || metadata.include_images
-        || !matches!(metadata.association, Association::KnownAbsent)
+        || !matches!(metadata.association, Association::ObserveStored)
     {
         return Err(FieldError::Refused);
+    }
+    if let Some(association) = super::task_association::association(tx, fact, message)? {
+        message["task_reply_association"] = association;
     }
     let scope = fact.binding.scope;
     let mut stmt = tx

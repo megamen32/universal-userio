@@ -6,6 +6,8 @@ use super::message_field::{
 };
 #[path = "poll_message_metadata_fixture.rs"]
 mod metadata;
+#[path = "poll_task_association_fixture.rs"]
+mod task_association;
 use metadata::{project_metadata, MetadataFact};
 use rusqlite::{named_params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -28,6 +30,7 @@ impl Fixture {
             .0;
         connection.execute_batch(schema)?;
         connection.execute_batch(include_str!("../tests/fixtures/poll_message_metadata.sql"))?;
+        connection.execute_batch(include_str!("../tests/fixtures/poll_task_association.sql"))?;
         Ok(Self { connection })
     }
 
@@ -217,7 +220,7 @@ fn metadata_only_order_legacy_author_and_explicit_missing_effect_refusal() {
         fixture.enriched(&fact, &metadata),
         Err(FieldError::Refused)
     ));
-    metadata.association = Association::KnownAbsent;
+    metadata.association = Association::ObserveStored;
     let projected = fixture.enriched(&fact, &metadata).unwrap().unwrap();
     assert!(!projected.current_observation);
     let expected: Value =
@@ -234,4 +237,87 @@ fn metadata_only_order_legacy_author_and_explicit_missing_effect_refusal() {
         fixture.enriched(&fact, &metadata),
         Err(FieldError::Refused)
     ));
+}
+
+#[test]
+fn task_association_exact_telegram_metadata_never_links_unproven_receipt() {
+    use super::{CanonicalProviderBinding, PollObservationScope};
+    use crate::AdmittedOwner;
+    use metadata::Association;
+    let fixture = Fixture::new().unwrap();
+    let db = &fixture.connection;
+    let owner = AdmittedOwner::from_admission("synthetic-owner").unwrap();
+    let scope = PollObservationScope {
+        user_id: "synthetic-owner",
+        channel: "telegram",
+        message_id: "legacy:77",
+        conversation_id: "synthetic-room",
+        account_ref: "telegram:123",
+        peer_id: "synthetic-group",
+        provider_message_id: "77",
+    };
+    let binding = CanonicalProviderBinding { scope };
+    let fact = VerifiedMessageRead {
+        owner: &owner,
+        tool: "userio.channels.read",
+        channel: scope.channel,
+        message_id: scope.message_id,
+        conversation_id: scope.conversation_id,
+        account_ref: scope.account_ref,
+        message_at: 1700000077.0,
+        read_allowed: true,
+        ignored: false,
+        binding: &binding,
+    };
+    let metadata = MetadataFact {
+        request: &fact,
+        include_images: false,
+        association: Association::ObserveStored,
+    };
+    db.execute_batch("PRAGMA query_only=ON;").unwrap();
+    assert!(fixture
+        .enriched(&fact, &metadata)
+        .unwrap()
+        .unwrap()
+        .envelope["message"]
+        .get("task_reply_association")
+        .is_none());
+    db.execute_batch("PRAGMA query_only=OFF; UPDATE messages SET provider_reply_to='parent'; PRAGMA query_only=ON;").unwrap();
+    let orphan = fixture.enriched(&fact, &metadata).unwrap().unwrap();
+    assert_eq!(
+        orphan.envelope["message"]["task_reply_association"],
+        json!({"status":"denied","reason":"orphan_reply_target"})
+    );
+    db.execute_batch("PRAGMA query_only=OFF;").unwrap();
+    db.execute_batch(include_str!(
+        "../tests/fixtures/poll_task_association_rows.sql"
+    ))
+    .unwrap();
+    db.execute_batch("PRAGMA query_only=ON;").unwrap();
+    let unresolved = fixture.enriched(&fact, &metadata).unwrap().unwrap();
+    assert_eq!(
+        unresolved.envelope["message"]["task_reply_association"],
+        json!({"status":"unresolved","reason":"no_exact_replied_to_operation"})
+    );
+    let other = Fixture::new().unwrap();
+    other
+        .connection
+        .execute_batch("UPDATE messages SET provider_reply_to='parent';")
+        .unwrap();
+    other
+        .connection
+        .execute_batch(
+            &include_str!("../tests/fixtures/poll_task_association_rows.sql")
+                .replace("telegram:123", "telegram:other"),
+        )
+        .unwrap();
+    other
+        .connection
+        .execute_batch("PRAGMA query_only=ON;")
+        .unwrap();
+    assert_eq!(
+        other.enriched(&fact, &metadata).unwrap().unwrap().envelope["message"]
+            ["task_reply_association"],
+        orphan.envelope["message"]["task_reply_association"]
+    );
 }
