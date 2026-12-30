@@ -6,7 +6,7 @@
 
 use crate::{
     conversations::ConversationListRow,
-    owner_read_service::{OwnerReadAdmission, OwnerReadError},
+    owner_read_service::{OwnerReadAdmission, OwnerReadError, OwnerReadRequest},
     phone_history_handler::{handle_owner_phone_history, PhoneHistoryEffects},
     AdmittedOwner, ReadStore,
 };
@@ -26,6 +26,36 @@ pub(crate) trait OwnerGetAdmission<'a>: OwnerReadAdmission<'a> {
         &self,
         decoded_query: &[(&str, &str)],
     ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError>;
+
+    /// Same existing owner/session/read-capability gate for the recognized raw
+    /// phone path, before percent decoding or parsing any query. The exact
+    /// decoded request is checked again by the existing phone handler, bound
+    /// to this same pre-admitted owner; neither supplies a new authority.
+    fn admit_phone_route(
+        &self,
+        raw_path: &str,
+        decoded_query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError>;
+}
+
+struct PhoneBoundAdmission<'a, 'b, A> {
+    admission: &'b A,
+    owner: &'a AdmittedOwner<'a>,
+}
+impl<'a, A: OwnerGetAdmission<'a>> OwnerReadAdmission<'a> for PhoneBoundAdmission<'a, '_, A> {
+    fn admit_owner_read(
+        &self,
+        request: &OwnerReadRequest<'_>,
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        if !matches!(request, OwnerReadRequest::PhoneHistory { .. }) {
+            return Err(OwnerReadError::Denied);
+        }
+        let owner = self.admission.admit_owner_read(request)?;
+        if owner.user_id() != self.owner.user_id() {
+            return Err(OwnerReadError::Denied);
+        }
+        Ok(owner)
+    }
 }
 
 /// Actual legacy list handler performs scoped latest-text placeholder lookup
@@ -64,7 +94,11 @@ fn parse_list_query(pairs: &[(&str, &str)]) -> Result<ListQuery, &'static str> {
         pairs
             .iter()
             .find(|(k, v)| *k == key && !v.is_empty())
-            .map(|(_, v)| v.trim())
+            // Python str.strip also treats U+001C–U+001F as whitespace.
+            // Other Unicode property-version differences still require parity review.
+            .map(|(_, v)| {
+                v.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}'))
+            })
             .unwrap_or("")
     };
     let source = first("source").to_lowercase();
@@ -239,8 +273,21 @@ pub(crate) fn route_owner_get<'a>(
         };
         return project_list(rows, enrichment);
     }
-    if let Some(id) = decoded_phone_id(path) {
-        let reply = handle_owner_phone_history(store, admission, phone_effects, &id, decoded_query);
+    if path.starts_with("/v1/conversations/") && path.ends_with("/phone-history") {
+        let owner = match admission.admit_phone_route(path, decoded_query) {
+            Ok(owner) => owner,
+            Err(OwnerReadError::ReadCapabilityDisabled) => {
+                return error(403, "read_capability_disabled")
+            }
+            Err(OwnerReadError::Denied) => return error(403, "forbidden"),
+            Err(_) => return error(500, "phone history unavailable"),
+        };
+        // Do not unquote or allocate a decoded ID until the raw route gate passed.
+        let Some(id) = decoded_phone_id(path) else {
+            return error(500, "phone history unavailable");
+        };
+        let bound = PhoneBoundAdmission { admission, owner };
+        let reply = handle_owner_phone_history(store, &bound, phone_effects, &id, decoded_query);
         return OwnerGetReply::Handled {
             status: reply.status,
             body: reply.body,
@@ -252,22 +299,24 @@ pub(crate) fn route_owner_get<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        owner_read_service::OwnerReadRequest,
-        phone_history_handler::{PhoneAudioOutput, PhoneHistoryEffectError},
-    };
+    use crate::phone_history_handler::{PhoneAudioOutput, PhoneHistoryEffectError};
     use rusqlite::Connection;
     use std::cell::Cell;
 
     struct Gate<'a> {
         owner: &'a AdmittedOwner<'a>,
+        decoded_owner: Option<&'a AdmittedOwner<'a>>,
         enabled: bool,
+        raw_phone_calls: Cell<u32>,
+        decoded_phone_calls: Cell<u32>,
     }
     impl<'a> OwnerReadAdmission<'a> for Gate<'a> {
         fn admit_owner_read(
             &self,
             request: &OwnerReadRequest<'_>,
         ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+            self.decoded_phone_calls
+                .set(self.decoded_phone_calls.get() + 1);
             if !self.enabled {
                 return Err(OwnerReadError::ReadCapabilityDisabled);
             }
@@ -275,7 +324,7 @@ mod tests {
                 OwnerReadRequest::PhoneHistory {
                     conversation_id: "old",
                     ..
-                } => Ok(self.owner),
+                } => Ok(self.decoded_owner.unwrap_or(self.owner)),
                 _ => Err(OwnerReadError::Denied),
             }
         }
@@ -285,6 +334,18 @@ mod tests {
             &self,
             _: &[(&str, &str)],
         ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+            if self.enabled {
+                Ok(self.owner)
+            } else {
+                Err(OwnerReadError::ReadCapabilityDisabled)
+            }
+        }
+        fn admit_phone_route(
+            &self,
+            _: &str,
+            _: &[(&str, &str)],
+        ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+            self.raw_phone_calls.set(self.raw_phone_calls.get() + 1);
             if self.enabled {
                 Ok(self.owner)
             } else {
@@ -358,6 +419,13 @@ mod tests {
         ] {
             assert_eq!(decoded_phone_id(raw).as_deref(), Some(expected));
         }
+        assert_eq!(
+            parse_list_query(&[("source", "\u{001c}Mail\u{001f}")])
+                .unwrap()
+                .source
+                .as_deref(),
+            Some("mail")
+        );
         let q = parse_list_query(&[
             ("source", ""),
             ("source", " Mail "),
@@ -388,11 +456,17 @@ mod tests {
         let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
         let yes = Gate {
             owner: &owner,
+            decoded_owner: None,
             enabled: true,
+            raw_phone_calls: Cell::new(0),
+            decoded_phone_calls: Cell::new(0),
         };
         let no = Gate {
             owner: &owner,
+            decoded_owner: None,
             enabled: false,
+            raw_phone_calls: Cell::new(0),
+            decoded_phone_calls: Cell::new(0),
         };
         let e = effects(false);
         let blank = ReadStore {
@@ -435,6 +509,46 @@ mod tests {
             OwnerGetReply::Unhandled
         );
         assert_eq!(e.list_calls.get(), 0);
+        // Malformed percent input plus invalid query cannot get to decoded
+        // admission, SQL or enrichment on raw route denial.
+        assert_eq!(
+            route_owner_get(
+                &blank,
+                &no,
+                &e,
+                &e,
+                "GET",
+                "/v1/conversations/%FF%GZ/phone-history",
+                &[]
+            ),
+            error(403, "read_capability_disabled")
+        );
+        assert_eq!(no.raw_phone_calls.get(), 1);
+        assert_eq!(no.decoded_phone_calls.get(), 0);
+        assert_eq!(e.phone_calls.get(), 0);
+        let other = AdmittedOwner::from_admission("fixture-b").unwrap();
+        let mismatched = Gate {
+            owner: &owner,
+            decoded_owner: Some(&other),
+            enabled: true,
+            raw_phone_calls: Cell::new(0),
+            decoded_phone_calls: Cell::new(0),
+        };
+        assert_eq!(
+            route_owner_get(
+                &blank,
+                &mismatched,
+                &e,
+                &e,
+                "GET",
+                "/v1/conversations/old/phone-history",
+                &[]
+            ),
+            error(403, "forbidden")
+        );
+        assert_eq!(mismatched.raw_phone_calls.get(), 1);
+        assert_eq!(mismatched.decoded_phone_calls.get(), 1);
+        assert_eq!(e.phone_calls.get(), 0);
         let connection = Connection::open_in_memory().unwrap();
         connection
             .execute_batch(include_str!("../tests/fixtures/phone_history_response.sql"))
@@ -451,6 +565,8 @@ mod tests {
         );
         assert!(matches!(reply, OwnerGetReply::Handled { status: 200, .. }));
         assert_eq!(e.phone_calls.get(), 1);
+        assert_eq!(yes.raw_phone_calls.get(), 1);
+        assert_eq!(yes.decoded_phone_calls.get(), 1);
         let connection = Connection::open_in_memory().unwrap();
         connection
             .execute_batch(include_str!("../tests/fixtures/owner_read_router.sql"))
