@@ -22,6 +22,7 @@ userio-mcp-facade --config facade.json   # or USERIO_MCP_FACADE_CONFIG
 | `read_chat` | `channels.read` | exactly one of `chat_id`, `message_id` |
 | `read_history` | `history` | `limit` 1–100 (50), opaque `cursor` |
 | `send_text` | `reply` (draft envelope) | client's stable `request_id`; readback via `reconcile` |
+| `message_buttons` | `message.buttons` | One tool to send, read send status, or poll taps with a cursor. |
 | `send_status` | `reconcile` | read-only readback of an earlier send |
 
 Rules (from the contract, not new ones):

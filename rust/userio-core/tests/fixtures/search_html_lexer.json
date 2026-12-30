@@ -1,0 +1,6 @@
+[
+  {"body":"<!DOCTYPE html><div CLASS=label>one&#x1f642; &quot;two&quot;<STYLE>x&amp;</STYLE> three</div>","rendered":"one🙂 \"two\" three"},
+  {"body":"<div><img ALT='A &#65; &apos;b&apos;'/><b>text</i></div>","rendered":"A A 'b'\ntext"},
+  {"body":"<div>one<!-- comment -->two<span hidden=''>omit</span>three</div>","rendered":"onetwothree"},
+  {"body":"<div><span aria-hidden='true' ARIA-HIDDEN=false>visible</span>&copy; &euro; &mdash;</div>","rendered":"visible© € —"}
+]

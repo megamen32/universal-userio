@@ -1,0 +1,153 @@
+[
+  {
+    "owner": "fixture-a",
+    "target": "/v1/profile-shares",
+    "full": true,
+    "status": 200,
+    "body": {
+      "ok": true,
+      "shares": [
+        {
+          "id": "fixture-old",
+          "owner_id": "fixture-owner-y",
+          "grantee_id": "fixture-a",
+          "account_ref": "telegram:fixture-y",
+          "folder_id": 2,
+          "revoked_at": null
+        },
+        {
+          "id": "fixture-new",
+          "owner_id": "fixture-owner-z",
+          "grantee_id": "fixture-a",
+          "account_ref": "telegram:fixture-z",
+          "folder_id": 7,
+          "revoked_at": null
+        }
+      ]
+    },
+    "headers": {
+      "Cache-Control": "no-store"
+    }
+  },
+  {
+    "owner": "fixture-a",
+    "target": "/v1/profile-shares?ignored=1",
+    "full": true,
+    "status": 200,
+    "body": {
+      "ok": true,
+      "shares": [
+        {
+          "id": "fixture-old",
+          "owner_id": "fixture-owner-y",
+          "grantee_id": "fixture-a",
+          "account_ref": "telegram:fixture-y",
+          "folder_id": 2,
+          "revoked_at": null
+        },
+        {
+          "id": "fixture-new",
+          "owner_id": "fixture-owner-z",
+          "grantee_id": "fixture-a",
+          "account_ref": "telegram:fixture-z",
+          "folder_id": 7,
+          "revoked_at": null
+        }
+      ]
+    },
+    "headers": {
+      "Cache-Control": "no-store"
+    }
+  },
+  {
+    "owner": "fixture-b",
+    "target": "/v1/profile-shares",
+    "full": true,
+    "status": 200,
+    "body": {
+      "ok": true,
+      "shares": [
+        {
+          "id": "fixture-outgoing",
+          "owner_id": "fixture-a",
+          "grantee_id": "fixture-b",
+          "account_ref": "telegram:fixture-a",
+          "folder_id": 6,
+          "revoked_at": null
+        },
+        {
+          "id": "fixture-second-b",
+          "owner_id": "fixture-owner-z",
+          "grantee_id": "fixture-b",
+          "account_ref": "telegram:fixture-z",
+          "folder_id": 5,
+          "revoked_at": null
+        }
+      ]
+    },
+    "headers": {
+      "Cache-Control": "no-store"
+    }
+  },
+  {
+    "owner": "fixture-c",
+    "target": "/v1/profile-shares",
+    "full": true,
+    "status": 200,
+    "body": {
+      "ok": true,
+      "shares": [
+        {
+          "id": "fixture-foreign",
+          "owner_id": "fixture-owner-y",
+          "grantee_id": "fixture-c",
+          "account_ref": "telegram:fixture-y",
+          "folder_id": 3,
+          "revoked_at": null
+        }
+      ]
+    },
+    "headers": {
+      "Cache-Control": "no-store"
+    }
+  },
+  {
+    "owner": "fixture-absent",
+    "target": "/v1/profile-shares",
+    "full": true,
+    "status": 200,
+    "body": {
+      "ok": true,
+      "shares": []
+    },
+    "headers": {
+      "Cache-Control": "no-store"
+    }
+  },
+  {
+    "owner": "fixture-a",
+    "target": "/v1/profile-shares",
+    "full": false,
+    "status": 403,
+    "body": {
+      "ok": false,
+      "error": "full_profile_required"
+    },
+    "headers": {
+      "Cache-Control": "no-store"
+    }
+  },
+  {
+    "owner": "fixture-a",
+    "target": "/v1/profile-shares",
+    "full": false,
+    "status": 403,
+    "body": {
+      "ok": false,
+      "error": "full_profile_required"
+    },
+    "headers": {
+      "Cache-Control": "no-store"
+    }
+  }
+]

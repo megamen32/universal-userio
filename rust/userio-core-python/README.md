@@ -1,4 +1,4 @@
-# Optional private Python ABI3 binding (source candidate)
+# Private Python ABI3 binding
 
 The extension exports just `_userio_core.evaluate(bytes) -> bytes`.
 It forwards the same versioned command DTO to `userio_core::command::execute_pure`.
@@ -11,13 +11,14 @@ Python `ConnectorRegistry.read/history` call sites are migrated in this phase.
 The production registry created by `connector_bindings.configure` via
 `ConnectorRegistry.from_environment` selects once:
 
-* absent or `USERIO_CORE_READ_VALIDATION=python`: unchanged Python validators;
-  extension not imported, ordinary source installation still supported.
-* `USERIO_CORE_READ_VALIDATION=rust`: requires a callable compiled module at
+* absent or `USERIO_CORE_READ_VALIDATION=rust`: requires a callable compiled module at
   registry construction; absent/broken import refuses startup. Native rejection,
   malformed or uncorrelated response, serialization error, or binder exception
   becomes the existing `ConnectorError('unknown')` without retry/fallback.
   The original authorized connector response is returned unchanged on success.
+* `USERIO_CORE_READ_VALIDATION=python`: explicit, temporary rollback to the
+  unchanged Python reference; the extension is not imported. Source-only test
+  runs select this mode explicitly until the reference is retired.
 * other values: configuration error, not fallback.
 
 Authorization, capability selection, correlation of provider responses,
@@ -40,32 +41,25 @@ resolves proc-macro2 and syn differently from the already compiled standalone
 core lock, so the real extension build and parity remain mandatory.
 No package installer or running image was changed by that metadata-only pass.
 
-The existing public-build tests job now includes the gate: verify the resolved dependency Rust-version floor
-against the existing Rust 1.95.0 CI toolchain and Python 3.10+ ABI.
-Use the existing hosted build job with the committed lock:
-```sh
-PYO3_BUILD_EXTENSION_MODULE=1 cargo +1.95.0 build --locked --manifest-path rust/userio-core-python/Cargo.toml
-# Linux test-only path, not wheel distribution:
-tmp="$(mktemp -d)"
-cp rust/userio-core-python/target/debug/lib_userio_core.so "$tmp/_userio_core.abi3.so"
-PYTHONPATH="$tmp:src" USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py tests/test_rust_core_message_cutover.py
-rm -rf "$tmp"
-```
-The backend image packaging uses the existing Rust 1.95 trixie build stage,
-the two pinned crate source trees and locks, and one release ABI3 build with
-`PYO3_BUILD_EXTENSION_MODULE=1 PYO3_NO_PYTHON=1` (see the pinned PyO3 guide).
-Only its private `_userio_core.abi3.so` is installed in the backend Python 3.12
-site-packages; voice inherits that backend, not a second compilation. This is
-an image-internal install, not a public wheel; independently distributed
-packages would need a pinned wheel builder. The actual container release
-context/manifest and replacement source checks cover the pinned native
-inputs; recovery opts in only for revisions with the packaging check marker.
-The final image build and candidate preflight import the installed extension
-and verify positive/negative read-contract cases, and the candidate records
-the actual artifact SHA256 for same-image recovery.
+The hosted build uses one standard setuptools-rust ABI3 wheel, with
+Rust 1.95.0 and the committed Cargo.lock. Source installs use the same mandatory
+build through pip. Backend and optional voice image layouts install that wheel,
+not a separately copied extension. The wheel owns the top-level native module;
+the existing provenance and artifact digest checks continue to apply.
 
-This packaging patch is source-only until the existing hosted extension
-parity gate and target backend image build succeed. Replacing an image is
-separate from enabling Rust; the default remains Python. Do not set
-`USERIO_CORE_READ_VALIDATION=rust` before the actual packaged binding passes
-its gate and rollback is available. There is no default runtime activation.
+The hosted clean-install gate installs the exact wheel in a fresh virtual
+environment, then runs `scripts/check_installed_native_core.py` from outside the
+source tree with `python -I` and no mode override. It verifies installed
+distribution ownership, Rust default selection and both positive and negative
+synthetic pure read-contract outcomes. The compiled parity suite uses the same
+installed extension without staging an additional shared library.
+The optional voice role is not needed to run the ordinary backend. No live
+call or provider operation is exercised by these packaging checks.
+
+This cutover is source-only until the existing hosted extension parity gate
+and target backend image build succeed. The new image selects Rust by default;
+an explicit `USERIO_CORE_READ_VALIDATION=python` is the temporary rollback
+during acceptance. Do not deploy the new default until the actual packaged
+binding passes its gate and rollback is available. There is no per-call fallback.
+After accepted live operation, remove the Python reference and mode switch in a
+separate change.

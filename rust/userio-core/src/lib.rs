@@ -3,13 +3,68 @@
 
 pub mod command;
 pub mod read_contract;
+// Pure compact display of an already selected JSON result, no route.
+pub mod mcp_compaction;
+// Private restricted route gates only; no principal construction or admission.
+#[allow(dead_code)]
+mod restricted_route_policy;
+// Internal live-page identity planning; no dispatcher or store effect.
+#[allow(dead_code)]
+mod live_history_identity_plan;
+// Internal pure display projection; no dispatcher activation.
+#[allow(dead_code)]
+mod search_presentation;
+// Internal prepared search result projections; no dispatcher activation.
+#[allow(dead_code)]
+mod search_hit_projection;
+// Private search display composition only; no dispatcher activation.
+#[allow(dead_code)]
+pub mod search_hit_composition;
+// Private normalized lexical preparation; unsupported unindexed path refuses.
+#[allow(dead_code)]
+pub mod search_normalized_terms;
+// Private lexical tail; raw NFKC/full casefold remain external.
+#[allow(dead_code)]
+mod search_lexical_tail;
+// Private pinned Unicode15 normalization, no dispatcher activation.
+#[allow(dead_code)]
+mod search_casefold_table;
+#[allow(dead_code)]
+pub mod search_raw_normalize;
+#[allow(dead_code)]
+mod search_score;
+// Private bounded fuzzy ranking; actual complete page evidence required.
+#[allow(dead_code)]
+mod search_fuzzy_rank;
+// Narrow pure live-score reuse across the internal read-store crate.
+pub use search_fuzzy_rank::matches_ranked_fuzzy_distance;
+mod search_fuzzy_coordinator;
+// Internal accessible HTML event projection; tokenizer not activated.
+#[allow(dead_code)]
+mod search_html_text;
+// Bounded private HTML tokenizer subset; unsupported syntax refuses.
+#[allow(dead_code)]
+mod search_html_lexer;
+// Private provider display classifier pinned to Python Unicode categories.
+#[allow(dead_code)]
+mod search_provider_link;
+// Internal live-page validation; no command or route until reviewed integration.
+#[allow(dead_code)]
+mod live_history_header;
 
 mod archive_wav;
 mod archive_timeline;
 mod connector_capabilities;
-mod contact_projection;
+// Shared pure comparison only; never a verifier or permission.
+pub mod ascii_compare;
+// Unactivated inbound configured-credential match and route contract.
+#[allow(dead_code)]
+mod inbound_auth_contract;
+pub mod contact_projection;
 mod context_budget;
 mod draft_formatting;
+pub mod draft_edit_transition;
+pub mod draft_rejection_transition;
 mod delivery_command;
 mod delivery_presentation;
 mod limits;
@@ -26,3 +81,5 @@ mod question_acquire;
 mod attachment_presentation;
 mod telegram_member_readback;
 pub mod poll_contract;
+
+pub mod poll_observation;

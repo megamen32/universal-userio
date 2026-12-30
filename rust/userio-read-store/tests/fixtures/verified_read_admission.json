@@ -1,0 +1,13 @@
+[
+  {"case":"inbound-precedes-restrictions","route":"accounts","inbound":true,"meeting":true,"messenger":true,"principal":true,"read_only":false,"read":true,"legacy_error":"inbound_scope_denied","status":403},
+  {"case":"meeting-precedes-messenger","route":"conversations","inbound":false,"meeting":true,"messenger":true,"principal":true,"read_only":false,"read":true,"legacy_error":"meeting_recording_scope_only","status":403},
+  {"case":"messenger-restricted","route":"phone","inbound":false,"meeting":false,"messenger":true,"principal":true,"read_only":false,"read":true,"legacy_error":"messenger_scope_only","status":403},
+  {"case":"unauthorized","route":"runtime","inbound":false,"meeting":false,"messenger":false,"principal":false,"read_only":false,"read":true,"legacy_error":"unauthorized","status":401},
+  {"case":"legacy-read-only-native-unsupported","route":"conversations","inbound":false,"meeting":false,"messenger":false,"principal":true,"read_only":true,"read":true,"legacy_error":null,"native_error":"forbidden","native_status":403},
+  {"case":"read-disabled-list","route":"conversations","inbound":false,"meeting":false,"messenger":false,"principal":true,"read_only":false,"read":false,"legacy_error":"read_capability_disabled","status":403},
+  {"case":"read-disabled-phone","route":"phone","inbound":false,"meeting":false,"messenger":false,"principal":true,"read_only":false,"read":false,"legacy_error":"read_capability_disabled","status":403},
+  {"case":"read-disabled-account-metadata","route":"accounts","inbound":false,"meeting":false,"messenger":false,"principal":true,"read_only":false,"read":false,"legacy_error":null},
+  {"case":"read-disabled-runtime-metadata","route":"runtime","inbound":false,"meeting":false,"messenger":false,"principal":true,"read_only":false,"read":false,"legacy_error":null},
+  {"case":"direct-list","route":"conversations","inbound":false,"meeting":false,"messenger":false,"principal":true,"read_only":false,"read":true,"legacy_error":null},
+  {"case":"direct-phone","route":"phone","inbound":false,"meeting":false,"messenger":false,"principal":true,"read_only":false,"read":true,"legacy_error":null}
+]

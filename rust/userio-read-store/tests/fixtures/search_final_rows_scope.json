@@ -1,0 +1,464 @@
+[
+  {
+    "name": "account filter",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": "acc-a",
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "m"
+      },
+      {
+        "document_id": 2,
+        "message_rowid": 11,
+        "source": "gmail:fixture",
+        "account_ref": "acc-mail",
+        "conversation_id": "mail-a",
+        "message_id": "mail"
+      },
+      {
+        "document_id": 12,
+        "message_rowid": 21,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "other",
+        "message_id": "fresh"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      },
+      {
+        "document_id": 12,
+        "conversation_id": "other",
+        "message_rowid": 21,
+        "message_id": "fresh",
+        "body": "fresh text",
+        "received_at": 21.0,
+        "source": "telegram",
+        "sender": "other-sender",
+        "account_ref": "acc-a",
+        "peer_id": "other-peer",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "",
+        "display_name": ""
+      }
+    ],
+    "expected_native": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      },
+      {
+        "document_id": 12,
+        "conversation_id": "other",
+        "message_rowid": 21,
+        "message_id": "fresh",
+        "body": "fresh text",
+        "received_at": 21.0,
+        "source": "telegram",
+        "sender": "other-sender",
+        "account_ref": "acc-a",
+        "peer_id": "other-peer",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "",
+        "display_name": ""
+      }
+    ]
+  },
+  {
+    "name": "conversation filter",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": [
+      "other",
+      "mail-a"
+    ],
+    "locators": [
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "m"
+      },
+      {
+        "document_id": 12,
+        "message_rowid": 21,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "other",
+        "message_id": "fresh"
+      },
+      {
+        "document_id": 2,
+        "message_rowid": 11,
+        "source": "gmail:fixture",
+        "account_ref": "acc-mail",
+        "conversation_id": "mail-a",
+        "message_id": "mail"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 12,
+        "conversation_id": "other",
+        "message_rowid": 21,
+        "message_id": "fresh",
+        "body": "fresh text",
+        "received_at": 21.0,
+        "source": "telegram",
+        "sender": "other-sender",
+        "account_ref": "acc-a",
+        "peer_id": "other-peer",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "",
+        "display_name": ""
+      },
+      {
+        "document_id": 2,
+        "conversation_id": "mail-a",
+        "message_rowid": 11,
+        "message_id": "mail",
+        "body": "mail text",
+        "received_at": 11.5,
+        "source": "gmail:fixture",
+        "sender": "mail-sender",
+        "account_ref": "acc-mail",
+        "peer_id": "peer-mail",
+        "conversation_kind": "direct",
+        "direction": "outgoing",
+        "provider_thread_id": "thread",
+        "provider_reply_to": "parent",
+        "sender_name": "",
+        "peer_username": "",
+        "display_name": "Mail Profile"
+      }
+    ],
+    "expected_native": [
+      {
+        "document_id": 12,
+        "conversation_id": "other",
+        "message_rowid": 21,
+        "message_id": "fresh",
+        "body": "fresh text",
+        "received_at": 21.0,
+        "source": "telegram",
+        "sender": "other-sender",
+        "account_ref": "acc-a",
+        "peer_id": "other-peer",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "",
+        "display_name": ""
+      },
+      {
+        "document_id": 2,
+        "conversation_id": "mail-a",
+        "message_rowid": 11,
+        "message_id": "mail",
+        "body": "mail text",
+        "received_at": 11.5,
+        "source": "gmail:fixture",
+        "sender": "mail-sender",
+        "account_ref": "acc-mail",
+        "peer_id": "peer-mail",
+        "conversation_kind": "direct",
+        "direction": "outgoing",
+        "provider_thread_id": "thread",
+        "provider_reply_to": "parent",
+        "sender_name": "",
+        "peer_username": "",
+        "display_name": "Mail Profile"
+      }
+    ]
+  },
+  {
+    "name": "deleted alias mismatched conversation nonmessage missing",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 7,
+        "message_rowid": 16,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "deleted"
+      },
+      {
+        "document_id": 6,
+        "message_rowid": 15,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "old",
+        "message_id": "old-m"
+      },
+      {
+        "document_id": 8,
+        "message_rowid": 17,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "wrong-conv"
+      },
+      {
+        "document_id": 11,
+        "message_rowid": 20,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "contact"
+      },
+      {
+        "document_id": 100,
+        "message_rowid": 300,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "missing"
+      },
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "m"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ],
+    "expected_native": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ]
+  },
+  {
+    "name": "other-owner same locator excluded",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 9,
+        "message_rowid": 18,
+        "source": "telegram",
+        "account_ref": "acc-b",
+        "conversation_id": "a",
+        "message_id": "m"
+      },
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "m"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ],
+    "expected_native": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ]
+  },
+  {
+    "name": "other-owner own admitted row",
+    "owner": "owner-b",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "m"
+      },
+      {
+        "document_id": 9,
+        "message_rowid": 18,
+        "source": "telegram",
+        "account_ref": "acc-b",
+        "conversation_id": "a",
+        "message_id": "m"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 9,
+        "conversation_id": "a",
+        "message_rowid": 18,
+        "message_id": "m",
+        "body": "foreign text",
+        "received_at": 18.0,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-b",
+        "peer_id": "peer-b",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "foreign_user",
+        "display_name": "Other owner name"
+      }
+    ],
+    "expected_native": [
+      {
+        "document_id": 9,
+        "conversation_id": "a",
+        "message_rowid": 18,
+        "message_id": "m",
+        "body": "foreign text",
+        "received_at": 18.0,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-b",
+        "peer_id": "peer-b",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "foreign_user",
+        "display_name": "Other owner name"
+      }
+    ]
+  }
+]

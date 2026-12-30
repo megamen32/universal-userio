@@ -6,6 +6,7 @@ import { DotMirror, mirrorSendOptions, safeReplyContext, sensitiveText } from ".
 import {createExtensionCaller} from "./dot-extension-agent.mjs";
 import {readGroupBinding,groupJournalPath} from "./dot-group-binding.mjs";
 import {createGroupBotSender,createGroupBotMediaSender} from "./dot-group-send.mjs";
+import {groupMemberPeer,installGroupMemberPrivate,privateReplyClarifications} from "./dot-group-private.mjs";
 import {groupDotText,groupDotEntities,groupMediaKind} from "./dot-group-message.mjs";
 import {routeGroupDotEvent} from "./dot-group-receive.mjs";
 import {readGroupSettings,accessGroupSettings,groupTopicId,observeGroupMessage,resolveGroupTopicTitle} from "./dot-group-settings.mjs";
@@ -1059,16 +1060,28 @@ async function initializeGroupRelay(binding,identity){
  const providerSendMedia=createGroupBotMediaSender({token:decryptedBot.stdout.trim(),peerId:binding.peerId,botId});
  const send=async(peer,text,replyTo,entities)=>{boundLive();return providerSend(peer,text,replyTo,entities);};
  const sendMedia=async(peer,media,caption,replyTo,origin,entities)=>{boundLive();if(typeof origin?.source_message_id!=='string'||!origin.source_message_id.startsWith(binding.room+'~'+binding.room+'~CalpicoMessage~'))throw Error('wrong_group_media_source');return providerSendMedia(peer,media,caption,replyTo,entities);};
- const edit=async(peer,receipt,text,expectedHash,entities,previousEntities)=>{if(peer!==binding.peerId)throw Error('wrong_group_edit_peer');const live=boundLive();const target=await live.client.getInputEntity(peer);return editDotText({client:live.client,api:Api,peer:target,messageId:Number(receipt),expectedHash,text,entities,previousEntities});};
+ const edit=async(peer,receipt,text,expectedHash,entities,previousEntities)=>{
+  if(peer!==binding.peerId&&(!relay.memberPrivateEnabled||!await relay.checkPrivateMember(peer)))throw Error('wrong_group_edit_peer');
+  const live=boundLive(),target=await live.client.getInputEntity(peer);
+  if(peer!==binding.peerId&&(!(target instanceof Api.InputPeerUser)||String(target.userId)!==peer))throw Error('wrong_private_edit_peer');
+  boundLive();
+  return editDotText({client:live.client,api:Api,peer:target,messageId:Number(receipt),expectedHash,text,entities,previousEntities});
+ };
  const relay=new DotRelay({statePath:groupJournalPath(stateDir,binding),botAccountId:binding.botAccountId,agentId:binding.agentId,tabId:binding.pageId,room:binding.room,peerId:binding.peerId,group:true,browserCall,send,sendMedia,edit});
  relay.groupOptions=()=>readGroupSettings(groupSettingsPath,binding);
  relay.labels={ownerLabel:'Пользователь',assistantLabel:'Dot'};
+ if(binding.privateMembers===true)installGroupMemberPrivate({relay,binding,token:decryptedBot.stdout.trim(),boundLive});
  groupIdentity=identity;groupRelay=relay;groupMirror=new DotMirror(relay);return relay;
 }
 function relayGroupMessage(client,accountId,self,message,chatKey,isEdit,chatEntity){
  let binding;try{binding=readGroupBinding(groupBindingPath)}catch{return false}
  if(!binding||accountId!==binding.botAccountId)return false;
- if(chatKey!==binding.peerId||!self.bot||isEdit)return true;
+ if(!self.bot||isEdit)return true;
+ if(chatKey!==binding.peerId){
+  if(binding.privateMembers===true&&!message.out&&groupMemberPeer(chatKey)&&String(message.peerId?.userId||'')===chatKey)
+   void relayPrivateGroupMember(client,binding,message,chatKey).catch(()=>console.error('group private relay requires review'));
+  return true;
+ }
  void (async()=>{
   const relay=await getGroupRelay(binding);
   const topicId=groupTopicId(message,chatEntity?.forum===true);
@@ -1097,6 +1110,31 @@ function relayGroupMessage(client,accountId,self,message,chatKey,isEdit,chatEnti
   await routeGroupDotEvent({event,message,relay,ingress});
  })().catch(()=>console.error('group dot relay requires review'));
  return true;
+}
+async function relayPrivateGroupMember(client,binding,message,peer){
+ const sender=await message.getSender();
+ if(!sender||sender.className!=='User'||sender.bot===true||String(sender.id)!==peer)return;
+ const relay=await getGroupRelay(binding);
+ const text=String(message.message||''),kind=groupMediaKind(message);
+ if((!text.trim()&&kind==='text')||sensitiveText(text)||!await relay.checkPrivateMember(peer))return;
+ const prefix='[Личное сообщение участника группы. Ответьте на исходное сообщение, чтобы направить ответ только ему.]\\n';
+ const event={accountId:binding.botAccountId,peerId:peer,senderId:peer,senderIsBot:false,private:true,membershipVerified:true,
+  out:false,isEdit:false,messageId:String(message.id),text:prefix+groupDotText(sender,message),
+  entities:groupDotEntities(sender,message).map(entity=>({...entity,offset:entity.offset+prefix.length})),
+  replyTo:message.replyTo?.replyToMsgId?String(message.replyTo.replyToMsgId):null};
+ const key=binding.botAccountId+':private:'+binding.peerId+':'+peer;
+ if(['image','document'].includes(kind)&&!dotMediaIngresses.has(key)){
+  dotMediaIngresses.set(key,new DotMediaIngress({stateDir,botAccountId:binding.botAccountId,
+   journalId:'group-'+binding.peerId.slice(4)+'-private-'+peer,allowDocuments:true,
+   allowEvent:e=>relay.privateMemberEvent(e)&&e.peerId===peer,
+   download:async source=>{
+    if(!await relay.checkPrivateMember(peer))throw Error('private_group_member_required');
+    return client.downloadMedia(source,{progressCallback:(received,total)=>{if(Number(received)>MAX_IMAGE_BYTES||Number(total)>MAX_IMAGE_BYTES)throw Error('image_size_refused');}});
+   },
+   deliver:prepared=>relay.prepareReceive(prepared,async()=> '[Контекст недоступен]'),
+  }));
+ }
+ await routeGroupDotEvent({event,message,relay,ingress:dotMediaIngresses.get(key)||{waitForPending:async()=>{}}});
 }
 let groupMirrorRunning=false,groupMirrorNext=0;
 async function tickGroupMirror(){
@@ -1629,6 +1667,14 @@ async function loadGroupMirrorSettings(){
     var current=await response.json(),panel=document.createElement('section');panel.className='userio-setup-panel';
     panel.innerHTML='<h2>Зеркало Dot в группе</h2><p class="userio-note">Эти настройки относятся к подключённой группе и применяются к новым сообщениям.</p><form id="dot-group-settings"><p><label><input type="checkbox" name="showTopic"> Показывать название топика в Dot</label></p><p><label><input type="checkbox" name="chainPrevious"> Отвечать на последнее полученное сообщение этого топика, если явного ответа нет</label></p><button class="userio-setup-button" type="submit">Сохранить настройки зеркала</button><p class="userio-note" role="status" aria-live="polite"></p></form>';
     document.getElementById('cards').before(panel);var form=panel.querySelector('form'),status=form.querySelector('[role=status]');
+    var clarifications=document.createElement('ul');
+    clarifications.setAttribute('aria-label','Уточнение получателя');
+    for(var pending of current.private_reply_clarifications||[]){
+      var item=document.createElement('li');
+      item.textContent=pending.question+' (сообщение Dot: '+pending.source_message_id+')';
+      clarifications.append(item);
+    }
+    if(clarifications.childElementCount)panel.append(clarifications);
     form.elements.showTopic.checked=current.showTopic;form.elements.chainPrevious.checked=current.chainPrevious;
     form.addEventListener('submit',async function(event){event.preventDefault();var button=form.querySelector('button');button.disabled=true;status.textContent='Сохраняю…';
       try{var r=await fetch(prefix+'/dot-group/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:current.revision,showTopic:form.elements.showTopic.checked,chainPrevious:form.elements.chainPrevious.checked})});var data=await r.json();if(!r.ok)throw Error(data.error||'Не удалось сохранить');current=data;status.textContent='Настройки сохранены.';}
@@ -1829,7 +1875,17 @@ http.createServer(respondSafely(async (req, res) => {
   if(url.pathname==='/dot-group/settings'&&['GET','POST'].includes(req.method)){
     try{
       const binding=readGroupBinding(groupBindingPath),input=req.method==='POST'?await readJsonBody(req,4096):undefined;
-      const result=accessGroupSettings({path:groupSettingsPath,binding,principal:browserOwner.principal,method:req.method,input});
+      const result=accessGroupSettings({path:groupSettingsPath,binding,principal:browserOwner.principal,method:req.method,input,
+        readPrivateClarifications:binding?.privateMembers!==true?undefined:()=>{
+          const path=groupJournalPath(stateDir,binding);
+          let stat;try{stat=lstatSync(path);}catch(error){if(error.code==='ENOENT')return [];throw error;}
+          if(!stat.isFile()||(stat.mode&0o777)!==0o600||stat.uid!==process.getuid())throw Error('unsafe_group_journal');
+          const state=JSON.parse(readFileSync(path,'utf8'));
+          const expected={botAccountId:binding.botAccountId,agentId:binding.agentId,tabId:binding.pageId,room:binding.room,owner:binding.peerId};
+          if(JSON.stringify(state.binding)!==JSON.stringify(expected))throw Error('group_binding_changed_requires_review');
+          return privateReplyClarifications(state);
+        },
+      });
       res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify(result));
     }catch(error){const reason=String(error?.message||'');const status=reason==='group_settings_forbidden'?403:reason==='group_settings_revision_changed'?409:400;
       res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});return res.end(JSON.stringify({error:status===403?'Доступ к настройкам отсутствует':status===409?'Настройки изменились, обновите страницу':'Не удалось сохранить настройки'}));}

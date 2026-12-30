@@ -18,22 +18,24 @@ HTTP/JSON-интерфейса, с конфигурацией одного ил�
 
 ## Установка
 
+В виртуальном окружении Python 3.12+ с Git, Rust/Cargo 1.95+ и системным компоновщиком одна команда собирает и устанавливает обязательное Rust-ядро ABI3 вместе с Python-сервисом. Сборка использует зафиксированный Cargo.lock; при ошибке установка не подменяет ядро Python-версией.
+
 ```sh
 python -m pip install 'universal-userio[fast-agent] @ git+https://github.com/megamen32/universal-userio.git'
 ```
 
-Или соберите образ сервера из своей копии, приватный доступ не нужен:
+Для контейнерного развёртывания тот же wheel собирается в образе сервера из публичной копии:
 
 ```sh
 git clone https://github.com/megamen32/universal-userio.git && cd universal-userio
 docker build --target backend -t universal-userio .
 ```
 
-[Как запустить](docs/guide/self-host.md). UserIO распространяется по [лицензии MIT](LICENSE).
+Обычному backend не нужна голосовая роль; аудио и звонки подключаются по желанию. [Как запустить](docs/guide/self-host.md). UserIO распространяется по [лицензии MIT](LICENSE).
 
 ## Первый запуск
 
-Для [своего сервера](docs/guide/self-host.md) нужны виртуальное окружение Python 3.12+ и Git. В [облачной версии](https://msg.bezrabotnyi.com/) установка не нужна. [Подключите канал](docs/guide/channels.md) и [авторизуйте MCP-клиент](docs/guide/connect-ai.md) через OAuth. Адрес облачной версии: `https://msg.bezrabotnyi.com/mcp`.
+Для [своего сервера](docs/guide/self-host.md) нужны инструменты, указанные выше. В [облачной версии](https://msg.bezrabotnyi.com/) установка не нужна. [Подключите канал](docs/guide/channels.md) и [авторизуйте MCP-клиент](docs/guide/connect-ai.md) через OAuth. Адрес облачной версии: `https://msg.bezrabotnyi.com/mcp`.
 
 Вызовите `userio.channels.search` с `{"query":"agreement"}`. В `structuredContent.results` сверьте `match_body` и откройте `deep_link`, если ссылка есть.
 

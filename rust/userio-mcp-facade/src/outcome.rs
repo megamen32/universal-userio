@@ -63,7 +63,7 @@ pub fn send(wire: &Wire, rid: &str, peer: &str) -> Outcome {
     }
     let Some(v) = mine(wire, rid) else { return Outcome::Unknown };
     let r = &v["result"];
-    if v["ok"] == true && r["status"] == "sent" && r["peer_ref"] == peer && text(r, "message_ref").is_some() {
+    if v["ok"] == true && r["status"] == "sent" && (peer.is_empty() || r["peer_ref"] == peer) && text(r, "message_ref").is_some() {
         return Outcome::Done(r.clone());
     }
     match error_code(v) {

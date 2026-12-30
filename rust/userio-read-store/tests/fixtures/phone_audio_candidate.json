@@ -1,0 +1,7 @@
+[
+  {"message":{"source":"phone","message_id":"finish","sender":"fixture","body":"Звонок завершён 😀","direction":"system","received_at":3.0},"archive_candidate":true},
+  {"message":{"source":"phone","message_id":"ordinary","sender":"fixture","body":"Обычное сообщение","direction":"incoming","received_at":1.0},"archive_candidate":false},
+  {"message":{"source":"phone","message_id":"prefix-incoming","sender":"fixture","body":"Звонок завершён","direction":"incoming","received_at":2.0},"archive_candidate":false},
+  {"message":{"source":"phone","message_id":"wrong-body","sender":"fixture","body":"Другое системное событие","direction":"system","received_at":4.0},"archive_candidate":false},
+  {"message":{"source":"phone","message_id":"matrixcall-archive-fixture","sender":"fixture","body":"Запись входящего звонка Matrix","direction":"system","received_at":5.0},"archive_candidate":true}
+]

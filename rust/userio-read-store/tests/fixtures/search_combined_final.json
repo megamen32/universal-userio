@@ -1,0 +1,72 @@
+[
+  {
+    "document_id": 105,
+    "unavailable": "no_current_matching_arm"
+  },
+  {
+    "document_id": 104,
+    "body_hit": {
+      "conversation_id": "other",
+      "message_id": "telegram:b|43:3",
+      "source": "telegram",
+      "channel": "telegram",
+      "account_ref": "telegram:b",
+      "peer_id": "43",
+      "sender": "Fictional other",
+      "display_name": "",
+      "received_at": 13.0,
+      "direction": "incoming",
+      "author": {
+        "id": "43",
+        "name": "Fictional other",
+        "username": "",
+        "first_name": "",
+        "last_name": "",
+        "role": "interlocutor"
+      },
+      "provider_message_id": "3",
+      "thread_id": "",
+      "reply_to_provider_message_id": "",
+      "snippet": "alpha beta",
+      "match_type": "exact",
+      "score": 1.0,
+      "deep_link": "https://msg.bezrabotnyi.com/app/chat/other?m=telegram%3Ab%7C43%3A3",
+      "provider_link": ""
+    }
+  },
+  {
+    "document_id": 102,
+    "next_gate": "attachment_evidence_required"
+  },
+  {
+    "document_id": 101,
+    "body_hit": {
+      "conversation_id": "chat",
+      "message_id": "telegram:a|42:1",
+      "source": "telegram",
+      "channel": "telegram",
+      "account_ref": "telegram:a",
+      "peer_id": "42",
+      "sender": "Fictional group",
+      "display_name": "Explicit group",
+      "received_at": 10.0,
+      "direction": "outgoing",
+      "author": {
+        "id": "77",
+        "name": "Fictional Author",
+        "username": "",
+        "first_name": "",
+        "last_name": "",
+        "role": "owner"
+      },
+      "provider_message_id": "1",
+      "thread_id": "thread",
+      "reply_to_provider_message_id": "31",
+      "snippet": "Alpha beta",
+      "match_type": "exact",
+      "score": 1.0,
+      "deep_link": "https://msg.bezrabotnyi.com/app/chat/chat?m=telegram%3Aa%7C42%3A1",
+      "provider_link": "https://t.me/fiction_group"
+    }
+  }
+]

@@ -1,0 +1,401 @@
+[
+  {
+    "name": "match_fuzzy",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "match_type",
+        "fuzzy"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "fuzzy",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "fuzzy",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "invalid_match",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "match_type",
+        " Exact "
+      ],
+      [
+        "offset",
+        "bad"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "status": 400,
+      "error": "invalid match_type"
+    },
+    "native_expected": {
+      "status": 400,
+      "error": "invalid match_type"
+    }
+  },
+  {
+    "name": "offset_unicode",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "offset",
+        " +١_٢ "
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 12,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 12,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "offset_control_separator_refused",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "offset",
+        "\u001c7"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "status": 400,
+      "error": "invalid offset"
+    },
+    "native_expected": {
+      "status": 400,
+      "error": "invalid offset"
+    }
+  },
+  {
+    "name": "offset_negative_huge",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "offset",
+        "-999999999999999999999999"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "offset_max_i64",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "offset",
+        "9223372036854775807"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 9223372036854775807,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 9223372036854775807,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "offset_positive_overflow",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "offset",
+        "9223372036854775808"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 9223372036854775808,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "status": 503,
+      "error": "search scope or mode unavailable"
+    }
+  },
+  {
+    "name": "offset_bad",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "offset",
+        "bad"
+      ],
+      [
+        "conversation_ids",
+        "bad space"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "status": 400,
+      "error": "invalid offset"
+    },
+    "native_expected": {
+      "status": 400,
+      "error": "invalid offset"
+    }
+  },
+  {
+    "name": "conversation_ids",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "conversation_ids",
+        "a,,b,a,пример_1:.-"
+      ],
+      [
+        "conversation_ids",
+        "other"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [
+        "a",
+        "b",
+        "a",
+        "пример_1:.-"
+      ],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [
+        "a",
+        "b",
+        "a",
+        "пример_1:.-"
+      ],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "empty_selection",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "conversation_ids",
+        ",,"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    },
+    "native_expected": {
+      "text": "",
+      "source": null,
+      "account_ref": null,
+      "limit": 100,
+      "match_type": "all",
+      "offset": 0,
+      "conversation_ids": [],
+      "scope": "message",
+      "mode": "text"
+    }
+  },
+  {
+    "name": "invalid_conversation_ids",
+    "pairs": [
+      [
+        "scope",
+        "message"
+      ],
+      [
+        "mode",
+        "text"
+      ],
+      [
+        "conversation_ids",
+        "bad space"
+      ]
+    ],
+    "read": true,
+    "legacy_expected": {
+      "status": 400,
+      "error": "invalid conversation_ids"
+    },
+    "native_expected": {
+      "status": 400,
+      "error": "invalid conversation_ids"
+    }
+  }
+]

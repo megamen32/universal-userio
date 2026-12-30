@@ -1,0 +1,11 @@
+owner-a|same|same|telegram|fixture-a|peer-a
+owner-b|same|same|sms|fixture-b|peer-b
+owner-a|alias|same|telegram|fixture-a|peer-a
+owner-b|alias|other-only|telegram|fixture-b|peer-other
+owner-a|chain|mid|phone|fixture-phone|peer-mid
+owner-a|foreign|-|||
+owner-a|other-only|-|||
+owner-a|b-only-alias|-|||
+missing-owner|same|-|||
+owner-b|missing|-|||
+owner-a|legacy|legacy|telegram||

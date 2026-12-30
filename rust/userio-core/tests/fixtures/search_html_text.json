@@ -1,0 +1,384 @@
+[
+  {
+    "name": "blocks_and_charrefs",
+    "channel": "gmail",
+    "body": "<div>Hello&nbsp;<b>world</b><br>line &amp; text</div>",
+    "is_html": true,
+    "events": [
+      {
+        "kind": "start",
+        "tag": "div",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "Hello "
+      },
+      {
+        "kind": "start",
+        "tag": "b",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "world"
+      },
+      {
+        "kind": "end",
+        "tag": "b"
+      },
+      {
+        "kind": "start",
+        "tag": "br",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "line & text"
+      },
+      {
+        "kind": "end",
+        "tag": "div"
+      }
+    ],
+    "rendered": "Hello world\nline & text"
+  },
+  {
+    "name": "hidden_nested",
+    "channel": "gmail",
+    "body": "<div>one<span hidden><b>hidden</b></span>two<script>raw < text</script><style>x</style></div>",
+    "is_html": true,
+    "events": [
+      {
+        "kind": "start",
+        "tag": "div",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "one"
+      },
+      {
+        "kind": "start",
+        "tag": "span",
+        "attrs": [
+          [
+            "hidden",
+            null
+          ]
+        ]
+      },
+      {
+        "kind": "start",
+        "tag": "b",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "hidden"
+      },
+      {
+        "kind": "end",
+        "tag": "b"
+      },
+      {
+        "kind": "end",
+        "tag": "span"
+      },
+      {
+        "kind": "data",
+        "text": "two"
+      },
+      {
+        "kind": "start",
+        "tag": "script",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "raw < text"
+      },
+      {
+        "kind": "end",
+        "tag": "script"
+      },
+      {
+        "kind": "start",
+        "tag": "style",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "x"
+      },
+      {
+        "kind": "end",
+        "tag": "style"
+      },
+      {
+        "kind": "end",
+        "tag": "div"
+      }
+    ],
+    "rendered": "onetwo"
+  },
+  {
+    "name": "hidden_style_and_aria",
+    "channel": "gmail",
+    "body": "<div>first<p style='display: none'>hidden</p><span aria-hidden=' TRUE '>hidden</span><p style='mso-hide:all'>hidden</p><p style='visibility: hidden'>hidden</p>last</div>",
+    "is_html": true,
+    "events": [
+      {
+        "kind": "start",
+        "tag": "div",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "first"
+      },
+      {
+        "kind": "start",
+        "tag": "p",
+        "attrs": [
+          [
+            "style",
+            "display: none"
+          ]
+        ]
+      },
+      {
+        "kind": "data",
+        "text": "hidden"
+      },
+      {
+        "kind": "end",
+        "tag": "p"
+      },
+      {
+        "kind": "start",
+        "tag": "span",
+        "attrs": [
+          [
+            "aria-hidden",
+            " TRUE "
+          ]
+        ]
+      },
+      {
+        "kind": "data",
+        "text": "hidden"
+      },
+      {
+        "kind": "end",
+        "tag": "span"
+      },
+      {
+        "kind": "start",
+        "tag": "p",
+        "attrs": [
+          [
+            "style",
+            "mso-hide:all"
+          ]
+        ]
+      },
+      {
+        "kind": "data",
+        "text": "hidden"
+      },
+      {
+        "kind": "end",
+        "tag": "p"
+      },
+      {
+        "kind": "start",
+        "tag": "p",
+        "attrs": [
+          [
+            "style",
+            "visibility: hidden"
+          ]
+        ]
+      },
+      {
+        "kind": "data",
+        "text": "hidden"
+      },
+      {
+        "kind": "end",
+        "tag": "p"
+      },
+      {
+        "kind": "data",
+        "text": "last"
+      },
+      {
+        "kind": "end",
+        "tag": "div"
+      }
+    ],
+    "rendered": "firstlast"
+  },
+  {
+    "name": "image_alt_only",
+    "channel": "gmail",
+    "body": "<div>before<img alt='  schematic &amp; text  ' src='https://fiction.invalid/track'/>after</div>",
+    "is_html": true,
+    "events": [
+      {
+        "kind": "start",
+        "tag": "div",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "before"
+      },
+      {
+        "kind": "self_closing",
+        "tag": "img",
+        "attrs": [
+          [
+            "alt",
+            "  schematic & text  "
+          ],
+          [
+            "src",
+            "https://fiction.invalid/track"
+          ]
+        ]
+      },
+      {
+        "kind": "data",
+        "text": "after"
+      },
+      {
+        "kind": "end",
+        "tag": "div"
+      }
+    ],
+    "rendered": "beforeschematic & text\nafter"
+  },
+  {
+    "name": "self_closing_hidden",
+    "channel": "gmail",
+    "body": "<div>before<span hidden/><img hidden alt='hide'/><span>after</span></div>",
+    "is_html": true,
+    "events": [
+      {
+        "kind": "start",
+        "tag": "div",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "before"
+      },
+      {
+        "kind": "self_closing",
+        "tag": "span",
+        "attrs": [
+          [
+            "hidden",
+            null
+          ]
+        ]
+      },
+      {
+        "kind": "self_closing",
+        "tag": "img",
+        "attrs": [
+          [
+            "hidden",
+            null
+          ],
+          [
+            "alt",
+            "hide"
+          ]
+        ]
+      },
+      {
+        "kind": "start",
+        "tag": "span",
+        "attrs": []
+      },
+      {
+        "kind": "data",
+        "text": "after"
+      },
+      {
+        "kind": "end",
+        "tag": "span"
+      },
+      {
+        "kind": "end",
+        "tag": "div"
+      }
+    ],
+    "rendered": "beforeafter"
+  },
+  {
+    "name": "duplicate_attributes",
+    "channel": "gmail",
+    "body": "<div><span style='display:none' style='color:red'>shown</span><span style='color:red' style='display:none'>hidden</span></div>",
+    "is_html": true,
+    "events": [
+      {
+        "kind": "start",
+        "tag": "div",
+        "attrs": []
+      },
+      {
+        "kind": "start",
+        "tag": "span",
+        "attrs": [
+          [
+            "style",
+            "display:none"
+          ],
+          [
+            "style",
+            "color:red"
+          ]
+        ]
+      },
+      {
+        "kind": "data",
+        "text": "shown"
+      },
+      {
+        "kind": "end",
+        "tag": "span"
+      },
+      {
+        "kind": "start",
+        "tag": "span",
+        "attrs": [
+          [
+            "style",
+            "color:red"
+          ],
+          [
+            "style",
+            "display:none"
+          ]
+        ]
+      },
+      {
+        "kind": "data",
+        "text": "hidden"
+      },
+      {
+        "kind": "end",
+        "tag": "span"
+      },
+      {
+        "kind": "end",
+        "tag": "div"
+      }
+    ],
+    "rendered": "shown"
+  }
+]

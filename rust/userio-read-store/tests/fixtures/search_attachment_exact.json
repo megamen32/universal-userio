@@ -1,0 +1,9 @@
+[
+  {"source":null,"account":null,"ids":null,"limit":200,"offset":0,"expected":[105,104,103,101]},
+  {"source":null,"account":null,"ids":null,"limit":2,"offset":1,"expected":[104,103]},
+  {"source":"telegram","account":null,"ids":null,"limit":200,"offset":0,"expected":[103,101]},
+  {"source":"mail","account":null,"ids":null,"limit":200,"offset":0,"expected":[104]},
+  {"source":"matrix","account":null,"ids":null,"limit":200,"offset":0,"expected":[105]},
+  {"source":"telegram","account":"telegram:10","ids":["same"],"limit":200,"offset":0,"expected":[101]},
+  {"source":"telegram","account":"telegram:10","ids":["other"],"limit":200,"offset":0,"expected":[]}
+]

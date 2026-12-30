@@ -1,0 +1,303 @@
+//! Private composition after independently validated deployment path custody.
+//! No repository source establishes that real trust yet, so the opaque proof
+//! has no production constructor. The synthetic tests own their own files.
+//! Recheck path identities and SQLite's main path on the same connection;
+//! this is not a defense against a malicious authorized directory writer or
+//! an OS-level proof of an open fd. Actual trustworthy deployment custody is
+//! mandatory independently. No owner, route, readiness, or grant is inferred.
+use super::ProcessSelectedReadStartup;
+use crate::{
+    core_read_dependency_plan::{CoreReadDependencyPlan, ReportedCoreReadFacts},
+    core_read_schema::{ReadCoreSchemaFacts, ReadSchemaUnavailable},
+    read_startup_config::{ReadDependencyState, ReadStartupConfig},
+    read_startup_dependencies::{open_selected_read_dependencies, OpenedReadDependencies},
+};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StartupCompositionError {
+    ProvenanceUnavailable,
+    SelectionMismatch,
+    WorkingDirectoryUnavailable,
+    UnsafePath,
+    PathUnavailable,
+    PathIdentityChanged,
+    DatabaseUnavailable,
+    OpenedPathMismatch,
+    QueryOnlyUnavailable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PathIdentity {
+    device: u64,
+    inode: u64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+}
+
+/// Existing independently reviewed path custody, not a path string or bool
+/// supplied by a request. Capture below is used only for revalidation, not
+/// to generate a production proof. No public constructor.
+struct ValidatedPath {
+    absolute: PathBuf,
+    ancestors_and_file: Vec<PathIdentity>,
+}
+
+struct TrustedStartupProvenance<'a> {
+    // Bind exact selected configuration, not a second selection with equal
+    // path text. Working directory is the independently verified deployment
+    // context, never the request's or a guessed current directory.
+    selection: &'a ProcessSelectedReadStartup,
+    working_directory: Option<PathBuf>,
+    database: ValidatedPath,
+    release: Option<ValidatedPath>,
+}
+
+/// The only production input to the low-level selected-path opener.
+/// Private fields: only this composition can bind the verified selected
+/// configuration to its revalidated database and optional release path.
+/// This is not a readiness/owner proof and cannot be made from raw paths.
+pub(in super::super) struct ValidatedSelectedStartup<'a> {
+    config: &'a ReadStartupConfig,
+    database: &'a Path,
+    release: Option<&'a Path>,
+}
+
+impl<'a> ValidatedSelectedStartup<'a> {
+    pub(in super::super) fn config(&self) -> &ReadStartupConfig {
+        self.config
+    }
+
+    pub(in super::super) fn database(&self) -> &Path {
+        self.database
+    }
+
+    pub(in super::super) fn release(&self) -> Option<&Path> {
+        self.release
+    }
+}
+
+struct PrivateOpenedStartup {
+    dependencies: OpenedReadDependencies,
+    diagnostic: CoreReadDependencyPlan,
+    schema: Result<ReadCoreSchemaFacts, ReadSchemaUnavailable>,
+}
+
+impl PrivateOpenedStartup {
+    fn dependencies(&self) -> &OpenedReadDependencies {
+        &self.dependencies
+    }
+
+    fn diagnostic(&self) -> &CoreReadDependencyPlan {
+        &self.diagnostic
+    }
+
+    /// Observed schema of the reviewed eleven core tables, not general
+    /// runtime schema, authority, bound effects, or readiness.
+    fn schema(&self) -> Result<&ReadCoreSchemaFacts, ReadSchemaUnavailable> {
+        self.schema.as_ref().map_err(|error| *error)
+    }
+
+    fn dependency_state(&self) -> ReadDependencyState {
+        ReadDependencyState::Unverified
+    }
+}
+
+/// Preserve absolute/relative Python configuration selection. A trusted
+/// working directory is required to resolve relative selections, with no
+/// environment/cwd lookup. Reject parent traversal instead of normalizing a
+/// potentially untrusted path, and never resolve symlinks by canonicalizing.
+fn absolute_selection(
+    selected: &Path,
+    working_directory: Option<&Path>,
+) -> Result<PathBuf, StartupCompositionError> {
+    let joined = if selected.is_absolute() {
+        selected.to_owned()
+    } else {
+        let cwd = working_directory
+            .filter(|cwd| cwd.is_absolute())
+            .ok_or(StartupCompositionError::WorkingDirectoryUnavailable)?;
+        cwd.join(selected)
+    };
+    let mut path = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::RootDir | Component::Normal(_) => path.push(component.as_os_str()),
+            Component::CurDir => (),
+            _ => return Err(StartupCompositionError::UnsafePath),
+        }
+    }
+    if !path.is_absolute() || path.parent().is_none() {
+        return Err(StartupCompositionError::UnsafePath);
+    }
+    Ok(path)
+}
+
+fn inspect_path(path: &Path) -> Result<Vec<PathIdentity>, StartupCompositionError> {
+    let mut prefix = PathBuf::new();
+    let mut chain = Vec::new();
+    let components: Vec<_> = path.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        prefix.push(component.as_os_str());
+        let meta =
+            fs::symlink_metadata(&prefix).map_err(|_| StartupCompositionError::PathUnavailable)?;
+        let final_component = index + 1 == components.len();
+        if (final_component && !meta.is_file()) || (!final_component && !meta.is_dir()) {
+            return Err(StartupCompositionError::UnsafePath);
+        }
+        chain.push(PathIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+            mode: meta.mode(),
+            uid: meta.uid(),
+            gid: meta.gid(),
+        });
+    }
+    Ok(chain)
+}
+
+fn revalidate(
+    selected: &Path,
+    cwd: Option<&Path>,
+    proof: &ValidatedPath,
+) -> Result<PathBuf, StartupCompositionError> {
+    let path = absolute_selection(selected, cwd)?;
+    if path.as_os_str() != proof.absolute.as_os_str() {
+        return Err(StartupCompositionError::SelectionMismatch);
+    }
+    if inspect_path(&path)? != proof.ancestors_and_file {
+        return Err(StartupCompositionError::PathIdentityChanged);
+    }
+    Ok(path)
+}
+
+/// Observe the same read-only connection under an actual SQLite read
+/// snapshot. query_only is a connection-local constraint, not a persistent
+/// DB write, migration, admission, or a caller-supplied boolean.
+fn observe_selected_core_schema(
+    dependencies: &OpenedReadDependencies,
+) -> Result<ReadCoreSchemaFacts, ReadSchemaUnavailable> {
+    let store = dependencies.store();
+    let db = &store.connection;
+    let unavailable = |_| ReadSchemaUnavailable::MetadataUnavailable;
+    if !db.is_readonly("main").map_err(unavailable)? {
+        return Err(ReadSchemaUnavailable::MainNotReadOnly);
+    }
+    let query_only: bool = db
+        .query_row("PRAGMA query_only", [], |r| r.get(0))
+        .map_err(unavailable)?;
+    if !query_only {
+        return Err(ReadSchemaUnavailable::MetadataUnavailable);
+    }
+    let snapshot = db.unchecked_transaction().map_err(unavailable)?;
+    let observed = store.inspect_core_read_schema();
+    snapshot.commit().map_err(unavailable)?;
+    observed
+}
+
+fn compose_startup(
+    selection: &ProcessSelectedReadStartup,
+    proof: Option<TrustedStartupProvenance<'_>>,
+) -> Result<PrivateOpenedStartup, StartupCompositionError> {
+    // No filesystem access before the independently supplied proof and
+    // exact-selection identity check. The proof is consumed once.
+    let proof = proof.ok_or(StartupCompositionError::ProvenanceUnavailable)?;
+    if !std::ptr::eq(selection, proof.selection) {
+        return Err(StartupCompositionError::SelectionMismatch);
+    }
+    let config = selection.config();
+    let cwd = proof.working_directory.as_deref();
+    // Reject SQLite URI/memory selections before rebasing a relative path;
+    // a trusted file named :memory: is not the selected non-file database.
+    if config
+        .database_path()
+        .to_str()
+        .is_none_or(|text| text == ":memory:" || text.starts_with("file:"))
+    {
+        return Err(StartupCompositionError::UnsafePath);
+    }
+    let database = revalidate(config.database_path(), cwd, &proof.database)?;
+    // Release identity is optional. Do not even look up an unproved release
+    // path (including the absent-only default). Invalid proof is unavailable
+    // metadata, not a reason to block the actual core DB open.
+    let release = config
+        .release_file()
+        .zip(proof.release.as_ref())
+        .and_then(|(path, fact)| revalidate(path, cwd, fact).ok());
+
+    // Same low-level read-only SQLite open, no creation/migration or schema
+    // readiness claim. A header/open success alone is not schema verification.
+    let paths = ValidatedSelectedStartup {
+        config,
+        database: &database,
+        release: release.as_deref(),
+    };
+    let mut dependencies = open_selected_read_dependencies(&paths)
+        .map_err(|_| StartupCompositionError::DatabaseUnavailable)?;
+
+    // Verify the exact opened connection's main filename. Still require the
+    // independent deployment custody proof; SQLite reports a path, not fd
+    // inode identity. Recheck the validated path chain after this observation.
+    let observed: String = dependencies
+        .store()
+        .connection
+        .query_row(
+            "SELECT file FROM pragma_database_list WHERE name='main'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| StartupCompositionError::OpenedPathMismatch)?;
+    if Path::new(&observed).as_os_str() != database.as_os_str() {
+        return Err(StartupCompositionError::OpenedPathMismatch);
+    }
+    revalidate(config.database_path(), cwd, &proof.database)?;
+    if release.is_some()
+        && config
+            .release_file()
+            .zip(proof.release.as_ref())
+            .is_none_or(|(path, fact)| revalidate(path, cwd, fact).is_err())
+    {
+        dependencies.discard_release_identity();
+    }
+
+    // On this newly opened private connection, forbid even temporary
+    // writes before probing schema. This PRAGMA changes connection state
+    // only; the low-level existing open used by other callers is unchanged.
+    let db = &dependencies.store().connection;
+    db.execute_batch("PRAGMA query_only=ON;")
+        .map_err(|_| StartupCompositionError::QueryOnlyUnavailable)?;
+    let query_only: bool = db
+        .query_row("PRAGMA query_only", [], |r| r.get(0))
+        .map_err(|_| StartupCompositionError::QueryOnlyUnavailable)?;
+    if !query_only
+        || !db
+            .is_readonly("main")
+            .map_err(|_| StartupCompositionError::QueryOnlyUnavailable)?
+    {
+        return Err(StartupCompositionError::QueryOnlyUnavailable);
+    }
+
+    let schema = observe_selected_core_schema(&dependencies);
+    // Recheck the independently witnessed database identity after the schema
+    // observation, not just the preceding SQLite header/path query.
+    revalidate(config.database_path(), cwd, &proof.database)?;
+    let diagnostic = CoreReadDependencyPlan::from_reports(ReportedCoreReadFacts {
+        store_and_schema: matches!(&schema, Ok(facts) if facts.issues().is_empty()),
+        admission_boundary: false,
+        same_store_read_effects: false,
+    });
+    Ok(PrivateOpenedStartup {
+        dependencies,
+        diagnostic,
+        schema,
+    })
+}
+
+#[cfg(test)]
+#[path = "read_trusted_startup_composition_tests.rs"]
+mod tests;

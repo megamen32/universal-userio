@@ -153,6 +153,30 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
     if request.get("version") != Some(&json!(1)) || id.is_empty() { return error("invalid_request"); }
     if request.get("account_ref").and_then(Value::as_str) != Some(&config.account) { return error("forbidden"); }
     let op=request["operation"].as_str().unwrap_or("");
+    if op==crate::inline_buttons::OPERATION {
+        let refuse=|code,effect|json!({"version":1,"request_id":id,"ok":false,"error":{"code":code,"effect":effect}});
+        let Some((owner @ VerifiedOwner::Client(_),runtime))=owner else {
+            return refuse("unsupported_operation","none");
+        };
+        let Some(binding)=crate::inline_buttons::Binding::load(&config.account).filter(|_|reply_ready(config)) else {
+            return refuse("forbidden","none");
+        };
+        let scope=Config{db:config.db.clone(),user:config.user.clone(),account:config.account.clone(),token_file:String::new()};
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        if owner.watchdog_requests().try_send(crate::lifecycle::Command::InlineButtons(scope,binding,id.into(),request["input"].clone(),tx)).is_err() {
+            return refuse("unavailable","none");
+        }
+        let mode=request["input"]["mode"].as_str();
+        return match runtime.block_on(rx).unwrap_or(Err("unknown")) {
+            Ok(result) => json!({"version":1,"request_id":id,"ok":true,
+                "effect":if mode==Some("send") {"accepted"} else {"none"}, "result":result}),
+            Err("unknown") => refuse("unknown",if mode==Some("send") {"unknown"} else {"none"}),
+            // A retry can fail while resolving the peer even though its durable
+            // journal says an earlier attempt may have reached Telegram.
+            Err("unavailable") if mode==Some("send") => refuse("unavailable","unknown"),
+            Err(code) => refuse(code,"none"),
+        };
+    }
     if op=="read.ack" {
         let Some((owner @ VerifiedOwner::Client(_),runtime))=owner else {return error("unsupported_operation")};
         if !contact_resolution_ready(config) {return error("forbidden")}
@@ -682,7 +706,10 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
             let mut caps=vec!["channels.read"];
             if owner.is_some() {caps.extend(["download","history.refresh"]); if contact_resolution_ready(config) {caps.push("contact.resolve")} }
             match owner {
-                Some((VerifiedOwner::Client(_),_)) if reply_ready(config)=>caps.extend(["reply","schedule","media_send","scheduled_list","scheduled_edit","scheduled_cancel","button_click"]),
+                Some((VerifiedOwner::Client(_),_)) if reply_ready(config)=>{
+                    caps.extend(["reply","schedule","media_send","scheduled_list","scheduled_edit","scheduled_cancel","button_click"]);
+                    if crate::inline_buttons::Binding::load(&config.account).is_some() { caps.push(crate::inline_buttons::OPERATION); }
+                },
                 Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_TEST_DRAFT").as_deref()==Ok("1")=>caps.extend(["react","reply","button_click"]),
                 Some((VerifiedOwner::Synthetic(_),_)) if std::env::var("USERIO_CONNECTOR_ENABLE_REACT").as_deref()==Ok("1") && std::env::var_os("USERIO_CONNECTOR_REACT_JOURNAL_DIR").is_some()=>caps.push("react"),
                 _=>()

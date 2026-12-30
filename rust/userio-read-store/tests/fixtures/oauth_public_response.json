@@ -1,0 +1,213 @@
+[
+  {
+    "kind": "resource",
+    "base": "http://localhost:1234",
+    "status": 200,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "93"
+      ]
+    ],
+    "body": "{\"resource\": \"http://localhost:1234/mcp\", \"authorization_servers\": [\"http://localhost:1234\"]}"
+  },
+  {
+    "kind": "server",
+    "base": "http://localhost:1234",
+    "status": 200,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "354"
+      ]
+    ],
+    "body": "{\"issuer\": \"http://localhost:1234\", \"authorization_endpoint\": \"http://localhost:1234/authorize\", \"token_endpoint\": \"http://localhost:1234/token\", \"registration_endpoint\": \"http://localhost:1234/register\", \"grant_types_supported\": [\"authorization_code\", \"refresh_token\"], \"response_types_supported\": [\"code\"], \"code_challenge_methods_supported\": [\"S256\"]}"
+  },
+  {
+    "kind": "mcp",
+    "base": "http://localhost:1234",
+    "status": 401,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "25"
+      ],
+      [
+        "WWW-Authenticate",
+        "Bearer resource_metadata=\"http://localhost:1234/.well-known/oauth-protected-resource\""
+      ]
+    ],
+    "body": "{\"error\": \"unauthorized\"}"
+  },
+  {
+    "kind": "resource",
+    "base": "https://Example.invalid:9443",
+    "status": 200,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "107"
+      ]
+    ],
+    "body": "{\"resource\": \"https://Example.invalid:9443/mcp\", \"authorization_servers\": [\"https://Example.invalid:9443\"]}"
+  },
+  {
+    "kind": "server",
+    "base": "https://Example.invalid:9443",
+    "status": 200,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "382"
+      ]
+    ],
+    "body": "{\"issuer\": \"https://Example.invalid:9443\", \"authorization_endpoint\": \"https://Example.invalid:9443/authorize\", \"token_endpoint\": \"https://Example.invalid:9443/token\", \"registration_endpoint\": \"https://Example.invalid:9443/register\", \"grant_types_supported\": [\"authorization_code\", \"refresh_token\"], \"response_types_supported\": [\"code\"], \"code_challenge_methods_supported\": [\"S256\"]}"
+  },
+  {
+    "kind": "mcp",
+    "base": "https://Example.invalid:9443",
+    "status": 401,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "25"
+      ],
+      [
+        "WWW-Authenticate",
+        "Bearer resource_metadata=\"https://Example.invalid:9443/.well-known/oauth-protected-resource\""
+      ]
+    ],
+    "body": "{\"error\": \"unauthorized\"}"
+  },
+  {
+    "kind": "resource",
+    "base": "http://[::1]:8080",
+    "status": 200,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "85"
+      ]
+    ],
+    "body": "{\"resource\": \"http://[::1]:8080/mcp\", \"authorization_servers\": [\"http://[::1]:8080\"]}"
+  },
+  {
+    "kind": "server",
+    "base": "http://[::1]:8080",
+    "status": 200,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "338"
+      ]
+    ],
+    "body": "{\"issuer\": \"http://[::1]:8080\", \"authorization_endpoint\": \"http://[::1]:8080/authorize\", \"token_endpoint\": \"http://[::1]:8080/token\", \"registration_endpoint\": \"http://[::1]:8080/register\", \"grant_types_supported\": [\"authorization_code\", \"refresh_token\"], \"response_types_supported\": [\"code\"], \"code_challenge_methods_supported\": [\"S256\"]}"
+  },
+  {
+    "kind": "mcp",
+    "base": "http://[::1]:8080",
+    "status": 401,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "25"
+      ],
+      [
+        "WWW-Authenticate",
+        "Bearer resource_metadata=\"http://[::1]:8080/.well-known/oauth-protected-resource\""
+      ]
+    ],
+    "body": "{\"error\": \"unauthorized\"}"
+  },
+  {
+    "kind": "error",
+    "error": "invalid_scope",
+    "description": "only the userio scope is available",
+    "status": 400,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "85"
+      ]
+    ],
+    "body": "{\"error\": \"invalid_scope\", \"error_description\": \"only the userio scope is available\"}"
+  },
+  {
+    "kind": "error",
+    "error": "invalid_client",
+    "description": "client authentication failed",
+    "status": 401,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "80"
+      ],
+      [
+        "WWW-Authenticate",
+        "Basic realm=\"token\""
+      ]
+    ],
+    "body": "{\"error\": \"invalid_client\", \"error_description\": \"client authentication failed\"}"
+  },
+  {
+    "kind": "error",
+    "error": "invalid_request",
+    "description": "Синтетическое описание é\n\t\"quote\" \u0001",
+    "status": 400,
+    "headers": [
+      [
+        "Content-Type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "119"
+      ]
+    ],
+    "body": "{\"error\": \"invalid_request\", \"error_description\": \"Синтетическое описание é\\n\\t\\\"quote\\\" \\u0001\"}"
+  }
+]

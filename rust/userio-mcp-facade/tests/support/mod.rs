@@ -87,7 +87,8 @@ fn serve(st: &State, mut rq: tiny_http::Request) {
             let req: Value = serde_json::from_str(&body).expect("json");
             st.executes.lock().unwrap().push(req.clone());
             let answer = execute(st, &req);
-            if st.lose_send_answers && req["operation"] == "reply" {
+            if st.lose_send_answers && (req["operation"] == "reply" ||
+                (req["operation"] == "message.buttons" && req["input"]["mode"] == "send")) {
                 thread::sleep(Duration::from_millis(1500));
             }
             answer
@@ -123,6 +124,29 @@ fn execute(st: &State, req: &Value) -> Value {
                 .or_insert_with(|| format!("{}-{n}", st.label))
                 .clone();
             ok(json!({"status":"sent","peer_ref":input["peer_ref"],"message_ref":mref}))
+        }
+        "message.buttons" => {
+            match input["mode"].as_str() {
+                Some("send") | Some("status") => {
+                    let mut sent = st.sent.lock().unwrap();
+                    let key = rid.as_str().unwrap_or_default();
+                    if input["mode"] == "send" {
+                        sent.entry(key.into()).or_insert_with(||format!("{}-1",st.label));
+                    }
+                    match sent.get(key) {
+                        Some(m) => {
+                            let mut result = json!({"status":"sent","chat_id":input["chat_id"],"request_id":rid,"message_ref":m});
+                            if key != "bad-peer" || input["mode"] == "status" {
+                                result["peer_ref"] = json!("peer-buttons");
+                            }
+                            ok(result)
+                        },
+                        None => ok(json!({"status":"not_sent","chat_id":input["chat_id"],"request_id":rid})),
+                    }
+                }
+                _ => ok(json!({"chat_id":input["chat_id"],"next_cursor":1,
+                    "events":[{"event_id":"tap-1","request_id":"one","button_id":"done"}]})),
+            }
         }
         "reconcile" => {
             let key = input["request_id"].as_str().unwrap_or("");

@@ -1,0 +1,178 @@
+[
+  {
+    "name": "valid canonical",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\"}",
+    "expected": true,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "space padded",
+    "raw": " {\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "unsorted keys",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "duplicate equal",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"schema\":\"phone-archive-v1\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "escaped duplicate",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"\\u0073chema\":\"phone-archive-v1\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "missing key",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "unknown additional field",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"unknown\":\"fixture\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "wrong schema",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"legacy\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "wrong uuid",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "bad fingerprint",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "empty field",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "null field",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":null}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "numeric field",
+    "raw": "{\"account_ref\":1,\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "foreign owner",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"foreign-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "foreign account",
+    "raw": "{\"account_ref\":\"foreign-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "foreign peer",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"foreign-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\"}",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "invalid syntax",
+    "raw": "{\"account_ref\":\"fixture-account\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"fixture-peer\",\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\"",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "array",
+    "raw": "[]",
+    "expected": false,
+    "owner": "fixture-owner",
+    "account": "fixture-account",
+    "peer": "fixture-peer"
+  },
+  {
+    "name": "unicode scalar",
+    "raw": "{\"account_ref\":\"account-\\u00e9\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"peer-\\ud83d\\ude00\",\"schema\":\"phone-archive-v1\",\"user_id\":\"\\u0432\\u043b\\u0430\\u0434\\u0435\\u043b\\u0435\\u0446\"}",
+    "expected": true,
+    "owner": "владелец",
+    "account": "account-é",
+    "peer": "peer-😀"
+  },
+  {
+    "name": "noncanonical Unicode",
+    "raw": "{\"account_ref\":\"account-é\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"peer-😀\",\"schema\":\"phone-archive-v1\",\"user_id\":\"владелец\"}",
+    "expected": false,
+    "owner": "владелец",
+    "account": "account-é",
+    "peer": "peer-😀"
+  },
+  {
+    "name": "json escapes",
+    "raw": "{\"account_ref\":\"account-\\n\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"peer-\\\\\\\"\",\"schema\":\"phone-archive-v1\",\"user_id\":\"owner-\\u007f\"}",
+    "expected": true,
+    "owner": "owner-",
+    "account": "account-\n",
+    "peer": "peer-\\\""
+  },
+  {
+    "name": "control chars",
+    "raw": "{\"account_ref\":\"account-\\b\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_ref\":\"peer-\\t\",\"schema\":\"phone-archive-v1\",\"user_id\":\"owner-\\u0001\"}",
+    "expected": true,
+    "owner": "owner-\u0001",
+    "account": "account-\b",
+    "peer": "peer-\t"
+  }
+]
