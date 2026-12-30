@@ -154,3 +154,46 @@ def test_existing_principal_stage_order_with_isolated_store():
             assert req._principal(allow_proxy=True).user_id == owner.user_id
         finally:
             store.close()
+
+
+def test_actual_configured_and_stored_collision_priority_in_isolated_fixture():
+    # The same fictional value exists in both configured and stored stages.
+    # This proves actual legacy short circuit without a real credential.
+    import hashlib
+    import pytest
+    with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "python",
+                                 "USERIO_INBOUND_CONNECTORS": "[]",
+                                 "USERIO_AUTO_ACCOUNT_HOSTS": ""}, clear=True):
+        store = SQLiteUserIOStore(":memory:")
+        try:
+            owner = store.owner()
+            configured = "fictional-stage-service"
+            stored = "fictional-stage-stored"
+            for ident, value in (("fixture-overlap", configured), ("fixture-stored", stored)):
+                store._connection.execute(
+                    "INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope)"
+                    " VALUES(?,?,?,?,?,?,?)",
+                    (ident, owner.user_id, hashlib.sha256(value.encode()).digest(),
+                     0, "personal", "access", "read_only"),
+                )
+            assert store.authenticate_token(configured).read_only
+            service = UserIOService(store, object(), object())
+            handler_type = handler(service, token=configured)
+
+            def request(value):
+                req = object.__new__(handler_type)
+                req.headers = {"Authorization": value}
+                return req
+
+            result = request("Bearer " + configured)._principal()
+            assert result.service_account and not result.read_only
+            result = request("Bearer  " + stored + "  ")._principal()
+            assert result.read_only and result.token_id == "fixture-stored"
+            assert request("Bearer fictional-absent")._principal() is None
+            # A matching configured credential whose owner lookup is unavailable
+            # does not fall through to the overlapping stored row.
+            store._connection.execute("DELETE FROM settings WHERE key='service_owner_user_id'")
+            with pytest.raises(RuntimeError):
+                request("Bearer " + configured)._principal()
+        finally:
+            store.close()

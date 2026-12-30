@@ -252,15 +252,46 @@ class CoreContainerPackaging(unittest.TestCase):
 
     def test_configured_auth_match_provenance_follows_revision_presence(self):
         module = 'rust/userio-core/src/configured_auth_match.rs'
-        self.assertIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertNotIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertNotIn(module, container_release.BACKEND_SOURCE_HASH_PATHS)
+        self.assertIn(module, container_release.BACKEND_RETIRED_NATIVE_CORE_SOURCES)
         self.assertIn(module, container_release.BACKEND_REVISION_ADDED_SOURCES)
         self.assertTrue(runtime_release.native_core_source(module))
         with patch.object(container_release, 'output', return_value=MARKER):
             self.assertNotIn(module, container_release.backend_recovery_hash_paths('before-configured-auth', {}))
         with patch.object(container_release, 'output', return_value='\n'.join([MARKER, module])):
             self.assertIn(module, container_release.backend_recovery_hash_paths('with-configured-auth', {}))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertNotIn(module, container_release.backend_recovery_hash_paths('after-relocation', {}))
+        self.assertNotIn(module, container_release.backend_recovery_hash_paths(
+            'legacy', {'/opt/userio-telegram-qr/server.mjs': 'hash'}))
         self.assertEqual(container_release.backend_source_target(module),
                          '/opt/universal-userio/native-core-source/' + module)
+
+    def test_shared_auth_comparator_provenance_and_historical_test_gates(self):
+        module = 'rust/userio-core/src/ascii_compare.rs'
+        self.assertIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertIn(module, container_release.BACKEND_REVISION_ADDED_SOURCES)
+        self.assertTrue(runtime_release.native_core_source(module))
+        tests = container_release.BACKEND_AUTH_TEST_HASH_ADDITIONS
+        self.assertEqual(len(tests), 3)
+        for test in tests:
+            self.assertIn(test, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+            self.assertTrue(runtime_release.native_core_source(test))
+        # Historical files could exist before this manifest began hashing them.
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, *tests])):
+            recovered = container_release.backend_recovery_hash_paths('before-compare', {})
+            self.assertNotIn(module, recovered)
+            for test in tests:
+                self.assertNotIn(test, recovered)
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, module, *tests])):
+            recovered = container_release.backend_recovery_hash_paths('after-compare', {})
+            self.assertIn(module, recovered)
+            self.assertNotIn('rust/userio-core/src/configured_auth_match.rs', recovered)
+            for test in tests:
+                self.assertIn(test, recovered)
+                self.assertEqual(container_release.backend_source_target(test),
+                                 '/opt/universal-userio/native-core-source/' + test)
 
     def test_anonymous_visitor_plan_provenance_follows_revision_presence(self):
         module = 'rust/userio-core/src/anonymous_visitor_plan.rs'

@@ -4,7 +4,7 @@
 //! No construction of an owner/session/permission. The future trusted adapter
 //! must actually resolve configured files and collision observations, including
 //! outbound token-file rotations; an asserted request field is not evidence.
-use crate::configured_auth_match::compare_ascii;
+use crate::ascii_compare::compare_ascii;
 use serde_json::Value;
 use std::collections::BTreeSet;
 

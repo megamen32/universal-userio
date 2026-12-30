@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from universal_userio.contracts import UserPrincipal
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "rust/userio-core/tests/fixtures/configured_auth_match.json"
+FIXTURE = ROOT / "rust/userio-read-store/tests/fixtures/configured_auth_match.json"
 
 
 def principal_method(case):

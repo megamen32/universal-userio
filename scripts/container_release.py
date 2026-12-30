@@ -87,9 +87,12 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/draft_edit_transition.rs',
     'rust/userio-core/src/draft_rejection_transition.rs',
     'rust/userio-core/src/restricted_route_policy.rs',
-    'rust/userio-core/src/configured_auth_match.rs',
+    'rust/userio-core/src/restricted_route_policy_tests.rs',
+    'rust/userio-core/src/ascii_compare.rs',
     'rust/userio-core/src/anonymous_visitor_plan.rs',
+    'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
     'rust/userio-core/src/inbound_auth_contract.rs',
+    'rust/userio-core/src/inbound_auth_contract_tests.rs',
     'rust/userio-core/src/login_challenge_plan.rs',
     'rust/userio-core/src/draft_formatting.rs', 'rust/userio-core/src/delivery_command.rs',
     'rust/userio-core/src/delivery_presentation.rs', 'rust/userio-core/src/delivery_state.rs',
@@ -151,6 +154,21 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
 
 
 
+# The configured match stage moved to the private read-store crate; only
+# recovered immutable source trees may contain this previously hashed path.
+BACKEND_RETIRED_NATIVE_CORE_SOURCES = (
+    'rust/userio-core/src/configured_auth_match.rs',
+)
+# These cfg(test) module paths existed before the current hash manifest
+# began covering them. Gate recovery on the new comparator's revision
+# marker so old receipts do not acquire extra source keys.
+BACKEND_AUTH_TEST_HASH_ADDITIONS = (
+    'rust/userio-core/src/restricted_route_policy_tests.rs',
+    'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
+    'rust/userio-core/src/inbound_auth_contract_tests.rs',
+)
+BACKEND_AUTH_COMPARE_MARKER = 'rust/userio-core/src/ascii_compare.rs'
+
 # These sources did not exist in older completed-release receipts. The
 # replacement always hashes the entire current manifest; recovery selects
 # these additions only when the original immutable Git tree actually has them.
@@ -199,9 +217,13 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/draft_edit_transition.rs',
     'rust/userio-core/src/draft_rejection_transition.rs',
     'rust/userio-core/src/restricted_route_policy.rs',
+    'rust/userio-core/src/restricted_route_policy_tests.rs',
     'rust/userio-core/src/configured_auth_match.rs',
+    'rust/userio-core/src/ascii_compare.rs',
     'rust/userio-core/src/anonymous_visitor_plan.rs',
+    'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
     'rust/userio-core/src/inbound_auth_contract.rs',
+    'rust/userio-core/src/inbound_auth_contract_tests.rs',
     'rust/userio-core/src/login_challenge_plan.rs',
     'rust/userio-core/src/draft_formatting.rs',
     'rust/userio-core/src/limits.rs',
@@ -229,7 +251,8 @@ BACKEND_EXISTING_HASH_GATES = {
     'src/universal_userio/gmail_ingress.py': 'rust/userio-core/src/mail_display.rs',
     'src/universal_userio/search.py': 'rust/userio-core/tests/fixtures/search_fts_terms_v1.json',
     'src/universal_userio/semantic_index.py': 'rust/userio-core/src/semantic_chunk.rs',
-    **{p: NATIVE_CORE_PACKAGING_MARKER for p in BACKEND_NATIVE_CORE_HASH_PATHS if p != NATIVE_CORE_PACKAGING_MARKER},
+    **{p: NATIVE_CORE_PACKAGING_MARKER for p in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES) if p != NATIVE_CORE_PACKAGING_MARKER},
+    **{p: BACKEND_AUTH_COMPARE_MARKER for p in BACKEND_AUTH_TEST_HASH_ADDITIONS},
 }
 
 
@@ -239,6 +262,10 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
         return tuple(p for p in sources if not p.startswith('connectors/telegram-grammers/')
                      and p not in BACKEND_EXISTING_HASH_GATES and p != NATIVE_CORE_PACKAGING_MARKER) + tuple(
             'deploy/telegram-qr-connector/' + f for f in ('server.mjs', 'account-card.mjs', 'session-lock.mjs'))
+    # Keep historical configured matcher ordering as well as exact membership.
+    compare_index = sources.index(BACKEND_AUTH_COMPARE_MARKER)
+    sources = (sources[:compare_index] + BACKEND_RETIRED_NATIVE_CORE_SOURCES
+               + sources[compare_index:])
     additions = set(BACKEND_REVISION_ADDED_SOURCES)
     # A pre-existing runtime source may be gated by a new versioned fixture;
     # markers select a revision but are not added to the deployed hash list.
@@ -256,7 +283,7 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
 def backend_source_target(path: str) -> str:
     if path == NATIVE_CORE_PACKAGING_MARKER:
         return '/opt/universal-userio/native-core-source/check_userio_core.py'
-    if path in BACKEND_NATIVE_CORE_HASH_PATHS and path.startswith('rust/'):
+    if path in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES) and path.startswith('rust/'):
         return '/opt/universal-userio/native-core-source/' + path
     if path.startswith('connectors/telegram-grammers/'):
         return '/opt/userio-telegram-grammers/' + path.removeprefix('connectors/telegram-grammers/')

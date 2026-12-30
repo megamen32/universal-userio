@@ -2,7 +2,6 @@
 //! trusted-proxy authentication. Inputs are exact already-extracted header
 //! values and trusted configuration; no credential loading, owner selection,
 //! principal construction or route activation occurs here.
-use subtle::ConstantTimeEq;
 
 /// Python hmac.compare_digest(str,str) refuses non-ASCII. A comparison that
 /// cannot be performed is not a no-match and must not enable a lower stage.
@@ -27,11 +26,9 @@ pub(crate) enum ProxyRouteEligibility {
     Denied,
 }
 
-pub(super) fn compare_ascii(presented: &str, expected: &str) -> Result<bool, ConfiguredAuthMatchError> {
-    if !presented.is_ascii() || !expected.is_ascii() {
-        return Err(ConfiguredAuthMatchError::NonAsciiComparison);
-    }
-    Ok(bool::from(presented.as_bytes().ct_eq(expected.as_bytes())))
+fn compare_ascii(presented: &str, expected: &str) -> Result<bool, ConfiguredAuthMatchError> {
+    userio_core::ascii_compare::compare_ascii(presented, expected)
+        .map_err(|_| ConfiguredAuthMatchError::NonAsciiComparison)
 }
 
 /// Exactly Python's configured service-token branch before any personal bearer
