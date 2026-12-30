@@ -1,0 +1,28 @@
+{
+  "conversation_id": "chat",
+  "message_id": "telegram:a|42:2",
+  "source": "telegram",
+  "channel": "telegram",
+  "account_ref": "telegram:a",
+  "peer_id": "42",
+  "sender": "Fictional group",
+  "display_name": "Explicit group",
+  "received_at": 10.0,
+  "direction": "incoming",
+  "author": {
+    "id": "Fictional group",
+    "name": "Fictional group",
+    "username": "",
+    "first_name": "",
+    "last_name": "",
+    "role": "interlocutor"
+  },
+  "provider_message_id": "2",
+  "thread_id": "",
+  "reply_to_provider_message_id": "",
+  "snippet": "alpha gamma xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "match_type": "exact",
+  "score": 1.0,
+  "deep_link": "https://msg.bezrabotnyi.com/app/chat/chat?m=telegram%3Aa%7C42%3A2",
+  "provider_link": "https://t.me/fiction_group"
+}

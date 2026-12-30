@@ -287,6 +287,12 @@ impl ReadStore {
     }
 }
 
+// Only an owned synthetic fixture can demonstrate the missing extraction
+// proof. The production pending outcome above is deliberately unchanged.
+#[cfg(test)]
+#[path = "search_combined_attachment_fixture.rs"]
+mod attachment_fixture;
+
 #[cfg(test)]
 #[path = "search_combined_final_tests.rs"]
 mod tests;
