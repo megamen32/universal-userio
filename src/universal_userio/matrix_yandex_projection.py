@@ -142,18 +142,23 @@ def yandex_project_chat(evaluate, *, chat, account_ref, own_guid, reconciliation
         'messages':decoded,'account_ref':account_ref,'own_guid':own_guid,'reconciliation':reconciliation})
     if type(result) is not dict or set(result) != {'messages'} or type(result['messages']) is not list:
         raise CoreBindingError()
-    admitted = set()
+    # A membership set alone accepts omitted, repeated, or reordered rows.
+    # Preserve the decoder's eligible input multiplicity and order so the
+    # caller cannot mark a successful poll after an incomplete projection.
+    expected = []
     for item in decoded:
         if item['timestamp'] is None or item['timestamp']<=0 or not item['author_guid']:
             continue
         attachments = tuple((kind,item['attachments'][slot]) for slot,kind in (
             ('image','image'),('misc_file','file'),('voice','voice')) if item['attachments'][slot] is not None)
         if item['body'] or attachments:
-            admitted.add((f"{account_ref}|{peer}:{item['timestamp']}",item['author_guid'],
-                          item['body'] or '',attachments))
+            expected.append((f"{account_ref}|{peer}:{item['timestamp']}",item['author_guid'],
+                             item['body'] or '',attachments))
+    if len(result['messages']) != len(expected):
+        raise CoreBindingError()
     fields = {'source','message_id','sender','sender_name','body','attachments','received_at','edited_at',
               'direction','peer_id','conversation_title','conversation_kind','sender_is_bot','reconciliation'}
-    for row in result['messages']:
+    for row, identity in zip(result['messages'], expected):
         if (type(row) is not dict or set(row) != fields
                 or not all(type(row[key]) is str for key in fields - {
                     'attachments','received_at','edited_at','sender_is_bot','reconciliation'})
@@ -170,6 +175,6 @@ def yandex_project_chat(evaluate, *, chat, account_ref, own_guid, reconciliation
                     or type(attachment['idx']) is not int or attachment['idx'] != index):
                 raise CoreBindingError()
         if (row['message_id'],row['sender'],row['body'],
-                tuple((a['kind'],a['provider_ref']) for a in row['attachments'])) not in admitted:
+                tuple((a['kind'],a['provider_ref']) for a in row['attachments'])) != identity:
             raise CoreBindingError()
     return result['messages']

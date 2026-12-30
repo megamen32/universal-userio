@@ -108,6 +108,51 @@ class ProjectionGlue(unittest.TestCase):
         self.assertEqual(list(project(yandex_chat(),ACCOUNT,reconciliation=False,
                                       projection_evaluator=evaluator(handle))),[expected])
 
+    def test_yandex_injected_valid_item_must_return_exactly_one_row(self):
+        expected=list(project(yandex_chat(),ACCOUNT))[0]
+        keys=('source','message_id','sender','sender_name','body','attachments','received_at','edited_at',
+              'direction','peer_id','conversation_title','conversation_kind','sender_is_bot','reconciliation')
+        row={key:getattr(expected,key) for key in keys}
+        for payload in ([], [row,row]):
+            with self.subTest(count=len(payload)):
+                calls=[]
+                def handle(operation,value):
+                    calls.append(operation)
+                    return {'messages':payload}
+                with self.assertRaises(CoreBindingError):
+                    list(project(yandex_chat(),ACCOUNT,projection_evaluator=evaluator(handle)))
+                self.assertEqual(calls,['yandex.project_chat'])
+
+    def test_yandex_injected_direct_batch_must_preserve_source_order(self):
+        import copy
+        from universal_userio.matrix_yandex_projection import yandex_project_chat
+        chat=yandex_chat()
+        second=copy.deepcopy(chat['Messages'][0])
+        second['ServerMessage']['ServerMessageInfo']['Timestamp']=2000000
+        chat['Messages'].append(second)
+        expected=list(project(chat,ACCOUNT))
+        keys=('source','message_id','sender','sender_name','body','attachments','received_at','edited_at',
+              'direction','peer_id','conversation_title','conversation_kind','sender_is_bot','reconciliation')
+        def handle(operation,value):
+            self.assertEqual(operation,'yandex.project_chat')
+            return {'messages':[{key:getattr(row,key) for key in keys} for row in reversed(expected)]}
+        with self.assertRaises(CoreBindingError):
+            yandex_project_chat(evaluator(handle),chat=chat,account_ref=ACCOUNT['account_id'],
+                                own_guid=ACCOUNT['guid'],reconciliation=True)
+        # Repeated input identities retain their source multiplicity; control
+        # frames contribute no projected row.
+        control=copy.deepcopy(second)
+        control['ServerMessage']['ClientMessage']['Plain']={}
+        chat['Messages'].extend([copy.deepcopy(second),control])
+        expected=list(project(chat,ACCOUNT))
+        def ordered(operation,value):
+            self.assertEqual(operation,'yandex.project_chat')
+            return {'messages':[{key:getattr(row,key) for key in keys} for row in expected]}
+        got=yandex_project_chat(evaluator(ordered),chat=chat,account_ref=ACCOUNT['account_id'],
+                                own_guid=ACCOUNT['guid'],reconciliation=True)
+        self.assertEqual([row['message_id'] for row in got],[row.message_id for row in expected])
+        self.assertEqual(len(got),3)
+
     def test_yandex_injected_wrong_peer_refused_without_fallback(self):
         expected=list(project(yandex_chat(),ACCOUNT))[0]
         calls=[]
