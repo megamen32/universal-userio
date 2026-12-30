@@ -2,7 +2,7 @@
 //! The existing verified caller must supply model configuration values
 //! explicitly. No process environment read, route, auth or model invocation.
 
-use crate::{read_contract::decimal, AdmittedOwner, ReadStore};
+use crate::{context_model_labels::PublicContextModelLabels, read_contract::decimal, AdmittedOwner, ReadStore};
 use rusqlite::params;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -23,20 +23,6 @@ impl From<rusqlite::Error> for ContextPreferenceError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Storage(error)
     }
-}
-
-/// Values of the two already-public legacy model label settings, from the
-/// trusted runtime configuration. None means unset, not unavailable facts.
-pub(crate) struct PublicContextModelLabels<'a> {
-    pub(crate) text: Option<&'a str>,
-    pub(crate) image: Option<&'a str>,
-}
-
-fn model_label<'a>(value: Option<&'a str>, default: &'a str) -> &'a str {
-    let value = value
-        .unwrap_or(default)
-        .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '\u{001c}'..='\u{001f}'));
-    if value.is_empty() { default } else { value }
 }
 
 fn clamped_integer(
@@ -107,7 +93,7 @@ type Preferences = BTreeMap<String, String>;
 
 fn project_context(
     raw: &Preferences,
-    models: PublicContextModelLabels<'_>,
+    models: &PublicContextModelLabels,
 ) -> Result<Value, ContextPreferenceError> {
     let field = |key: &str| raw.get(key).map(String::as_str);
     let count = clamped_integer(field("context_message_count"), 3, 20)?;
@@ -137,8 +123,8 @@ fn project_context(
             "cache_channels": channels,
             "cache_conversation_kinds": kinds,
             "models": {
-                "text": model_label(models.text, "MiniMax-M2.7"),
-                "image": model_label(models.image, "MiniMax-M3.1-Flash"),
+                "text": models.text(),
+                "image": models.image(),
             },
         },
     }))
@@ -151,7 +137,7 @@ impl ReadStore {
     pub(crate) fn owner_context_preferences(
         &self,
         owner: &AdmittedOwner<'_>,
-        models: PublicContextModelLabels<'_>,
+        models: &PublicContextModelLabels,
     ) -> Result<Value, ContextPreferenceError> {
         let mut stmt = self.connection.prepare(
             "SELECT key,value FROM user_preferences WHERE user_id=?1 AND key IN (
@@ -175,6 +161,7 @@ impl ReadStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context_model_labels::TrustedPublicModelLabelSnapshot;
     use rusqlite::Connection;
 
     #[test]
@@ -187,10 +174,13 @@ mod tests {
         let store = ReadStore { connection: db };
         for case in fixture.as_array().unwrap() {
             let owner = AdmittedOwner::from_admission(case["owner"].as_str().unwrap()).unwrap();
-            let result = store.owner_context_preferences(&owner, PublicContextModelLabels {
-                text: case["text_model"].as_str(),
-                image: case["image_model"].as_str(),
-            });
+            let labels = PublicContextModelLabels::from_startup_snapshot(
+                TrustedPublicModelLabelSnapshot::Known {
+                    text: case["text_model"].as_str(),
+                    image: case["image_model"].as_str(),
+                },
+            ).unwrap();
+            let result = store.owner_context_preferences(&owner, &labels);
             if case["native_refused"] == true {
                 assert!(matches!(result, Err(ContextPreferenceError::UnverifiedFlagObject)));
             } else {
@@ -203,11 +193,11 @@ mod tests {
     fn missing_schema_is_not_the_owner_default() {
         let store = ReadStore { connection: Connection::open_in_memory().unwrap() };
         let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+        let labels = PublicContextModelLabels::from_startup_snapshot(
+            TrustedPublicModelLabelSnapshot::Known { text: None, image: None }
+        ).unwrap();
         assert!(matches!(
-            store.owner_context_preferences(&owner, PublicContextModelLabels {
-                text: None,
-                image: None,
-            }),
+            store.owner_context_preferences(&owner, &labels),
             Err(ContextPreferenceError::Storage(_))
         ));
     }

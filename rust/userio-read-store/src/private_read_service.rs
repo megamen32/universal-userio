@@ -4,6 +4,7 @@
 //! fact and all mandatory effects for this exact opened store.
 
 use crate::{
+    context_model_labels::{ModelLabelSnapshotUnavailable, PublicContextModelLabels},
     owner_read_router::{ConversationListEffects, OwnerGetReply},
     phone_history_handler::PhoneHistoryEffects,
     private_read_http::OwnerRouteDependencies,
@@ -48,6 +49,14 @@ impl PrivateReadService {
     /// existing instance. This is not a writable connection or a default grant.
     pub(crate) fn store(&self) -> &ReadStore {
         self.opened.store()
+    }
+
+    /// Optional public context metadata from the same immutable startup
+    /// configuration. No missing-snapshot default and no request parsing.
+    pub(crate) fn context_model_labels(
+        &self,
+    ) -> Result<&PublicContextModelLabels, ModelLabelSnapshotUnavailable> {
+        self.opened.context_model_labels()
     }
 
     pub(crate) fn dependency_state(&self) -> ReadDependencyState {

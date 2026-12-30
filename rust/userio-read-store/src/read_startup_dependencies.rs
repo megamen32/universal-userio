@@ -7,6 +7,7 @@
 //! never change journal mode or force immutable mode that might ignore WAL.
 
 use crate::{
+    context_model_labels::{ModelLabelSnapshotUnavailable, PublicContextModelLabels},
     read_startup_config::{ReadDependencyState, ReadStartupConfig},
     runtime_identity::RuntimeIdentity,
     runtime_identity_file::load_release_identity,
@@ -24,6 +25,7 @@ pub(crate) enum ReadDependencyError {
 pub(crate) struct OpenedReadDependencies {
     store: ReadStore,
     identity: RuntimeIdentity,
+    context_model_labels: Result<PublicContextModelLabels, ModelLabelSnapshotUnavailable>,
 }
 
 impl OpenedReadDependencies {
@@ -33,6 +35,12 @@ impl OpenedReadDependencies {
 
     pub(crate) fn runtime_identity(&self) -> &RuntimeIdentity {
         &self.identity
+    }
+
+    pub(crate) fn context_model_labels(
+        &self,
+    ) -> Result<&PublicContextModelLabels, ModelLabelSnapshotUnavailable> {
+        self.context_model_labels.as_ref().map_err(|error| *error)
     }
 
     pub(crate) fn dependency_state(&self) -> ReadDependencyState {
@@ -77,7 +85,11 @@ pub(crate) fn open_read_dependencies(
         .release_file()
         .map(load_release_identity)
         .unwrap_or_default();
-    Ok(OpenedReadDependencies { store, identity })
+    Ok(OpenedReadDependencies {
+        store,
+        identity,
+        context_model_labels: config.context_model_labels().cloned(),
+    })
 }
 
 #[cfg(test)]
@@ -127,6 +139,32 @@ mod tests {
 
     fn config(db: &std::path::Path, release: Option<&std::path::Path>) -> ReadStartupConfig {
         ReadStartupConfig::parse(db.to_str(), release.and_then(std::path::Path::to_str)).unwrap()
+    }
+
+    #[test]
+    fn model_labels_are_owned_by_opened_dependencies_without_readiness_transition() {
+        use crate::context_model_labels::TrustedPublicModelLabelSnapshot;
+        let fixture = Fixture::new();
+        let db = fixture.database();
+        let configured = ReadStartupConfig::parse_with_model_labels(
+            db.to_str(),
+            Some(""),
+            TrustedPublicModelLabelSnapshot::Known {
+                text: Some(" fixture-text "),
+                image: None,
+            },
+        ).unwrap();
+        let opened = open_read_dependencies(&configured).unwrap();
+        drop(configured);
+        let labels = opened.context_model_labels().unwrap();
+        assert_eq!(labels.text(), "fixture-text");
+        assert_eq!(labels.image(), "MiniMax-M3.1-Flash");
+        assert_eq!(opened.dependency_state(), ReadDependencyState::Unverified);
+
+        let absent = ReadStartupConfig::parse(db.to_str(), Some("")).unwrap();
+        let opened = open_read_dependencies(&absent).unwrap();
+        assert_eq!(opened.context_model_labels(), Err(ModelLabelSnapshotUnavailable));
+        assert_eq!(opened.dependency_state(), ReadDependencyState::Unverified);
     }
 
     #[test]

@@ -90,6 +90,9 @@ mod owner_list_read_effects;
 // Private context preference projection; trusted runtime model facts still required.
 #[allow(dead_code)]
 mod owner_context_preference;
+// Public label startup snapshot only; no model, environment or credential access.
+#[allow(dead_code)]
+mod context_model_labels;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 // Private poll observation effect; no writable runtime composition.

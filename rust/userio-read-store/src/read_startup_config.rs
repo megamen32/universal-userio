@@ -1,8 +1,13 @@
 //! Read-only startup configuration slice from existing Python runtime.main.
 //! No process environment read, database open/create/migrate, release file
 //! access, warmup, credential handling, listener, or owner admission.
-//! Callers must supply the two explicitly selected deployment-owned values.
+//! Callers must supply the explicitly selected deployment-owned path values.
+//! Public context labels are optional trusted startup metadata, not defaults
+//! when the entire snapshot is unavailable.
 
+use crate::context_model_labels::{
+    ModelLabelSnapshotUnavailable, PublicContextModelLabels, TrustedPublicModelLabelSnapshot,
+};
 use std::path::{Path, PathBuf};
 
 const MAX_PATH_BYTES: usize = 4096;
@@ -34,6 +39,7 @@ pub(crate) enum ReadDependencyState {
 pub(crate) struct ReadStartupConfig {
     database: PathBuf,
     release_file: Option<PathBuf>,
+    context_model_labels: Result<PublicContextModelLabels, ModelLabelSnapshotUnavailable>,
 }
 
 fn bounded_path(value: &str) -> bool {
@@ -49,6 +55,18 @@ impl ReadStartupConfig {
     pub(crate) fn parse(
         supplied_database: Option<&str>,
         supplied_release_file: Option<&str>,
+    ) -> Result<Self, ReadStartupError> {
+        Self::parse_with_model_labels(
+            supplied_database,
+            supplied_release_file,
+            TrustedPublicModelLabelSnapshot::Unavailable,
+        )
+    }
+
+    pub(crate) fn parse_with_model_labels(
+        supplied_database: Option<&str>,
+        supplied_release_file: Option<&str>,
+        public_model_labels: TrustedPublicModelLabelSnapshot<'_>,
     ) -> Result<Self, ReadStartupError> {
         let database = supplied_database.unwrap_or("");
         if !bounded_path(database) {
@@ -68,6 +86,7 @@ impl ReadStartupConfig {
         Ok(Self {
             database: PathBuf::from(database),
             release_file,
+            context_model_labels: PublicContextModelLabels::from_startup_snapshot(public_model_labels),
         })
     }
 
@@ -79,6 +98,12 @@ impl ReadStartupConfig {
         self.release_file.as_deref()
     }
 
+    pub(crate) fn context_model_labels(
+        &self,
+    ) -> Result<&PublicContextModelLabels, ModelLabelSnapshotUnavailable> {
+        self.context_model_labels.as_ref().map_err(|error| *error)
+    }
+
     pub(crate) fn dependency_state(&self) -> ReadDependencyState {
         ReadDependencyState::Unverified
     }
@@ -88,6 +113,22 @@ impl ReadStartupConfig {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn missing_context_snapshot_is_distinct_from_known_unset_at_startup() {
+        let config = ReadStartupConfig::parse(Some("fixture-db"), None).unwrap();
+        assert_eq!(config.context_model_labels(), Err(ModelLabelSnapshotUnavailable));
+        assert_eq!(config.dependency_state(), ReadDependencyState::Unverified);
+        let explicit = ReadStartupConfig::parse_with_model_labels(
+            Some("fixture-db"),
+            None,
+            TrustedPublicModelLabelSnapshot::Known { text: None, image: None },
+        ).unwrap();
+        let labels = explicit.context_model_labels().unwrap();
+        assert_eq!(labels.text(), "MiniMax-M2.7");
+        assert_eq!(labels.image(), "MiniMax-M3.1-Flash");
+        assert_eq!(explicit.dependency_state(), ReadDependencyState::Unverified);
+    }
 
     #[test]
     fn exact_existing_python_configuration_selection() {
