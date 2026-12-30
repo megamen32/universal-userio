@@ -193,3 +193,7 @@ mod tests {
         println!("read-store linked SQLite version: {version}");
     }
 }
+
+// Disposable read-only fictional identity lookup; no production access.
+#[cfg(test)]
+mod login_identity_lookup;
