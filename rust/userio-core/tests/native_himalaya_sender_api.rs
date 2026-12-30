@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 use std::time::Duration;
 use userio_core::native_himalaya_read::*;
-use userio_core::native_himalaya_sender::{canonical_sender_address, CanonicalPlainHimalayaDecoder};
+use userio_core::native_himalaya_sender::{canonical_sender_address, CanonicalPlainHimalayaDecoder, CanonicalHimalayaDecoder};
 
 #[test]
 fn canonical_subset_matches_shared_legacy_oracle_and_never_guesses_complex_forms() {
@@ -19,7 +19,7 @@ fn canonical_subset_matches_shared_legacy_oracle_and_never_guesses_complex_forms
 
 struct FixtureRunner<'a> {
     sender: &'a str,
-    html: bool,
+    html: Option<&'a str>,
     calls: Vec<&'static str>,
 }
 
@@ -41,8 +41,8 @@ impl BoundHimalayaReadRunner for FixtureRunner<'_> {
             HimalayaReadOperation::Body(uid) => {
                 assert_eq!(uid,1);
                 self.calls.push("body");
-                if self.html {
-                    json!({"parts":[{"body":"<p>Fixture <b>text</b></p>"}],"html_body":[0]})
+                if let Some(html) = self.html {
+                    json!({"parts":[{"body":html}],"html_body":[0]})
                 } else {
                     json!({"parts":[{"body":" fixture body "}],"text_body":[0]})
                 }
@@ -63,7 +63,7 @@ fn concrete_plain_decoder_preserves_sender_and_existing_id_fallback_in_native_po
         ("Фикстура 🚀 <почта@пример.рф>","почта@пример.рф"),
         ("","fixture-id"),
     ] {
-        let mut runner=FixtureRunner {sender,html:false,calls:vec![]};
+        let mut runner=FixtureRunner {sender,html:None,calls:vec![]};
         let mut decoder=CanonicalPlainHimalayaDecoder;
         let result=NativeHimalayaRead::from_existing_binding(Some(&mut runner),Some(&mut decoder))
             .unwrap().poll(request(),|| Duration::ZERO).unwrap();
@@ -79,15 +79,49 @@ fn concrete_plain_decoder_preserves_sender_and_existing_id_fallback_in_native_po
 
 #[test]
 fn unsupported_sender_and_html_are_unavailable_not_approximated_or_partial_success() {
-    let mut runner=FixtureRunner {sender:"bad..local@example.invalid",html:false,calls:vec![]};
+    let mut runner=FixtureRunner {sender:"bad..local@example.invalid",html:None,calls:vec![]};
     let mut decoder=CanonicalPlainHimalayaDecoder;
     let result=NativeHimalayaRead::from_existing_binding(Some(&mut runner),Some(&mut decoder))
         .unwrap().poll(request(),|| Duration::ZERO);
     assert_eq!(result,Err(GmailSdkPollError::Poll(GmailPollError::Effect(HimalayaReadError::AddressDecode))));
     assert_eq!(runner.calls,vec!["snapshot","envelopes"]);
-    let mut runner=FixtureRunner {sender:"fixture@example.invalid",html:true,calls:vec![]};
+    let mut runner=FixtureRunner {sender:"fixture@example.invalid",html:Some("<p>Fixture <b>text</b></p>"),calls:vec![]};
     let result=NativeHimalayaRead::from_existing_binding(Some(&mut runner),Some(&mut decoder))
         .unwrap().poll(request(),|| Duration::ZERO);
     assert_eq!(result,Err(GmailSdkPollError::Poll(GmailPollError::Effect(HimalayaReadError::HtmlDecode))));
     assert_eq!(runner.calls,vec!["snapshot","envelopes","body"]);
+}
+
+
+#[test]
+fn bounded_html_decoder_matches_legacy_body_at_actual_native_read_port() {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/himalaya_html_bounded_v1.json")).unwrap();
+    for row in fixture["accepted"].as_array().unwrap() {
+        let html = row["input"].as_str().unwrap();
+        let expected = row["expected"].as_str().unwrap();
+        let mut runner = FixtureRunner { sender:"fixture@example.invalid", html:Some(html), calls:vec![] };
+        let mut decoder = CanonicalHimalayaDecoder;
+        let result=NativeHimalayaRead::from_existing_binding(Some(&mut runner),Some(&mut decoder))
+            .unwrap().poll(request(),|| Duration::ZERO).unwrap();
+        assert_eq!(result.cursor.as_deref(),Some("fixture-id"));
+        assert_eq!(result.messages,vec![GmailReadMessage {
+            message_id:"fixture-id".into(),fetch_id:"1".into(),sender:"fixture@example.invalid".into(),
+            body:expected.into(),subject:"Fixture".into(),
+            mailbox_address:"fixture@example.invalid".into(),reply_to:"parent".into(),
+        }], "{html}");
+        assert_eq!(runner.calls,vec!["snapshot","envelopes","body"]);
+    }
+}
+
+#[test]
+fn unsupported_html_does_not_return_partial_message_or_raw_markup() {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/himalaya_html_bounded_v1.json")).unwrap();
+    for row in fixture["unsupported"].as_array().unwrap() {
+        let mut runner = FixtureRunner {sender:"fixture@example.invalid",html:Some(row.as_str().unwrap()),calls:vec![]};
+        let mut decoder = CanonicalHimalayaDecoder;
+        let result=NativeHimalayaRead::from_existing_binding(Some(&mut runner),Some(&mut decoder))
+            .unwrap().poll(request(),|| Duration::ZERO);
+        assert_eq!(result,Err(GmailSdkPollError::Poll(GmailPollError::Effect(HimalayaReadError::HtmlDecode))));
+        assert_eq!(runner.calls,vec!["snapshot","envelopes","body"]);
+    }
 }

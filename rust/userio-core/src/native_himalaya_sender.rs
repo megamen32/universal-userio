@@ -88,3 +88,22 @@ impl HimalayaDisplayDecoder for CanonicalPlainHimalayaDecoder {
         Err(HimalayaDisplayDecodeError)
     }
 }
+
+
+/// Concrete bounded decoder for the native Gmail read port. Sender recognition
+/// and HTML lexical support are both subsets; unsupported input is unavailable.
+#[derive(Default)]
+pub struct CanonicalHimalayaDecoder;
+
+impl HimalayaDisplayDecoder for CanonicalHimalayaDecoder {
+    fn sender_address(&mut self, sender: &str)
+        -> Result<Option<String>, HimalayaDisplayDecodeError>
+    {
+        canonical_sender_address(sender)
+    }
+
+    fn visible_html(&mut self, html: &str) -> Result<String, HimalayaDisplayDecodeError> {
+        crate::search_html_lexer::decode_native_visible_html(html)
+            .map_err(|_| HimalayaDisplayDecodeError)
+    }
+}

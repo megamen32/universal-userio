@@ -2,7 +2,7 @@
 //! No HTML5 DOM repair, navigation, provider effects or external entities.
 //! Unsupported syntax is a refusal, never raw-markup or approximate display.
 use crate::search_html_text::{
-    html_source_prefix, prepare_search_snippet, HtmlAttribute, HtmlEvent, TokenizedHtmlPrefix,
+    html_source_prefix, prepare_search_snippet, visible_text, HtmlAttribute, HtmlEvent, TokenizedHtmlPrefix,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,8 +246,26 @@ pub(crate) fn prepare_native_search_snippet(
         return Ok(body.to_owned());
     };
     let owned = tokenize(prefix)?;
-    let borrowed: Vec<HtmlEvent<'_>> = owned
-        .iter()
+    let borrowed = borrowed_events(&owned);
+    prepare_search_snippet(
+        channel,
+        body,
+        Some(TokenizedHtmlPrefix {
+            source_prefix: prefix,
+            events: &borrowed,
+        }),
+    )
+    .map_err(|_| UnsupportedHtml)
+}
+
+/// Full decoded HTML body, without search-specific clipping or placeholder.
+pub(crate) fn decode_native_visible_html(html: &str) -> Result<String, UnsupportedHtml> {
+    let owned = tokenize(html)?;
+    Ok(visible_text(&borrowed_events(&owned)))
+}
+
+fn borrowed_events(owned: &[Event]) -> Vec<HtmlEvent<'_>> {
+    owned.iter()
         .map(|event| match event {
             Event::Start(tag, attrs, self_closing) => HtmlEvent::Start {
                 tag,
@@ -263,16 +281,7 @@ pub(crate) fn prepare_native_search_snippet(
             Event::End(tag) => HtmlEvent::End(tag),
             Event::Data(data) => HtmlEvent::Data(data),
         })
-        .collect();
-    prepare_search_snippet(
-        channel,
-        body,
-        Some(TokenizedHtmlPrefix {
-            source_prefix: prefix,
-            events: &borrowed,
-        }),
-    )
-    .map_err(|_| UnsupportedHtml)
+        .collect()
 }
 #[cfg(test)]
 mod tests {
