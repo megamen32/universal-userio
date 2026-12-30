@@ -29,6 +29,13 @@ type ColumnSpec = (
     Option<&'static str>,
     &'static str,
 );
+const ACCOUNT_REF: ColumnSpec = (
+    "account_ref",
+    "TEXT",
+    1,
+    Some("''"),
+    "ALTER TABLE main.conversations ADD COLUMN account_ref TEXT NOT NULL DEFAULT ''",
+);
 const ADDITIONS: &[ColumnSpec] = &[
     (
         "conversation_kind", "TEXT", 1, Some("'unknown'"),
@@ -86,8 +93,7 @@ fn base_shape(db: &Connection) -> Result<(), ConversationSchemaMigrationError> {
     if !main_table || temp_shadow || pk_members != 2 || rowid_shadow || explicit_collation {
         return Err(IncompatibleTable);
     }
-    // Validate the legacy base and the already-existing account_ref phase.
-    // No inference, classification, or account_ref addition belongs here.
+    // Validate only the legacy pre-account_ref base. No row inference or classification.
     for (name, ty, nn, pk, default) in [
         ("user_id", "TEXT", 1, 1, None),
         ("id", "TEXT", 1, 2, None),
@@ -98,7 +104,6 @@ fn base_shape(db: &Connection) -> Result<(), ConversationSchemaMigrationError> {
         ("identity_id", "TEXT", 0, 0, None),
         ("response_mode", "TEXT", 1, 0, Some("'approve'")),
         ("updated_at", "REAL", 1, 0, None),
-        ("account_ref", "TEXT", 1, 0, Some("''")),
     ] {
         let facts = column(db, name)?.ok_or(IncompatibleColumn(name))?;
         if !facts.ty.trim().eq_ignore_ascii_case(ty)
@@ -111,15 +116,11 @@ fn base_shape(db: &Connection) -> Result<(), ConversationSchemaMigrationError> {
     Ok(())
 }
 
-fn ensure_column(
+fn validate_column(
     db: &Connection,
     spec: ColumnSpec,
-) -> Result<bool, ConversationSchemaMigrationError> {
-    let (name, ty, nn, default, ddl) = spec;
-    let added = column(db, name)?.is_none();
-    if added {
-        db.execute(ddl, [])?;
-    }
+) -> Result<(), ConversationSchemaMigrationError> {
+    let (name, ty, nn, default, _) = spec;
     let facts =
         column(db, name)?.ok_or(ConversationSchemaMigrationError::IncompatibleColumn(name))?;
     if !facts.ty.trim().eq_ignore_ascii_case(ty)
@@ -128,6 +129,19 @@ fn ensure_column(
     {
         return Err(ConversationSchemaMigrationError::IncompatibleColumn(name));
     }
+    Ok(())
+}
+
+fn ensure_column(
+    db: &Connection,
+    spec: ColumnSpec,
+) -> Result<bool, ConversationSchemaMigrationError> {
+    let (name, _, _, _, ddl) = spec;
+    let added = column(db, name)?.is_none();
+    if added {
+        db.execute(ddl, [])?;
+    }
+    validate_column(db, spec)?;
     Ok(added)
 }
 
@@ -153,6 +167,20 @@ fn require_isolated_transaction(
     Ok(())
 }
 
+/// Fixed prior additive account_ref schema step only. Empty default is
+/// unbound; this never performs the separate legacy ownership recovery.
+/// No row reads or rewrites and no account selection or routing permission.
+pub(crate) fn migrate_conversation_account_ref_schema(
+    transaction: &mut Transaction<'_>,
+) -> Result<ConversationSchemaMigrationOutcome, ConversationSchemaMigrationError> {
+    require_isolated_transaction(transaction)?;
+    let phase = transaction.savepoint()?;
+    base_shape(&phase)?;
+    let added_columns = usize::from(ensure_column(&phase, ACCOUNT_REF)?);
+    phase.commit()?;
+    Ok(ConversationSchemaMigrationOutcome { added_columns })
+}
+
 /// Apply only the two fixed additive definitions to the already-existing
 /// legacy base. Existing current fields are checked without reading values.
 /// The savepoint rolls this phase back on error, retaining caller ownership
@@ -163,6 +191,7 @@ pub(crate) fn migrate_conversation_schema(
     require_isolated_transaction(transaction)?;
     let phase = transaction.savepoint()?;
     base_shape(&phase)?;
+    validate_column(&phase, ACCOUNT_REF)?;
     let mut added_columns = 0;
     for &spec in ADDITIONS {
         if ensure_column(&phase, spec)? {

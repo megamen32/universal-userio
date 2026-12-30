@@ -143,3 +143,93 @@ fn attached_schema_refused_without_changes() {
     ));
     assert!(column(&tx, "conversation_kind").unwrap().is_none());
 }
+
+#[test]
+fn prior_account_ref_step_keeps_existing_rows_unbound_and_is_idempotent() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(BASE).unwrap();
+    db.execute_batch(
+        "INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at)
+        VALUES ('fictional-a','same','k','r','s','x',1),('fictional-b','same','k','r','s','y',2)",
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        migrate_conversation_account_ref_schema(&mut tx)
+            .unwrap()
+            .added_columns,
+        1
+    );
+    let unbound: i64 = tx
+        .query_row(
+            "SELECT count(*) FROM conversations WHERE account_ref=''",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unbound, 2);
+    assert!(column(&tx, "conversation_kind").unwrap().is_none());
+    tx.execute_batch(
+        "UPDATE conversations SET account_ref='opaque-existing' WHERE user_id='fictional-a'",
+    )
+    .unwrap();
+    assert_eq!(
+        migrate_conversation_account_ref_schema(&mut tx)
+            .unwrap()
+            .added_columns,
+        0
+    );
+    let existing: String = tx
+        .query_row(
+            "SELECT account_ref FROM conversations WHERE user_id='fictional-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(existing, "opaque-existing");
+    assert_eq!(
+        migrate_conversation_schema(&mut tx).unwrap().added_columns,
+        2
+    );
+    assert_eq!(rows(&tx)[0].1, "opaque-existing");
+    tx.rollback().unwrap();
+    assert!(column(&db, "account_ref").unwrap().is_none());
+    assert!(column(&db, "peer_id").unwrap().is_none());
+}
+
+#[test]
+fn prior_account_ref_step_rejects_malformed_declaration() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(BASE).unwrap();
+    db.execute_batch("ALTER TABLE conversations ADD COLUMN account_ref TEXT")
+        .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        migrate_conversation_account_ref_schema(&mut tx),
+        Err(ConversationSchemaMigrationError::IncompatibleColumn(
+            "account_ref"
+        ))
+    ));
+    assert!(matches!(
+        migrate_conversation_schema(&mut tx),
+        Err(ConversationSchemaMigrationError::IncompatibleColumn(
+            "account_ref"
+        ))
+    ));
+    assert!(column(&tx, "conversation_kind").unwrap().is_none());
+    assert!(!tx.is_autocommit());
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn prior_account_ref_step_rejects_wrong_owner_primary_key() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(&BASE.replace("PRIMARY KEY(user_id,id)", "PRIMARY KEY(id)"))
+        .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        migrate_conversation_account_ref_schema(&mut tx),
+        Err(ConversationSchemaMigrationError::IncompatibleTable)
+    ));
+    assert!(column(&tx, "account_ref").unwrap().is_none());
+}
