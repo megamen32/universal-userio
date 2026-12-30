@@ -19,11 +19,15 @@ class ImageTargetSelector(unittest.TestCase):
         self.assertIn("COPY src /opt/universal-userio/src", dockerfile)
         self.assertIn("COPY scripts /opt/universal-userio/scripts", dockerfile)
         self.assertIn("COPY src/universal_userio/static /usr/share/nginx/html", dockerfile)
+        self.assertIn("COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /build/rust/userio-core/tests/fixtures/unicode-15.0.0", dockerfile)
+        self.assertEqual(dockerfile.count("COPY --from=native-core-wheel /out/userio-wheel/ /tmp/userio-wheel/"), 2)
 
     def test_proven_paths(self):
         for path, expected in [
             ("rust/userio-core/src/lib.rs", ("backend", "voice", "portable-voice")),
             ("rust/userio-core-python/Cargo.lock", ("backend", "voice", "portable-voice")),
+            ("rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt", ("backend", "voice", "portable-voice")),
+            ("rust/userio-core/tests/fixtures/read_contract_v1.json", ()),
             ("setup.cfg", ("backend", "voice", "portable-voice")),
             ("MANIFEST.in", ("backend", "voice", "portable-voice")),
             ("scripts/check_installed_native_core.py", ("backend", "voice", "portable-voice")),
@@ -69,6 +73,12 @@ class ImageTargetSelector(unittest.TestCase):
             self.assertEqual(choose(repo, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))[0], ALL)
             self.assertEqual(choose(repo, dict(env, BASE="missing"))[0], ALL)
             self.assertEqual(choose(repo, dict(env, GITHUB_SHA=base))[0], ALL)
+            # The wheel dataset is a build input, not a reference-only fixture.
+            write("rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt", b"fixture")
+            dataset_head = commit()
+            self.assertEqual(choose(repo, dict(env, BASE=head, GITHUB_SHA=dataset_head)),
+                             (("backend", "voice", "portable-voice"), "reviewed_pr_inputs"))
+            head = dataset_head
             # Rename across domains must include both deleted and new paths.
             git("mv", "rust/userio-core/src/lib.rs", "frontend.conf")  # unknown destination
             renamed = commit()

@@ -14,7 +14,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "97f1f7e11c33d7c13d3b810e85d6c6754656ec15bd944bf65198fb632a362507",
+    "Dockerfile": "7335f8e5958c84789c268126d4dec23692ca2ee88515eb786be65b5d6f164017",
     ".dockerignore": "3ae629a5e9d0e6d9a496964d84d65033fd5aca7daecb9958dbf003db7be09b51",
 }
 
@@ -48,6 +48,10 @@ def affected(path: str) -> tuple[str, ...]:
                         "tools/userio-ocr/", "tools/userio-archive-intake/",
                         "connectors/telegram-grammers/")):
         return BACKEND
+    # The locked native wheel copies this Unicode dataset into its build
+    # context and backend provenance; all three Python images consume it.
+    if path.startswith("rust/userio-core/tests/fixtures/unicode-15.0.0/"):
+        return BACKEND + PORTABLE
     for crate in ("rust/userio-core/", "rust/userio-core-python/"):
         if path.startswith(crate):
             relative = path[len(crate):]
