@@ -42,6 +42,23 @@ def test_exact_public_context_model_label_python_reference():
         assert reference(case) == case["expected"], case["name"]
 
 
+def test_native_process_wires_the_existing_public_label_names_to_the_config():
+    import re
+    base = ROOT / "rust/userio-read-store/src"
+    process = (base / "read_process_startup.rs").read_text().split("#[cfg(test)]\nmod tests", 1)[0]
+    config = (base / "read_startup_config.rs").read_text().split("#[cfg(test)]\nmod tests", 1)[0]
+    names = set(re.findall(r'"(USERIO_[A-Z_]+)"', process))
+    assert names == {"USERIO_DB_PATH", "USERIO_RELEASE_FILE",
+                     "USERIO_AI_MODEL", "USERIO_AI_IMAGE_MODEL"}
+    assert "select(TEXT_MODEL)" in process and "select(IMAGE_MODEL)" in process
+    assert "ReadStartupConfig::from_selected_paths(paths, labels)" in process
+    assert "TrustedPublicModelLabelSnapshot::Unavailable" in process
+    assert "PublicContextModelLabels::from_startup_snapshot(" in config
+    assert "public_model_labels" in config
+    assert "std::env::vars" not in process and "AdmittedOwner::" not in process
+    assert "ReadDependencyState::Unverified" in process
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--write-fixture"]:
         cases = json.loads(FIXTURE.read_text())

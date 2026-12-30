@@ -1,4 +1,4 @@
-//! Selection of the two existing non-secret process startup paths.
+//! Selection of the existing non-secret startup paths and public model labels.
 //! The legacy systemd unit or container supervisor supplies this environment.
 //! No request can supply the process selection through this interface.
 //! This is **not** evidence of deployment identity, trusted path ancestry,
@@ -6,7 +6,10 @@
 //! This selects configuration only; no file access, DB open, listener or grant.
 //! In particular do not inspect the whole environment or private launch file.
 
-use crate::read_startup_config::{ReadDependencyState, ReadStartupConfig, ReadStartupError};
+use crate::{
+    context_model_labels::TrustedPublicModelLabelSnapshot,
+    read_startup_config::{ReadDependencyState, ReadStartupConfig, ReadStartupError},
+};
 use std::ffi::OsString;
 use userio_core::read_startup_paths::select_read_startup_paths;
 
@@ -14,6 +17,9 @@ use userio_core::read_startup_paths::select_read_startup_paths;
 const DATABASE: &str = "USERIO_DB_PATH";
 #[cfg(test)]
 const RELEASE: &str = "USERIO_RELEASE_FILE";
+// Exact public display label selectors used by legacy _context_preferences.
+const TEXT_MODEL: &str = "USERIO_AI_MODEL";
+const IMAGE_MODEL: &str = "USERIO_AI_IMAGE_MODEL";
 
 /// This only records the configured path selection performed by the current
 /// process. The private read-only opener retains the existing path/connection
@@ -53,11 +59,23 @@ pub fn read_current_process_startup(
 /// Private seam also allows a synthetic fixture without mutating or reading
 /// the real deployment environment during tests.
 fn select_startup(
-    select: impl FnMut(&str) -> Option<OsString>,
+    mut select: impl FnMut(&str) -> Option<OsString>,
 ) -> Result<ProcessSelectedReadStartup, ReadStartupError> {
-    let paths = select_read_startup_paths(select)?;
+    let paths = select_read_startup_paths(&mut select)?;
+    // The deployment supplies these two already-public model labels; a known
+    // absent value follows the legacy default. Invalid encoding does not
+    // manufacture a known snapshot, or affect the selected store paths.
+    let text = select(TEXT_MODEL).map(OsString::into_string).transpose();
+    let image = select(IMAGE_MODEL).map(OsString::into_string).transpose();
+    let labels = match (&text, &image) {
+        (Ok(text), Ok(image)) => TrustedPublicModelLabelSnapshot::Known {
+            text: text.as_deref(),
+            image: image.as_deref(),
+        },
+        _ => TrustedPublicModelLabelSnapshot::Unavailable,
+    };
     Ok(ProcessSelectedReadStartup {
-        config: ReadStartupConfig::from_selected_paths(paths),
+        config: ReadStartupConfig::from_selected_paths(paths, labels),
     })
 }
 
@@ -86,6 +104,7 @@ mod tests {
                 match name {
                     DATABASE => case["database"].as_str().map(OsString::from),
                     RELEASE => case["release"].as_str().map(OsString::from),
+                    TEXT_MODEL | IMAGE_MODEL => None,
                     _ => panic!("unexpected environment name"),
                 }
             });
@@ -94,7 +113,7 @@ mod tests {
                 assert_eq!(selected, [DATABASE]);
             } else {
                 let observed = result.unwrap();
-                assert_eq!(selected, [DATABASE, RELEASE]);
+                assert_eq!(selected, [DATABASE, RELEASE, TEXT_MODEL, IMAGE_MODEL]);
                 assert_eq!(
                     observed.config().database_path(),
                     Path::new(case["expected_database"].as_str().unwrap())
@@ -108,8 +127,69 @@ mod tests {
                     observed.config().dependency_state(),
                     ReadDependencyState::Unverified
                 );
-                assert!(observed.config().context_model_labels().is_err());
+                let labels = observed.config().context_model_labels().unwrap();
+                assert_eq!(labels.text(), "MiniMax-M2.7");
+                assert_eq!(labels.image(), "MiniMax-M3.1-Flash");
             }
+        }
+    }
+
+    #[test]
+    fn real_startup_selection_matches_existing_known_label_fixture() {
+        let cases: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/context_model_labels.json"))
+                .unwrap();
+        for case in cases
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["snapshot"] == true)
+        {
+            let mut selected = Vec::new();
+            let observed = select_startup(|name| {
+                selected.push(name.to_owned());
+                match name {
+                    DATABASE => Some(OsString::from("/fictional/database.sqlite")),
+                    RELEASE => None,
+                    TEXT_MODEL => case["text"].as_str().map(OsString::from),
+                    IMAGE_MODEL => case["image"].as_str().map(OsString::from),
+                    _ => panic!("unexpected environment name"),
+                }
+            })
+            .unwrap();
+            assert_eq!(selected, [DATABASE, RELEASE, TEXT_MODEL, IMAGE_MODEL]);
+            let labels = observed.config().context_model_labels().unwrap();
+            assert_eq!(
+                serde_json::json!({"text":labels.text(),"image":labels.image()}),
+                case["expected"],
+                "{}",
+                case["name"]
+            );
+            assert_eq!(observed.dependency_state(), ReadDependencyState::Unverified);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_model_label_encoding_keeps_the_snapshot_unavailable() {
+        use std::os::unix::ffi::OsStringExt;
+        for invalid_name in [TEXT_MODEL, IMAGE_MODEL] {
+            let observed = select_startup(|name| match name {
+                DATABASE => Some(OsString::from("/fictional/database.sqlite")),
+                RELEASE => None,
+                TEXT_MODEL | IMAGE_MODEL if name == invalid_name => {
+                    Some(OsString::from_vec(vec![0xff]))
+                }
+                TEXT_MODEL | IMAGE_MODEL => Some(OsString::from("fictional-model")),
+                _ => panic!("unexpected name"),
+            })
+            .unwrap();
+            assert_eq!(
+                observed.config().database_path(),
+                Path::new("/fictional/database.sqlite")
+            );
+            assert!(observed.config().context_model_labels().is_err());
+            assert_eq!(observed.dependency_state(), ReadDependencyState::Unverified);
         }
     }
 
@@ -131,6 +211,7 @@ mod tests {
         let observed = select_startup(|name| match name {
             DATABASE => Some(OsString::from("/fictional/database.sqlite")),
             RELEASE => Some(OsString::from_vec(vec![0xff])),
+            TEXT_MODEL | IMAGE_MODEL => None,
             _ => panic!("unexpected name"),
         })
         .unwrap();

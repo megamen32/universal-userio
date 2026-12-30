@@ -50,20 +50,19 @@ impl ReadStartupConfig {
         public_model_labels: TrustedPublicModelLabelSnapshot<'_>,
     ) -> Result<Self, ReadStartupError> {
         let paths = ReadStartupPaths::parse(supplied_database, supplied_release_file)?;
-        Ok(Self {
-            paths,
-            context_model_labels: PublicContextModelLabels::from_startup_snapshot(
-                public_model_labels,
-            ),
-        })
+        Ok(Self::from_selected_paths(paths, public_model_labels))
     }
 
-    /// The process-selected path plan is deliberately still unverified.
-    pub(crate) fn from_selected_paths(paths: ReadStartupPaths) -> Self {
+    /// The process-selected path and optional public labels are deliberately
+    /// still unverified as a deployment, policy, identity or readiness.
+    pub(crate) fn from_selected_paths(
+        paths: ReadStartupPaths,
+        public_model_labels: TrustedPublicModelLabelSnapshot<'_>,
+    ) -> Self {
         Self {
             paths,
             context_model_labels: PublicContextModelLabels::from_startup_snapshot(
-                TrustedPublicModelLabelSnapshot::Unavailable,
+                public_model_labels,
             ),
         }
     }

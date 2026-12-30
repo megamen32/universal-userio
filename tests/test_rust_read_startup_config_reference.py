@@ -73,7 +73,7 @@ def test_process_selection_uses_actual_legacy_nonsecret_source_only():
     assert "select(DATABASE)" in production and "select(RELEASE)" in production
     store = (ROOT / "rust/userio-read-store/src/read_process_startup.rs").read_text()
     store = store.split("#[cfg(test)]\nmod tests", 1)[0]
-    assert "select_read_startup_paths(select)" in store
+    assert "select_read_startup_paths(&mut select)" in store
     assert "ReadDependencyState::Unverified" in store
     server = (ROOT / "rust/userio-native-server/src/read_store_startup.rs").read_text()
     server = server.split("#[cfg(test)]", 1)[0]
