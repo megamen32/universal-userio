@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import pytest
 
+from account_bindings import enroll
 from connector_probe import reachable_probe
 from universal_userio.adapters import TelegramQrHttpOutbox
 from universal_userio.ai import OpenAICompatibleDraftGenerator
@@ -222,7 +223,10 @@ def test_review_triage_keeps_draft_variants(tmp_path) -> None:
 def test_review_triage_draft_can_be_sent(tmp_path) -> None:
     generator = _TriageGenerator(_review_result())
     service = _service(tmp_path, generator)
-    service.receive(InboxMessage("telegram", "c1:12", "Печкин", "вопрос", 1.0, conversation_kind="direct"), route_id="review-drafts")
+    account_ref = "telegram:fixture"
+    enroll(service._store, account_ref, "telegram")
+    service.receive(InboxMessage("telegram", "c1:12", "Печкин", "вопрос", 1.0, conversation_kind="direct"),
+                    route_id="review-drafts", account_ref=account_ref)
     seq = int(service._store.workspace_events()["events"][-1]["seq"])
     result = service.triage_workspace_event(event_seq=seq, request_id="req-review")
     draft_id = str(result["drafts"][0]["id"])

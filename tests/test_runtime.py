@@ -130,6 +130,197 @@ def test_runtime_builds_service_from_deployment_owned_configuration(tmp_path) ->
     assert service.__class__.__name__ == "UserIOService"
 
 
+def test_runtime_enrolls_default_sms_and_named_chatgpt_once_before_binding(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("universal_userio.runtime.FastAgentDraftGenerator", lambda **_: object())
+    session = tmp_path / "chatgpt-session.json"
+    session.write_text('{"session_token":"synthetic"}', encoding="utf-8")
+    environment = {
+        "USERIO_DB_PATH": str(tmp_path / "userio.sqlite3"),
+        "USERIO_AI_ENDPOINT": "http://127.0.0.1:4000/v1",
+        "USERIO_AI_TOKEN": "ai-secret",
+        "USERIO_AI_MODEL": "business-model",
+        "USERIO_SMS_GATEWAY_URL": "http://synthetic-gateway",
+        "USERIO_SMS_GATEWAY_TOKEN": "synthetic-token",
+        "USERIO_CHATGPT_SESSION_FILE": str(session),
+    }
+
+    first = build_service(environment)
+    owner = first._store.default_user_id
+    other, _ = first._store.create_user("other-user", "synthetic-password")
+    assert {a["id"] for a in first._store.accounts(user_id=owner)} >= {"sms", "chatgpt"}
+    assert first._store.accounts(user_id=other.user_id) == []
+    first._store.close()
+
+    second = build_service(environment)
+    accounts = second._store.accounts(user_id=owner)
+    assert [a["id"] for a in accounts if a["provider"] == "sms"] == ["sms"]
+    assert [a["id"] for a in accounts if a["provider"] == "chatgpt"] == ["chatgpt"]
+    second._store.close()
+
+
+def test_runtime_does_not_reenroll_disabled_or_ambiguous_accounts(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("universal_userio.runtime.FastAgentDraftGenerator", lambda **_: object())
+    environment = {
+        "USERIO_DB_PATH": str(tmp_path / "userio.sqlite3"),
+        "USERIO_AI_ENDPOINT": "http://127.0.0.1:4000/v1",
+        "USERIO_AI_TOKEN": "ai-secret",
+        "USERIO_AI_MODEL": "business-model",
+        "USERIO_SMS_GATEWAY_URL": "http://synthetic-gateway",
+        "USERIO_SMS_GATEWAY_TOKEN": "synthetic-token",
+    }
+    first = build_service(environment)
+    owner = first._store.default_user_id
+    first._store.register_account(
+        account_id="sms", provider="sms", display_name="disabled", can_read=True,
+        can_reply=True, credential_ref="sms-native:default", enabled=False,
+    )
+    first._store.close()
+    second = build_service(environment)
+    assert second._store.accounts(user_id=owner)[0]["enabled"] is False
+    second._store.close()
+
+    ambiguous_path = tmp_path / "ambiguous.sqlite3"
+    from universal_userio.store import SQLiteUserIOStore
+    seeded_store = SQLiteUserIOStore(ambiguous_path)
+    seeded_store.register_account(
+        account_id="sms:one", provider="sms", display_name="one", can_read=True,
+        can_reply=True, credential_ref="sms-agent:one",
+    )
+    seeded_store.register_account(
+        account_id="sms:two", provider="sms", display_name="two", can_read=True,
+        can_reply=True, credential_ref="sms-agent:two",
+    )
+    seeded_store.close()
+    ambiguous = build_service({**environment, "USERIO_DB_PATH": str(ambiguous_path)})
+    assert [a["id"] for a in ambiguous._store.accounts() if a["provider"] == "sms"] == [
+        "sms:one", "sms:two",
+    ]
+    ambiguous._store.close()
+
+
+
+def test_legacy_default_enrollment_removal_survives_restart(tmp_path) -> None:
+    from universal_userio.runtime import enroll_configured_legacy_accounts
+    from universal_userio.store import SQLiteUserIOStore
+
+    path = tmp_path / "removal.sqlite3"
+    environment = {"USERIO_CHATGPT_SESSION_FILE": str(tmp_path / "synthetic-session.json")}
+    store = SQLiteUserIOStore(path)
+    owner = store.default_user_id
+    enroll_configured_legacy_accounts(store, environment, sms_gateway=object())
+    assert {a["id"] for a in store.accounts(user_id=owner)} == {"sms", "chatgpt"}
+    assert store.delete_account("sms", user_id=owner)
+    assert store.delete_account("chatgpt", user_id=owner)
+    store.close()
+    with_store = SQLiteUserIOStore(path)
+    try:
+        enroll_configured_legacy_accounts(with_store, environment, sms_gateway=object())
+        assert with_store.accounts(user_id=owner) == []
+    finally:
+        with_store.close()
+
+
+def test_explicit_legacy_provider_removal_before_config_is_not_undone(tmp_path) -> None:
+    from universal_userio.runtime import enroll_configured_legacy_accounts
+    from universal_userio.store import SQLiteUserIOStore
+
+    path = tmp_path / "explicit-removal.sqlite3"
+    environment = {"USERIO_CHATGPT_SESSION_FILE": str(tmp_path / "synthetic-session.json")}
+    store = SQLiteUserIOStore(path)
+    for provider in ("sms", "chatgpt"):
+        store.register_account(account_id=provider + ":manual", provider=provider,
+                               display_name="fixture", can_read=True, can_reply=False,
+                               credential_ref="test-binding:fixture")
+        assert store.delete_account(provider + ":manual")
+    store.close()
+    store = SQLiteUserIOStore(path)
+    try:
+        enroll_configured_legacy_accounts(store, environment, sms_gateway=object())
+        assert store.accounts() == []
+    finally:
+        store.close()
+
+
+def test_legacy_default_enrollment_never_overwrites_same_id_or_other_user(tmp_path) -> None:
+    from universal_userio.runtime import enroll_configured_legacy_accounts
+    from universal_userio.store import SQLiteUserIOStore
+
+    path = tmp_path / "collision.sqlite3"
+    environment = {"USERIO_CHATGPT_SESSION_FILE": str(tmp_path / "synthetic-session.json")}
+    store = SQLiteUserIOStore(path)
+    owner = store.default_user_id
+    other, _ = store.create_user("other-fixture", "synthetic-password")
+    for account_id, provider in (("sms", "telegram"), ("chatgpt", "gmail")):
+        store.register_account(account_id=account_id, provider=provider, display_name="existing",
+                               can_read=True, can_reply=False, credential_ref="test-binding:existing",
+                               user_id=owner)
+    original = store.accounts(user_id=owner)
+    store.close()
+    store = SQLiteUserIOStore(path)
+    try:
+        enroll_configured_legacy_accounts(store, environment, sms_gateway=object())
+        assert store.accounts(user_id=owner) == original
+        assert store.accounts(user_id=other.user_id) == []
+        # An explicitly configured second user gets only that user's own account.
+        enroll_configured_legacy_accounts(store, {
+            **environment, "USERIO_SMS_USER_ID": other.user_id,
+            "USERIO_CHATGPT_USER_ID": other.user_id,
+        }, sms_gateway=object())
+        assert {a["id"] for a in store.accounts(user_id=other.user_id)} == {"sms", "chatgpt"}
+        assert store.accounts(user_id=owner) == original
+    finally:
+        store.close()
+
+
+def test_legacy_default_marker_migrates_existing_disposable_store(tmp_path) -> None:
+    from universal_userio.runtime import enroll_configured_legacy_accounts
+    from universal_userio.store import SQLiteUserIOStore
+
+    path = tmp_path / "old-schema.sqlite3"
+    store = SQLiteUserIOStore(path)
+    owner = store.default_user_id
+    other, _ = store.create_user("other-fixture", "synthetic-password")
+    store.register_account(account_id="sms", provider="sms", display_name="disabled",
+                           can_read=True, can_reply=False, credential_ref="test-binding:owner",
+                           enabled=False, user_id=owner)
+    store.register_account(account_id="sms:other", provider="sms", display_name="other",
+                           can_read=True, can_reply=True, credential_ref="test-binding:other",
+                           user_id=other.user_id)
+    before_owner = store.accounts(user_id=owner)
+    before_other = store.accounts(user_id=other.user_id)
+    # This disposable database simulates the prior schema only; no real store
+    # or existing account contents are accessed.
+    with store._lock, store._connection:
+        store._connection.execute("DROP TABLE IF EXISTS legacy_default_account_enrollments")
+    store.close()
+    store = SQLiteUserIOStore(path)
+    try:
+        enroll_configured_legacy_accounts(store, {}, sms_gateway=object())
+        assert store.accounts(user_id=owner) == before_owner
+        assert store.accounts(user_id=other.user_id) == before_other
+        assert not store.enroll_legacy_default_account(
+            provider="sms", display_name="no owner", credential_ref="test-binding:invalid",
+            user_id="missing-user",
+        )
+        assert store.accounts(user_id="missing-user") == []
+        assert store.delete_account("sms", user_id=owner)
+    finally:
+        store.close()
+    store = SQLiteUserIOStore(path)
+    try:
+        enroll_configured_legacy_accounts(store, {}, sms_gateway=object())
+        assert store.accounts(user_id=owner) == []
+        assert store.accounts(user_id=other.user_id) == before_other
+        # A later explicit reconnect is permitted and cannot be overwritten.
+        store.register_account(account_id="sms", provider="sms", display_name="manual",
+                               can_read=True, can_reply=False, credential_ref="test-binding:manual",
+                               user_id=owner)
+        manually_connected = store.accounts(user_id=owner)
+        enroll_configured_legacy_accounts(store, {}, sms_gateway=object())
+        assert store.accounts(user_id=owner) == manually_connected
+    finally:
+        store.close()
+
 
 def test_runtime_send_policy_defaults_enabled(tmp_path) -> None:
     environment = {
