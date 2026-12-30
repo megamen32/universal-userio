@@ -34,6 +34,14 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("matrix.project_room") => match crate::matrix_yandex_adapter_commands::matrix_project_room(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("yandex.project_chat") => match crate::matrix_yandex_adapter_commands::yandex_project_chat(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("read.normalize_error") => {
             if !keys(input, &["code", "effect"]) {
                 return error(id, "invalid_request");

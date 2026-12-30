@@ -88,6 +88,10 @@ mod telegram_whatsapp_sdk;
 mod dion_history_adapter;
 #[allow(dead_code)]
 mod dion_history_connector_v1;
+#[allow(dead_code)]
+mod matrix_yandex_adapter_commands;
+#[allow(dead_code)]
+mod mail_read_sdk_bridge;
 pub mod draft_edit_transition;
 pub mod draft_rejection_transition;
 mod delivery_command;

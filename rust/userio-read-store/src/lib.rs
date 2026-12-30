@@ -24,6 +24,8 @@ mod vk_captured_adapter;
 #[allow(dead_code)]
 mod sms_read_adapter;
 #[allow(dead_code)]
+mod sms_read_sdk_bridge;
+#[allow(dead_code)]
 mod vk_connector_v1_bridge;
 // Private ordinary stored history selection; no complete detail route or authority.
 #[allow(dead_code)]
