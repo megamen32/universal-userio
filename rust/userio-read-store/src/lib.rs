@@ -23,6 +23,9 @@ mod runtime_identity_file;
 // Private request composition; no public listener or authority adapter.
 #[allow(dead_code)]
 mod private_read_http;
+// Pure workspace policy response; trusted snapshot adapter remains absent.
+#[allow(dead_code)]
+mod workspace_chat_policy;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;
