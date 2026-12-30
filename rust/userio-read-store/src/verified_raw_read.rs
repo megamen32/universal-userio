@@ -89,6 +89,10 @@ where
 }
 
 #[cfg(test)]
+#[path = "verified_raw_ai_preference_tests.rs"]
+mod ai_preference_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{

@@ -63,6 +63,9 @@ pub(crate) enum VerifiedOwnerTarget<'r> {
     ReadingPreference {
         query: &'r [(&'r str, &'r str)],
     },
+    AiPreference {
+        query: &'r [(&'r str, &'r str)],
+    },
     Conversations {
         query: &'r [(&'r str, &'r str)],
     },
@@ -160,6 +163,21 @@ impl<'a> OwnerGetAdmission<'a> for VerifiedReadAdmission<'a, '_> {
         }
         // Match the existing owner's GET metadata contract: no read-content
         // capability is inferred or granted, even when it is disabled.
+        Ok(self.owner)
+    }
+
+    fn admit_ai_preference(
+        &self,
+        query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        let VerifiedOwnerTarget::AiPreference { query: bound } = &self.target else {
+            return Err(OwnerReadError::Denied);
+        };
+        if *bound != query {
+            return Err(OwnerReadError::Denied);
+        }
+        // Status metadata is independent of permission to read content or
+        // invoke models. The exact existing authority decision is required.
         Ok(self.owner)
     }
 

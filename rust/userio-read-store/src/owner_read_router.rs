@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 
 #[path = "owner_accounts_projection.rs"]
 pub(crate) mod owner_accounts_projection;
+#[path = "owner_ai_preference.rs"]
+mod owner_ai_preference;
 #[path = "owner_reading_preference.rs"]
 mod owner_reading_preference;
 use owner_accounts_projection::{
@@ -44,6 +46,16 @@ pub(crate) trait OwnerGetAdmission<'a>: OwnerReadAdmission<'a> {
     /// read-content capability. Only the exact verified direct-owner target
     /// may use it; unimplemented adapters deny rather than infer an owner.
     fn admit_reading_preference(
+        &self,
+        _decoded_query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        Err(OwnerReadError::Denied)
+    }
+
+    /// Existing GET AI pause preference is owner metadata, independent of
+    /// read-content capability. The exact AI preference target is required;
+    /// neither this lookup nor its response can invoke a model.
+    fn admit_ai_preference(
         &self,
         _decoded_query: &[(&str, &str)],
     ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
@@ -311,6 +323,23 @@ pub(crate) fn route_owner_get<'a>(
                 body: json!({"auto_read": auto_read}),
             },
             Err(_) => error(500, "reading preference unavailable"),
+        };
+    }
+    if path == "/v1/preferences/ai" {
+        let owner = match admission.admit_ai_preference(decoded_query) {
+            Ok(owner) => owner,
+            Err(OwnerReadError::Denied) => return error(403, "forbidden"),
+            Err(OwnerReadError::ReadCapabilityDisabled) => {
+                return error(403, "read_capability_disabled")
+            }
+            Err(_) => return error(500, "AI preference unavailable"),
+        };
+        return match owner_ai_preference::read_paused(store, owner) {
+            Ok(paused) => OwnerGetReply::Handled {
+                status: 200,
+                body: json!({"paused": paused}),
+            },
+            Err(_) => error(500, "AI preference unavailable"),
         };
     }
     if path == "/v1/conversations" {
