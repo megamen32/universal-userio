@@ -1,0 +1,10 @@
+[
+  {"name":"same distance","body":"alphanmu","message_sender":"","terms":["alphanum"],"normalized":"alphanmu","selected_distance":1,"expected":true},
+  {"name":"different body same distance","body":"ALPHANXM","message_sender":"","terms":["alphanum"],"normalized":"alphanxm","selected_distance":1,"expected":true},
+  {"name":"changed to exact","body":"alphanum","message_sender":"","terms":["alphanum"],"normalized":"alphanum","selected_distance":1,"expected":false},
+  {"name":"edited away","body":"unrelated text","message_sender":"","terms":["alphanum"],"normalized":"unrelated text","selected_distance":1,"expected":false},
+  {"name":"different distance","body":"abcxefghi","message_sender":"","terms":["abcdefghi"],"normalized":"abcxefghi","selected_distance":2,"expected":false},
+  {"name":"actual message sender","body":"synthetic","message_sender":"ＡＬＰＨＡＮＭＵ","terms":["alphanum"],"normalized":"synthetic alphanmu","selected_distance":1,"expected":true},
+  {"name":"multi term exact substring","body":"prefixbetasuffix alphanmu","message_sender":"","terms":["beta","alphanum"],"normalized":"prefixbetasuffix alphanmu","selected_distance":1,"expected":true},
+  {"name":"unmatched short term","body":"alphanmu","message_sender":"","terms":["bet","alphanum"],"normalized":"alphanmu","selected_distance":1,"expected":false}
+]

@@ -1,0 +1,54 @@
+[
+  {
+    "owner": "fixture-a",
+    "query": "user_id=fixture-b",
+    "pairs": [
+      [
+        "user_id",
+        "fixture-b"
+      ]
+    ],
+    "read": false,
+    "auto_read": false
+  },
+  {
+    "owner": "fixture-b",
+    "query": "user_id=fixture-a",
+    "pairs": [
+      [
+        "user_id",
+        "fixture-a"
+      ]
+    ],
+    "read": true,
+    "auto_read": true
+  },
+  {
+    "owner": "fixture-c",
+    "query": "",
+    "pairs": [],
+    "read": false,
+    "auto_read": true
+  },
+  {
+    "owner": "fixture-d",
+    "query": "",
+    "pairs": [],
+    "read": true,
+    "auto_read": false
+  },
+  {
+    "owner": "fixture-e",
+    "query": "",
+    "pairs": [],
+    "read": true,
+    "auto_read": false
+  },
+  {
+    "owner": "fixture-f",
+    "query": "",
+    "pairs": [],
+    "read": true,
+    "auto_read": false
+  }
+]

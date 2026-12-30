@@ -1,0 +1,229 @@
+[
+  {
+    "name": "same-account-first",
+    "owner": "fixture-a",
+    "source": "telegram",
+    "account": "telegram:10",
+    "ids": null,
+    "tokens": [
+      "alphanum"
+    ],
+    "limit": 1,
+    "offset": 0,
+    "expected": [
+      [
+        101,
+        11,
+        "same",
+        "m11",
+        "telegram",
+        "telegram:10",
+        "alphanum beta"
+      ]
+    ]
+  },
+  {
+    "name": "same-account-next-tie",
+    "owner": "fixture-a",
+    "source": "telegram",
+    "account": "telegram:10",
+    "ids": null,
+    "tokens": [
+      "alphanum"
+    ],
+    "limit": 1,
+    "offset": 1,
+    "expected": [
+      [
+        102,
+        12,
+        "same",
+        "m12",
+        "telegram",
+        "telegram:10",
+        "alphanum beta"
+      ]
+    ]
+  },
+  {
+    "name": "same-account-exhausted",
+    "owner": "fixture-a",
+    "source": "telegram",
+    "account": "telegram:10",
+    "ids": null,
+    "tokens": [
+      "alphanum"
+    ],
+    "limit": 1,
+    "offset": 2,
+    "expected": []
+  },
+  {
+    "name": "mail-family",
+    "owner": "fixture-a",
+    "source": "mail",
+    "account": null,
+    "ids": null,
+    "tokens": [
+      "alphanum"
+    ],
+    "limit": 5,
+    "offset": 0,
+    "expected": [
+      [
+        104,
+        14,
+        "mailbox",
+        "m14",
+        "gmail:fixture",
+        "gmail:fixture",
+        "alpha num"
+      ]
+    ]
+  },
+  {
+    "name": "matrix-family",
+    "owner": "fixture-a",
+    "source": "matrix",
+    "account": null,
+    "ids": null,
+    "tokens": [
+      "alphanum"
+    ],
+    "limit": 5,
+    "offset": 0,
+    "expected": [
+      [
+        105,
+        15,
+        "matrix",
+        "m15",
+        "matrix:fixture",
+        "matrix:fixture",
+        "numeral alp"
+      ]
+    ]
+  },
+  {
+    "name": "explicit-other-conversation",
+    "owner": "fixture-a",
+    "source": "telegram",
+    "account": null,
+    "ids": [
+      "other"
+    ],
+    "tokens": [
+      "alphanum"
+    ],
+    "limit": 5,
+    "offset": 0,
+    "expected": [
+      [
+        103,
+        13,
+        "other",
+        "m13",
+        "telegram",
+        "telegram:20",
+        "alphaxxx"
+      ]
+    ]
+  },
+  {
+    "name": "owner-scope",
+    "owner": "fixture-a",
+    "source": null,
+    "account": null,
+    "ids": null,
+    "tokens": [
+      "alphanum"
+    ],
+    "limit": 20,
+    "offset": 0,
+    "expected": [
+      [
+        101,
+        11,
+        "same",
+        "m11",
+        "telegram",
+        "telegram:10",
+        "alphanum beta"
+      ],
+      [
+        102,
+        12,
+        "same",
+        "m12",
+        "telegram",
+        "telegram:10",
+        "alphanum beta"
+      ],
+      [
+        104,
+        14,
+        "mailbox",
+        "m14",
+        "gmail:fixture",
+        "gmail:fixture",
+        "alpha num"
+      ],
+      [
+        103,
+        13,
+        "other",
+        "m13",
+        "telegram",
+        "telegram:20",
+        "alphaxxx"
+      ],
+      [
+        105,
+        15,
+        "matrix",
+        "m15",
+        "matrix:fixture",
+        "matrix:fixture",
+        "numeral alp"
+      ]
+    ]
+  },
+  {
+    "name": "foreign-collision",
+    "owner": "fixture-b",
+    "source": "telegram",
+    "account": "telegram:10",
+    "ids": [
+      "same"
+    ],
+    "tokens": [
+      "alphanum"
+    ],
+    "limit": 5,
+    "offset": 0,
+    "expected": [
+      [
+        108,
+        18,
+        "same",
+        "foreign",
+        "telegram",
+        "telegram:10",
+        "alphanum beta"
+      ]
+    ]
+  },
+  {
+    "name": "literal-account",
+    "owner": "fixture-a",
+    "source": "telegram",
+    "account": "telegram%3A10",
+    "ids": null,
+    "tokens": [
+      "alphanum"
+    ],
+    "limit": 5,
+    "offset": 0,
+    "expected": []
+  }
+]

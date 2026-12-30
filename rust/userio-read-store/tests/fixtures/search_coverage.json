@@ -1,0 +1,558 @@
+[
+  {
+    "name": "unconfigured fresh",
+    "configured": false,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": null,
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      }
+    }
+  },
+  {
+    "name": "unconfigured cached zero age",
+    "configured": false,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": 0
+    },
+    "semantic": null,
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true,
+        "age_seconds": 0
+      }
+    }
+  },
+  {
+    "name": "configured complete",
+    "configured": true,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 100,
+      "indexed": 100,
+      "chunks": 200,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": null
+    },
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 100,
+        "indexed_messages": 100,
+        "indexed_chunks": 200,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 1.0,
+        "complete": true
+      }
+    }
+  },
+  {
+    "name": "configured empty",
+    "configured": true,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 0,
+      "indexed": 0,
+      "chunks": 0,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": null
+    },
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 0,
+        "indexed_messages": 0,
+        "indexed_chunks": 0,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 0.0,
+        "complete": false
+      }
+    }
+  },
+  {
+    "name": "configured beyond live",
+    "configured": true,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 10,
+      "indexed": 11,
+      "chunks": 22,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": null
+    },
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 10,
+        "indexed_messages": 11,
+        "indexed_chunks": 22,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 1.1,
+        "complete": true
+      }
+    }
+  },
+  {
+    "name": "pending blocks complete",
+    "configured": true,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 10,
+      "indexed": 10,
+      "chunks": 20,
+      "pending": 1,
+      "errors": 0,
+      "partial": 0,
+      "age": null
+    },
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 10,
+        "indexed_messages": 10,
+        "indexed_chunks": 20,
+        "pending": 1,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 1.0,
+        "complete": false
+      }
+    }
+  },
+  {
+    "name": "partial blocks complete",
+    "configured": true,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 10,
+      "indexed": 10,
+      "chunks": 20,
+      "pending": 0,
+      "errors": 0,
+      "partial": 1,
+      "age": null
+    },
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 10,
+        "indexed_messages": 10,
+        "indexed_chunks": 20,
+        "pending": 0,
+        "errors": 0,
+        "partial": 1,
+        "scope_conversations": 0,
+        "coverage_ratio": 1.0,
+        "complete": false
+      }
+    }
+  },
+  {
+    "name": "errors block complete",
+    "configured": true,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 10,
+      "indexed": 10,
+      "chunks": 20,
+      "pending": 0,
+      "errors": 1,
+      "partial": 0,
+      "age": null
+    },
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 10,
+        "indexed_messages": 10,
+        "indexed_chunks": 20,
+        "pending": 0,
+        "errors": 1,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 1.0,
+        "complete": false
+      }
+    }
+  },
+  {
+    "name": "cached selected scope duplicates",
+    "configured": true,
+    "scope": [
+      "b",
+      "a",
+      "b"
+    ],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": 29
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 100,
+      "indexed": 85,
+      "chunks": 170,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": 29
+    },
+    "scoped": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 9,
+      "indexed": 8,
+      "chunks": 16,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": 0
+    },
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true,
+        "age_seconds": 29
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 100,
+        "indexed_messages": 85,
+        "indexed_chunks": 170,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 0.85,
+        "complete": false,
+        "age_seconds": 29
+      },
+      "scope": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 9,
+        "indexed_messages": 8,
+        "indexed_chunks": 16,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 3,
+        "coverage_ratio": 0.8889,
+        "complete": false,
+        "age_seconds": 0
+      }
+    }
+  },
+  {
+    "name": "rounding fraction",
+    "configured": true,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 3,
+      "indexed": 2,
+      "chunks": 4,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": null
+    },
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 3,
+        "indexed_messages": 2,
+        "indexed_chunks": 4,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 0.6667,
+        "complete": false
+      }
+    }
+  },
+  {
+    "name": "rounding binary below midpoint",
+    "configured": true,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 20000,
+      "indexed": 1,
+      "chunks": 2,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": null
+    },
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 20000,
+        "indexed_messages": 1,
+        "indexed_chunks": 2,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 0.0001,
+        "complete": false
+      }
+    }
+  },
+  {
+    "name": "rounding binary above midpoint",
+    "configured": true,
+    "scope": [],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 20000,
+      "indexed": 3,
+      "chunks": 6,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": null
+    },
+    "scoped": null,
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 20000,
+        "indexed_messages": 3,
+        "indexed_chunks": 6,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 0.0001,
+        "complete": false
+      }
+    }
+  },
+  {
+    "name": "configured with fresh scoped",
+    "configured": true,
+    "scope": [
+      "a"
+    ],
+    "text": {
+      "messages": 100,
+      "conversations": 4,
+      "age": null
+    },
+    "semantic": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 100,
+      "indexed": 90,
+      "chunks": 180,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": null
+    },
+    "scoped": {
+      "checkpoint": 10,
+      "max_rowid": 20,
+      "live": 5,
+      "indexed": 4,
+      "chunks": 8,
+      "pending": 0,
+      "errors": 0,
+      "partial": 0,
+      "age": null
+    },
+    "expected": {
+      "text": {
+        "messages": 100,
+        "conversations": 4,
+        "exact": true
+      },
+      "semantic": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 100,
+        "indexed_messages": 90,
+        "indexed_chunks": 180,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 0,
+        "coverage_ratio": 0.9,
+        "complete": false
+      },
+      "scope": {
+        "checkpoint": 10,
+        "max_rowid": 20,
+        "live_messages": 5,
+        "indexed_messages": 4,
+        "indexed_chunks": 8,
+        "pending": 0,
+        "errors": 0,
+        "partial": 0,
+        "scope_conversations": 1,
+        "coverage_ratio": 0.8,
+        "complete": false
+      }
+    }
+  }
+]

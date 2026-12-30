@@ -1,0 +1,79 @@
+[
+  {
+    "name": "no-trusted-snapshot",
+    "snapshot": false,
+    "text": null,
+    "image": null,
+    "expected": null
+  },
+  {
+    "name": "both-known-unset",
+    "snapshot": true,
+    "text": null,
+    "image": null,
+    "expected": {
+      "text": "MiniMax-M2.7",
+      "image": "MiniMax-M3.1-Flash"
+    }
+  },
+  {
+    "name": "both-custom",
+    "snapshot": true,
+    "text": "  fixture-text model  ",
+    "image": "\tfixture-image\n",
+    "expected": {
+      "text": "fixture-text model",
+      "image": "fixture-image"
+    }
+  },
+  {
+    "name": "known-unset-text",
+    "snapshot": true,
+    "text": null,
+    "image": "fixture-image",
+    "expected": {
+      "text": "MiniMax-M2.7",
+      "image": "fixture-image"
+    }
+  },
+  {
+    "name": "known-empty-image",
+    "snapshot": true,
+    "text": "fixture-text",
+    "image": "",
+    "expected": {
+      "text": "fixture-text",
+      "image": "MiniMax-M3.1-Flash"
+    }
+  },
+  {
+    "name": "unicode-whitespace-empty",
+    "snapshot": true,
+    "text": "\u001c \u001f",
+    "image": "\t\n",
+    "expected": {
+      "text": "MiniMax-M2.7",
+      "image": "MiniMax-M3.1-Flash"
+    }
+  },
+  {
+    "name": "unicode-whitespace-trim",
+    "snapshot": true,
+    "text": "\u001c模型\u001f",
+    "image": "　模型-图 ",
+    "expected": {
+      "text": "模型",
+      "image": "模型-图"
+    }
+  },
+  {
+    "name": "internal-whitespace-and-literal-default",
+    "snapshot": true,
+    "text": " fixture  text ",
+    "image": " default ",
+    "expected": {
+      "text": "fixture  text",
+      "image": "default"
+    }
+  }
+]

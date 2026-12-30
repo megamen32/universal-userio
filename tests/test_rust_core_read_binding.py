@@ -98,24 +98,47 @@ def test_native_reject_or_failure_never_falls_back(monkeypatch, failure):
         call(reg,VALID)
     assert len(connector.calls) == 1
 
-def test_default_python_and_explicit_python_never_import_binding(monkeypatch):
+def test_explicit_python_rollback_does_not_require_binding(monkeypatch):
     def fail(_): raise AssertionError("native not selected")
-    for mode in ("python",None):
-        reg,connector = registry(monkeypatch, VALID, fail, mode or "python")
-        if mode is None:
-            monkeypatch.delenv(ENV)
-            reg = ConnectorRegistry.from_environment({"fixture":lambda *_:connector})
-        assert call(reg,VALID) is VALID["result"]
+    _, connector = registry(monkeypatch, VALID, fail, "python")
+    monkeypatch.setitem(sys.modules, MODULE, None)
+    reg = ConnectorRegistry.from_environment({"fixture": lambda *_: connector})
+    assert call(reg, VALID) is VALID["result"]
     assert len(connector.calls) == 1
 
-def test_missing_or_invalid_explicit_binding_fails_before_connector(monkeypatch):
-    monkeypatch.setenv("USERIO_CONNECTORS_V1","[]")
-    monkeypatch.setenv(ENV,"rust")
-    monkeypatch.setitem(sys.modules,MODULE,None)
-    with pytest.raises(RuntimeError,match="rust_core_binding_unavailable"):
+
+def test_absent_mode_selects_rust_through_registry(monkeypatch):
+    seen = []
+
+    def evaluate(raw):
+        req = json.loads(raw)
+        seen.append(req["operation"])
+        return json.dumps(envelope(req, True)).encode()
+
+    _, connector = registry(monkeypatch, VALID, with_discovery_projection(evaluate))
+    monkeypatch.delenv(ENV)
+    reg = ConnectorRegistry.from_environment({"fixture": lambda *_: connector})
+    assert call(reg, VALID) is VALID["result"]
+    assert seen == ["read.validate_one"]
+    assert len(connector.calls) == 1
+
+
+@pytest.mark.parametrize("mode", [None, "rust"])
+def test_missing_default_or_explicit_rust_binding_fails_before_connector(monkeypatch, mode):
+    monkeypatch.setenv("USERIO_CONNECTORS_V1", "[]")
+    if mode is None:
+        monkeypatch.delenv(ENV)
+    else:
+        monkeypatch.setenv(ENV, mode)
+    monkeypatch.setitem(sys.modules, MODULE, None)
+    with pytest.raises(RuntimeError, match="rust_core_binding_unavailable"):
         ConnectorRegistry.from_environment()
-    monkeypatch.setenv(ENV,"typo")
-    with pytest.raises(ValueError,match="invalid_core_read_validation"):
+
+
+def test_invalid_mode_is_not_a_fallback(monkeypatch):
+    monkeypatch.setenv("USERIO_CONNECTORS_V1", "[]")
+    monkeypatch.setenv(ENV, "typo")
+    with pytest.raises(ValueError, match="invalid_core_read_validation"):
         ConnectorRegistry.from_environment()
 
 def test_owner_scope_and_history_unsupported_stay_outside_binding(monkeypatch):
@@ -134,7 +157,9 @@ def test_actual_native_extension_when_explicitly_requested(monkeypatch):
         pytest.skip("native extension build gate not requested")
     import _userio_core
     for case in CASES:
-        reg,_ = registry(monkeypatch,case,_userio_core.evaluate)
+        _, connector = registry(monkeypatch, case, _userio_core.evaluate)
+        monkeypatch.delenv(ENV)
+        reg = ConnectorRegistry.from_environment({"fixture": lambda *_: connector})
         if case["valid"]:
             assert call(reg,case) is case["result"]
         else:

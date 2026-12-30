@@ -14,8 +14,8 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "dc4f81929f5d409b114dece44b0c24b9578b8f9bc344c8d19fb94534b898426e",
-    ".dockerignore": "3ae629a5e9d0e6d9a496964d84d65033fd5aca7daecb9958dbf003db7be09b51",
+    "Dockerfile": "1c16665a7e1265589ccb6a98bfd40da6f3226198688548bab7a76e543f1d6fe6",
+    ".dockerignore": "30a0f1c41a6b9b8fc143a68899d9bb1cc5df2677455071f0bbca669b1ef2d036",
 }
 
 
@@ -30,7 +30,7 @@ def affected(path: str) -> tuple[str, ...]:
     if path.startswith("src/universal_userio/static/"):
         # Static is contained in all three Python images too (COPY src).
         return ALL
-    if path.startswith("src/") or path == "pyproject.toml":
+    if path.startswith("src/") or path in {"pyproject.toml", "setup.cfg", "MANIFEST.in"}:
         return BACKEND + PORTABLE
     if path.startswith("web/") or path == "deploy/containers/frontend.conf":
         return FRONTEND
@@ -41,21 +41,34 @@ def affected(path: str) -> tuple[str, ...]:
         return PORTABLE
     if path == "deploy/containers/requirements.txt" or path.startswith("deploy/containers/external/"):
         return BACKEND + PORTABLE
-    if path in {"deploy/containers/check_userio_core.py", "deploy/containers/release.json",
+    if path in {"deploy/containers/check_userio_core.py", "deploy/containers/check_userio_native_server.py", "deploy/containers/release.json",
                 "deploy/universal-userio-gmail-password", "deploy/matrix-provider-bridge/bridge.py"}:
         return BACKEND
     if path.startswith(("deploy/whatsapp-qr-connector/", "tools/dion-call-helper/",
                         "tools/userio-ocr/", "tools/userio-archive-intake/",
                         "connectors/telegram-grammers/")):
         return BACKEND
+    # The locked native wheel copies this Unicode dataset into its build
+    # context and backend provenance; all three Python images consume it.
+    if path.startswith("rust/userio-core/tests/fixtures/unicode-15.0.0/"):
+        return BACKEND + PORTABLE
+    if path.startswith("rust/userio-native-server/"):
+        relative = path.removeprefix("rust/userio-native-server/")
+        if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
+            return BACKEND
+        if relative.startswith("tests/") or relative == "README.md":
+            return ()
+        return ALL
     for crate in ("rust/userio-core/", "rust/userio-core-python/"):
         if path.startswith(crate):
             relative = path[len(crate):]
             if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
-                return BACKEND
+                return BACKEND + PORTABLE
             if relative.startswith("tests/") or relative == "README.md":
                 return ()  # not copied by the Dockerfile
             return ALL
+    if path == "scripts/check_installed_native_core.py":
+        return BACKEND + PORTABLE
     if path.startswith("scripts/"):
         return PORTABLE  # portable image copies all scripts
     if path.startswith(("tests/", "docs/", ".planning/")):

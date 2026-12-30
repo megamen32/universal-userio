@@ -11,7 +11,7 @@ import time
 import uuid
 import wave
 from . import meeting_url
-from .recorder_config import recorder_mode
+from ..telemost_recorder_config import recorder_mode
 from ..contracts import InboxMessage
 
 ROOT=Path('/var/lib/universal-userio/telemost')

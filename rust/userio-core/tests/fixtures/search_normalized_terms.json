@@ -1,0 +1,372 @@
+[
+  {
+    "name": "empty",
+    "raw": "",
+    "normalized": "",
+    "expected": null
+  },
+  {
+    "name": "only_punctuation",
+    "raw": "!?",
+    "normalized": "",
+    "expected": null
+  },
+  {
+    "name": "single_scalar",
+    "raw": "É",
+    "normalized": "é",
+    "expected": null
+  },
+  {
+    "name": "short_only",
+    "raw": "AB cd",
+    "normalized": "ab cd",
+    "expected": {
+      "text": "ab cd",
+      "tokens": [
+        "ab",
+        "cd"
+      ],
+      "exact": "",
+      "fuzzy": "",
+      "requires_unindexed": true
+    }
+  },
+  {
+    "name": "single_underscore",
+    "raw": "_",
+    "normalized": "_",
+    "expected": null
+  },
+  {
+    "name": "two_underscores",
+    "raw": "__",
+    "normalized": "__",
+    "expected": {
+      "text": "__",
+      "tokens": [
+        "__"
+      ],
+      "exact": "",
+      "fuzzy": "",
+      "requires_unindexed": true
+    }
+  },
+  {
+    "name": "mixed_short_long",
+    "raw": "a ABC xy",
+    "normalized": "a abc xy",
+    "expected": {
+      "text": "a abc xy",
+      "tokens": [
+        "a",
+        "abc",
+        "xy"
+      ],
+      "exact": "\"abc\"",
+      "fuzzy": "",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "duplicate_order",
+    "raw": "ZZZ alpha ZZZ alpha",
+    "normalized": "zzz alpha zzz alpha",
+    "expected": {
+      "text": "zzz alpha zzz alpha",
+      "tokens": [
+        "zzz",
+        "alpha",
+        "zzz",
+        "alpha"
+      ],
+      "exact": "\"zzz\" AND \"alpha\" AND \"zzz\" AND \"alpha\"",
+      "fuzzy": "",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "casefold_compatibility",
+    "raw": "Straße ＴＥＳＴ ﬃ ЁЖ",
+    "normalized": "strasse test ffi еж",
+    "expected": {
+      "text": "strasse test ffi еж",
+      "tokens": [
+        "strasse",
+        "test",
+        "ffi",
+        "еж"
+      ],
+      "exact": "\"strasse\" AND \"test\" AND \"ffi\"",
+      "fuzzy": "\"ass\" OR \"ras\" OR \"sse\" OR \"str\" OR \"tra\"",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "telephone",
+    "raw": "call +7 (123) 456-78-90 now",
+    "normalized": "call 71234567890 now",
+    "expected": {
+      "text": "call 71234567890 now",
+      "tokens": [
+        "call",
+        "71234567890",
+        "now"
+      ],
+      "exact": "\"call\" AND \"71234567890\" AND \"now\"",
+      "fuzzy": "\"123\" OR \"234\" OR \"345\" OR \"456\" OR \"567\" OR \"678\" OR \"712\" OR \"789\" OR \"890\"",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "non_ascii_numeric",
+    "raw": "Ⅷ ² ١٢٣",
+    "normalized": "viii 2 ١٢٣",
+    "expected": {
+      "text": "viii 2 ١٢٣",
+      "tokens": [
+        "viii",
+        "2",
+        "١٢٣"
+      ],
+      "exact": "\"viii\" AND \"١٢٣\"",
+      "fuzzy": "",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "combining_and_literal",
+    "raw": "é aͅ \"quoted\" [x:y]",
+    "normalized": "é aι quoted x y",
+    "expected": {
+      "text": "é aι quoted x y",
+      "tokens": [
+        "é",
+        "aι",
+        "quoted",
+        "x",
+        "y"
+      ],
+      "exact": "\"quoted\"",
+      "fuzzy": "\"ote\" OR \"quo\" OR \"ted\" OR \"uot\"",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "trigram_lengths",
+    "raw": "ab abc abcde abcdef",
+    "normalized": "ab abc abcde abcdef",
+    "expected": {
+      "text": "ab abc abcde abcdef",
+      "tokens": [
+        "ab",
+        "abc",
+        "abcde",
+        "abcdef"
+      ],
+      "exact": "\"abc\" AND \"abcde\" AND \"abcdef\"",
+      "fuzzy": "\"abc\" OR \"bcd\" OR \"cde\" OR \"def\"",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "unicode_lexical",
+    "raw": "日本語 русский café",
+    "normalized": "日本語 русский café",
+    "expected": {
+      "text": "日本語 русский café",
+      "tokens": [
+        "日本語",
+        "русский",
+        "café"
+      ],
+      "exact": "\"日本語\" AND \"русский\" AND \"café\"",
+      "fuzzy": "\"кий\" OR \"рус\" OR \"ски\" OR \"сск\" OR \"усс\"",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "truncation_inside_word",
+    "raw": "яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя",
+    "normalized": "яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя",
+    "expected": {
+      "text": "яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя",
+      "tokens": [
+        "яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя"
+      ],
+      "exact": "\"яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя\"",
+      "fuzzy": "\"яяя\"",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "truncation_on_space",
+    "raw": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
+    "normalized": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
+    "expected": {
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ",
+      "tokens": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "exact": "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+      "fuzzy": "\"aaa\"",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "truncation_at_word_end",
+    "raw": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bc de",
+    "normalized": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bc de",
+    "expected": {
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bc",
+      "tokens": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bc"
+      ],
+      "exact": "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+      "fuzzy": "\"aaa\"",
+      "requires_unindexed": false
+    }
+  },
+  {
+    "name": "max_short_tokens",
+    "raw": "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a",
+    "normalized": "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a",
+    "expected": {
+      "text": "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a ",
+      "tokens": [
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a",
+        "a"
+      ],
+      "exact": "",
+      "fuzzy": "",
+      "requires_unindexed": true
+    }
+  }
+]

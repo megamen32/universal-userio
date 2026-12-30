@@ -16,13 +16,17 @@ MCP 外观，可以配置一个或多个提供商。不同提供商支持的操�
 
 ## 安装
 
+在已安装 Git、Rust/Cargo 1.95+ 和本地链接器的 Python 3.12+ 虚拟环境中，一条命令即可构建并安装 Python 服务及其必需的 Rust ABI3 核心。构建使用已提交的 Cargo.lock；失败时不会改为安装纯 Python 核心。
+
 ```sh
 python -m pip install 'universal-userio[fast-agent] @ git+https://github.com/megamen32/universal-userio.git'
 ```
 
+容器部署使用同一个 wheel 构建路径。普通后端不需要语音角色；音频和通话是可选功能。
+
 ## 首次使用
 
-[自行部署](docs/guide/self-host.md)需要 Python 3.12+ 虚拟环境和 Git。使用[托管版](https://msg.bezrabotnyi.com/)可跳过安装。[连接渠道](docs/guide/channels.md)，再通过 OAuth [授权 MCP 客户端](docs/guide/connect-ai.md)。托管版地址为 `https://msg.bezrabotnyi.com/mcp`。
+[自行部署](docs/guide/self-host.md)需要上述工具。使用[托管版](https://msg.bezrabotnyi.com/)可跳过安装。[连接渠道](docs/guide/channels.md)，再通过 OAuth [授权 MCP 客户端](docs/guide/connect-ai.md)。托管版地址为 `https://msg.bezrabotnyi.com/mcp`。
 
 用 `{"query":"agreement"}` 调用 `userio.channels.search`。在 `structuredContent.results` 中核对 `match_body`，如果有 `deep_link`，请打开它。
 

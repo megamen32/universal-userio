@@ -1,0 +1,293 @@
+[
+  {
+    "name": "direct-owner-query-does-not-switch-owner",
+    "raw": "/v1/conversations/fixture-chat/analysis-policy?user_id=foreign-owner",
+    "read": true,
+    "path": "/v1/conversations/fixture-chat/analysis-policy",
+    "decoded": "fixture-chat",
+    "pairs": [
+      [
+        "user_id",
+        "foreign-owner"
+      ]
+    ],
+    "python_response": {
+      "status": 200,
+      "body": {
+        "analysis_policy": {
+          "conversation_id": "fixture-chat",
+          "source": "telegram",
+          "account_ref": "telegram:one",
+          "peer_id": "peer-one",
+          "chat_name": "Owner chat",
+          "conversation_kind": "direct",
+          "action": "inherit",
+          "reason": "",
+          "allowed": true,
+          "account_ai_disabled": false,
+          "effective_action": "allow",
+          "policy_revision": 7
+        }
+      }
+    }
+  },
+  {
+    "name": "alias-first-even-when-old-row-still-exists",
+    "raw": "/v1/conversations/old/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/old/analysis-policy",
+    "decoded": "old",
+    "pairs": [],
+    "python_response": {
+      "status": 200,
+      "body": {
+        "analysis_policy": {
+          "conversation_id": "fixture-chat",
+          "source": "telegram",
+          "account_ref": "telegram:one",
+          "peer_id": "peer-one",
+          "chat_name": "Owner chat",
+          "conversation_kind": "direct",
+          "action": "inherit",
+          "reason": "",
+          "allowed": true,
+          "account_ai_disabled": false,
+          "effective_action": "allow",
+          "policy_revision": 7
+        }
+      }
+    }
+  },
+  {
+    "name": "alias-middle",
+    "raw": "/v1/conversations/middle/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/middle/analysis-policy",
+    "decoded": "middle",
+    "pairs": [],
+    "python_response": {
+      "status": 200,
+      "body": {
+        "analysis_policy": {
+          "conversation_id": "fixture-chat",
+          "source": "telegram",
+          "account_ref": "telegram:one",
+          "peer_id": "peer-one",
+          "chat_name": "Owner chat",
+          "conversation_kind": "direct",
+          "action": "inherit",
+          "reason": "",
+          "allowed": true,
+          "account_ai_disabled": false,
+          "effective_action": "allow",
+          "policy_revision": 7
+        }
+      }
+    }
+  },
+  {
+    "name": "alias-chain-not-followed",
+    "raw": "/v1/conversations/chain/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/chain/analysis-policy",
+    "decoded": "chain",
+    "pairs": [],
+    "python_response": {
+      "status": 404,
+      "body": {
+        "error": "conversation not found"
+      }
+    }
+  },
+  {
+    "name": "owner-only-foreign-row",
+    "raw": "/v1/conversations/foreign-only/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/foreign-only/analysis-policy",
+    "decoded": "foreign-only",
+    "pairs": [],
+    "python_response": {
+      "status": 404,
+      "body": {
+        "error": "conversation not found"
+      }
+    }
+  },
+  {
+    "name": "owner-only-foreign-alias",
+    "raw": "/v1/conversations/foreign-alias/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/foreign-alias/analysis-policy",
+    "decoded": "foreign-alias",
+    "pairs": [],
+    "python_response": {
+      "status": 404,
+      "body": {
+        "error": "conversation not found"
+      }
+    }
+  },
+  {
+    "name": "missing",
+    "raw": "/v1/conversations/missing/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/missing/analysis-policy",
+    "decoded": "missing",
+    "pairs": [],
+    "python_response": {
+      "status": 404,
+      "body": {
+        "error": "conversation not found"
+      }
+    }
+  },
+  {
+    "name": "legacy-exclusion-rule-reason-account-disabled",
+    "raw": "/v1/conversations/blocked/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/blocked/analysis-policy",
+    "decoded": "blocked",
+    "pairs": [],
+    "python_response": {
+      "status": 200,
+      "body": {
+        "analysis_policy": {
+          "conversation_id": "blocked",
+          "source": "matrix",
+          "account_ref": "matrix:two",
+          "peer_id": "peer-two",
+          "chat_name": "Blocked chat",
+          "conversation_kind": "group",
+          "action": "ignore",
+          "reason": "explicit rule",
+          "allowed": false,
+          "account_ai_disabled": true,
+          "effective_action": "ignore",
+          "policy_revision": 7
+        }
+      }
+    }
+  },
+  {
+    "name": "one-url-decode",
+    "raw": "/v1/conversations/a%2Fb/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/a%2Fb/analysis-policy",
+    "decoded": "a/b",
+    "pairs": [],
+    "python_response": {
+      "status": 200,
+      "body": {
+        "analysis_policy": {
+          "conversation_id": "a/b",
+          "source": "telegram",
+          "account_ref": "",
+          "peer_id": "slash-peer",
+          "chat_name": "Slash ID",
+          "conversation_kind": "direct",
+          "action": "inherit",
+          "reason": "",
+          "allowed": true,
+          "account_ai_disabled": false,
+          "effective_action": "allow",
+          "policy_revision": 7
+        }
+      }
+    }
+  },
+  {
+    "name": "not-recursively-decoded",
+    "raw": "/v1/conversations/a%252Fb/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/a%252Fb/analysis-policy",
+    "decoded": "a%2Fb",
+    "pairs": [],
+    "python_response": {
+      "status": 200,
+      "body": {
+        "analysis_policy": {
+          "conversation_id": "a%2Fb",
+          "source": "telegram",
+          "account_ref": "",
+          "peer_id": "percent-peer",
+          "chat_name": "Percent ID",
+          "conversation_kind": "direct",
+          "action": "inherit",
+          "reason": "",
+          "allowed": true,
+          "account_ai_disabled": false,
+          "effective_action": "allow",
+          "policy_revision": 7
+        }
+      }
+    }
+  },
+  {
+    "name": "whitespace-after-alias-lookup",
+    "raw": "/v1/conversations/%20fixture-chat%20/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/%20fixture-chat%20/analysis-policy",
+    "decoded": " fixture-chat ",
+    "pairs": [],
+    "python_response": {
+      "status": 200,
+      "body": {
+        "analysis_policy": {
+          "conversation_id": "fixture-chat",
+          "source": "telegram",
+          "account_ref": "telegram:one",
+          "peer_id": "peer-one",
+          "chat_name": "Owner chat",
+          "conversation_kind": "direct",
+          "action": "inherit",
+          "reason": "",
+          "allowed": true,
+          "account_ai_disabled": false,
+          "effective_action": "allow",
+          "policy_revision": 7
+        }
+      }
+    }
+  },
+  {
+    "name": "prefix-suffix-overlap",
+    "raw": "/v1/conversations/analysis-policy",
+    "read": true,
+    "path": "/v1/conversations/analysis-policy",
+    "decoded": "analysis-policy",
+    "pairs": [],
+    "python_response": {
+      "status": 200,
+      "body": {
+        "analysis_policy": {
+          "conversation_id": "analysis-policy",
+          "source": "telegram",
+          "account_ref": "",
+          "peer_id": "overlap-peer",
+          "chat_name": "Overlap ID",
+          "conversation_kind": "direct",
+          "action": "inherit",
+          "reason": "",
+          "allowed": true,
+          "account_ai_disabled": false,
+          "effective_action": "allow",
+          "policy_revision": 7
+        }
+      }
+    }
+  },
+  {
+    "name": "disabled-before-invalid-id",
+    "raw": "/v1/conversations//analysis-policy",
+    "read": false,
+    "path": "/v1/conversations//analysis-policy",
+    "decoded": "",
+    "pairs": [],
+    "python_response": {
+      "status": 403,
+      "body": {
+        "error": "read_capability_disabled"
+      }
+    }
+  }
+]

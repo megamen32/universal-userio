@@ -1,0 +1,96 @@
+{
+  "key": "fictional-consent-key",
+  "cases": [
+    {
+      "name": "original",
+      "session": "fictional-session-é",
+      "snapshot": {
+        "action_id": "action_fixture",
+        "action_hash": "fictional-action",
+        "body_sha256": "fictional-body",
+        "question_id": "fictional-question",
+        "epoch": 7
+      },
+      "expected": "000fb790b8e4a2f654bad525fbe4b32469e43b5c8de6ffd2d2b34cc070b7f374",
+      "original_valid": true
+    },
+    {
+      "name": "session",
+      "session": "other-fictional-session",
+      "snapshot": {
+        "action_id": "action_fixture",
+        "action_hash": "fictional-action",
+        "body_sha256": "fictional-body",
+        "question_id": "fictional-question",
+        "epoch": 7
+      },
+      "expected": "265d106e79f33f057eea5196051c8651d624bab8d62403be83f2ad39cc320123",
+      "original_valid": false
+    },
+    {
+      "name": "action",
+      "session": "fictional-session-é",
+      "snapshot": {
+        "action_id": "action_other",
+        "action_hash": "fictional-action",
+        "body_sha256": "fictional-body",
+        "question_id": "fictional-question",
+        "epoch": 7
+      },
+      "expected": "17f256608a02ee95249a27e8e22f1b0dec86a2d93c4fc75b55870daf76ca0074",
+      "original_valid": false
+    },
+    {
+      "name": "action_hash",
+      "session": "fictional-session-é",
+      "snapshot": {
+        "action_id": "action_fixture",
+        "action_hash": "other-action",
+        "body_sha256": "fictional-body",
+        "question_id": "fictional-question",
+        "epoch": 7
+      },
+      "expected": "057de6f345ff0b3b953e8b1f34888acea26b4e95e7d6de66028b709791600d57",
+      "original_valid": false
+    },
+    {
+      "name": "body_hash",
+      "session": "fictional-session-é",
+      "snapshot": {
+        "action_id": "action_fixture",
+        "action_hash": "fictional-action",
+        "body_sha256": "other-body",
+        "question_id": "fictional-question",
+        "epoch": 7
+      },
+      "expected": "fd46593d8a6e6336c0c3e5376ce55c4dbe018556ff8076f12299704fd25736d1",
+      "original_valid": false
+    },
+    {
+      "name": "question",
+      "session": "fictional-session-é",
+      "snapshot": {
+        "action_id": "action_fixture",
+        "action_hash": "fictional-action",
+        "body_sha256": "fictional-body",
+        "question_id": "other-question",
+        "epoch": 7
+      },
+      "expected": "ee7ba38e5d8b0e5fa13dc8265e9da50e895f8d5ba299095cd2f6376a79b261f4",
+      "original_valid": false
+    },
+    {
+      "name": "epoch",
+      "session": "fictional-session-é",
+      "snapshot": {
+        "action_id": "action_fixture",
+        "action_hash": "fictional-action",
+        "body_sha256": "fictional-body",
+        "question_id": "fictional-question",
+        "epoch": 8
+      },
+      "expected": "341678249b240ca7e1100a088f21e6590eed75732b6f176bc3e422bc04642f4c",
+      "original_valid": false
+    }
+  ]
+}

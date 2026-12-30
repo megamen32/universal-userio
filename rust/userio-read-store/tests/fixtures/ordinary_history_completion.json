@@ -1,0 +1,267 @@
+[
+  {
+    "id": "max-group",
+    "outcome": "complete",
+    "body": {
+      "id": "max-group",
+      "route_id": "route-max",
+      "response_mode": "approve",
+      "identity_id": null,
+      "source": "max",
+      "sender": "group-sender",
+      "account_ref": "max:fixture",
+      "peer_id": "group-peer",
+      "conversation_kind": "group",
+      "display_name": "Fictional group",
+      "messages": [
+        {
+          "source": "max",
+          "message_id": "m1",
+          "sender": "member-a",
+          "body": "Group one",
+          "direction": "incoming",
+          "received_at": 20.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null,
+          "sender_name": "Fictional Member"
+        },
+        {
+          "source": "max",
+          "message_id": "m2",
+          "sender": "member-b",
+          "body": "Group two",
+          "direction": "incoming",
+          "received_at": 21.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null,
+          "sender_name": ""
+        }
+      ]
+    }
+  },
+  {
+    "id": "empty",
+    "outcome": "complete",
+    "body": {
+      "id": "empty",
+      "route_id": "route-empty",
+      "response_mode": "approve",
+      "identity_id": null,
+      "source": "telegram",
+      "sender": "empty-sender",
+      "account_ref": "telegram:fixture",
+      "peer_id": "empty-peer",
+      "conversation_kind": "direct",
+      "display_name": "@empty",
+      "messages": [],
+      "history": {
+        "status": "unverified"
+      }
+    }
+  },
+  {
+    "id": "sms-detail",
+    "outcome": "complete",
+    "body": {
+      "id": "sms-detail",
+      "route_id": "route-sms",
+      "response_mode": "approve",
+      "identity_id": null,
+      "source": "sms",
+      "sender": "sender-sms",
+      "account_ref": "sms:fixture",
+      "peer_id": "peer-sms",
+      "conversation_kind": "direct",
+      "display_name": "",
+      "messages": [
+        {
+          "source": "sms",
+          "message_id": "s1",
+          "sender": "sender-sms",
+          "body": "Exact approved reply",
+          "direction": "outgoing",
+          "received_at": 30.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null,
+          "outbox_receipt": "fictional-receipt"
+        },
+        {
+          "source": "sms",
+          "message_id": "s2",
+          "sender": "sender-sms",
+          "body": "Different body",
+          "direction": "outgoing",
+          "received_at": 31.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null
+        },
+        {
+          "source": "sms",
+          "message_id": "s3",
+          "sender": "sender-sms",
+          "body": "Rejected reply",
+          "direction": "outgoing",
+          "received_at": 32.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null
+        },
+        {
+          "source": "sms",
+          "message_id": "s-expired",
+          "sender": "sender-sms",
+          "body": "Expired reply",
+          "direction": "outgoing",
+          "received_at": 33.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null
+        },
+        {
+          "source": "sms",
+          "message_id": "s4",
+          "sender": "sender-sms",
+          "body": "Foreign reply",
+          "direction": "outgoing",
+          "received_at": 33.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "history-alias",
+    "outcome": "partial",
+    "header": {
+      "id": "tg%2Fdetail",
+      "route_id": "route-tg",
+      "response_mode": "suggest",
+      "identity_id": "fixture-identity",
+      "source": "telegram",
+      "sender": "sender-tg",
+      "account_ref": "telegram:fixture",
+      "peer_id": "peer-tg",
+      "conversation_kind": "direct",
+      "display_name": "First Last",
+      "history": {
+        "status": "complete",
+        "oldest_id": 9,
+        "fetched_count": 123
+      }
+    },
+    "messages": [
+      {
+        "source": "telegram",
+        "message_id": "a",
+        "sender": "sender-tg",
+        "body": "First",
+        "direction": "incoming",
+        "received_at": 10.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null,
+        "attachments": [
+          {
+            "idx": 0,
+            "kind": "audio",
+            "content_type": "audio/ogg",
+            "filename": "first.ogg",
+            "size": null,
+            "src": null,
+            "attachment_id": "fixture-a1",
+            "provider_ref": null,
+            "transcript": "Fictional transcript",
+            "transcription_status": "complete",
+            "transcription_model": "fixture-model"
+          },
+          {
+            "idx": 2,
+            "kind": "file",
+            "content_type": "text/plain",
+            "filename": "second.txt",
+            "size": 4,
+            "src": "fixture-src-2",
+            "attachment_id": "fixture-a2",
+            "provider_ref": "fixture-provider-2",
+            "transcript": null,
+            "transcription_status": null,
+            "transcription_model": null,
+            "provider_media_id": "fixture-media"
+          }
+        ]
+      },
+      {
+        "source": "telegram",
+        "message_id": "b",
+        "sender": "sender-tg",
+        "body": "Second",
+        "direction": "outgoing",
+        "received_at": 10.0,
+        "seen_at": 11.0,
+        "edited_at": 12.0,
+        "provider_read": 0
+      },
+      {
+        "source": "telegram",
+        "message_id": "fixture-call",
+        "sender": "sender-tg",
+        "body": "Звонок завершён: fixture",
+        "direction": "system",
+        "received_at": 11.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null
+      }
+    ],
+    "missing": [
+      "can_edit",
+      "call_audio"
+    ]
+  },
+  {
+    "id": "matrix-audio",
+    "outcome": "partial",
+    "header": {
+      "id": "matrix-audio",
+      "route_id": "route-matrix",
+      "response_mode": "approve",
+      "identity_id": null,
+      "source": "matrix:fixture",
+      "sender": "fixture-caller",
+      "account_ref": "matrix:fixture",
+      "peer_id": "matrix-peer",
+      "conversation_kind": "direct",
+      "display_name": ""
+    },
+    "messages": [
+      {
+        "source": "matrix:fixture",
+        "message_id": "matrixcall-archive-fixture",
+        "sender": "fixture-caller",
+        "body": "Запись входящего звонка Matrix",
+        "direction": "system",
+        "received_at": 10.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null
+      }
+    ],
+    "missing": [
+      "call_audio"
+    ]
+  },
+  {
+    "id": "phone",
+    "outcome": "phone"
+  },
+  {
+    "id": "foreign",
+    "outcome": "missing"
+  }
+]

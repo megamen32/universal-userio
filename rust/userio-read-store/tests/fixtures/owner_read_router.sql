@@ -1,0 +1,11 @@
+CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,sender TEXT,identity_id TEXT,updated_at REAL,account_ref TEXT,peer_id TEXT,PRIMARY KEY(user_id,id));
+CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,body TEXT,received_at REAL,direction TEXT,deleted_at REAL,provider_read INTEGER,seen_at REAL,PRIMARY KEY(user_id,source,message_id));
+CREATE TABLE telegram_read_state(user_id TEXT,account_ref TEXT,peer_id TEXT,unread_count INTEGER,unread_observed_at REAL,PRIMARY KEY(user_id,account_ref,peer_id));
+CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,is_explicit INTEGER,PRIMARY KEY(user_id,source,sender));
+CREATE TABLE search_profiles(user_id TEXT,conversation_id TEXT,first_name TEXT,last_name TEXT,username TEXT,phone TEXT,PRIMARY KEY(user_id,conversation_id));
+CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,display_name TEXT,PRIMARY KEY(user_id,id));
+CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,canonical_id TEXT,PRIMARY KEY(user_id,old_id));
+INSERT INTO conversations VALUES ('fixture-a','same','telegram','local',NULL,2,'telegram:10','20'),('fixture-b','same','telegram','foreign',NULL,9,'telegram:10','20');
+INSERT INTO messages VALUES ('fixture-a','telegram','m','same','[image]',3,'incoming',NULL,NULL,NULL),('fixture-b','telegram','m','same','foreign content',9,'incoming',NULL,NULL,NULL);
+INSERT INTO messages VALUES ('fixture-a','telegram','earlier','same','fixture replacement',1,'incoming',NULL,NULL,NULL);
+PRAGMA query_only=ON;

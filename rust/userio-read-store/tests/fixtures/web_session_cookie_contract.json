@@ -1,0 +1,113 @@
+[
+  {
+    "name": "absent",
+    "headers": [],
+    "legacy": "missing",
+    "candidate": "missing"
+  },
+  {
+    "name": "empty-header",
+    "headers": [
+      ""
+    ],
+    "legacy": "missing",
+    "candidate": "missing"
+  },
+  {
+    "name": "unrelated",
+    "headers": [
+      "theme=day"
+    ],
+    "legacy": "missing",
+    "candidate": "missing"
+  },
+  {
+    "name": "plain",
+    "headers": [
+      "userio_web_session=$TOKEN"
+    ],
+    "legacy": "token",
+    "candidate": "parsed"
+  },
+  {
+    "name": "quoted",
+    "headers": [
+      "userio_web_session=\"$TOKEN\""
+    ],
+    "legacy": "token",
+    "candidate": "parsed"
+  },
+  {
+    "name": "unrelated-valid",
+    "headers": [
+      "theme=day; userio_web_session=$TOKEN"
+    ],
+    "legacy": "token",
+    "candidate": "parsed"
+  },
+  {
+    "name": "duplicate",
+    "headers": [
+      "userio_web_session=$TOKEN; userio_web_session=$OTHER"
+    ],
+    "legacy": "other",
+    "candidate": "refused"
+  },
+  {
+    "name": "missing-pair",
+    "headers": [
+      "broken; userio_web_session=$TOKEN"
+    ],
+    "legacy": "missing",
+    "candidate": "refused"
+  },
+  {
+    "name": "unclosed-quote",
+    "headers": [
+      "userio_web_session=\"$TOKEN"
+    ],
+    "legacy": "missing",
+    "candidate": "refused"
+  },
+  {
+    "name": "empty",
+    "headers": [
+      "userio_web_session="
+    ],
+    "legacy": "empty",
+    "candidate": "refused"
+  },
+  {
+    "name": "extra-delimiter",
+    "headers": [
+      "userio_web_session=$TOKEN;;"
+    ],
+    "legacy": "token",
+    "candidate": "refused"
+  },
+  {
+    "name": "reserved",
+    "headers": [
+      "userio_web_session=$TOKEN; Path=/"
+    ],
+    "legacy": "token",
+    "candidate": "refused"
+  },
+  {
+    "name": "space-value",
+    "headers": [
+      "userio_web_session=\"fictional value\""
+    ],
+    "legacy": "other-value",
+    "candidate": "refused"
+  },
+  {
+    "name": "multiple-headers",
+    "headers": [
+      "userio_web_session=$TOKEN",
+      "theme=day"
+    ],
+    "legacy": "not-single",
+    "candidate": "refused"
+  }
+]

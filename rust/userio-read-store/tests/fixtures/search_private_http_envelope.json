@@ -1,0 +1,383 @@
+[
+  {
+    "name": "two exact message hits with different analysis policy",
+    "owner": "fixture-owner",
+    "query": "alpha beta",
+    "source": "telegram",
+    "limit": 20,
+    "offset": 0,
+    "expected": {
+      "results": [
+        {
+          "conversation_id": "other",
+          "message_id": "telegram:b|43:3",
+          "source": "telegram",
+          "channel": "telegram",
+          "account_ref": "telegram:b",
+          "peer_id": "43",
+          "sender": "Fictional other",
+          "display_name": "",
+          "received_at": 13.0,
+          "direction": "incoming",
+          "author": {
+            "id": "43",
+            "name": "Fictional other",
+            "username": "",
+            "first_name": "",
+            "last_name": "",
+            "role": "interlocutor"
+          },
+          "provider_message_id": "3",
+          "thread_id": "",
+          "reply_to_provider_message_id": "",
+          "snippet": "alpha beta",
+          "match_type": "exact",
+          "score": 1.0,
+          "deep_link": "https://msg.bezrabotnyi.com/app/chat/other?m=telegram%3Ab%7C43%3A3",
+          "provider_link": "",
+          "analysis_policy": {
+            "conversation_id": "other",
+            "source": "telegram",
+            "account_ref": "telegram:b",
+            "peer_id": "43",
+            "chat_name": "Fictional other",
+            "conversation_kind": "direct",
+            "action": "inherit",
+            "reason": "",
+            "allowed": false,
+            "account_ai_disabled": true,
+            "effective_action": "ignore",
+            "policy_revision": 7
+          }
+        },
+        {
+          "conversation_id": "chat",
+          "message_id": "telegram:a|42:1",
+          "source": "telegram",
+          "channel": "telegram",
+          "account_ref": "telegram:a",
+          "peer_id": "42",
+          "sender": "Fictional group",
+          "display_name": "Explicit group",
+          "received_at": 10.0,
+          "direction": "outgoing",
+          "author": {
+            "id": "77",
+            "name": "Fictional Author",
+            "username": "",
+            "first_name": "",
+            "last_name": "",
+            "role": "owner"
+          },
+          "provider_message_id": "1",
+          "thread_id": "thread",
+          "reply_to_provider_message_id": "31",
+          "snippet": "Alpha beta",
+          "match_type": "exact",
+          "score": 1.0,
+          "deep_link": "https://msg.bezrabotnyi.com/app/chat/chat?m=telegram%3Aa%7C42%3A1",
+          "provider_link": "https://t.me/fiction_group",
+          "analysis_policy": {
+            "conversation_id": "chat",
+            "source": "telegram",
+            "account_ref": "telegram:a",
+            "peer_id": "42",
+            "chat_name": "Fictional group",
+            "conversation_kind": "group",
+            "action": "allow",
+            "reason": "explicit synthetic allow",
+            "allowed": true,
+            "account_ai_disabled": false,
+            "effective_action": "allow",
+            "policy_revision": 7
+          }
+        }
+      ],
+      "scope": "message",
+      "coverage": {
+        "text": {
+          "messages": 7,
+          "conversations": 4,
+          "exact": true
+        }
+      },
+      "semantic": {
+        "available": false,
+        "reason": "not_requested"
+      },
+      "mode_used": "text"
+    }
+  },
+  {
+    "name": "explicit account and ordered conversation scope",
+    "owner": "fixture-owner",
+    "query": "alpha gamma",
+    "source": "telegram",
+    "account_ref": "telegram:a",
+    "conversation_ids": [
+      "chat"
+    ],
+    "limit": 20,
+    "offset": 0,
+    "expected": {
+      "results": [
+        {
+          "conversation_id": "chat",
+          "message_id": "telegram:a|42:2",
+          "source": "telegram",
+          "channel": "telegram",
+          "account_ref": "telegram:a",
+          "peer_id": "42",
+          "sender": "Fictional group",
+          "display_name": "Explicit group",
+          "received_at": 10.0,
+          "direction": "incoming",
+          "author": {
+            "id": "Fictional group",
+            "name": "Fictional group",
+            "username": "",
+            "first_name": "",
+            "last_name": "",
+            "role": "interlocutor"
+          },
+          "provider_message_id": "2",
+          "thread_id": "",
+          "reply_to_provider_message_id": "",
+          "snippet": "alpha gamma",
+          "match_type": "exact",
+          "score": 1.0,
+          "deep_link": "https://msg.bezrabotnyi.com/app/chat/chat?m=telegram%3Aa%7C42%3A2",
+          "provider_link": "https://t.me/fiction_group",
+          "analysis_policy": {
+            "conversation_id": "chat",
+            "source": "telegram",
+            "account_ref": "telegram:a",
+            "peer_id": "42",
+            "chat_name": "Fictional group",
+            "conversation_kind": "group",
+            "action": "allow",
+            "reason": "explicit synthetic allow",
+            "allowed": true,
+            "account_ai_disabled": false,
+            "effective_action": "allow",
+            "policy_revision": 7
+          }
+        }
+      ],
+      "scope": "message",
+      "coverage": {
+        "text": {
+          "messages": 7,
+          "conversations": 4,
+          "exact": true
+        }
+      },
+      "semantic": {
+        "available": false,
+        "reason": "not_requested"
+      },
+      "mode_used": "text"
+    }
+  },
+  {
+    "name": "paged exact hit",
+    "owner": "fixture-owner",
+    "query": "alpha beta",
+    "source": "telegram",
+    "limit": 1,
+    "offset": 1,
+    "expected": {
+      "results": [
+        {
+          "conversation_id": "chat",
+          "message_id": "telegram:a|42:1",
+          "source": "telegram",
+          "channel": "telegram",
+          "account_ref": "telegram:a",
+          "peer_id": "42",
+          "sender": "Fictional group",
+          "display_name": "Explicit group",
+          "received_at": 10.0,
+          "direction": "outgoing",
+          "author": {
+            "id": "77",
+            "name": "Fictional Author",
+            "username": "",
+            "first_name": "",
+            "last_name": "",
+            "role": "owner"
+          },
+          "provider_message_id": "1",
+          "thread_id": "thread",
+          "reply_to_provider_message_id": "31",
+          "snippet": "Alpha beta",
+          "match_type": "exact",
+          "score": 1.0,
+          "deep_link": "https://msg.bezrabotnyi.com/app/chat/chat?m=telegram%3Aa%7C42%3A1",
+          "provider_link": "https://t.me/fiction_group",
+          "analysis_policy": {
+            "conversation_id": "chat",
+            "source": "telegram",
+            "account_ref": "telegram:a",
+            "peer_id": "42",
+            "chat_name": "Fictional group",
+            "conversation_kind": "group",
+            "action": "allow",
+            "reason": "explicit synthetic allow",
+            "allowed": true,
+            "account_ai_disabled": false,
+            "effective_action": "allow",
+            "policy_revision": 7
+          }
+        }
+      ],
+      "scope": "message",
+      "coverage": {
+        "text": {
+          "messages": 7,
+          "conversations": 4,
+          "exact": true
+        }
+      },
+      "semantic": {
+        "available": false,
+        "reason": "not_requested"
+      },
+      "mode_used": "text"
+    }
+  },
+  {
+    "name": "indexed no match",
+    "owner": "fixture-owner",
+    "query": "nothingmatcheshere",
+    "limit": 20,
+    "offset": 0,
+    "expected": {
+      "results": [],
+      "scope": "message",
+      "coverage": {
+        "text": {
+          "messages": 7,
+          "conversations": 4,
+          "exact": true
+        }
+      },
+      "semantic": {
+        "available": false,
+        "reason": "not_requested"
+      },
+      "mode_used": "text"
+    }
+  },
+  {
+    "name": "short empty-term legacy mode none",
+    "owner": "fixture-owner",
+    "query": "x",
+    "limit": 20,
+    "offset": 0,
+    "expected": {
+      "results": [],
+      "scope": "message",
+      "coverage": {
+        "text": {
+          "messages": 7,
+          "conversations": 4,
+          "exact": true
+        }
+      },
+      "semantic": {
+        "available": false
+      },
+      "mode_used": "none"
+    }
+  },
+  {
+    "name": "empty legacy mode none",
+    "owner": "fixture-owner",
+    "query": "",
+    "limit": 20,
+    "offset": 0,
+    "expected": {
+      "results": [],
+      "scope": "message",
+      "coverage": {
+        "text": {
+          "messages": 7,
+          "conversations": 4,
+          "exact": true
+        }
+      },
+      "semantic": {
+        "available": false
+      },
+      "mode_used": "none"
+    }
+  },
+  {
+    "name": "foreign owner same conversation and message IDs",
+    "owner": "other-owner",
+    "query": "alpha beta",
+    "source": "telegram",
+    "limit": 20,
+    "offset": 0,
+    "expected": {
+      "results": [
+        {
+          "conversation_id": "chat",
+          "message_id": "telegram:a|42:1",
+          "source": "telegram",
+          "channel": "telegram",
+          "account_ref": "telegram:a",
+          "peer_id": "42",
+          "sender": "Foreign fictional chat",
+          "display_name": "Foreign Profile",
+          "received_at": 999.0,
+          "direction": "incoming",
+          "author": {
+            "id": "Foreign fictional chat",
+            "name": "Foreign Author",
+            "username": "",
+            "first_name": "",
+            "last_name": "",
+            "role": "interlocutor"
+          },
+          "provider_message_id": "1",
+          "thread_id": "",
+          "reply_to_provider_message_id": "",
+          "snippet": "alpha beta",
+          "match_type": "exact",
+          "score": 1.0,
+          "deep_link": "https://msg.bezrabotnyi.com/app/chat/chat?m=telegram%3Aa%7C42%3A1",
+          "provider_link": "https://t.me/foreign_profile",
+          "analysis_policy": {
+            "conversation_id": "chat",
+            "source": "telegram",
+            "account_ref": "telegram:a",
+            "peer_id": "42",
+            "chat_name": "Foreign fictional chat",
+            "conversation_kind": "group",
+            "action": "ignore",
+            "reason": "foreign synthetic deny",
+            "allowed": false,
+            "account_ai_disabled": false,
+            "effective_action": "ignore",
+            "policy_revision": 99
+          }
+        }
+      ],
+      "scope": "message",
+      "coverage": {
+        "text": {
+          "messages": 1,
+          "conversations": 1,
+          "exact": true
+        }
+      },
+      "semantic": {
+        "available": false,
+        "reason": "not_requested"
+      },
+      "mode_used": "text"
+    }
+  }
+]

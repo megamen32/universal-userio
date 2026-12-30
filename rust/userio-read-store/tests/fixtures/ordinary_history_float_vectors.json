@@ -1,0 +1,207 @@
+[
+  {
+    "bits": "0000000000000000",
+    "python_repr": "0.0",
+    "fingerprint": "1edd67033e32bb1779ee6ab9279806fd1f36f32847fc4245d0777112bad1faed"
+  },
+  {
+    "bits": "8000000000000000",
+    "python_repr": "-0.0",
+    "fingerprint": "1edd67033e32bb1779ee6ab9279806fd1f36f32847fc4245d0777112bad1faed"
+  },
+  {
+    "bits": "4024333333333333",
+    "python_repr": "10.1",
+    "fingerprint": "97d5bdb54875520586ca89190c19440a142d01d035d75eff4661a0e5cc9e12b2"
+  },
+  {
+    "bits": "c024333333333333",
+    "python_repr": "-10.1",
+    "fingerprint": "a44ef5653936d2ea39b81aa1332d66b46ae170fbc8a85d9e1831ef885b902d32"
+  },
+  {
+    "bits": "3fb999999999999a",
+    "python_repr": "0.1",
+    "fingerprint": "971febf3de2113185e91c2e9bea6d45d1157a7e1fd23b224bd46714edde68622"
+  },
+  {
+    "bits": "3fd3333333333333",
+    "python_repr": "0.3",
+    "fingerprint": "b3878b912222934b974418816043ed7c81d52e5705e2b8943275fc68e1f9368c"
+  },
+  {
+    "bits": "3fefffffffffffff",
+    "python_repr": "0.9999999999999999",
+    "fingerprint": "04cea42b89f9878dbce88f9be883b9e603cf7fed9f97681b6931b8e3504c15fc"
+  },
+  {
+    "bits": "41d954fc4007e6b4",
+    "python_repr": "1700000000.123456",
+    "fingerprint": "2d1adbaf4402981a94aa22a386d0a42f486bcaed43cb41e236e06ee498337117"
+  },
+  {
+    "bits": "41d954fc40000001",
+    "python_repr": "1700000000.0000002",
+    "fingerprint": "ae61fa9959da16f50ce5b66a4ce8c0097d322228a9c939873db9c89cd3f5a974"
+  },
+  {
+    "bits": "3ff3c0ca428c59fb",
+    "python_repr": "1.2345678901234567",
+    "fingerprint": "8de92571ba7673cf33786227d0533686b349bb2ee4300723a10061d0daea9af4"
+  },
+  {
+    "bits": "3f1a36e2eb1c432d",
+    "python_repr": "0.0001",
+    "fingerprint": "5ab341bd0ddb14db0a1433278fbf1d8d1e7a7e7b304683d76bafc686548ee900"
+  },
+  {
+    "bits": "3f1a36e2eb1c432c",
+    "python_repr": "9.999999999999999e-05",
+    "fingerprint": "137ae4cf3b0a766787dbdf78df2e65e4deaab89125384a5b5e33cf5976636145"
+  },
+  {
+    "bits": "3f1a36e2eb1c432e",
+    "python_repr": "0.00010000000000000002",
+    "fingerprint": "b142b3416070824a078db2c0cdbc3645d937a2c39acd57b8f707d30311af08ea"
+  },
+  {
+    "bits": "3ee4f8b588e368f1",
+    "python_repr": "1e-05",
+    "fingerprint": "9b6650e05bfa10a35bf9f9add80f9f175dc45f4a54a40b74d869c86d15d44037"
+  },
+  {
+    "bits": "beb421f5f40d8376",
+    "python_repr": "-1.2e-06",
+    "fingerprint": "75e63b1b8782b9e26293c1de11c51bad6d7788fa10eeb94a5d47921af548aa26"
+  },
+  {
+    "bits": "3f1a36e2eb1c432c",
+    "python_repr": "9.999999999999999e-05",
+    "fingerprint": "137ae4cf3b0a766787dbdf78df2e65e4deaab89125384a5b5e33cf5976636145"
+  },
+  {
+    "bits": "3d719799812dea11",
+    "python_repr": "1e-12",
+    "fingerprint": "6d5f294e928198e40e049f7e2a20bc8455de3b99efe0bab31282a48aa3e83e8a"
+  },
+  {
+    "bits": "2b2bff2ee48e0530",
+    "python_repr": "1e-100",
+    "fingerprint": "3fef5898e315fab56255835bd9358200db0144ade59e016ad4bbaaf754daa3a5"
+  },
+  {
+    "bits": "430c6bf526340000",
+    "python_repr": "1000000000000000.0",
+    "fingerprint": "1b55d45ef32e5dae8851c53078e7495c0c28e022f8c375d951dd8d208bfbc5e9"
+  },
+  {
+    "bits": "430c6bf52633ffff",
+    "python_repr": "999999999999999.9",
+    "fingerprint": "44acd17c72c3c8642ca2c32677aac19d10f268c3afc3f644ec336ce2552cd494"
+  },
+  {
+    "bits": "4341c37937e07fff",
+    "python_repr": "9999999999999998.0",
+    "fingerprint": "a74874e0077add053699ece2b3fbd786bf1761d9b1e698c53e2f1c38859d2b30"
+  },
+  {
+    "bits": "4341c37937e08000",
+    "python_repr": "1e+16",
+    "fingerprint": "0316db1721308319ebbf62b55c991cd3f6589e70d87b5cd8e177a7a589ac6bf2"
+  },
+  {
+    "bits": "4341c37937e08001",
+    "python_repr": "1.0000000000000002e+16",
+    "fingerprint": "6e95c7b623c00cc0f09f4603383ae26198fd7fb1efd00dac225d34eb114d153e"
+  },
+  {
+    "bits": "c341c37937e08000",
+    "python_repr": "-1e+16",
+    "fingerprint": "1e3e11533778cb97706fbebb378f72748429e8d43cb1c091aa2929aad6fa8e71"
+  },
+  {
+    "bits": "441ac53a7e04bcd5",
+    "python_repr": "1.234567890123456e+20",
+    "fingerprint": "28bde0d2755f152e9782a75abb9c9f205bc6a2da7ff7007faa9aa896489098e4"
+  },
+  {
+    "bits": "0010000000000000",
+    "python_repr": "2.2250738585072014e-308",
+    "fingerprint": "c5851e9f1ab9b5239bdfe8791e965c90bd047d11c8aa55eff956c0d5f979ccfc"
+  },
+  {
+    "bits": "000fffffffffffff",
+    "python_repr": "2.225073858507201e-308",
+    "fingerprint": "1408572c6589964958e527ebaf144c2849adcd1d318c00a124dda5178813ac89"
+  },
+  {
+    "bits": "0000000000000001",
+    "python_repr": "5e-324",
+    "fingerprint": "19c50758127e8d90becb02ead16791eebd44ed2b48b6d7f19c22363b2376c6c9"
+  },
+  {
+    "bits": "0000000000000002",
+    "python_repr": "1e-323",
+    "fingerprint": "d9640b1ff6cecfde260cc7cc1db3f054064bbb62f76ddfebb077ae5295e09cf6"
+  },
+  {
+    "bits": "8000000000000001",
+    "python_repr": "-5e-324",
+    "fingerprint": "a18a7ab152b88592149c2a22f148c1d9469233cc0223a4a27fe64d3e8917f652"
+  },
+  {
+    "bits": "7fefffffffffffff",
+    "python_repr": "1.7976931348623157e+308",
+    "fingerprint": "979a750ba4a7f11c4244c180c82c978b3e25d3d4069145c56ea9ab9cd0dd25b0"
+  },
+  {
+    "bits": "ffefffffffffffff",
+    "python_repr": "-1.7976931348623157e+308",
+    "fingerprint": "dbc37e29333c1e64057c9b56c39886257b426ea01c721af56be4644874ee737f"
+  },
+  {
+    "bits": "433fffffffffffff",
+    "python_repr": "9007199254740991.0",
+    "fingerprint": "ef0170242774300bd05209945e9a3a6cb45b395eb535f79270fdedd9be0a0aaf"
+  },
+  {
+    "bits": "4340000000000000",
+    "python_repr": "9007199254740992.0",
+    "fingerprint": "c300614ce3e98d5e5fa8f261e00f1eab6cb0a6506784660b53ff5ee2c985d670"
+  },
+  {
+    "bits": "3ff0000000000001",
+    "python_repr": "1.0000000000000002",
+    "fingerprint": "8e5a609b7089664c1ca94e3880f38426b34d492ad66bc55c7acdb5ed6888b383"
+  },
+  {
+    "bits": "4005666666666666",
+    "python_repr": "2.675",
+    "fingerprint": "425225519eeec1876a60bca90b3f8850a8db8179c807519f54980148fb8459b7"
+  },
+  {
+    "bits": "3ac31aa094e075f3",
+    "python_repr": "1.2345678901234568e-25",
+    "fingerprint": "a743523a9fee776fb0d7b63493744ddeb069b3174e304f4ce589cebf9a7525f1"
+  },
+  {
+    "bits": "3ff4000000000000",
+    "python_repr": "1.25",
+    "fingerprint": "1b8e26b36528a13f4e5e6a29a6c79a5acab81a5ef81b0e598c1fc62ab2f33e2d"
+  },
+  {
+    "bits": "3ff8000000000000",
+    "python_repr": "1.5",
+    "fingerprint": "69d5eeb3d6bf064126c938ea792b2f4cf8b57785ee084f2cac2aff87214a0b58"
+  },
+  {
+    "bits": "4004000000000000",
+    "python_repr": "2.5",
+    "fingerprint": "58587de3c513439fe203d2826ca0afdaeb5e6bd5d7c3485674b7da47d16e0fbf"
+  },
+  {
+    "bits": "44b52d02c7e14af7",
+    "python_repr": "1.0000000000000001e+23",
+    "fingerprint": "07cd6e7a740cb763ba4000b086e3802566e22636c6c5f33cdce399e80bad2b2b"
+  }
+]

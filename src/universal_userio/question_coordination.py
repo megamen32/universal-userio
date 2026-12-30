@@ -225,16 +225,18 @@ class QuestionCoordination:
             raise AccessDenied("verified service actor required")
         if type(event_seq) is not int or event_seq <= 0:
             raise Rejected("invalid event_seq")
-        record = self.db.execute("""
-            SELECT e.seq,e.user_id,e.source,e.message_id,e.conversation_id,e.eligible,
-                   m.sender,m.direction,m.sender_is_bot,m.edited_at,
-                   c.account_ref,c.peer_id,c.route_id
-              FROM workspace_events e
-              JOIN messages m ON m.user_id=e.user_id
-                 AND m.source=e.source AND m.message_id=e.message_id
-              JOIN conversations c ON c.user_id=e.user_id AND c.id=e.conversation_id
-             WHERE e.user_id=? AND e.seq=?
-        """, (actor.user_id, event_seq)).fetchone()
+        # This shared connection is also used by concurrent Messenger requests.
+        with self.lock:
+            record = self.db.execute("""
+                SELECT e.seq,e.user_id,e.source,e.message_id,e.conversation_id,e.eligible,
+                       m.sender,m.direction,m.sender_is_bot,m.edited_at,
+                       c.account_ref,c.peer_id,c.route_id
+                  FROM workspace_events e
+                  JOIN messages m ON m.user_id=e.user_id
+                     AND m.source=e.source AND m.message_id=e.message_id
+                  JOIN conversations c ON c.user_id=e.user_id AND c.id=e.conversation_id
+                 WHERE e.user_id=? AND e.seq=?
+            """, (actor.user_id, event_seq)).fetchone()
         if record is None:
             raise AccessDenied("source_not_available")
         names = ["seq", "user_id", "source", "message_id", "conversation_id",
@@ -266,11 +268,13 @@ class QuestionCoordination:
         return actor, src
 
     def _existing(self, source: dict):
-        row = self.db.execute("SELECT * FROM question_coordination WHERE question_id=?",
-                              (source["question_id"],)).fetchone()
-        if row is None:
-            return None
-        columns = [d[1] for d in self.db.execute("PRAGMA table_info(question_coordination)")]
+        # Both cursor operations must hold the same reentrant store lock.
+        with self.lock:
+            row = self.db.execute("SELECT * FROM question_coordination WHERE question_id=?",
+                                  (source["question_id"],)).fetchone()
+            if row is None:
+                return None
+            columns = [d[1] for d in self.db.execute("PRAGMA table_info(question_coordination)")]
         out = dict(zip(columns, row))
         if out["source_revision"] != source["revision"]:
             raise RevisionConflict("source_changed_requires_explicit_reconciliation")

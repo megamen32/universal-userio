@@ -1,0 +1,202 @@
+[
+  {
+    "name": "configured service exact",
+    "authorization": "Bearer test-token",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "service"
+  },
+  {
+    "name": "configured service no trim",
+    "authorization": "Bearer test-token ",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "configured service exact casing",
+    "authorization": "bearer test-token",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "configured service token case exact",
+    "authorization": "Bearer TEST-TOKEN",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "empty service configuration does not match",
+    "authorization": "Bearer ",
+    "service_token": "",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "service precedence before proxy",
+    "authorization": "Bearer test-token",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "fictional-proxy-token",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "service"
+  },
+  {
+    "name": "proxy exact",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "fictional-proxy-token",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "proxy"
+  },
+  {
+    "name": "proxy route denied",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": false,
+    "marker": "1",
+    "proxy_header": "fictional-proxy-token",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "proxy configuration missing",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "",
+    "proxy_token": "",
+    "expected": "none"
+  },
+  {
+    "name": "proxy marker missing",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": null,
+    "proxy_header": "fictional-proxy-token",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "proxy marker exact",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "01",
+    "proxy_header": "fictional-proxy-token",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "proxy no trim",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "fictional-proxy-token ",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "proxy token case exact",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "Fictional-proxy-token",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "non ASCII authorization comparison unavailable",
+    "authorization": "fictional-é",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "fictional-proxy-token",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "comparison_unavailable"
+  },
+  {
+    "name": "non ASCII configured service unavailable",
+    "authorization": "",
+    "service_token": "fictional-é",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "comparison_unavailable"
+  },
+  {
+    "name": "empty service skips non ASCII comparison",
+    "authorization": "fictional-é",
+    "service_token": "",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "fictional-proxy-token",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "proxy"
+  },
+  {
+    "name": "non ASCII proxy comparison unavailable",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "fictional-é",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "comparison_unavailable"
+  },
+  {
+    "name": "non ASCII proxy config comparison unavailable",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "1",
+    "proxy_header": "",
+    "proxy_token": "fictional-é",
+    "expected": "comparison_unavailable"
+  },
+  {
+    "name": "ineligible route skips proxy comparison",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": false,
+    "marker": "1",
+    "proxy_header": "fictional-é",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  },
+  {
+    "name": "wrong marker skips proxy comparison",
+    "authorization": "",
+    "service_token": "test-token",
+    "route_allowed": true,
+    "marker": "0",
+    "proxy_header": "fictional-é",
+    "proxy_token": "fictional-proxy-token",
+    "expected": "none"
+  }
+]

@@ -1,0 +1,30 @@
+{
+  "present": {
+    "ok": true,
+    "draft": {
+      "state": "present",
+      "id": "draft",
+      "conversation_id": "canonical",
+      "body": "fictional body",
+      "status": "delivery_unknown",
+      "receipt": null,
+      "attachment_upload_ids": [
+        "direct",
+        "vk",
+        "max"
+      ]
+    }
+  },
+  "approved": {
+    "ok": true,
+    "draft": {
+      "state": "present",
+      "id": "draft_web_fd5c7a7a152fca8e2e6f388bc8856ff7c016d0f6824fe16d58c1954a12b39090",
+      "conversation_id": "canonical",
+      "body": "fictional sent",
+      "status": "approved",
+      "receipt": "fixture-receipt",
+      "attachment_upload_ids": []
+    }
+  }
+}

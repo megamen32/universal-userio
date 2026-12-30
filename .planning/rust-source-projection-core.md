@@ -43,8 +43,9 @@ no compiled claim or runtime activation from this branch.
 The same selected evaluator as `ConnectorRegistry.read/history` is reused by
 the store-based search helpers at service startup; the pointer is ordinary
 process-local composition, not a persisted field or new configuration.
-`USERIO_CORE_READ_VALIDATION` remains the only selection and defaults to
-Python. A missing explicitly selected extension aborts service startup.
+`USERIO_CORE_READ_VALIDATION` remains the only selection and defaults to Rust
+in the cutover. A missing selected extension aborts service startup; explicit
+Python mode is retained only as the temporary rollout rollback.
 The source/author wrappers encode the exact previous Python routing lexemes,
 call `message.project_author` and `message.project_source` through the same
 correlated envelope, then verify the existing result shape and retained

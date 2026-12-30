@@ -7,6 +7,7 @@ The original units and deployment files remain available for rollback.
 from __future__ import annotations
 
 import argparse
+import ast
 import errno
 import hashlib
 import io
@@ -73,6 +74,14 @@ VOICE = {
 }
 PLATFORM_DROPIN = Path('/etc/systemd/system/agentcall-gatewayd.service.d/userio-container-platform.conf')
 NATIVE_CORE_PACKAGING_MARKER = 'deploy/containers/check_userio_core.py'
+NATIVE_SERVER_PACKAGING_MARKER = 'deploy/containers/check_userio_native_server.py'
+BACKEND_NATIVE_SERVER_HASH_PATHS = (
+    NATIVE_SERVER_PACKAGING_MARKER,
+    'rust/userio-native-server/Cargo.toml',
+    'rust/userio-native-server/Cargo.lock',
+    'rust/userio-native-server/src/lib.rs',
+    'rust/userio-native-server/src/main.rs',
+)
 BACKEND_NATIVE_CORE_HASH_PATHS = (
     NATIVE_CORE_PACKAGING_MARKER,
     'src/universal_userio/rust_core_binding.py',
@@ -84,17 +93,55 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/attachment_presentation.rs',
     'rust/userio-core/src/connector_capabilities.rs',
     'rust/userio-core/src/contact_projection.rs', 'rust/userio-core/src/context_budget.rs',
+    'rust/userio-core/src/draft_edit_transition.rs',
+    'rust/userio-core/src/draft_rejection_transition.rs',
+    'rust/userio-core/src/restricted_route_policy.rs',
+    'rust/userio-core/src/restricted_route_policy_tests.rs',
+    'rust/userio-core/src/mcp_search_boundary.rs',
+    'rust/userio-core/src/mcp_search_boundary_tests.rs',
+    'rust/userio-core/src/mcp_read_catalog.rs',
+    'rust/userio-core/src/mcp_read_catalog_tests.rs',
+    'rust/userio-core/src/ascii_compare.rs',
+    'rust/userio-core/src/inbound_auth_contract.rs',
+    'rust/userio-core/src/inbound_auth_contract_tests.rs',
     'rust/userio-core/src/draft_formatting.rs', 'rust/userio-core/src/delivery_command.rs',
     'rust/userio-core/src/delivery_presentation.rs', 'rust/userio-core/src/delivery_state.rs',
     'rust/userio-core/src/group_create_receipt.rs',
     'rust/userio-core/src/lib.rs', 'rust/userio-core/src/limits.rs', 'rust/userio-core/src/mail_display.rs', 'rust/userio-core/src/peer_identity.rs',
     'rust/userio-core/src/poll_contract.rs',
+    'rust/userio-core/src/poll_observation.rs',
     'rust/userio-core/src/question_acquire.rs',
     'rust/userio-core/src/read_contract.rs', 'rust/userio-core/src/scheduling.rs', 'rust/userio-core/src/search_distance.rs', 'rust/userio-core/src/semantic_chunk.rs',
     'rust/userio-core/src/source_projection.rs',
     'rust/userio-core/src/source_projection_command.rs', 'rust/userio-core/src/telegram_member_readback.rs',
+    'rust/userio-core/src/mcp_compaction.rs',
     'rust/userio-core-python/Cargo.toml', 'rust/userio-core-python/Cargo.lock',
     'rust/userio-core-python/src/lib.rs',
+    'rust/userio-core/src/live_history_header.rs',
+    'rust/userio-core/src/live_history_identity_plan.rs',
+    'rust/userio-core/src/guarded_delivery_resolution.rs',
+    'rust/userio-core/src/search_presentation.rs',
+    'rust/userio-core/src/search_hit_projection.rs',
+    'rust/userio-core/src/search_hit_composition.rs',
+    'rust/userio-core/src/search_normalized_terms.rs',
+    'rust/userio-core/src/search_lexical_tail.rs',
+    'rust/userio-core/src/search_casefold_table.rs',
+    'rust/userio-core/src/search_casefold_table_part1.rs',
+    'rust/userio-core/src/search_casefold_table_part2.rs',
+    'rust/userio-core/src/search_casefold_table_part3.rs',
+    'rust/userio-core/src/search_raw_normalize.rs',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.part2.txt',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.part3.txt',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/LICENSE',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/PROVENANCE.md',
+    'rust/userio-core/src/search_score.rs',
+    'rust/userio-core/src/search_fuzzy_rank.rs',
+    'rust/userio-core/src/search_fuzzy_coordinator.rs',
+    'rust/userio-core/src/search_html_text.rs',
+    'rust/userio-core/src/search_html_lexer.rs',
+    'rust/userio-core/src/search_provider_link.rs',
+    'rust/userio-core-python/src/message_projection.rs',
 )
 
 
@@ -108,20 +155,83 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'relay_account_bridge.py', 'contact_start.py', 'connector_contract.py', 'connector_live_history.py', 'mcp_dispatch.py',
     'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html', 'search.py', 'semantic_index.py')) + tuple(
     'connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'Cargo.lock',
-        'src/account_page.rs', 'src/candidate.rs', 'src/contact_resolve.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
+        'src/button_prepare.rs', 'src/account_page.rs', 'src/candidate.rs', 'src/contact_resolve.rs', 'src/drafts.rs', 'src/enrollment.rs', 'src/enrollment_http.rs', 'src/handover.rs',
         'src/history_page.rs', 'src/incoming.rs', 'src/key_session.rs', 'src/lib.rs', 'src/lifecycle.rs',
         'src/main.rs', 'src/native_http.rs', 'src/native.rs', 'src/operations.rs', 'src/poll.rs',
         'src/provider.rs', 'src/read_ack.rs', 'src/server.rs', 'src/store.rs', 'src/typing.rs', 'src/verify.rs', 'src/watchdog.rs')) + (
     'deploy/whatsapp-qr-connector/server.mjs',
     'deploy/whatsapp-qr-connector/whatsapp-send-recovery.mjs',
-) + BACKEND_NATIVE_CORE_HASH_PATHS
+) + BACKEND_NATIVE_CORE_HASH_PATHS + BACKEND_NATIVE_SERVER_HASH_PATHS
 
 
+
+# The configured match stage moved to the private read-store crate; only
+# recovered immutable source trees may contain this previously hashed path.
+BACKEND_RETIRED_NATIVE_CORE_SOURCES = (
+    'rust/userio-core/src/configured_auth_match.rs',
+)
+# Former visitor plan/test paths retain the historical position before inbound.
+BACKEND_RETIRED_VISITOR_PLAN_SOURCES = (
+    'rust/userio-core/src/anonymous_visitor_plan.rs',
+    'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
+)
+# Keep the former login plan/test paths at their original historical order,
+# immediately before draft_formatting, not at the configured matcher anchor.
+BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES = (
+    'rust/userio-core/src/login_challenge_plan.rs',
+    'rust/userio-core/src/login_challenge_plan_tests.rs',
+)
+# These cfg(test) module paths existed before the current hash manifest
+# began covering them. Gate recovery on the new comparator's revision
+# marker so old receipts do not acquire extra source keys.
+BACKEND_AUTH_TEST_HASH_ADDITIONS = (
+    'rust/userio-core/src/restricted_route_policy_tests.rs',
+    'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
+    'rust/userio-core/src/inbound_auth_contract_tests.rs',
+    'rust/userio-core/src/login_challenge_plan_tests.rs',
+)
+BACKEND_AUTH_COMPARE_MARKER = 'rust/userio-core/src/ascii_compare.rs'
+# These files existed on the local search chain before the hash manifest
+# began covering them. Exact historical declarations control recovery.
+BACKEND_MCP_SEARCH_HASH_ADDITIONS = (
+    'rust/userio-core/src/mcp_search_boundary.rs',
+    'rust/userio-core/src/mcp_search_boundary_tests.rs',
+)
+BACKEND_MCP_READ_CATALOG_HASH_ADDITIONS = (
+    'rust/userio-core/src/mcp_read_catalog.rs',
+    'rust/userio-core/src/mcp_read_catalog_tests.rs',
+)
 
 # These sources did not exist in older completed-release receipts. The
 # replacement always hashes the entire current manifest; recovery selects
 # these additions only when the original immutable Git tree actually has them.
 BACKEND_REVISION_ADDED_SOURCES = (
+    'rust/userio-core/src/live_history_header.rs',
+    'rust/userio-core/src/live_history_identity_plan.rs',
+    'rust/userio-core/src/guarded_delivery_resolution.rs',
+    'rust/userio-core/src/search_presentation.rs',
+    'rust/userio-core/src/search_hit_projection.rs',
+    'rust/userio-core/src/search_hit_composition.rs',
+    'rust/userio-core/src/search_normalized_terms.rs',
+    'rust/userio-core/src/search_lexical_tail.rs',
+    'rust/userio-core/src/search_casefold_table.rs',
+    'rust/userio-core/src/search_casefold_table_part1.rs',
+    'rust/userio-core/src/search_casefold_table_part2.rs',
+    'rust/userio-core/src/search_casefold_table_part3.rs',
+    'rust/userio-core/src/search_raw_normalize.rs',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.txt',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.part2.txt',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.part3.txt',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/LICENSE',
+    'rust/userio-core/tests/fixtures/unicode-15.0.0/PROVENANCE.md',
+    'rust/userio-core/src/search_score.rs',
+    'rust/userio-core/src/search_fuzzy_rank.rs',
+    'rust/userio-core/src/search_fuzzy_coordinator.rs',
+    'rust/userio-core/src/search_html_text.rs',
+    'rust/userio-core/src/search_html_lexer.rs',
+    'rust/userio-core/src/search_provider_link.rs',
+    'rust/userio-core-python/src/message_projection.rs',
+    'connectors/telegram-grammers/src/button_prepare.rs',
     'connectors/telegram-grammers/src/history_page.rs',
     'connectors/telegram-grammers/src/contact_resolve.rs',
     'connectors/telegram-grammers/src/watchdog.rs',
@@ -129,6 +239,7 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'connectors/telegram-grammers/src/read_ack.rs',
     'connectors/telegram-grammers/src/poll.rs',
     'rust/userio-core/src/poll_contract.rs',
+    'rust/userio-core/src/poll_observation.rs',
     'rust/userio-core/src/attachment_presentation.rs',
     NATIVE_CORE_PACKAGING_MARKER,
     'rust/userio-core/src/archive_wav.rs',
@@ -136,6 +247,22 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/connector_capabilities.rs',
     'rust/userio-core/src/contact_projection.rs',
     'rust/userio-core/src/delivery_presentation.rs',
+    'rust/userio-core/src/draft_edit_transition.rs',
+    'rust/userio-core/src/draft_rejection_transition.rs',
+    'rust/userio-core/src/restricted_route_policy.rs',
+    'rust/userio-core/src/restricted_route_policy_tests.rs',
+    'rust/userio-core/src/mcp_search_boundary.rs',
+    'rust/userio-core/src/mcp_search_boundary_tests.rs',
+    'rust/userio-core/src/mcp_read_catalog.rs',
+    'rust/userio-core/src/mcp_read_catalog_tests.rs',
+    'rust/userio-core/src/configured_auth_match.rs',
+    'rust/userio-core/src/ascii_compare.rs',
+    'rust/userio-core/src/anonymous_visitor_plan.rs',
+    'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
+    'rust/userio-core/src/inbound_auth_contract.rs',
+    'rust/userio-core/src/inbound_auth_contract_tests.rs',
+    'rust/userio-core/src/login_challenge_plan.rs',
+    'rust/userio-core/src/login_challenge_plan_tests.rs',
     'rust/userio-core/src/draft_formatting.rs',
     'rust/userio-core/src/limits.rs',
     'rust/userio-core/src/mail_display.rs',
@@ -147,6 +274,8 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/group_create_receipt.rs',
     'src/universal_userio/telegram_member_readback.py',
     'rust/userio-core/src/telegram_member_readback.rs',
+    'rust/userio-core/src/mcp_compaction.rs',
+    *BACKEND_NATIVE_SERVER_HASH_PATHS,
 )
 # These existing sources become mandatory provenance checks only in the
 # immutable revisions that introduce their corresponding native capabilities.
@@ -162,16 +291,88 @@ BACKEND_EXISTING_HASH_GATES = {
     'src/universal_userio/gmail_ingress.py': 'rust/userio-core/src/mail_display.rs',
     'src/universal_userio/search.py': 'rust/userio-core/tests/fixtures/search_fts_terms_v1.json',
     'src/universal_userio/semantic_index.py': 'rust/userio-core/src/semantic_chunk.rs',
-    **{p: NATIVE_CORE_PACKAGING_MARKER for p in BACKEND_NATIVE_CORE_HASH_PATHS if p != NATIVE_CORE_PACKAGING_MARKER},
+    **{p: NATIVE_CORE_PACKAGING_MARKER for p in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES, *BACKEND_RETIRED_VISITOR_PLAN_SOURCES, *BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES) if p != NATIVE_CORE_PACKAGING_MARKER},
+    **{p: BACKEND_AUTH_COMPARE_MARKER for p in BACKEND_AUTH_TEST_HASH_ADDITIONS},
+    **{p: NATIVE_SERVER_PACKAGING_MARKER for p in BACKEND_NATIVE_SERVER_HASH_PATHS
+       if p != NATIVE_SERVER_PACKAGING_MARKER},
 }
+
+
+def _historical_manifest_tree(revision):
+    # Parse only immutable historical source; never execute the release script
+    # or derive expected source membership from the receipt being checked.
+    return ast.parse(output(repo_git_argv(
+        ROOT, 'show', f'{revision}:scripts/container_release.py')))
+
+
+def _historical_manifest_assignment(tree, name):
+    assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id == name
+                           for target in node.targets)]
+    if len(assignments) != 1:
+        raise RuntimeError('invalid historical backend source manifest')
+    return assignments[0].value
+
+
+def _historical_button_prepare_hash_path(tree):
+    """The file existed before the release manifest actually hashed it.
+
+    An unknown declaration shape refuses recovery rather than silently dropping
+    a hash.
+    """
+    sources = _historical_manifest_assignment(tree, 'BACKEND_SOURCE_HASH_PATHS')
+    connector_blocks = [
+        node for node in ast.walk(sources)
+        if isinstance(node, ast.GeneratorExp)
+        and isinstance(node.elt, ast.BinOp)
+        and isinstance(node.elt.op, ast.Add)
+        and isinstance(node.elt.left, ast.Constant)
+        and node.elt.left.value == 'connectors/telegram-grammers/'
+    ]
+    if len(connector_blocks) != 1 or len(connector_blocks[0].generators) != 1:
+        raise RuntimeError('unknown historical connector source manifest')
+    block = connector_blocks[0]
+    generator = block.generators[0]
+    items = generator.iter
+    if (not isinstance(block.elt.right, ast.Name)
+            or not isinstance(generator.target, ast.Name)
+            or block.elt.right.id != generator.target.id
+            or generator.ifs or generator.is_async
+            or not isinstance(items, ast.Tuple) or not all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items.elts)):
+        raise RuntimeError('unknown historical connector source manifest')
+    return any(item.value == 'src/button_prepare.rs' for item in items.elts)
+
+
+def _historical_native_hash_path(tree, path):
+    # Source presence does not establish historical manifest membership.
+    # Preserve the exact old immutable declaration, never receipt assertions.
+    items = _historical_manifest_assignment(tree, 'BACKEND_NATIVE_CORE_HASH_PATHS')
+    if not isinstance(items, ast.Tuple) or not all(
+            isinstance(item, ast.Constant) and isinstance(item.value, str)
+            or isinstance(item, ast.Name) and item.id == 'NATIVE_CORE_PACKAGING_MARKER'
+            for item in items.elts):
+        raise RuntimeError('unknown historical native source manifest')
+    return any(isinstance(item, ast.Constant) and item.value == path for item in items.elts)
 
 
 def backend_recovery_hash_paths(revision, recorded_hashes):
     sources = BACKEND_SOURCE_HASH_PATHS
     if '/opt/userio-telegram-qr/server.mjs' in recorded_hashes:
         return tuple(p for p in sources if not p.startswith('connectors/telegram-grammers/')
-                     and p not in BACKEND_EXISTING_HASH_GATES and p != NATIVE_CORE_PACKAGING_MARKER) + tuple(
+                     and p not in BACKEND_EXISTING_HASH_GATES
+                     and p not in (NATIVE_CORE_PACKAGING_MARKER, NATIVE_SERVER_PACKAGING_MARKER)) + tuple(
             'deploy/telegram-qr-connector/' + f for f in ('server.mjs', 'account-card.mjs', 'session-lock.mjs'))
+    # Keep historical configured matcher ordering as well as exact membership.
+    compare_index = sources.index(BACKEND_AUTH_COMPARE_MARKER)
+    sources = (sources[:compare_index] + BACKEND_RETIRED_NATIVE_CORE_SOURCES
+               + sources[compare_index:])
+    visitor_index = sources.index('rust/userio-core/src/inbound_auth_contract.rs')
+    sources = (sources[:visitor_index] + BACKEND_RETIRED_VISITOR_PLAN_SOURCES
+               + sources[visitor_index:])
+    login_index = sources.index('rust/userio-core/src/draft_formatting.rs')
+    sources = (sources[:login_index] + BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES
+               + sources[login_index:])
     additions = set(BACKEND_REVISION_ADDED_SOURCES)
     # A pre-existing runtime source may be gated by a new versioned fixture;
     # markers select a revision but are not added to the deployed hash list.
@@ -180,6 +381,20 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
                                       *markers)).splitlines())
     if not present <= set(markers):
         raise RuntimeError('invalid revision source-tree selection')
+    button = 'connectors/telegram-grammers/src/button_prepare.rs'
+    login_test = 'rust/userio-core/src/login_challenge_plan_tests.rs'
+    check_login = login_test in present and BACKEND_AUTH_COMPARE_MARKER in present
+    check_mcp = set((*BACKEND_MCP_SEARCH_HASH_ADDITIONS,
+                     *BACKEND_MCP_READ_CATALOG_HASH_ADDITIONS)) & present
+    if button in present or check_login or check_mcp:
+        historical = _historical_manifest_tree(revision)
+        if button in present and not _historical_button_prepare_hash_path(historical):
+            present.remove(button)
+        if check_login and not _historical_native_hash_path(historical, login_test):
+            present.remove(login_test)
+        for path in check_mcp:
+            if not _historical_native_hash_path(historical, path):
+                present.remove(path)
     return tuple(path for path in sources
                  if (path not in additions or path in present)
                  and (path not in BACKEND_EXISTING_HASH_GATES
@@ -189,7 +404,11 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
 def backend_source_target(path: str) -> str:
     if path == NATIVE_CORE_PACKAGING_MARKER:
         return '/opt/universal-userio/native-core-source/check_userio_core.py'
-    if path in BACKEND_NATIVE_CORE_HASH_PATHS and path.startswith('rust/'):
+    if path == NATIVE_SERVER_PACKAGING_MARKER:
+        return '/opt/universal-userio/native-core-source/check_userio_native_server.py'
+    if path in BACKEND_NATIVE_SERVER_HASH_PATHS and path.startswith('rust/'):
+        return '/opt/universal-userio/native-core-source/' + path
+    if path in (*BACKEND_NATIVE_CORE_HASH_PATHS, *BACKEND_RETIRED_NATIVE_CORE_SOURCES, *BACKEND_RETIRED_VISITOR_PLAN_SOURCES, *BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES) and path.startswith('rust/'):
         return '/opt/universal-userio/native-core-source/' + path
     if path.startswith('connectors/telegram-grammers/'):
         return '/opt/userio-telegram-grammers/' + path.removeprefix('connectors/telegram-grammers/')
@@ -652,10 +871,12 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     # Preserve the current published standalone dispatcher as a pinned input.
     payload, dispatcher_commit = _dispatcher_input()
     sys.path.insert(0, str(ROOT / 'scripts'))
-    from runtime_release import build_manifest, native_core_source
+    from runtime_release import build_manifest, native_core_source, native_server_source
     # The manifest describes the very same committed tree the archive carries.
     native_core = bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--',
                                                      NATIVE_CORE_PACKAGING_MARKER)))
+    native_server = native_core and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--',
+                                                           NATIVE_SERVER_PACKAGING_MARKER)))
     manifest = (build_manifest(ROOT, revision=revision, container_native=native_core) if pinned
                 else build_manifest(ROOT, container_native=native_core))
     identity = {key: manifest[key] for key in ('schema_version', 'commit', 'manifest_sha256')}
@@ -666,7 +887,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)):
+            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name)):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
             info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o644
@@ -960,6 +1181,13 @@ def reconcile_backend(*, revision: str, expected_container: str,
             digest = recorded.get('native_core_abi3_sha256')
             if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest) or json.loads(artifact.stdout) != {'native_core_abi3_sha256': digest}:
                 raise RuntimeError('backend recovery installed native core differs from baseline')
+        if NATIVE_SERVER_PACKAGING_MARKER in sources:
+            artifact = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-I',
+                                       backend_source_target(NATIVE_SERVER_PACKAGING_MARKER)],
+                                      capture_output=True, text=True, timeout=15, check=True)
+            digest = recorded.get('native_server_sha256')
+            if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest) or json.loads(artifact.stdout) != {'native_server_sha256': digest}:
+                raise RuntimeError('backend recovery inactive native executable differs from baseline')
         marker = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-c',
                                  'import pathlib;print(pathlib.Path("/opt/universal-userio/.userio-release.json").read_text())'],
                                 capture_output=True, text=True, timeout=15, check=True)
@@ -2161,12 +2389,16 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
             'pathlib.Path(p).read_bytes()).hexdigest() for p in ' + repr(list(expected_hashes)) + '}}')
     if NATIVE_CORE_PACKAGING_MARKER in paths:
         code += ';import runpy;candidate.update(runpy.run_path(' + repr(backend_source_target(NATIVE_CORE_PACKAGING_MARKER)) + ')["check"]())'
+    if NATIVE_SERVER_PACKAGING_MARKER in paths:
+        code += ';import runpy;candidate.update(runpy.run_path(' + repr(backend_source_target(NATIVE_SERVER_PACKAGING_MARKER)) + ')["check"]())'
     code += ';print(json.dumps(candidate))'
     candidate = json.loads(output(['docker', 'run', '--rm', '--network', 'none', '--entrypoint',
                                   'python', image_id, '-c', code]))
     _verify_telegram_candidate(candidate)
     if NATIVE_CORE_PACKAGING_MARKER in paths and not re.fullmatch(r'[a-f0-9]{64}', str(candidate.get('native_core_abi3_sha256', ''))):
         raise RuntimeError('candidate native core artifact proof missing')
+    if NATIVE_SERVER_PACKAGING_MARKER in paths and not re.fullmatch(r'[a-f0-9]{64}', str(candidate.get('native_server_sha256', ''))):
+        raise RuntimeError('candidate inactive native executable proof missing')
     if candidate['release']['commit'] != full_revision or candidate['hashes'] != expected_hashes:
         raise RuntimeError('candidate provenance differs from pinned published source')
     old = inspect('userio-backend')

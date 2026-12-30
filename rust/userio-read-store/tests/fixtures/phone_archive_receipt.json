@@ -1,0 +1,542 @@
+[
+  {
+    "name": "valid",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": true
+  },
+  {
+    "name": "old configured host alias",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "server-44",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": true
+  },
+  {
+    "name": "zero bytes",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 0,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": true
+  },
+  {
+    "name": "max bytes",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 536870912,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": true
+  },
+  {
+    "name": "too many bytes",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 536870913,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "unpublished",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": false
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "wrong host",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "other-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "wrong claim owner",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "foreign-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "wrong receipt owner",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "foreign-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "wrong account",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "other-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "wrong peer",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "other-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "wrong call",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "fingerprint mismatch",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "invalid fingerprint shape",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "schema wrong",
+    "claim": {
+      "schema": "wrong",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "wrong",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "message id wrong",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "other",
+      "direction": "system",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "message direction wrong",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "incoming",
+      "body": "Звонок завершён"
+    },
+    "expected": false
+  },
+  {
+    "name": "message body extra",
+    "claim": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt": {
+      "schema": "phone-archive-v1",
+      "user_id": "fixture-owner",
+      "account_ref": "fixture-account",
+      "peer_ref": "fixture-peer",
+      "call_id": "01234567-89ab-cdef-0123-456789abcdef",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host": "fixture-host",
+      "bytes": 100,
+      "published": true
+    },
+    "message": {
+      "source": "phone",
+      "sender": "01234567-89ab-cdef-0123-456789abcdef",
+      "message_id": "agentcall-archive-01234567-89ab-cdef-0123-456789abcdef",
+      "direction": "system",
+      "body": "Звонок завершён extra"
+    },
+    "expected": false
+  }
+]

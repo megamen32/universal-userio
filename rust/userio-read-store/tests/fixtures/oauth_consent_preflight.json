@@ -1,0 +1,183 @@
+{
+  "display": [
+    {
+      "signed_in": false,
+      "hidden": [
+        [
+          "response_type",
+          "code"
+        ],
+        [
+          "client_id",
+          "fictional-client"
+        ],
+        [
+          "redirect_uri",
+          "https://fixture.invalid/callback?a=1"
+        ],
+        [
+          "scope",
+          "userio"
+        ],
+        [
+          "state",
+          "fictional state & é"
+        ],
+        [
+          "code_challenge",
+          ""
+        ],
+        [
+          "code_challenge_method",
+          ""
+        ]
+      ],
+      "show_login": true,
+      "signup_fields": [
+        [
+          "response_type",
+          "code"
+        ],
+        [
+          "client_id",
+          "fictional-client"
+        ],
+        [
+          "redirect_uri",
+          "https://fixture.invalid/callback?a=1"
+        ],
+        [
+          "scope",
+          "userio"
+        ],
+        [
+          "state",
+          "fictional state & é"
+        ],
+        [
+          "code_challenge",
+          ""
+        ],
+        [
+          "code_challenge_method",
+          ""
+        ]
+      ],
+      "display_name": null
+    },
+    {
+      "signed_in": true,
+      "hidden": [
+        [
+          "response_type",
+          "code"
+        ],
+        [
+          "client_id",
+          "fictional-client"
+        ],
+        [
+          "redirect_uri",
+          "https://fixture.invalid/callback?a=1"
+        ],
+        [
+          "scope",
+          "userio"
+        ],
+        [
+          "state",
+          "fictional state & é"
+        ],
+        [
+          "code_challenge",
+          ""
+        ],
+        [
+          "code_challenge_method",
+          ""
+        ]
+      ],
+      "show_login": false,
+      "signup_fields": null,
+      "display_name": "fictional <name>"
+    }
+  ],
+  "post": [
+    {
+      "valid_request": false,
+      "consent": null,
+      "session": false,
+      "outcome": {
+        "error": [
+          "unsupported_response_type",
+          "response_type must be code",
+          400
+        ]
+      }
+    },
+    {
+      "valid_request": false,
+      "consent": "allow",
+      "session": true,
+      "outcome": {
+        "error": [
+          "unsupported_response_type",
+          "response_type must be code",
+          400
+        ]
+      }
+    },
+    {
+      "valid_request": true,
+      "consent": null,
+      "session": true,
+      "outcome": {
+        "error": [
+          "access_denied",
+          "consent is required",
+          400
+        ]
+      }
+    },
+    {
+      "valid_request": true,
+      "consent": "deny",
+      "session": false,
+      "outcome": {
+        "error": [
+          "access_denied",
+          "consent is required",
+          400
+        ]
+      }
+    },
+    {
+      "valid_request": true,
+      "consent": "Allow",
+      "session": true,
+      "outcome": {
+        "error": [
+          "access_denied",
+          "consent is required",
+          400
+        ]
+      }
+    },
+    {
+      "valid_request": true,
+      "consent": "allow",
+      "session": false,
+      "outcome": {
+        "next": "credential_validation"
+      }
+    },
+    {
+      "valid_request": true,
+      "consent": "allow",
+      "session": true,
+      "outcome": {
+        "next": "trusted_session_check"
+      }
+    }
+  ]
+}

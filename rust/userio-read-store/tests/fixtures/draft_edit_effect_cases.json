@@ -1,0 +1,310 @@
+[
+  {
+    "name": "fresh-target-old-other-expired",
+    "body": "  changed body  ",
+    "target_status": "proposed",
+    "target_created_at": 40801,
+    "protected": null,
+    "failure": null,
+    "expected": {
+      "response": {
+        "ok": true,
+        "draft": {
+          "id": "fixture-draft",
+          "conversation_id": "fixture-chat",
+          "body": "changed body",
+          "status": "proposed",
+          "receipt": "",
+          "replayed": false
+        }
+      },
+      "owner_drafts": [
+        [
+          "fixture-draft",
+          "changed body",
+          "proposed",
+          "fixture receipt"
+        ]
+      ],
+      "owner_triage": [
+        [
+          1,
+          "[\"fixture-draft\"]",
+          null,
+          "none"
+        ]
+      ],
+      "context_ids": [
+        "fixture-draft"
+      ],
+      "origin_ids": [
+        "fixture-draft"
+      ],
+      "guard_count": 0
+    }
+  },
+  {
+    "name": "target-expired-at-boundary",
+    "body": "  changed body  ",
+    "target_status": "proposed",
+    "target_created_at": 40800,
+    "protected": null,
+    "failure": null,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "KeyError",
+        "error": "draft not found"
+      },
+      "owner_drafts": [],
+      "owner_triage": [
+        [
+          1,
+          "[]",
+          null,
+          "none"
+        ]
+      ],
+      "context_ids": [],
+      "origin_ids": [],
+      "guard_count": 0
+    }
+  },
+  {
+    "name": "blank-before-expiry",
+    "body": "\u001c \n",
+    "target_status": "proposed",
+    "target_created_at": 40801,
+    "protected": null,
+    "failure": null,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "draft body is required"
+      },
+      "owner_drafts": [
+        [
+          "fixture-draft",
+          "original body",
+          "proposed",
+          "fixture receipt"
+        ],
+        [
+          "old-other",
+          "old body",
+          "proposed",
+          "old receipt"
+        ]
+      ],
+      "owner_triage": [
+        [
+          1,
+          "[\"old-other\",\"fixture-draft\"]",
+          "old-other",
+          "none"
+        ]
+      ],
+      "context_ids": [
+        "fixture-draft",
+        "old-other"
+      ],
+      "origin_ids": [
+        "fixture-draft",
+        "old-other"
+      ],
+      "guard_count": 0
+    }
+  },
+  {
+    "name": "protected-old-proposed-retains-legacy-editability",
+    "body": "  changed body  ",
+    "target_status": "proposed",
+    "target_created_at": 40000,
+    "protected": "sending",
+    "failure": null,
+    "expected": {
+      "response": {
+        "ok": true,
+        "draft": {
+          "id": "fixture-draft",
+          "conversation_id": "fixture-chat",
+          "body": "changed body",
+          "status": "proposed",
+          "receipt": "",
+          "replayed": false
+        }
+      },
+      "owner_drafts": [
+        [
+          "fixture-draft",
+          "changed body",
+          "proposed",
+          "fixture receipt"
+        ]
+      ],
+      "owner_triage": [
+        [
+          1,
+          "[\"fixture-draft\"]",
+          null,
+          "none"
+        ],
+        [
+          2,
+          "[\"fixture-draft\"]",
+          "fixture-draft",
+          "sending"
+        ]
+      ],
+      "context_ids": [
+        "fixture-draft"
+      ],
+      "origin_ids": [
+        "fixture-draft"
+      ],
+      "guard_count": 0
+    }
+  },
+  {
+    "name": "approved-target-refused-after-expiry",
+    "body": "  changed body  ",
+    "target_status": "approved",
+    "target_created_at": 40000,
+    "protected": null,
+    "failure": null,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "only proposed drafts can be edited"
+      },
+      "owner_drafts": [
+        [
+          "fixture-draft",
+          "original body",
+          "approved",
+          "fixture receipt"
+        ]
+      ],
+      "owner_triage": [
+        [
+          1,
+          "[\"fixture-draft\"]",
+          null,
+          "none"
+        ]
+      ],
+      "context_ids": [
+        "fixture-draft"
+      ],
+      "origin_ids": [
+        "fixture-draft"
+      ],
+      "guard_count": 0
+    }
+  },
+  {
+    "name": "missing-owner-foreign-same-id",
+    "body": "  changed body  ",
+    "target_status": null,
+    "target_created_at": 40801,
+    "protected": null,
+    "failure": null,
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "KeyError",
+        "error": "draft not found"
+      },
+      "owner_drafts": [],
+      "owner_triage": [
+        [
+          1,
+          "[\"fixture-draft\"]",
+          null,
+          "none"
+        ]
+      ],
+      "context_ids": [],
+      "origin_ids": [],
+      "guard_count": 0
+    }
+  },
+  {
+    "name": "status-race-cas-zero-rolls-back-edit-only",
+    "body": "  changed body  ",
+    "target_status": "proposed",
+    "target_created_at": 40801,
+    "protected": null,
+    "failure": "race",
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "ValueError",
+        "error": "only proposed drafts can be edited"
+      },
+      "owner_drafts": [
+        [
+          "fixture-draft",
+          "original body",
+          "proposed",
+          "fixture receipt"
+        ]
+      ],
+      "owner_triage": [
+        [
+          1,
+          "[\"fixture-draft\"]",
+          null,
+          "none"
+        ]
+      ],
+      "context_ids": [
+        "fixture-draft"
+      ],
+      "origin_ids": [
+        "fixture-draft"
+      ],
+      "guard_count": 0
+    }
+  },
+  {
+    "name": "deferred-fk-commit-failure-rolls-back-edit-only",
+    "body": "  changed body  ",
+    "target_status": "proposed",
+    "target_created_at": 40801,
+    "protected": null,
+    "failure": "commit_failure",
+    "expected": {
+      "response": {
+        "ok": false,
+        "error_type": "IntegrityError",
+        "error": "FOREIGN KEY constraint failed"
+      },
+      "owner_drafts": [
+        [
+          "fixture-draft",
+          "original body",
+          "proposed",
+          "fixture receipt"
+        ]
+      ],
+      "owner_triage": [
+        [
+          1,
+          "[\"fixture-draft\"]",
+          null,
+          "none"
+        ]
+      ],
+      "context_ids": [
+        "fixture-draft"
+      ],
+      "origin_ids": [
+        "fixture-draft"
+      ],
+      "guard_count": 0
+    }
+  }
+]

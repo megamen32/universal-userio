@@ -1,0 +1,107 @@
+[
+  {
+    "name": "default_base",
+    "input": {
+      "source": "telegram",
+      "conversation_id": "conv-1",
+      "message_id": "m-1",
+      "body": "plain",
+      "base_url": ""
+    },
+    "expected": {
+      "channel": "telegram",
+      "snippet": "plain",
+      "deep_link": "https://msg.bezrabotnyi.com/app/chat/conv-1?m=m-1"
+    }
+  },
+  {
+    "name": "utf8_and_slash",
+    "input": {
+      "source": "telegram:fixture",
+      "conversation_id": "a é",
+      "message_id": "m/α",
+      "body": "строка 😀",
+      "base_url": "https://fixture.example.invalid///"
+    },
+    "expected": {
+      "channel": "telegram",
+      "snippet": "строка 😀",
+      "deep_link": "https://fixture.example.invalid/app/chat/a%20%C3%A9?m=m/%CE%B1"
+    }
+  },
+  {
+    "name": "unknown_source_and_missing_message",
+    "input": {
+      "source": "dion:legacy",
+      "conversation_id": "room?a#b%25",
+      "message_id": "",
+      "body": "",
+      "base_url": "https://fixture.example.invalid/root/"
+    },
+    "expected": {
+      "channel": "dion:legacy",
+      "snippet": "",
+      "deep_link": "https://fixture.example.invalid/root/app/chat/room%3Fa%23b%2525"
+    }
+  },
+  {
+    "name": "case_sensitive_prefix",
+    "input": {
+      "source": "Telegram:fixture",
+      "conversation_id": "room",
+      "message_id": "m",
+      "body": "plain",
+      "base_url": ""
+    },
+    "expected": {
+      "channel": "Telegram:fixture",
+      "snippet": "plain",
+      "deep_link": "https://msg.bezrabotnyi.com/app/chat/room?m=m"
+    }
+  },
+  {
+    "name": "unicode_clip",
+    "input": {
+      "source": "gmail:fixture",
+      "conversation_id": "room",
+      "message_id": "m",
+      "body": "яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя😀!",
+      "base_url": ""
+    },
+    "expected": {
+      "channel": "gmail",
+      "snippet": "яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя😀",
+      "deep_link": "https://msg.bezrabotnyi.com/app/chat/room?m=m"
+    }
+  },
+  {
+    "name": "combining_codepoint",
+    "input": {
+      "source": "matrix:fixture",
+      "conversation_id": "room/sub",
+      "message_id": "m-._~",
+      "body": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé",
+      "base_url": ""
+    },
+    "expected": {
+      "channel": "matrix",
+      "snippet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaae",
+      "deep_link": "https://msg.bezrabotnyi.com/app/chat/room/sub?m=m-._~"
+    }
+  },
+  {
+    "name": "empty_prefix",
+    "input": {
+      "source": ":fixture",
+      "conversation_id": "room",
+      "message_id": "m",
+      "body": "line\nnext",
+      "base_url": ""
+    },
+    "expected": {
+      "channel": ":fixture",
+      "snippet": "line\nnext",
+      "deep_link": "https://msg.bezrabotnyi.com/app/chat/room?m=m"
+    }
+  }
+]
