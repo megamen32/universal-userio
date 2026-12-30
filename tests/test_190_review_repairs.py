@@ -178,15 +178,17 @@ def test_waiting_question_call_ends_undialled_after_a_start_without_store_genera
     env = {"USERIO_QUESTION_PHONE_ENABLED": "1", "USERIO_QUESTION_PHONE_ACCOUNT": config.account_ref,
            "USERIO_QUESTION_PHONE_TARGET_REF": config.target_ref, "USERIO_QUESTION_PHONE_ACTOR": config.actor,
            "USERIO_QUESTION_PHONE_DB": database}
-    assert voice_runtime_plan(env).question_phone is True
+    plan = voice_runtime_plan(env)
+    assert (plan.question_phone, plan.question_phone_drain) == (False, True)
 
     class Service:
         _manual_send_lock = threading.Lock()
 
     service, done = Service(), threading.Event()
-    drain = gateway.drain_at_start
+    close = QuestionCallRoute.close_unservable
     monkeypatch.setattr(gateway, "GatewayAdapter", lambda _path: Phone())
-    monkeypatch.setattr(gateway, "drain_at_start", lambda route: (drain(route), done.set()))
+    monkeypatch.setattr(QuestionCallRoute, "close_unservable",
+                        lambda route: (close(route), done.set()))
     gateway.install(service, env)
     assert done.wait(10)
     row = service._question_phone_route.store.get("att")
