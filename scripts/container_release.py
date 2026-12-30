@@ -87,6 +87,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/call_audio_projection.rs',
     'rust/userio-read-store/src/concrete_owner_read_service.rs',
     'rust/userio-read-store/src/configured_auth_match.rs',
+    'rust/userio-read-store/src/configured_owner_principal.rs',
+    'rust/userio-read-store/src/configured_owner_principal_tests.rs',
     'rust/userio-read-store/src/connection_principal_fixture.rs',
     'rust/userio-read-store/src/context_model_labels.rs',
     'rust/userio-read-store/src/context_order_wire.rs',
