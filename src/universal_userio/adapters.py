@@ -2156,7 +2156,9 @@ class ChatGPTWebChannelAdapter:
             raise AdapterNotSupported("ChatGPT web adapter reads chats, not individual messages")
         _chatgpt_require_configured(self._username)
         slug = _chatgpt_resolve_account(self._username, chat_id or "")
-        return {"chat": _chatgpt_conversation(self._username, slug, chat_id or ""), "account": slug}
+        return {"chat": _chatgpt_conversation(
+            self._username, slug, chat_id or "", store_read_evaluator(self._store),
+        ), "account": slug}
 
     def send(self, *, chat_id: str, text: str) -> ReplyDraft:
         data = self.read(chat_id=chat_id)
@@ -2371,7 +2373,27 @@ def _chatgpt_raw(
     return response.text
 
 
-def _chatgpt_conversation(user: str, slug: str, chat_id: str) -> dict[str, Any]:
+def _chatgpt_project_body(parts, *, evaluator=None) -> str:
+    """Present only decoded message parts, not the provider mapping or identity."""
+    if evaluator is None:
+        # REMOVE_AFTER 2027-03-31: retain explicit Python read rollback until
+        # the compiled ChatGPT body projection has accepted parity.
+        return " ".join(
+            part if isinstance(part, str) else f"[{part.get('content_type')}]" for part in parts
+        ).strip()[:8000]
+
+    fields = [
+        {"text": part} if isinstance(part, str)
+        else {"content_type": f"{part.get('content_type')}"}
+        for part in parts
+    ]
+    text = evaluate_result(evaluator, "chatgpt.project_body", {"parts": fields})
+    if type(text) is not str or len(text) > 8000:
+        raise CoreBindingError()
+    return text
+
+
+def _chatgpt_conversation(user: str, slug: str, chat_id: str, evaluator=None) -> dict[str, Any]:
     raw = _chatgpt_request(user, slug, f"https://chatgpt.com/backend-api/conversation/{urllib.parse.quote(chat_id)}")
     if not isinstance(raw, dict):
         raise RuntimeError("ChatGPT returned an invalid conversation export")
@@ -2389,12 +2411,10 @@ def _chatgpt_conversation(user: str, slug: str, chat_id: str) -> dict[str, Any]:
                 continue
             created = float(message.get("create_time") or 0)
             parts = (message.get("content") or {}).get("parts") or []
-            text = " ".join(
-                part if isinstance(part, str) else f"[{part.get('content_type')}]" for part in parts
-            ).strip()
+            text = _chatgpt_project_body(parts, evaluator=evaluator)
             if text:
                 messages.append({
-                    "role": role, "text": text[:8000], "created_at": created, "node_id": str(node_id),
+                    "role": role, "text": text, "created_at": created, "node_id": str(node_id),
                 })
     messages.sort(key=lambda m: m["created_at"])
     return {

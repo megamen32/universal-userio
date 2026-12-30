@@ -94,6 +94,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("chatgpt.project_body") => match crate::chatgpt_body_projection::project_body(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("read.normalize_error") => {
             if !keys(input, &["code", "effect"]) {
                 return error(id, "invalid_request");

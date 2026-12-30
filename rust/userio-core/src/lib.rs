@@ -91,6 +91,7 @@ mod max_catalog_projection;
 mod vk_message_text;
 #[allow(dead_code)]
 mod dion_history_adapter;
+mod chatgpt_body_projection;
 #[allow(dead_code)]
 mod dion_history_connector_v1;
 #[allow(dead_code)]
