@@ -89,6 +89,13 @@ def installed(path):
                for name in ("platlib", "purelib"))
 
 
+def search_row_workload(pages, rows, selected, route):
+    # The selected native route now has a fresh bounded query-local score memo,
+    # matching the actual search consumer. The Python cache remains unchanged.
+    return pages["row_scores"](rows, selected,
+                               use_query_cache=route == "search_selected_rows")[0]
+
+
 def child(route):
     family, mode = ROUTES[route]
     os.environ["USERIO_CORE_READ_VALIDATION"] = mode
@@ -143,7 +150,7 @@ def child(route):
                 return pages["diagnostic_batch_scores"](rows, companion)
         else:
             def workload():
-                return pages["row_scores"](rows, selected)[0]
+                return search_row_workload(pages, rows, selected, route)
     count = sum(map(len, rows)) if family == "search" else len(rows)
     if count != bulk["N"]:
         raise AssertionError("fixture count changed")

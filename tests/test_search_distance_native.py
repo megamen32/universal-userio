@@ -231,6 +231,8 @@ class TestSearchDistanceNative(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("USERIO_TEST_NATIVE_CORE") == "1", "compiled extension gate")
     def test_compiled_extension_parity(self):
         import _userio_core
+        from universal_userio.search import _selected_query_native_fuzzy_score
+        self.assertIsNotNone(_selected_query_native_fuzzy_score(_userio_core.evaluate))
         for row in ROWS:
             self.assertEqual(_distance(row["a"], row["b"], row["maximum"], evaluator=_userio_core.evaluate),
                              row["distance"], row["id"])

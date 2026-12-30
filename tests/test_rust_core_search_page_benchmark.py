@@ -320,3 +320,44 @@ def test_query_memo_is_bounded_and_native_exceptions_remain_fail_closed():
     assert len(calls) == 258
     assert memo(evaluate, *first) is None
     assert len(calls) == 259  # oldest of 257 entries evicted from the 256-entry bound
+
+
+def test_explicit_evaluator_preserves_repeated_selected_score_calls():
+    from universal_userio.search import _selected_query_native_fuzzy_score
+    calls = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        calls.append(request["input"])
+        return json.dumps({"version": 1, "request_id": request["request_id"],
+                           "ok": True, "result": {"score": 1}}).encode()
+
+    from types import SimpleNamespace
+    import sys
+    from unittest.mock import patch
+    with patch.dict(sys.modules, {"_userio_core": SimpleNamespace(
+            __name__="_userio_core", evaluate=evaluate)}):
+        native_score = _selected_query_native_fuzzy_score(evaluate)
+    assert native_score is None
+    for _ in range(2):
+        assert _fuzzy_score(["alpha"], "alpah", ["alpah"], evaluator=evaluate,
+                            native_score=native_score) == 1
+    assert len(calls) == 2 and calls[0] == calls[1]
+
+
+def test_memory_selected_search_uses_same_query_cache_scope():
+    import runpy
+    from pathlib import Path
+    memory = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                                "scripts/measure_native_core_memory.py"))
+    calls = []
+
+    def rows(*args, **kwargs):
+        calls.append(kwargs)
+        return ([(1, 1)], None)
+
+    assert memory["search_row_workload"]({"row_scores": rows}, [], object(),
+                                          "search_selected_rows") == [(1, 1)]
+    assert memory["search_row_workload"]({"row_scores": rows}, [], None,
+                                          "search_python_cached_rows") == [(1, 1)]
+    assert calls == [{"use_query_cache": True}, {"use_query_cache": False}]

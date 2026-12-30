@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import sys
+from types import BuiltinFunctionType
 import time
 import unicodedata
 from typing import Any, Mapping, Sequence
@@ -303,6 +305,24 @@ def _validated_native_fuzzy_score(evaluator, tokens, exact, candidates) -> int |
                               or score == 99 or score > 2 * len(tokens)):
         raise CoreBindingError()
     return score
+
+
+def _selected_query_native_fuzzy_score(evaluator):
+    """Memoize only the actual selected PyO3 module's pure evaluator.
+
+    Explicit byte-evaluator injections retain their per-row invocation contract.
+    Matching a Python fixture's name or module attribute is not sufficient.
+    """
+    module = sys.modules.get("_userio_core")
+    if (isinstance(evaluator, BuiltinFunctionType)
+            and module is not None
+            and getattr(module, "__name__", None) == "_userio_core"
+            and evaluator.__module__ == "_userio_core"
+            and evaluator.__name__ == "evaluate"
+            and evaluator.__self__ is module
+            and getattr(module, "evaluate", None) is evaluator):
+        return _query_native_fuzzy_score(evaluator)
+    return None
 
 
 def _query_native_fuzzy_score(evaluator):
@@ -982,7 +1002,7 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                 fuzzy_args.append(fuzzy_match)
             rows=store._connection.execute(base+' WHERE '+' AND '.join(where)+' AND '+fuzzy_clause+" ORDER BY (d.kind='contact') DESC,m.received_at DESC LIMIT 5000",fuzzy_args).fetchall()
             near = lru_cache(maxsize=32768)(_distance)
-            native_score = _query_native_fuzzy_score(evaluator)
+            native_score = _selected_query_native_fuzzy_score(evaluator)
             found={}; exact_ids={str(r['conversation_id']) for r in exact}
             for r in rows:
                 cid=str(r['conversation_id'])
