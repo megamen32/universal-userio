@@ -99,3 +99,85 @@ fn malformed_unread_column_refuses_and_rolls_back() {
         .any(|c| c.name == "unread_count"));
     assert_eq!(version(&db), v);
 }
+
+#[test]
+fn staged_schema_is_idempotent_and_caller_rollback_reverts_preceding_phase() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(OLD_READ).unwrap();
+    let before = version(&db);
+    let tx = db.transaction().unwrap();
+    tx.execute_batch("CREATE TABLE preceding_fixture (name TEXT)")
+        .unwrap();
+
+    stage_telegram_state_schema(&tx).unwrap();
+    let staged = version(&tx);
+    assert!(!tx.is_autocommit());
+    assert_eq!(columns(&tx, "telegram_read_state").unwrap().len(), 7);
+    assert_eq!(columns(&tx, "telegram_history_state").unwrap().len(), 7);
+    stage_telegram_state_schema(&tx).unwrap();
+    assert_eq!(version(&tx), staged);
+
+    tx.rollback().unwrap();
+    assert!(db.is_autocommit());
+    assert_eq!(version(&db), before);
+    assert_eq!(columns(&db, "telegram_read_state").unwrap().len(), 5);
+    assert!(columns(&db, "telegram_history_state").unwrap().is_empty());
+    assert!(columns(&db, "preceding_fixture").unwrap().is_empty());
+}
+
+#[test]
+fn staged_late_failure_leaves_rollback_to_the_caller() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(OLD_READ).unwrap();
+    db.execute_batch("CREATE TABLE telegram_history_state(user_id TEXT PRIMARY KEY)")
+        .unwrap();
+    let before = version(&db);
+    let tx = db.transaction().unwrap();
+    tx.execute_batch("CREATE TABLE preceding_fixture (name TEXT)")
+        .unwrap();
+
+    assert!(matches!(
+        stage_telegram_state_schema(&tx),
+        Err(TelegramStateSchemaError::Incompatible(
+            "telegram_history_state"
+        ))
+    ));
+    assert!(!tx.is_autocommit());
+    assert_eq!(columns(&tx, "telegram_read_state").unwrap().len(), 7);
+    assert_eq!(columns(&tx, "preceding_fixture").unwrap().len(), 1);
+    tx.rollback().unwrap();
+
+    assert!(db.is_autocommit());
+    assert_eq!(version(&db), before);
+    assert_eq!(columns(&db, "telegram_read_state").unwrap().len(), 5);
+    assert_eq!(columns(&db, "telegram_history_state").unwrap().len(), 1);
+    assert!(columns(&db, "preceding_fixture").unwrap().is_empty());
+}
+
+fn schema_tuple(db: &Connection) -> Vec<(String, String)> {
+    let mut statement = db.prepare("SELECT name,sql FROM main.sqlite_schema WHERE name IN ('telegram_read_state','telegram_history_state') ORDER BY name").unwrap();
+    let rows = statement
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    rows.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+#[test]
+fn staged_and_legacy_wrapper_produce_identical_fixed_schema() {
+    for old in [false, true] {
+        let mut wrapped = Connection::open_in_memory().unwrap();
+        let mut staged = Connection::open_in_memory().unwrap();
+        if old {
+            wrapped.execute_batch(OLD_READ).unwrap();
+            staged.execute_batch(OLD_READ).unwrap();
+        }
+        migrate_telegram_state_schema(&mut wrapped).unwrap();
+        assert!(wrapped.is_autocommit());
+        let tx = staged.transaction().unwrap();
+        stage_telegram_state_schema(&tx).unwrap();
+        assert_eq!(schema_tuple(&wrapped), schema_tuple(&tx));
+        assert_eq!(version(&wrapped), version(&tx));
+        tx.rollback().unwrap();
+        assert!(staged.is_autocommit());
+    }
+}

@@ -1,5 +1,5 @@
 //! Fixed ordinary state metadata schema only. No state updates or provider activity.
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 #[derive(Debug)]
 pub(crate) enum TelegramStateSchemaError {
@@ -142,9 +142,20 @@ pub(crate) fn migrate_telegram_state_schema(
     connection: &mut Connection,
 ) -> Result<(), TelegramStateSchemaError> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    ensure_table(&tx, "telegram_read_state", CREATE_READ)?;
+    stage_telegram_state_schema(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Stage the identical fixed DDL on a transaction already owned by the caller.
+/// Never begin, commit, or roll back the transaction here. A phase error
+/// obligates the caller to roll back the entire enclosing sequence.
+pub(crate) fn stage_telegram_state_schema(
+    tx: &Transaction<'_>,
+) -> Result<(), TelegramStateSchemaError> {
+    ensure_table(tx, "telegram_read_state", CREATE_READ)?;
     for (spec, ddl) in READ_ADDITIVE {
-        if !columns(&tx, "telegram_read_state")?
+        if !columns(tx, "telegram_read_state")?
             .iter()
             .any(|c| c.name == spec.0)
         {
@@ -152,10 +163,9 @@ pub(crate) fn migrate_telegram_state_schema(
         }
     }
     let additive: Vec<Spec> = READ_ADDITIVE.iter().map(|(spec, _)| *spec).collect();
-    validate_shape(&tx, "telegram_read_state", READ_REQUIRED, &additive)?;
-    ensure_table(&tx, "telegram_history_state", CREATE_HISTORY)?;
-    validate_shape(&tx, "telegram_history_state", HISTORY_REQUIRED, &[])?;
-    tx.commit()?;
+    validate_shape(tx, "telegram_read_state", READ_REQUIRED, &additive)?;
+    ensure_table(tx, "telegram_history_state", CREATE_HISTORY)?;
+    validate_shape(tx, "telegram_history_state", HISTORY_REQUIRED, &[])?;
     Ok(())
 }
 
