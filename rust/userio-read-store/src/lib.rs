@@ -38,6 +38,9 @@ mod verified_raw_read;
 // Private composition of already-opened read dependencies and verified facts.
 #[allow(dead_code)]
 mod private_read_service;
+// Private concrete list/accounts effects, no phone or public listener.
+#[allow(dead_code)]
+mod concrete_owner_read_service;
 // Pure workspace policy response; trusted snapshot adapter remains absent.
 #[allow(dead_code)]
 mod workspace_chat_policy;
@@ -59,6 +62,12 @@ mod search_exact_page;
 // Private live scoped display reread; term/timestamp revalidation required.
 #[allow(dead_code)]
 mod search_final_rows;
+// Private exact live text revalidation; trusted normalizer still required.
+#[allow(dead_code)]
+mod search_exact_revalidation;
+// Private bounded scoped fuzzy candidate pages; no search route.
+#[allow(dead_code)]
+mod search_fuzzy_page;
 // Private already-admitted owner list read effects.
 #[allow(dead_code)]
 mod owner_list_read_effects;
