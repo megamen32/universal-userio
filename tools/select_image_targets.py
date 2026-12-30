@@ -14,7 +14,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "1c16665a7e1265589ccb6a98bfd40da6f3226198688548bab7a76e543f1d6fe6",
+    "Dockerfile": "4e4f31485eff980f48b3467eb91f5417663cb34e5b771abb26cf1bb7e39bd2c7",
     ".dockerignore": "30a0f1c41a6b9b8fc143a68899d9bb1cc5df2677455071f0bbca669b1ef2d036",
 }
 
@@ -67,6 +67,8 @@ def affected(path: str) -> tuple[str, ...]:
             if relative.startswith("tests/") or relative == "README.md":
                 return ()  # not copied by the Dockerfile
             return ALL
+    if path == "scripts/userio_hermes_dispatcher.py" or path.startswith("scripts/userio_hermes_dispatcher_lib/"):
+        return BACKEND + PORTABLE
     if path == "scripts/check_installed_native_core.py":
         return BACKEND + PORTABLE
     if path.startswith("scripts/"):

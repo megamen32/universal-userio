@@ -54,8 +54,7 @@ class CoreContainerPackaging(unittest.TestCase):
             (root / CRATE_PATHS[1]).write_text('dirty')
             host = runtime_release.build_manifest(root, revision=rev)
             dest = Path(tmp) / 'context.tar'
-            with patch.object(container_release, 'ROOT', root), patch.object(
-                    container_release, '_dispatcher_input', lambda: (b'fixture', 'fixture-sha')):
+            with patch.object(container_release, 'ROOT', root):
                 container_release.build_context(dest, revision=rev)
             with tarfile.open(dest) as archive:
                 names = archive.getnames()
