@@ -124,6 +124,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/draft_rejection_store.rs',
     'rust/userio-read-store/src/draft_rejection_update.sql',
     'rust/userio-read-store/src/draft_status_fixture.rs',
+    'rust/userio-read-store/src/himalaya_read_process.rs',
     'rust/userio-read-store/src/http_credential_dispatch.rs',
     'rust/userio-read-store/src/http_draft_approve_prerequisite.rs',
     'rust/userio-read-store/src/lib.rs',
