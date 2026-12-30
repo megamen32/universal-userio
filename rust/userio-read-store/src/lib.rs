@@ -246,3 +246,7 @@ mod draft_approval_prerequisite;
 // Legacy no-snapshot HTTP approval preflight only.
 #[cfg(test)]
 mod http_draft_approve_prerequisite;
+
+// Test-only committed historical approval replay metadata.
+#[cfg(test)]
+mod draft_approved_replay_fixture;
