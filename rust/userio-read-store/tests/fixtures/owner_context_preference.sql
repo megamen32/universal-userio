@@ -24,3 +24,7 @@ INSERT INTO user_preferences VALUES
     ('fixture-b', 'summary_cache_conversation_kinds', 'not json', 0),
     ('fixture-legacy', 'summary_cache_channels', '{"telegram":false,"unused":NaN}', 0),
     ('fixture-a', 'unrelated', '{"fixture_marker":true}', 0);
+INSERT INTO user_preferences VALUES
+    ('fixture-wire', 'summary_cache_channels', '{"z":true,"gmail":true,"я":false,"telegram":false,"a":true}', 0),
+    ('fixture-wire', 'summary_cache_conversation_kinds', '{"😀":true,"group":true,"escaped\u0020key":false,"direct":false}', 0),
+    ('fixture-wire-duplicate', 'summary_cache_channels', '{"z":true,"\u007a":false}', 0);

@@ -2,6 +2,9 @@
 //! dependency supplies store and immutable public model labels. No environment,
 //! credential parsing, model operation, authority construction or listener.
 use crate::{
+    context_model_labels::PublicContextModelLabels,
+    owner_context_preference::ContextPreferenceError,
+    AdmittedOwner, ReadStore,
     owner_read_router::{OwnerGetAdmission, OwnerGetReply},
     owner_read_service::OwnerReadError,
     read_startup_dependencies::OpenedReadDependencies,
@@ -15,32 +18,48 @@ fn error(status: u16, reason: &str) -> OwnerGetReply {
     }
 }
 
+fn route_context_projection<'a, A: OwnerGetAdmission<'a>, T>(
+    admission: &A,
+    opened: Option<&OpenedReadDependencies>,
+    query: &[(&str, &str)],
+    project: impl FnOnce(&ReadStore, &AdmittedOwner<'a>, &PublicContextModelLabels)
+        -> Result<T, ContextPreferenceError>,
+) -> Result<T, OwnerGetReply> {
+    // Shared exact existing admission before dependencies.
+    let owner = match admission.admit_context_preference(query) {
+        Ok(owner) => owner,
+        Err(OwnerReadError::Denied) => return Err(error(403, "forbidden")),
+        Err(OwnerReadError::ReadCapabilityDisabled) => {
+            return Err(error(403, "read_capability_disabled"));
+        }
+        Err(_) => return Err(error(500, "context preferences unavailable")),
+    };
+    let Some(opened) = opened else {
+        return Err(error(503, "read service unavailable"));
+    };
+    let Ok(labels) = opened.context_model_labels() else {
+        // Unavailable is not the same fact as both model labels known unset.
+        return Err(error(503, "context model labels unavailable"));
+    };
+    project(opened.store(), owner, labels)
+        .map_err(|_| error(500, "context preferences unavailable"))
+}
+
 pub(super) fn route_context_get<'a, A: OwnerGetAdmission<'a>>(
     admission: &A,
     opened: Option<&OpenedReadDependencies>,
     query: &[(&str, &str)],
 ) -> OwnerGetReply {
-    // Admit the exact already-verified context metadata target before looking
-    // at dependencies. A missing label snapshot must not mask a refusal.
-    let owner = match admission.admit_context_preference(query) {
-        Ok(owner) => owner,
-        Err(OwnerReadError::Denied) => return error(403, "forbidden"),
-        Err(OwnerReadError::ReadCapabilityDisabled) => {
-            return error(403, "read_capability_disabled")
-        }
-        Err(_) => return error(500, "context preferences unavailable"),
-    };
-    let Some(opened) = opened else {
-        return error(503, "read service unavailable");
-    };
-    let Ok(labels) = opened.context_model_labels() else {
-        // Unavailable is not the same fact as both model labels known unset.
-        return error(503, "context model labels unavailable");
-    };
-    match opened.store().owner_context_preferences(owner, labels) {
+    match route_context_projection(admission, opened, query, ReadStore::owner_context_preferences) {
         Ok(body) => OwnerGetReply::Handled { status: 200, body },
-        // Includes unverified malformed legacy JSON/numeric facts, never
-        // fabricated defaults or a fallback to a different authority.
-        Err(_) => error(500, "context preferences unavailable"),
+        Err(refusal) => refusal,
     }
+}
+
+pub(super) fn route_context_wire<'a, A: OwnerGetAdmission<'a>>(
+    admission: &A,
+    opened: Option<&OpenedReadDependencies>,
+    query: &[(&str, &str)],
+) -> Result<Vec<u8>, OwnerGetReply> {
+    route_context_projection(admission, opened, query, ReadStore::owner_context_wire_body)
 }

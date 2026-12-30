@@ -155,6 +155,7 @@ jobs:
             tests/test_rust_outer_refusal_envelope_reference.py \
             tests/test_rust_private_read_response_parts_reference.py \
             tests/test_rust_owner_analysis_policy_reference.py \
+            tests/test_rust_owner_context_preference_reference.py \
             tests/test_rust_draft_context_float_reference.py
           python rust/userio-read-store/tests/fixtures/generate_call_audio_projection.py
           git diff --exit-code -- rust/userio-read-store/tests/fixtures/call_audio_projection.json

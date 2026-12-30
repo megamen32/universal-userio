@@ -237,6 +237,30 @@ where
     L: ConversationListEffects,
     P: PhoneHistoryEffects,
 {
+    serve_verified_read_response_parts_with_context(
+        method,
+        raw_target,
+        fact,
+        observations,
+        owner_dependencies,
+        identity,
+        None,
+    )
+}
+
+pub(crate) fn serve_verified_read_response_parts_with_context<'a, 'r, L, P>(
+    method: &str,
+    raw_target: &str,
+    fact: Option<VerifiedRawReadFact<'a, 'r>>,
+    observations: &OrdinaryGetObservations<'_>,
+    owner_dependencies: Option<OwnerRouteDependencies<'_, L, P>>,
+    identity: Option<&RuntimeIdentity>,
+    context: Option<&OpenedReadDependencies>,
+) -> ReadResponseProjection
+where
+    L: ConversationListEffects,
+    P: PhoneHistoryEffects,
+{
     let Some(fact) = fact else {
         return ReadResponseProjection::Unavailable;
     };
@@ -268,6 +292,12 @@ where
                 return ReadResponseProjection::Unavailable;
             }
             let path = raw_target.split('?').next().unwrap_or("");
+            if path == "/v1/preferences/context" {
+                return match serve_verified_context_wire(method, raw_target, fact, context) {
+                    Ok(body) => ReadResponseProjection::Response(json_parts(200, body, None)),
+                    Err(_) => ReadResponseProjection::Unavailable,
+                };
+            }
             let runtime = path == "/v1/runtime";
             let analysis_policy =
                 path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy");
