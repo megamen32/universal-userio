@@ -33,6 +33,26 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def file_sha(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def source_provenance(root, hashes):
+    env = {"PATH": os.defpath, "LC_ALL": "C.UTF-8", "GIT_NO_LAZY_FETCH": "1"}
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args], env=env)
+    revision = git("rev-parse", "HEAD").decode().strip()
+    for name, actual in hashes.items():
+        committed = sha(git("show", f"{revision}:src/universal_userio/{name}"))
+        if actual != committed:
+            raise ValueError(f"uncommitted source reference: {name}")
+    return revision
+
+
 def prepare_reference(source_root, target):
     """Extract exact existing reference definitions, not the runtime import graph."""
     root = Path(source_root) / "src/universal_userio"
@@ -158,12 +178,20 @@ def main():
     with tempfile.TemporaryDirectory(prefix="userio-standalone-") as directory:
         temp = Path(directory)
         hashes, ref_sha = prepare_reference(args.source_root, temp / "standalone_reference.py")
-        print(json.dumps({"reference_source_sha256": hashes, "extracted_reference_sha256": ref_sha}))
+        revision = source_provenance(args.source_root, hashes)
+        binary_sha = file_sha(args.rust_bin) if args.rust_bin else None
+        print(json.dumps({"source_revision": revision, "rust_binary_sha256": binary_sha,
+                          "reference_source_sha256": hashes, "extracted_reference_sha256": ref_sha}))
         py = [sys.executable, "-I", str(HERE / "standalone_core_python.py")]
         rust = [str(args.rust_bin.resolve())] if args.rust_bin else None
         count = 4 if args.self_test else args.rows
         for family in ("message", "contact", "search"):
             for unique in (False, True):
+                if args.self_test:
+                    for sample_unique in (False, True):
+                        sample = fixture(family, 20, sample_unique)["requests"]
+                        distinct = {canonical((x["operation"], x["input"])) for x in sample}
+                        assert (len(distinct) == len(sample)) is sample_unique
                 path = temp / f"{family}-{int(unique)}.json"
                 path.write_bytes(canonical(fixture(family, count, unique)))
                 if args.self_test:
@@ -183,6 +211,7 @@ def main():
                     if len({s["output_sha256"] for s in all_samples}) != 1:
                         raise AssertionError("ordered output parity mismatch")
                     print(json.dumps({"boundary": "standalone prepared pure-command process",
+                        "source_revision": revision, "rust_binary_sha256": binary_sha,
                         "family": family, "workload": "unique" if unique else "repeated",
                         "fixture_sha256": sha(path.read_bytes()), "repeat": repeat,
                         "request_count": all_samples[0]["report"]["request_count"],
@@ -190,6 +219,8 @@ def main():
                         "samples": {name: [{"wall_ns": item["wall_ns"], "peak_rss_kib": item["peak_rss_kib"],
                             **{key: item["report"][key] for key in ("parse_ns", "execute_ns", "serialize_ns")}}
                             for item in values] for name, values in samples.items()}}))
+        if binary_sha is not None and file_sha(args.rust_bin) != binary_sha:
+            raise AssertionError("Rust binary changed during benchmark")
         if args.self_test:
             print("standalone Python fixture/extraction/process contract: PASS; no Rust run or performance claim")
 
