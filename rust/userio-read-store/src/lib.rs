@@ -24,6 +24,9 @@ mod secretary_schema_migration;
 // Private rollback-only ordinary startup prefix observation.
 #[allow(dead_code)]
 mod ordinary_schema_prefix;
+// Unactivated fixed ordinary base table creation; no writable initializer.
+#[allow(dead_code)]
+mod ordinary_message_base_schema;
 // Private primary MCP stored list body, no authority or route activation.
 #[allow(dead_code)]
 mod mcp_channels_list;
