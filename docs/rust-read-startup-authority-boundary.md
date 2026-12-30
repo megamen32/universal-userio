@@ -70,6 +70,13 @@ No production producer for that witness is present: the existing synthetic
 tests alone build it from test-owned files. The check is not independent
 open-descriptor inode verification or protection against a malicious authorized
 directory writer. The actual deployment custody proof remains mandatory.
-This candidate has no required-schema inspector; even successful header
-access keeps the store/schema, admission and bound-effects requirements
-Unverified. No owner, route, readiness or authority is constructed.
+The reviewed core schema inspector now runs in this composition on the
+same newly opened read-only connection after enabling and checking its
+connection-local query_only restriction. It reads only fixed metadata for
+the eleven already implemented core-read tables, within a read snapshot,
+and rechecks the witnessed DB path afterward. A complete schema report
+removes only the store/schema prerequisite from the startup diagnostic;
+missing, incompatible or unavailable metadata keeps it missing.
+Admission and same-store effects remain independently unverified even
+if the schema is complete. Readiness is always Unverified. No owner,
+route, readiness or authority is constructed.

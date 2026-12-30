@@ -1,6 +1,9 @@
 use super::super::{select_startup, DATABASE, RELEASE};
 use super::*;
-use crate::core_read_dependency_plan::ReadCoreRequirement;
+use crate::{
+    core_read_dependency_plan::ReadCoreRequirement,
+    core_read_schema::{ReadSchemaIssue, ReadSchemaTable},
+};
 use rusqlite::Connection;
 use serde_json::json;
 use std::{
@@ -40,6 +43,19 @@ impl Fixture {
             "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('fictional');",
         )
         .unwrap();
+        drop(db);
+        path
+    }
+
+    fn schema_database(&self, name: &str, changes: &str) -> PathBuf {
+        let path = self.0.join(name);
+        let db = Connection::open(&path).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/core_read_schema.json")).unwrap();
+        for table in fixture.as_array().unwrap() {
+            db.execute_batch(table["ddl"].as_str().unwrap()).unwrap();
+        }
+        db.execute_batch(changes).unwrap();
         drop(db);
         path
     }
@@ -223,4 +239,63 @@ fn absent_mismatched_uncustodied_unsafe_or_changed_path_refuses_before_success()
         compose_startup(&config, Some(missing)),
         Err(StartupCompositionError::PathUnavailable)
     ));
+}
+
+#[test]
+fn actual_required_schema_is_one_observed_prerequisite_only() {
+    let dir = Fixture::new();
+    let db = dir.schema_database("core.sqlite", "");
+    let before = fs::read(&db).unwrap();
+    let config = selected(db.to_str().unwrap(), None);
+    let opened = compose_startup(&config, Some(proof(&config, &db, None, None))).unwrap();
+    assert!(opened.schema().unwrap().issues().is_empty());
+    assert_eq!(
+        opened.diagnostic().missing(),
+        &[
+            ReadCoreRequirement::AdmissionBoundary,
+            ReadCoreRequirement::SameStoreReadEffects,
+        ]
+    );
+    assert_eq!(opened.dependency_state(), ReadDependencyState::Unverified);
+    assert_eq!(
+        opened.diagnostic().dependency_state(),
+        ReadDependencyState::Unverified
+    );
+    let connection = &opened.dependencies().store().connection;
+    assert!(connection.is_readonly("main").unwrap());
+    assert!(connection
+        .query_row("PRAGMA query_only", [], |r| r.get::<_, bool>(0))
+        .unwrap());
+    assert!(connection
+        .execute_batch("CREATE TEMP TABLE forbidden(value TEXT);")
+        .is_err());
+    drop(opened);
+    assert_eq!(fs::read(&db).unwrap(), before);
+
+    // Low-level open alone is not the selected private query-only witness.
+    let unbound_config = selected(db.to_str().unwrap(), Some(Path::new("")));
+    let unbound =
+        crate::read_startup_dependencies::open_read_dependencies(unbound_config.config()).unwrap();
+    assert_eq!(
+        observe_selected_core_schema(&unbound),
+        Err(ReadSchemaUnavailable::MetadataUnavailable)
+    );
+}
+
+#[test]
+fn missing_or_incompatible_required_schema_keeps_store_requirement_missing() {
+    let dir = Fixture::new();
+    for (name, change, expected) in [
+        ("missing.sqlite", "DROP TABLE user_preferences", ReadSchemaIssue::MissingTable(ReadSchemaTable::UserPreferences)),
+        ("collation.sqlite", "DROP TABLE user_preferences; CREATE TABLE user_preferences(user_id TEXT COLLATE NOCASE NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(user_id,key));", ReadSchemaIssue::IncompatibleTable(ReadSchemaTable::UserPreferences)),
+    ] {
+        let db = dir.schema_database(name,change);
+        let before = fs::read(&db).unwrap();
+        let config = selected(db.to_str().unwrap(),Some(Path::new("")));
+        let opened = compose_startup(&config,Some(proof(&config,&db,None,None))).unwrap();
+        assert_eq!(opened.schema().unwrap().issues(), &[expected]);
+        unverified(&opened);
+        drop(opened);
+        assert_eq!(fs::read(&db).unwrap(),before);
+    }
 }

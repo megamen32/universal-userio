@@ -104,5 +104,39 @@ def test_actual_selection_and_owned_readonly_path_metadata(tmp_path):
     assert alias.is_symlink() and alias.lstat().st_ino != before.st_ino
     source = (ROOT / "rust/userio-read-store/src/read_trusted_startup_composition.rs").read_text()
     assert "ReadDependencyState::Unverified" in source
-    assert "ReportedCoreReadFacts::default()" in source
+    assert "store_and_schema: matches!(&schema, Ok(facts) if facts.issues().is_empty())" in source
+    assert "admission_boundary: false" in source and "same_store_read_effects: false" in source
     assert "std::env::" not in source and "AdmittedOwner" not in source
+
+
+def test_selected_core_schema_metadata_on_same_owned_queryonly_connection(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from test_rust_core_read_schema_reference import fixture_database, reference_facts, readonly
+
+    env, (database, release) = old_selection()
+    for name, change, expected in [
+        ("core.sqlite", "", []),
+        ("missing.sqlite", "DROP TABLE user_preferences", [("missing_table", "user_preferences")]),
+        ("malformed.sqlite", "DROP TABLE user_preferences; CREATE TABLE user_preferences(user_id TEXT COLLATE NOCASE NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(user_id,key));",
+         [("incompatible_table", "user_preferences")]),
+    ]:
+        path = tmp_path / name
+        fixture_database(path, change)
+        env["environment"] = {"USERIO_DB_PATH": f" {name} ", "USERIO_RELEASE_FILE": ""}
+        assert eval(database, env) == name and eval(release, env) == ""
+        before = path.read_bytes()
+        with closing(readonly(tmp_path / eval(database, env))) as connection:
+            connection.execute("PRAGMA query_only=ON")
+            assert connection.execute("PRAGMA query_only").fetchone()[0] == 1
+            assert Path(connection.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()[0]) == path.resolve()
+            connection.execute("BEGIN")
+            assert reference_facts(connection) == expected
+            connection.commit()
+            try:
+                connection.execute("CREATE TEMP TABLE forbidden(value TEXT)")
+            except sqlite3.OperationalError:
+                pass
+            else:
+                raise AssertionError("query-only fixture accepted a temporary write")
+        assert path.read_bytes() == before

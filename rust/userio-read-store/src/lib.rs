@@ -105,6 +105,9 @@ mod read_process_startup;
 // Pure reported read-core prerequisites; never a readiness transition.
 #[allow(dead_code)]
 mod core_read_dependency_plan;
+// Metadata-only required core read schema facts on a read-only connection.
+#[allow(dead_code)]
+mod core_read_schema;
 // Private startup dependency opening; no readiness or listener transition.
 #[allow(dead_code)]
 mod read_startup_dependencies;

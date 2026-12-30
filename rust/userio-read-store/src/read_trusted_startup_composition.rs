@@ -8,6 +8,7 @@
 use super::ProcessSelectedReadStartup;
 use crate::{
     core_read_dependency_plan::{CoreReadDependencyPlan, ReportedCoreReadFacts},
+    core_read_schema::{ReadCoreSchemaFacts, ReadSchemaUnavailable},
     read_startup_config::ReadDependencyState,
     read_startup_dependencies::{open_selected_read_dependencies, OpenedReadDependencies},
 };
@@ -27,6 +28,7 @@ enum StartupCompositionError {
     PathIdentityChanged,
     DatabaseUnavailable,
     OpenedPathMismatch,
+    QueryOnlyUnavailable,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,6 +61,7 @@ struct TrustedStartupProvenance<'a> {
 struct PrivateOpenedStartup {
     dependencies: OpenedReadDependencies,
     diagnostic: CoreReadDependencyPlan,
+    schema: Result<ReadCoreSchemaFacts, ReadSchemaUnavailable>,
 }
 
 impl PrivateOpenedStartup {
@@ -68,6 +71,12 @@ impl PrivateOpenedStartup {
 
     fn diagnostic(&self) -> &CoreReadDependencyPlan {
         &self.diagnostic
+    }
+
+    /// Observed schema of the reviewed eleven core tables, not general
+    /// runtime schema, authority, bound effects, or readiness.
+    fn schema(&self) -> Result<&ReadCoreSchemaFacts, ReadSchemaUnavailable> {
+        self.schema.as_ref().map_err(|error| *error)
     }
 
     fn dependency_state(&self) -> ReadDependencyState {
@@ -143,6 +152,30 @@ fn revalidate(
     Ok(path)
 }
 
+/// Observe the same read-only connection under an actual SQLite read
+/// snapshot. query_only is a connection-local constraint, not a persistent
+/// DB write, migration, admission, or a caller-supplied boolean.
+fn observe_selected_core_schema(
+    dependencies: &OpenedReadDependencies,
+) -> Result<ReadCoreSchemaFacts, ReadSchemaUnavailable> {
+    let store = dependencies.store();
+    let db = &store.connection;
+    let unavailable = |_| ReadSchemaUnavailable::MetadataUnavailable;
+    if !db.is_readonly("main").map_err(unavailable)? {
+        return Err(ReadSchemaUnavailable::MainNotReadOnly);
+    }
+    let query_only: bool = db
+        .query_row("PRAGMA query_only", [], |r| r.get(0))
+        .map_err(unavailable)?;
+    if !query_only {
+        return Err(ReadSchemaUnavailable::MetadataUnavailable);
+    }
+    let snapshot = db.unchecked_transaction().map_err(unavailable)?;
+    let observed = store.inspect_core_read_schema();
+    snapshot.commit().map_err(unavailable)?;
+    observed
+}
+
 fn compose_startup(
     selection: &ProcessSelectedReadStartup,
     proof: Option<TrustedStartupProvenance<'_>>,
@@ -203,13 +236,36 @@ fn compose_startup(
         dependencies.discard_release_identity();
     }
 
-    // bf883 does not contain the later required-schema inspector. All
-    // mandatory requirements remain explicitly unverified, independently of
-    // the actual header/read-only connection or optional release result.
-    let diagnostic = CoreReadDependencyPlan::from_reports(ReportedCoreReadFacts::default());
+    // On this newly opened private connection, forbid even temporary
+    // writes before probing schema. This PRAGMA changes connection state
+    // only; the low-level existing open used by other callers is unchanged.
+    let db = &dependencies.store().connection;
+    db.execute_batch("PRAGMA query_only=ON;")
+        .map_err(|_| StartupCompositionError::QueryOnlyUnavailable)?;
+    let query_only: bool = db
+        .query_row("PRAGMA query_only", [], |r| r.get(0))
+        .map_err(|_| StartupCompositionError::QueryOnlyUnavailable)?;
+    if !query_only
+        || !db
+            .is_readonly("main")
+            .map_err(|_| StartupCompositionError::QueryOnlyUnavailable)?
+    {
+        return Err(StartupCompositionError::QueryOnlyUnavailable);
+    }
+
+    let schema = observe_selected_core_schema(&dependencies);
+    // Recheck the independently witnessed database identity after the schema
+    // observation, not just the preceding SQLite header/path query.
+    revalidate(config.database_path(), cwd, &proof.database)?;
+    let diagnostic = CoreReadDependencyPlan::from_reports(ReportedCoreReadFacts {
+        store_and_schema: matches!(&schema, Ok(facts) if facts.issues().is_empty()),
+        admission_boundary: false,
+        same_store_read_effects: false,
+    });
     Ok(PrivateOpenedStartup {
         dependencies,
         diagnostic,
+        schema,
     })
 }
 
