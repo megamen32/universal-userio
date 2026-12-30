@@ -1,4 +1,4 @@
-//! Private, disposable SQLite composition of existing draft edit and expiry.
+//! Test-only, private disposable SQLite composition of existing draft edit and expiry.
 //! No public constructor, production database or owner/expiry admission,
 //! migration, provider/model, send or external acknowledgement. The caller
 //! must supply both already verified exact draft and owner-wide expiry facts.
@@ -41,23 +41,44 @@ struct AdmittedDraftEdit<'a> {
     draft_id: &'a str,
 }
 
+/// Own a fresh SQLite private :memory: fixture. A blank database_list
+/// filename alone does not distinguish an ordinary temporary database or
+/// shared-cache memory URI. There is deliberately no conversion from an
+/// arbitrary Connection, and the containing module exists only for tests.
+struct DisposableDraftFixture {
+    connection: Connection,
+}
+
+impl DisposableDraftFixture {
+    fn new() -> rusqlite::Result<Self> {
+        Ok(Self {
+            connection: Connection::open_in_memory()?,
+        })
+    }
+}
+
 struct DraftEditEffect<'a> {
-    connection: &'a mut Connection,
+    fixture: &'a mut DisposableDraftFixture,
 }
 
 fn require_isolated_memory(connection: &Connection) -> Result<(), DraftEditEffectError> {
-    // This candidate must never perform writes on a configured or attached
-    // file database. The main and optional temp DB must both be in-memory
-    // with no attached schemas. No filesystem inspection or discovery.
+    // A temp table could shadow the unqualified queries in the existing
+    // expiry/edit. Reject even an empty temp/attached schema. This check is
+    // supplemental to fixture ownership, not a way to admit a connection.
     let mut statement = connection.prepare("PRAGMA database_list")?;
     let rows = statement.query_map([], |row| {
         Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
     })?;
+    let mut saw_main = false;
     for row in rows {
         let (name, file) = row?;
-        if !matches!(name.as_str(), "main" | "temp") || !file.is_empty() {
+        if saw_main || name != "main" || !file.is_empty() {
             return Err(DraftEditEffectError::NotIsolatedMemory);
         }
+        saw_main = true;
+    }
+    if !saw_main {
+        return Err(DraftEditEffectError::NotIsolatedMemory);
     }
     Ok(())
 }
@@ -76,14 +97,15 @@ impl DraftEditEffect<'_> {
         if !expiry.matches_owner(admitted.owner) {
             return Err(DraftEditEffectError::ExpiryScopeMismatch);
         }
-        require_isolated_memory(self.connection)?;
+        let connection = &mut self.fixture.connection;
+        require_isolated_memory(connection)?;
         // Existing expiry is a separate committed owner-wide transaction.
         // Its successful removal remains committed even if the later edit
         // is missing, not proposed, loses its CAS or fails commit.
-        apply_existing_owner_expiry(self.connection, expiry, admitted.owner, now)
+        apply_existing_owner_expiry(connection, expiry, admitted.owner, now)
             .map_err(DraftEditEffectError::Expiry)?;
 
-        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let selected: Option<(String, String, String)> = tx.query_row(
             "SELECT id,conversation_id,status FROM drafts WHERE user_id=?1 AND id=?2",
             params![admitted.owner.user_id(), admitted.draft_id],

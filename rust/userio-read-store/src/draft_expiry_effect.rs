@@ -34,6 +34,7 @@ pub(crate) struct AdmittedDraftExpiry<'a> {
 impl<'a> AdmittedDraftExpiry<'a> {
     /// An existing owner-wide token must bind to the exact admitted owner
     /// instance. This does not construct an expiry scope from an owner.
+    #[cfg(test)]
     pub(crate) fn matches_owner(&self, owner: &AdmittedOwner<'_>) -> bool {
         std::ptr::eq(self.owner, owner)
     }
@@ -48,6 +49,7 @@ impl<'a> AdmittedDraftExpiry<'a> {
 /// Compose the existing expiry effect only when the caller provides its
 /// already admitted owner-wide token for this exact owner. No new scope,
 /// listener, or writable runtime constructor.
+#[cfg(test)]
 pub(crate) fn apply_existing_owner_expiry(
     connection: &mut Connection,
     admitted: &AdmittedDraftExpiry<'_>,

@@ -4,8 +4,9 @@ use serde_json::{json, Value};
 
 const NOW: f64 = 300_000.0;
 
-fn fixture(case: &Value) -> Connection {
-    let db = Connection::open_in_memory().unwrap();
+fn fixture(case: &Value) -> DisposableDraftFixture {
+    let fixture = DisposableDraftFixture::new().unwrap();
+    let db = &fixture.connection;
     db.execute_batch(include_str!("../tests/fixtures/draft_edit_effect.sql"))
         .unwrap();
     if let Some(status) = case["target_status"].as_str() {
@@ -28,12 +29,12 @@ fn fixture(case: &Value) -> Connection {
         None => (),
         _ => panic!("unexpected case mode"),
     }
-    db
+    fixture
 }
 
 fn drafts(db: &Connection, owner: &str) -> Vec<Value> {
     let mut statement = db.prepare(
-        "SELECT id,body,status,outbox_receipt FROM drafts WHERE user_id=?1 ORDER BY id"
+        "SELECT id,body,status,outbox_receipt FROM main.drafts WHERE user_id=?1 ORDER BY id"
     ).unwrap();
     let rows = statement.query_map(params![owner], |r| {
         Ok(json!([r.get::<_, String>(0)?, r.get::<_, String>(1)?,
@@ -100,31 +101,31 @@ fn exact_existing_draft_edit_and_expiry_effect_on_disposable_memory() {
         let owner = AdmittedOwner::from_admission("owner-a").unwrap();
         let admitted = AdmittedDraftEdit { owner: &owner, draft_id: "fixture-draft" };
         let expiry = AdmittedDraftExpiry::for_synthetic_fixture(&owner);
-        let result = DraftEditEffect { connection: &mut db }.apply(
+        let result = DraftEditEffect { fixture: &mut db }.apply(
             &admitted, Some(&expiry), case["body"].as_str().unwrap(), NOW,
         );
-        assert!(db.is_autocommit(), "{}", case["name"]);
+        assert!(db.connection.is_autocommit(), "{}", case["name"]);
         assert_eq!(
             json!({
                 "response": response(result),
                 // Read the real committed synthetic state after returning,
                 // not the pure plan or a claimed rowcount.
-                "owner_drafts": drafts(&db, "owner-a"),
-                "owner_triage": triage(&db, "owner-a"),
-                "context_ids": context_ids(&db, "owner-a"),
-                "origin_ids": origin_ids(&db, "owner-a"),
-                "guard_count": db.query_row("SELECT COUNT(*) FROM fixture_child", [], |r| r.get::<_, i64>(0)).unwrap(),
+                "owner_drafts": drafts(&db.connection, "owner-a"),
+                "owner_triage": triage(&db.connection, "owner-a"),
+                "context_ids": context_ids(&db.connection, "owner-a"),
+                "origin_ids": origin_ids(&db.connection, "owner-a"),
+                "guard_count": db.connection.query_row("SELECT COUNT(*) FROM fixture_child", [], |r| r.get::<_, i64>(0)).unwrap(),
             }),
             case["expected"], "{}", case["name"]
         );
-        assert_eq!(json!(drafts(&db, "owner-b")), json!([
+        assert_eq!(json!(drafts(&db.connection, "owner-b")), json!([
             ["fixture-draft","foreign body","proposed","foreign receipt"],
         ]));
-        assert_eq!(json!(triage(&db, "owner-b")), json!([
+        assert_eq!(json!(triage(&db.connection, "owner-b")), json!([
             [1,"[\"fixture-draft\"]","fixture-draft","none"],
         ]));
-        assert_eq!(context_ids(&db, "owner-b"), vec!["fixture-draft"]);
-        assert_eq!(origin_ids(&db, "owner-b"), vec!["fixture-draft"]);
+        assert_eq!(context_ids(&db.connection, "owner-b"), vec!["fixture-draft"]);
+        assert_eq!(origin_ids(&db.connection, "owner-b"), vec!["fixture-draft"]);
     }
 }
 
@@ -139,9 +140,11 @@ fn missing_or_other_owner_expiry_fact_does_not_touch_either_owner() {
     let foreign = AdmittedOwner::from_admission("owner-b").unwrap();
     let admitted = AdmittedDraftEdit { owner: &owner, draft_id: "fixture-draft" };
     let foreign_expiry = AdmittedDraftExpiry::for_synthetic_fixture(&foreign);
-    let initial_owner = drafts(&db, "owner-a");
-    let initial_foreign = drafts(&db, "owner-b");
-    let mut effect = DraftEditEffect { connection: &mut db };
+    let same_id_other_instance = AdmittedOwner::from_admission("owner-a").unwrap();
+    let other_instance_expiry = AdmittedDraftExpiry::for_synthetic_fixture(&same_id_other_instance);
+    let initial_owner = drafts(&db.connection, "owner-a");
+    let initial_foreign = drafts(&db.connection, "owner-b");
+    let mut effect = DraftEditEffect { fixture: &mut db };
     assert!(matches!(
         effect.apply(&admitted, None, "  ", NOW),
         Err(DraftEditEffectError::Plan(DraftEditError::BodyRequired))
@@ -154,9 +157,13 @@ fn missing_or_other_owner_expiry_fact_does_not_touch_either_owner() {
         effect.apply(&admitted, Some(&foreign_expiry), "new", NOW),
         Err(DraftEditEffectError::ExpiryScopeMismatch)
     ));
-    assert_eq!(drafts(&db, "owner-a"), initial_owner);
-    assert_eq!(drafts(&db, "owner-b"), initial_foreign);
-    assert!(db.is_autocommit());
+    assert!(matches!(
+        effect.apply(&admitted, Some(&other_instance_expiry), "new", NOW),
+        Err(DraftEditEffectError::ExpiryScopeMismatch)
+    ));
+    assert_eq!(drafts(&db.connection, "owner-a"), initial_owner);
+    assert_eq!(drafts(&db.connection, "owner-b"), initial_foreign);
+    assert!(db.connection.is_autocommit());
 }
 
 #[test]
@@ -165,21 +172,53 @@ fn malformed_expiry_and_attached_memory_refuse_before_edit() {
     let owner = AdmittedOwner::from_admission("owner-a").unwrap();
     let admitted = AdmittedDraftEdit { owner: &owner, draft_id: "fixture-draft" };
     let expiry = AdmittedDraftExpiry::for_synthetic_fixture(&owner);
-    let initial_owner = drafts(&db, "owner-a");
-    db.execute("UPDATE workspace_triage SET draft_ids_json='invalid' WHERE user_id='owner-a'", []).unwrap();
+    let initial_owner = drafts(&db.connection, "owner-a");
+    db.connection.execute("UPDATE workspace_triage SET draft_ids_json='invalid' WHERE user_id='owner-a'", []).unwrap();
     assert!(matches!(
-        (DraftEditEffect { connection: &mut db }).apply(&admitted, Some(&expiry), "new", NOW),
+        (DraftEditEffect { fixture: &mut db }).apply(&admitted, Some(&expiry), "new", NOW),
         Err(DraftEditEffectError::Expiry(DraftExpiryError::InvalidDraftIds))
     ));
-    assert_eq!(drafts(&db, "owner-a"), initial_owner);
-    assert!(db.is_autocommit());
+    assert_eq!(drafts(&db.connection, "owner-a"), initial_owner);
+    assert!(db.connection.is_autocommit());
 
     // Even an extra in-memory attached schema is outside this isolated fixture.
-    db.execute_batch("ATTACH DATABASE ':memory:' AS other;").unwrap();
+    db.connection.execute_batch("ATTACH DATABASE ':memory:' AS other;").unwrap();
     assert!(matches!(
-        (DraftEditEffect { connection: &mut db }).apply(&admitted, Some(&expiry), "new", NOW),
+        (DraftEditEffect { fixture: &mut db }).apply(&admitted, Some(&expiry), "new", NOW),
         Err(DraftEditEffectError::NotIsolatedMemory)
     ));
-    assert_eq!(drafts(&db, "owner-a"), initial_owner);
-    assert!(db.is_autocommit());
+    assert_eq!(drafts(&db.connection, "owner-a"), initial_owner);
+    assert!(db.connection.is_autocommit());
+}
+
+#[test]
+fn fresh_disposable_fixture_owns_one_private_connection() {
+    let first = fixture(&fresh_case());
+    let second = DisposableDraftFixture::new().unwrap();
+    let count: i64 = second.connection.query_row(
+        "SELECT COUNT(*) FROM main.sqlite_schema WHERE name='drafts'", [], |r| r.get(0)
+    ).unwrap();
+    assert_eq!(count, 0);
+    assert!(!drafts(&first.connection, "owner-a").is_empty());
+}
+
+#[test]
+fn temp_shadow_refuses_before_either_expiry_or_edit() {
+    let mut db = fixture(&fresh_case());
+    let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+    let admitted = AdmittedDraftEdit { owner: &owner, draft_id: "fixture-draft" };
+    let expiry = AdmittedDraftExpiry::for_synthetic_fixture(&owner);
+    let initial_owner = drafts(&db.connection, "owner-a");
+    db.connection.execute_batch("CREATE TEMP TABLE drafts AS SELECT * FROM main.drafts").unwrap();
+    assert!(matches!(
+        (DraftEditEffect { fixture: &mut db }).apply(&admitted, Some(&expiry), "new", NOW),
+        Err(DraftEditEffectError::NotIsolatedMemory)
+    ));
+    assert_eq!(drafts(&db.connection, "owner-a"), initial_owner);
+    let count: i64 = db.connection.query_row(
+        "SELECT COUNT(*) FROM temp.drafts WHERE user_id='owner-a' AND status='proposed'",
+        [], |r| r.get(0)
+    ).unwrap();
+    assert_eq!(count, 2);
+    assert!(db.connection.is_autocommit());
 }

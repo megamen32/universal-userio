@@ -91,6 +91,42 @@ def test_exact_existing_draft_edit_and_expiry_effect_reference():
         assert reference(case) == case["expected"], case["name"]
 
 
+def test_empty_database_filename_does_not_prove_disposable_isolation():
+    from contextlib import closing
+    from uuid import uuid4
+
+    shared = f"file:synthetic-draft-{uuid4().hex}?mode=memory&cache=shared"
+    with closing(sqlite3.connect(shared, uri=True)) as first, closing(
+        sqlite3.connect(shared, uri=True)
+    ) as second:
+        first.execute("CREATE TABLE fixture(value TEXT)")
+        first.execute("INSERT INTO fixture VALUES ('synthetic')")
+        first.commit()
+        assert first.execute("PRAGMA database_list").fetchall() == [(0, "main", "")]
+        assert second.execute("SELECT value FROM fixture").fetchall() == [("synthetic",)]
+    with closing(sqlite3.connect(":memory:")) as private:
+        private.execute("CREATE TABLE drafts(value TEXT)")
+        private.execute("INSERT INTO drafts VALUES ('main fixture')")
+        private.execute("CREATE TEMP TABLE drafts(value TEXT)")
+        private.execute("INSERT INTO temp.drafts VALUES ('shadow fixture')")
+        aliases = private.execute("PRAGMA database_list").fetchall()
+        assert all(not filename for _, _, filename in aliases)
+        assert private.execute("SELECT value FROM drafts").fetchone()[0] == "shadow fixture"
+        assert private.execute("SELECT value FROM main.drafts").fetchone()[0] == "main fixture"
+
+
+def test_edit_composition_and_raw_expiry_wrapper_are_test_only():
+    read_store = ROOT / "rust/userio-read-store/src"
+    lib = (read_store / "lib.rs").read_text()
+    effect = (read_store / "draft_edit_effect.rs").read_text()
+    expiry = (read_store / "draft_expiry_effect.rs").read_text()
+    assert "#[cfg(test)]\nmod draft_edit_effect;" in lib
+    assert "connection: Connection::open_in_memory()?" in effect
+    assert "fixture: &'a mut DisposableDraftFixture" in effect
+    assert 'name != "main"' in effect
+    assert "#[cfg(test)]\npub(crate) fn apply_existing_owner_expiry(" in expiry
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--write-fixture"]:
         path = FIXTURES / "draft_edit_effect_cases.json"
