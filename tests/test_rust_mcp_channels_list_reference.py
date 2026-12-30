@@ -1,0 +1,85 @@
+"""Actual primary legacy MCP channels.list on a fictional read-only DB."""
+import json
+import sqlite3
+import os
+from pathlib import Path
+from threading import RLock
+from types import SimpleNamespace
+from unittest.mock import patch
+from universal_userio.contracts import UserPrincipal
+from universal_userio.mcp_surface import UserIOMcpSurface
+from universal_userio.mcp_transport import json_rpc_response
+from universal_userio.store import SQLiteUserIOStore
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "rust/userio-read-store/tests/fixtures"
+SOURCE = ROOT / "rust/userio-read-store/src/mcp_channels_list.rs"
+
+
+def fixture():
+    store = SQLiteUserIOStore.__new__(SQLiteUserIOStore)
+    store._lock = RLock()
+    store._in_memory = True
+    store._core_read_evaluator = None
+    store._connection = sqlite3.connect(":memory:")
+    store._connection.row_factory = sqlite3.Row
+    store._connection.executescript((FIXTURES / "mcp_channels_list.sql").read_text())
+    store.capability_enabled = lambda capability, **kw: capability == "read" and kw.get("user_id") == "a"
+    return store
+
+
+def reference(arguments, *, read_only=False):
+    store = fixture()
+    principal = UserPrincipal("a", "fixture", "owner", read_only=read_only)
+    surface = UserIOMcpSurface(store, SimpleNamespace(), principal=principal)
+    dispatch = surface.dispatch
+    observed = []
+    def capture(name, args, **kw):
+        if name == "tools/call":
+            observed.append(args["arguments"])
+        return dispatch(name, args, **kw)
+    try:
+        with patch.dict(os.environ, {}, clear=True), patch.object(surface, "dispatch", side_effect=capture):
+            reply = json_rpc_response(surface, {"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"userio.channels.list","arguments":arguments}}, principal=principal)
+        return {"normalized":observed[0] if observed else None,"body":reply["result"]["structuredContent"]}
+    finally:
+        store._connection.close()
+
+
+def observed_selection(normalized):
+    # Independent legacy dispatch primitives. We only create this observation
+    # for successful plain stored responses (not provider/account scope).
+    from universal_userio.mcp_surface import UserIOMcpSurface
+    from universal_userio.adapters import UnifiedChannels
+    channel = UserIOMcpSurface._optional(normalized, "channel")
+    with patch.dict(os.environ, {}, clear=True):
+        selected = UnifiedChannels(None, None, "a").adapter(channel).channel
+    allowed = None
+    if "conversation_ids" in normalized:
+        allowed = sorted({str(v).strip() for v in normalized["conversation_ids"] if str(v).strip()})
+    return {"source":selected,"limit":max(1,min(int(normalized.get("limit",100)),100)),
+            "ignored":sorted(UserIOMcpSurface._ignored_chats(normalized)),"allowed":allowed}
+
+
+def test_primary_legacy_mcp_channels_list_actual_response():
+    for case in json.loads((FIXTURES / "mcp_channels_list.json").read_text()):
+        assert reference(case["arguments"],read_only=case.get("read_only",False))==case["legacy"]
+        if "selection" in case:
+            assert observed_selection(case["legacy"]["normalized"]) == case["selection"]
+    source=SOURCE.read_text()
+    assert "project_private_mcp_channels_list" in source
+    assert ".conversations(" in source and "project_stored_chat_fields" in source
+    assert "AdmittedOwner::from_admission" not in source.split("#[cfg(test)]",1)[0]
+
+
+def test_actual_primary_list_filters_after_page_not_before():
+    first = reference({"channel":"telegram","limit":1})["body"]
+    assert [row["id"] for row in first["chats"]] == ["t-new"]
+    assert reference({"channel":"telegram","limit":1,"conversation_ids":["t-old"]})["body"] == {"ok":True,"chats":[]}
+    assert reference({"channel":"telegram","limit":1,"ignored_chats":["t-new"]})["body"] == {"ok":True,"chats":[]}
+    assert reference({"channel":"telegram","conversation_ids":[]})["body"] == {"ok":True,"chats":[]}
+    assert reference({"channel":"telegram","limit":1,"offset":99})["body"] == first
+    # Account filter is not implemented by legacy plain list; native does not
+    # claim narrowed access or silently remove this selection.
+    assert reference({"channel":"telegram","limit":1,"account_ref":"telegram:10"})["body"] == first

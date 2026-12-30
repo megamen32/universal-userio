@@ -9,6 +9,9 @@ use std::{path::Path, time::Duration};
 mod accounts;
 mod conversation_identity;
 mod conversations;
+// Private primary MCP stored list body, no authority or route activation.
+#[allow(dead_code)]
+mod mcp_channels_list;
 mod cursor_reads;
 mod message_history;
 mod message_reads;
