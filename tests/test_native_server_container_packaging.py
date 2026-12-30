@@ -304,6 +304,19 @@ def test_installed_inactive_executable_checker_never_runs_artifact(tmp_path):
         checker["check"](artifact)
 
 
+def test_native_server_compile_sources_are_exact_after_module_splits():
+    root = "rust/userio-native-server/"
+    paths = set(git(ROOT, "ls-files", root + "Cargo.toml", root + "Cargo.lock",
+                    root + "src").splitlines())
+    listed = {path for path in container_release.BACKEND_NATIVE_SERVER_HASH_PATHS
+              if path.startswith(root)}
+    assert paths == listed
+    for path in paths:
+        assert runtime_release.native_server_source(path)
+        assert path in container_release.BACKEND_REVISION_ADDED_SOURCES
+        assert container_release.backend_source_target(path) == "/opt/universal-userio/native-core-source/" + path
+
+
 def test_linked_read_store_compile_sources_are_exact_and_revision_gated(tmp_path):
     paths = set(git(ROOT, "ls-files", "rust/userio-read-store/Cargo.toml", "rust/userio-read-store/Cargo.lock", "rust/userio-read-store/src").splitlines())
     assert paths == set(container_release.BACKEND_NATIVE_READ_STORE_HASH_PATHS)
