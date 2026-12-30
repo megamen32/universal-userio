@@ -80,17 +80,40 @@ def matrix_project_room(evaluate, *, room_id, events, own_sender, include_own, l
             or type(result['messages']) is not list or type(result['consumed']) is not int
             or not len(result['messages']) <= result['consumed'] <= limit):
         raise CoreBindingError()
-    admitted = {(row['original'] if row['kind']=='replacement' else row['event_id'],
-                 row['sender'],row['body'])
-                for row in decoded if (row['kind']=='text' and row['body'] is not None)
-                or (row['kind']=='replacement' and row['original'] and row['body'])}
-    for row in result['messages']:
+    # Validate complete ordered input identity and the batch count before
+    # allowing the existing reader to advance its cursor. This is a result
+    # check, not a fallback projection or provider/room selection.
+    expected = []
+    consumed = 0
+    seen = set()
+    for item in decoded:
+        event_id = item['event_id']
+        if event_id and event_id in seen:
+            continue
+        if event_id:
+            seen.add(event_id)
+        if item['kind']=='other_event' or (not include_own and item['sender']==own_sender):
+            continue
+        if item['timestamp_invalid'] or item['kind']=='invalid_message':
+            raise CoreBindingError()  # a successful result is impossible
+        if item['kind']=='text' and item['body'] is not None:
+            projected_id = event_id
+        elif item['kind']=='replacement' and item['original'] and item['body']:
+            projected_id = item['original']
+        else:
+            continue
+        consumed += 1
+        if projected_id and item['sender']:
+            expected.append((projected_id,item['sender'],item['body']))
+    if result['consumed'] != consumed or len(result['messages']) != len(expected):
+        raise CoreBindingError()
+    for row, identity in zip(result['messages'], expected):
         if (type(row) is not dict
                 or set(row) != {'room_id','event_id','sender','body','received_at','direction'}
                 or row['room_id'] != room_id
                 or not all(type(row[key]) is str for key in ('room_id','event_id','sender','body','direction'))
                 or not row['event_id'] or not row['sender']
-                or (row['event_id'],row['sender'],row['body']) not in admitted
+                or (row['event_id'],row['sender'],row['body']) != identity
                 or row['direction'] != ('outgoing' if row['sender']==own_sender else 'incoming')
                 or (not include_own and row['sender']==own_sender) or not _finite(row['received_at'])):
             raise CoreBindingError()

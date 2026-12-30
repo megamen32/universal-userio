@@ -92,6 +92,34 @@ class ProjectionGlue(unittest.TestCase):
         with self.assertRaises(CoreBindingError):
             reader.poll('c1',data=sync_data([('r',{'events':[first,malformed]})]))
 
+    def test_matrix_injected_valid_messages_require_complete_ordered_projection(self):
+        def row(event_id):
+            return {'room_id':'r','event_id':event_id,'sender':'fixture-peer',
+                    'body':'synthetic','received_at':1.5,'direction':'incoming'}
+        data=sync_data([('r',{'events':[event('e1'),event('e2')]})])
+        for messages,consumed in (([],2),([row('e1'),row('e1')],2),
+                                  ([row('e2'),row('e1')],2),
+                                  ([row('e1'),row('e2')],3)):
+            with self.subTest(messages=messages,consumed=consumed):
+                def handle(operation,value):
+                    return {'messages':messages,'consumed':consumed}
+                reader=MatrixReader('https://fixture.invalid','fixture',('r',),'fixture-self',
+                                    runner=no_transport,projection_evaluator=evaluator(handle))
+                with self.assertRaises(CoreBindingError):
+                    reader.poll('c1',limit=3,data=data)
+
+        # A missing sender/ID consumes the legacy batch budget but projects
+        # nothing; duplicate and excluded own messages consume nothing.
+        valid=sync_data([('r',{'events':[event('e1'),event('e1'),event('e2','fixture-self'),
+                                         event(None),event('e3')]})])
+        def good(operation,value):
+            return {'messages':[row('e1'),row('e3')],'consumed':3}
+        reader=MatrixReader('https://fixture.invalid','fixture',('r',),'fixture-self',
+                            runner=no_transport,projection_evaluator=evaluator(good))
+        self.assertEqual(reader.poll('c1',limit=3,data=valid),
+                         MatrixReader('https://fixture.invalid','fixture',('r',),'fixture-self',
+                                      runner=no_transport).poll('c1',limit=3,data=valid))
+
     def test_yandex_project_existing_rows_and_no_extra_account_fields(self):
         expected=list(project(yandex_chat(),ACCOUNT,reconciliation=False))[0]
         def handle(operation,value):
