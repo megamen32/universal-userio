@@ -76,3 +76,42 @@ def test_default_configured_selector_once_after_existing_read():
 def test_installed_native_row_selection_matches_rollback():
     native=pytest.importorskip("_userio_core")
     assert invoke(native.evaluate)==invoke(None)
+
+def test_fixed_legacy_http_wire_unicode_timeout_status_and_timestamp():
+    # Fake bound runner, no actual network. This also anchors the Rust
+    # adapter's percent encoding and accepted status fixture against legacy.
+    seen=[]
+    class Response:
+        status=202
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def read(self):
+            return json.dumps({"messages":[{"id":"fixture","from":"fixture-sender","body":"雪",
+                "receivedAt":"2026-01-01T04:00:00+04:00","device_id":"fixture /雪?&+~"}]}).encode()
+    def runner(request,timeout):
+        seen.append((request.get_method(),request.selector,timeout,request.get_header("Content-type")))
+        return Response()
+    client=AndroidSmsGatewayClient("https://fixture.invalid","fixture",runner=runner,projection_evaluator=None)
+    rows=client.inbound(device_id="fixture /雪?&+~")
+    assert seen==[("GET","/v1/inbound?device_id=fixture%20%2F%E9%9B%AA%3F%26%2B~",8,"application/json")]
+    assert len(rows)==1 and rows[0].body=="雪" and rows[0].received_at==1767225600
+
+@pytest.mark.parametrize("status,body,error", [
+    (503,b'{}',"HTTP 503"),
+    (200,b'[]',"invalid JSON"),
+])
+def test_fixed_legacy_http_wire_rejects_status_and_nonobject(status,body,error):
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def read(self): return body
+    response=Response()
+    response.status=status
+    calls=[]
+    def runner(request,timeout):
+        calls.append((request.get_method(),request.selector,timeout))
+        return response
+    client=AndroidSmsGatewayClient("https://fixture.invalid","fixture",runner=runner,projection_evaluator=None)
+    with pytest.raises(RuntimeError,match=error):
+        client.inbound()
+    assert calls==[("GET","/v1/inbound",8)]
