@@ -61,6 +61,22 @@ pub(crate) fn whatsapp_project_summary(input: &Value) -> Result<Value, &'static 
     Ok(whatsapp::ChatSummary { id: id.to_owned() }.to_sdk_value())
 }
 
+pub(crate) fn whatsapp_project_summaries(input: &Value) -> Result<Value, &'static str> {
+    exact(input, &["chat_ids"])?;
+    let ids = input["chat_ids"]
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .map(|value| value.as_str().ok_or(INVALID))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::Array(
+        whatsapp::project_chat_summaries(ids)
+            .iter()
+            .map(whatsapp::ChatSummary::to_sdk_value)
+            .collect(),
+    ))
+}
+
 pub(crate) fn telegram_project_dialog(input: &Value) -> Result<Value, &'static str> {
     exact(
         input,

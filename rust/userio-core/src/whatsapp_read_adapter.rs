@@ -85,6 +85,18 @@ impl ChatSummary {
     }
 }
 
+/// First observed chat order, omitting empty IDs, as in the local SDK inbox.
+/// No drain, lookup, provider or content access is performed here.
+pub(crate) fn project_chat_summaries<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Vec<ChatSummary> {
+    let mut seen = BTreeSet::new();
+    ids.into_iter()
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .map(|id| ChatSummary { id: id.to_owned() })
+        .collect()
+}
+
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -210,15 +222,9 @@ where
 
     pub(crate) fn list_chats(&mut self) -> Result<Vec<ChatSummary>, ReadError<T::Error>> {
         self.poll()?;
-        let mut seen = BTreeSet::new();
-        Ok(self
-            .inbox
-            .iter()
-            .filter(|message| !message.chat_id.is_empty() && seen.insert(message.chat_id.clone()))
-            .map(|message| ChatSummary {
-                id: message.chat_id.clone(),
-            })
-            .collect())
+        Ok(project_chat_summaries(
+            self.inbox.iter().map(|message| message.chat_id.as_str()),
+        ))
     }
 
     pub(crate) fn read_chat(

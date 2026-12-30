@@ -50,6 +50,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("whatsapp.project_summaries") => match crate::telegram_whatsapp_projection_commands::whatsapp_project_summaries(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("telegram.project_dialog") => match crate::telegram_whatsapp_projection_commands::telegram_project_dialog(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

@@ -206,18 +206,17 @@ class WhatsAppChannel:
 
     async def list_chats(self) -> list[ChatSummary]:
         await self.poll()
+        evaluate = getattr(self, "_projection_evaluator", None)
+        if evaluate is not None:
+            from ..telegram_whatsapp_projection import whatsapp_project_summaries
+            return whatsapp_project_summaries(evaluate, (message.chat_id for message in self._inbox))
         chats: dict[str, ChatSummary] = {}
         for message in self._inbox:
             if message.chat_id and message.chat_id not in chats:
-                evaluate = getattr(self, "_projection_evaluator", None)
-                if evaluate is None:
-                    chats[message.chat_id] = ChatSummary(
-                        id=message.chat_id, title=message.chat_id, username=None,
-                        kind="dm", unread_count=0,
-                    )
-                else:
-                    from ..telegram_whatsapp_projection import whatsapp_project_summary
-                    chats[message.chat_id] = whatsapp_project_summary(evaluate, message.chat_id)
+                chats[message.chat_id] = ChatSummary(
+                    id=message.chat_id, title=message.chat_id, username=None,
+                    kind="dm", unread_count=0,
+                )
         return list(chats.values())
 
     async def read_chat(self, chat: ChatRef, limit: int | None = 100) -> list[ChatMessage]:
