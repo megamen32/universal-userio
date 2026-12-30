@@ -303,8 +303,7 @@ fn missing_or_incompatible_required_schema_keeps_store_requirement_missing() {
 #[test]
 fn same_proof_opened_schema_snapshot_enters_private_service_without_authority_or_ready() {
     use crate::{
-        owner_read_router::OwnerGetReply, private_read_service::PrivateReadService,
-        workspace_chat_policy::ReadCapabilityFact,
+        owner_read_router::OwnerGetReply, workspace_chat_policy::ReadCapabilityFact,
     };
     let dir = Fixture::new();
     for (name, change, expected_issue) in [
@@ -343,8 +342,16 @@ fn same_proof_opened_schema_snapshot_enters_private_service_without_authority_or
         // service assembly; no second configuration, DB open, or authority.
         // Query_only is connection-local and thus witnesses that the same
         // selected startup connection still backs the service.
-        let service = PrivateReadService::from_opened(startup.dependencies);
+        // Connection-local cache setting witnesses ownership handoff rather
+        // than merely opening another readonly handle to the same path.
+        startup.dependencies().store().connection.execute_batch("PRAGMA cache_size=37;").unwrap();
+        let runtime = startup.into_read_runtime().unwrap();
+        let service = runtime.service();
+        assert_eq!(runtime.dependency_state(), ReadDependencyState::Unverified);
+        assert_eq!(runtime.schema().unwrap().issues(), expected_issue.as_slice());
+        assert_eq!(runtime.diagnostic().dependency_state(), ReadDependencyState::Unverified);
         assert_eq!(service.dependency_state(), ReadDependencyState::Unverified);
+        assert_eq!(service.store().connection.query_row("PRAGMA cache_size", [], |r| r.get::<_,i64>(0)).unwrap(),37);
         let connection = &service.store().connection;
         assert!(connection.is_readonly("main").unwrap());
         assert!(connection.query_row("PRAGMA query_only", [], |r| r.get::<_,bool>(0)).unwrap());
@@ -363,7 +370,42 @@ fn same_proof_opened_schema_snapshot_enters_private_service_without_authority_or
                     if body == json!({"error":"read service unavailable"})
             ), "{target}");
         }
-        drop(service);
+        drop(runtime);
         assert_eq!(fs::read(&db).unwrap(), before);
     }
+}
+
+
+#[test]
+fn runtime_composition_requires_existing_exact_proof_and_rejects_lost_query_only() {
+    let dir = Fixture::new();
+    let db = dir.database("handoff.sqlite");
+    let other = dir.database("other.sqlite");
+    let original = fs::read(&db).unwrap();
+    let config = selected(db.to_str().unwrap(), Some(Path::new("")));
+    let separate = selected(db.to_str().unwrap(), Some(Path::new("")));
+    assert!(matches!(compose_read_runtime(&config,None),
+        Err(StartupCompositionError::ProvenanceUnavailable)));
+    assert!(matches!(compose_read_runtime(&config,Some(proof(&separate,&db,None,None))),
+        Err(StartupCompositionError::SelectionMismatch)));
+    assert!(matches!(compose_read_runtime(&config,Some(proof(&config,&other,None,None))),
+        Err(StartupCompositionError::SelectionMismatch)));
+    let runtime = compose_read_runtime(&config,Some(proof(&config,&db,None,None))).unwrap();
+    assert_eq!(runtime.dependency_state(),ReadDependencyState::Unverified);
+    let conn = &runtime.service().store().connection;
+    assert!(conn.is_readonly("main").unwrap());
+    assert!(conn.query_row("PRAGMA query_only",[],|row| row.get::<_,bool>(0)).unwrap());
+    assert!(conn.execute_batch("CREATE TEMP TABLE must_not_write (v TEXT);").is_err());
+    drop(runtime);
+    let startup = compose_startup(&config,Some(proof(&config,&db,None,None))).unwrap();
+    startup.dependencies().store().connection.execute_batch("PRAGMA query_only=OFF;").unwrap();
+    assert!(matches!(startup.into_read_runtime(),Err(StartupCompositionError::QueryOnlyUnavailable)));
+    let startup = compose_startup(&config,Some(proof(&config,&db,None,None))).unwrap();
+    // Only an in-memory synthetic attachment; the selected disk file is never
+    // written. Handoff must not carry a second unexpected database.
+    startup.dependencies().store().connection.execute_batch(
+        "ATTACH DATABASE ':memory:' AS fixture_attachment;"
+    ).unwrap();
+    assert!(matches!(startup.into_read_runtime(),Err(StartupCompositionError::OpenedPathMismatch)));
+    assert_eq!(fs::read(&db).unwrap(),original);
 }

@@ -9,6 +9,7 @@ use super::ProcessSelectedReadStartup;
 use crate::{
     core_read_dependency_plan::{CoreReadDependencyPlan, ReportedCoreReadFacts},
     core_read_schema::{ReadCoreSchemaFacts, ReadSchemaUnavailable},
+    private_read_service::PrivateReadService,
     read_startup_config::{ReadDependencyState, ReadStartupConfig},
     read_startup_dependencies::{open_selected_read_dependencies, OpenedReadDependencies},
 };
@@ -88,6 +89,33 @@ struct PrivateOpenedStartup {
     schema: Result<ReadCoreSchemaFacts, ReadSchemaUnavailable>,
 }
 
+/// Own the already selected and custody-checked read service for its lifetime.
+/// Schema diagnostics stay attached to that same opened dependency, not a
+/// second configuration/open. This is not a readiness or authority receipt.
+struct PrivateReadRuntime {
+    service: PrivateReadService,
+    diagnostic: CoreReadDependencyPlan,
+    schema: Result<ReadCoreSchemaFacts, ReadSchemaUnavailable>,
+}
+
+impl PrivateReadRuntime {
+    fn service(&self) -> &PrivateReadService {
+        &self.service
+    }
+
+    fn diagnostic(&self) -> &CoreReadDependencyPlan {
+        &self.diagnostic
+    }
+
+    fn schema(&self) -> Result<&ReadCoreSchemaFacts, ReadSchemaUnavailable> {
+        self.schema.as_ref().map_err(|error| *error)
+    }
+
+    fn dependency_state(&self) -> ReadDependencyState {
+        ReadDependencyState::Unverified
+    }
+}
+
 impl PrivateOpenedStartup {
     fn dependencies(&self) -> &OpenedReadDependencies {
         &self.dependencies
@@ -105,6 +133,38 @@ impl PrivateOpenedStartup {
 
     fn dependency_state(&self) -> ReadDependencyState {
         ReadDependencyState::Unverified
+    }
+
+    /// Consuming handoff into the existing private service. There is no
+    /// second path lookup/open, no raw-path constructor, and no inferred
+    /// owner admission. Recheck connection-local restrictions before transfer;
+    /// losing them cannot become a successful private service construction.
+    fn into_read_runtime(self) -> Result<PrivateReadRuntime, StartupCompositionError> {
+        let db = &self.dependencies.store().connection;
+        let unavailable = |_| StartupCompositionError::QueryOnlyUnavailable;
+        let query_only: bool = db
+            .query_row("PRAGMA query_only", [], |row| row.get(0))
+            .map_err(unavailable)?;
+        if !query_only || !db.is_readonly("main").map_err(unavailable)? {
+            return Err(StartupCompositionError::QueryOnlyUnavailable);
+        }
+        // A selected startup owns exactly its one main database. Do not
+        // carry unexpected attached databases through a private handoff.
+        let attachments: i64 = db
+            .query_row(
+                "SELECT count(*) FROM pragma_database_list WHERE name NOT IN ('main','temp')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(unavailable)?;
+        if attachments != 0 {
+            return Err(StartupCompositionError::OpenedPathMismatch);
+        }
+        Ok(PrivateReadRuntime {
+            service: PrivateReadService::from_opened(self.dependencies),
+            diagnostic: self.diagnostic,
+            schema: self.schema,
+        })
     }
 }
 
@@ -296,6 +356,17 @@ fn compose_startup(
         diagnostic,
         schema,
     })
+}
+
+/// Native composition seam for the eventual real trusted startup adapter.
+/// A positive custody proof has no production constructor in this repository.
+/// The existing selection proof is consumed once and all original path,
+/// SQLite and schema checks run before a private service can exist.
+fn compose_read_runtime(
+    selection: &ProcessSelectedReadStartup,
+    proof: Option<TrustedStartupProvenance<'_>>,
+) -> Result<PrivateReadRuntime, StartupCompositionError> {
+    compose_startup(selection, proof)?.into_read_runtime()
 }
 
 #[cfg(test)]
