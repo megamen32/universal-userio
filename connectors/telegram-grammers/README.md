@@ -228,3 +228,44 @@ reads the same title back. A lost reply stays `unknown` and is never sent
 again. Editing, closing, deleting and pinning topics are not implemented.
 `tests/forum_topics_mcp.py` drives the public MCP tools against the synthetic
 transport in `tests/forum_topics_transport`; it proves no real Telegram path.
+
+### Inline helper for interactive messages (opt-in)
+
+The `message.buttons` operation uses the **already running verified account
+actor**. Do not start another connector or copy the account's session. The
+existing [reusable MCP facade](../../rust/userio-mcp-facade/README.md) exposes one
+`message_buttons` tool. The connector does not advertise the operation unless
+the exact account already has reply permission and these settings are present:
+
+| Connector setting | Value |
+| --- | --- |
+| `USERIO_TELEGRAM_INLINE_ACCOUNT_REF` | Exact registered account reference |
+| `USERIO_TELEGRAM_INLINE_CHAT_ID` | Exact stored UserIO conversation ID |
+| `USERIO_TELEGRAM_INLINE_PEER_ID` | Exact native peer ID for that conversation |
+| `USERIO_TELEGRAM_INLINE_TOKEN_FILE` | Private runtime projection of the helper token from GPT Admin secrets, not the token itself |
+
+Use one dedicated BotFather bot with [inline mode](https://core.telegram.org/bots/inline)
+enabled, no webhook, and no competing Bot API polling consumer. The connector
+uses the existing private, persistent reply journal directory; retain
+`inline-buttons.sqlite` across restarts. The helper answers only the expected
+actor's matching inline query; text is published by the account with visible
+bot attribution, not by the helper. Initial binding is to one chat (Saved
+Messages, a private DM, or a basic group; not a broadcast or supergroup).
+
+For ExManager acceptance, first verify the live account binding and exclusive
+session owner, the helper binding above, and that the configured test chat
+contains no other people. In the facade grant `message.buttons` for that
+account only and allow at least 45 seconds for the provider call. Discover
+`message_buttons` with `tools/list`. Send a reminder with two buttons and one
+stable request ID. Look for the account sender, visible “via @bot” and both
+buttons in the chat and confirm the same `message_ref` using `mode: "status"`.
+Tap once. Poll with the prior cursor (initially 0), persist the event ID and
+advance using `next_cursor`. Check the returned send ID, selected button ID
+and message reference; polling after the consumed cursor must not return that
+tap again. Do not use a real recipient, bot token in a message, or a second
+account session for acceptance.
+
+Telegram references: [getInlineBotResults](https://core.telegram.org/method/messages.getInlineBotResults),
+[sendInlineBotResult](https://core.telegram.org/method/messages.sendInlineBotResult),
+[answerInlineQuery](https://core.telegram.org/bots/api#answerinlinequery),
+[CallbackQuery](https://core.telegram.org/bots/api#callbackquery).

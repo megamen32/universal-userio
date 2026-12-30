@@ -31,3 +31,4 @@ mod forum_http;
 mod typing;
 
 mod read_ack;
+mod inline_buttons;
