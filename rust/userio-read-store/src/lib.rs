@@ -35,6 +35,11 @@ mod verified_read_admission;
 // Private stage ordering only; actual trusted adapters remain mandatory.
 #[allow(dead_code)]
 mod principal_resolution;
+// Unactivated stored bearer verification and shared digest.
+#[allow(dead_code)]
+mod private_token_digest;
+#[allow(dead_code)]
+mod private_stored_token;
 // Private raw request composition; no public listener or credential admission.
 #[allow(dead_code)]
 mod verified_raw_read;

@@ -1,0 +1,180 @@
+use super::*;
+
+fn fixture() -> Connection {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+       CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
+       revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+       INSERT INTO users VALUES('fictional-owner','fixture','user');").unwrap();
+    db
+}
+
+fn insert(
+    db: &Connection,
+    id: &str,
+    bearer: &str,
+    kind: &str,
+    token_type: &str,
+    scope: Option<&str>,
+    refs: Option<&str>,
+    expiry: Option<f64>,
+) {
+    db.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,account_refs,expires_at)
+       VALUES(?1,'fictional-owner',?2,?3,?4,?5,?6,?7)",
+       params![id,credential_digest(bearer).as_slice(),kind,token_type,scope,refs,expiry]).unwrap();
+}
+
+#[test]
+fn fictional_bearer_matches_exact_metadata_never_raw_token_id() {
+    let db = fixture();
+    insert(
+        &db,
+        "fictional-id",
+        "fictional-only-input",
+        "personal",
+        "access",
+        Some("read_only"),
+        None,
+        None,
+    );
+    let matched = match_stored_bearer(&db, "fictional-only-input", 10.0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(matched.metadata().owner_id(), "fictional-owner");
+    assert_eq!(matched.metadata().username(), "fixture");
+    assert_eq!(matched.metadata().role(), "user");
+    assert_eq!(matched.metadata().token_id(), "fictional-id");
+    assert!(matches!(
+        matched.metadata().scope(),
+        Scope::PersonalReadOnly
+    ));
+    assert!(matched.still_matches(10.0).unwrap());
+    assert!(match_stored_bearer(&db, "fictional-id", 10.0)
+        .unwrap()
+        .is_none());
+    db.execute(
+        "UPDATE api_tokens SET revoked_at=11 WHERE id='fictional-id'",
+        [],
+    )
+    .unwrap();
+    assert!(!matched.still_matches(12.0).unwrap());
+    assert!(match_stored_bearer(&db, "fictional-only-input", 12.0)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn restricted_and_expiry_shapes_never_fall_back_to_owner() {
+    let db = fixture();
+    insert(
+        &db,
+        "meeting",
+        "fixture-meeting",
+        "personal",
+        "access",
+        Some("meeting_recording"),
+        None,
+        None,
+    );
+    insert(
+        &db,
+        "oauth",
+        "fixture-oauth",
+        "oauth",
+        "access",
+        Some("userio"),
+        None,
+        Some(20.0),
+    );
+    insert(
+        &db,
+        "refresh",
+        "fixture-refresh",
+        "oauth",
+        "refresh",
+        Some("userio"),
+        None,
+        None,
+    );
+    insert(
+        &db,
+        "mandate",
+        "fixture-mandate",
+        "task_mandate",
+        "access",
+        None,
+        None,
+        None,
+    );
+    assert!(matches!(
+        match_stored_bearer(&db, "fixture-meeting", 10.0)
+            .unwrap()
+            .unwrap()
+            .metadata()
+            .scope(),
+        Scope::MeetingRecorder
+    ));
+    let oauth = match_stored_bearer(&db, "fixture-oauth", 10.0)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(oauth.metadata().scope(), Scope::OAuthUserio));
+    assert!(!oauth.still_matches(20.0).unwrap());
+    for candidate in ["fixture-oauth", "fixture-refresh", "fixture-mandate"] {
+        assert!(match_stored_bearer(&db, candidate, 20.0).unwrap().is_none());
+    }
+}
+
+#[test]
+fn exact_grant_metadata_and_malformed_restrictions_fail_closed() {
+    let db = fixture();
+    let scoped = r#"[{"account_ref":"fictional-account","access":"read_only","chats":[{"conversation_id":"fictional-chat","access":"read_only"}],"telegram_admin":false}]"#;
+    insert(
+        &db,
+        "scoped",
+        "fixture-scoped",
+        "personal",
+        "access",
+        Some("scoped_messenger"),
+        Some(scoped),
+        None,
+    );
+    let matched = match_stored_bearer(&db, "fixture-scoped", 10.0)
+        .unwrap()
+        .unwrap();
+    let Scope::ScopedMessenger(grants) = matched.metadata().scope() else {
+        panic!("expected explicit scoped metadata")
+    };
+    assert_eq!(grants[0].account_ref, "fictional-account");
+    assert_eq!(
+        grants[0].chats.as_ref().unwrap()[0].conversation_id,
+        "fictional-chat"
+    );
+
+    // A changed scope requires a new verified receipt, not mutation of the old one.
+    db.execute(
+        "UPDATE api_tokens SET account_refs=?1 WHERE id='scoped'",
+        [r#"[{"account_ref":"fictional-account","access":"read_only","chats":null}]"#],
+    )
+    .unwrap();
+    assert!(!matched.still_matches(10.0).unwrap());
+    let missing_chats = r#"[{"account_ref":"fictional-account","access":"read_only"}]"#;
+    for (id, scope, data) in [
+        ("bad", "scoped_messenger", missing_chats),
+        ("unknown", "unknown", "[]"),
+    ] {
+        insert(
+            &db,
+            id,
+            id,
+            "personal",
+            "access",
+            Some(scope),
+            Some(data),
+            None,
+        );
+        assert!(matches!(
+            match_stored_bearer(&db, id, 10.0),
+            Err(StoredTokenError::UnsupportedMetadata)
+        ));
+    }
+}
