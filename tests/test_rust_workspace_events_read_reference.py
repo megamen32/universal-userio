@@ -40,3 +40,19 @@ def test_workspace_cursor_page_parity(owner, after, limit, ids, head, cursor):
         assert db.execute("SELECT COUNT(*) FROM messages WHERE seen_at IS NOT NULL").fetchone()[0] == 0
     finally:
         db.close()
+
+def test_native_verified_workspace_event_path_uses_existing_opened_store():
+    source = (NATIVE / "src/verified_raw_read.rs").read_text()
+    dispatch = source.split("pub(crate) fn serve_verified_raw_read_with_context", 1)[1]
+    dispatch = dispatch.split("fn verified_raw_request", 1)[0]
+    gate = dispatch.index("verified_raw_request(method, raw_target, fact)")
+    route = dispatch.index('if parsed.path == "/v1/workspace/events"')
+    call = dispatch.index("workspace_events_read::serve_workspace_events(")
+    assert gate < route < call
+    assert "let Some(opened) = context else {" in dispatch[route:call]
+    normalized_args = " ".join(dispatch[call:].split())
+    assert "opened.store(), method, raw_target, Some(&admission)" in normalized_args
+    # Reuse the standalone exact owner/read/query/cursor handler. No
+    # alternate authority, connector or public route is constructed here.
+    assert "VerifiedReadDecision::DirectOwner" not in dispatch
+    assert "AdmittedOwner::" not in dispatch

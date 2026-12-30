@@ -286,3 +286,208 @@ fn existing_owner_metadata_preferences_reach_the_same_verified_native_store() {
         assert_eq!(fs::read(&db).unwrap(), before);
     }
 }
+
+#[test]
+fn existing_workspace_event_ticket_reaches_same_readonly_native_store() {
+    let dir = Fixture::new();
+    let db = dir.database("opaque-workspace-events.sqlite");
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute_batch(include_str!("../tests/fixtures/workspace_events_read.sql"))
+        .unwrap();
+    drop(writer);
+    let before = fs::read(&db).unwrap();
+    let config = selected(db.to_str().unwrap(), None);
+    let runtime = compose_read_runtime(&config, Some(proof(&config, &db, None, None))).unwrap();
+    let enabled = VerifiedCapabilityMask {
+        read: true,
+        send: false,
+        download: false,
+    };
+
+    for (owner, after, limit, ids, head, cursor) in [
+        ("owner-a", 0, 2, vec![1, 3], 9, 3),
+        ("owner-a", 3, 100, vec![4], 9, 4),
+        ("owner-a", 4, 100, vec![], 9, 4),
+        ("owner-a", 99, 1, vec![], 9, 99),
+        ("owner-b", 0, 100, vec![2], 10, 2),
+        ("missing", 0, 100, vec![], 0, 0),
+    ] {
+        let owner = AdmittedOwner::from_admission(owner).unwrap();
+        let after_text = after.to_string();
+        let limit_text = limit.to_string();
+        let pairs = [
+            ("after", after_text.as_str()),
+            ("limit", limit_text.as_str()),
+        ];
+        let raw = format!("/v1/workspace/events?after={after}&limit={limit}");
+        let fact = VerifiedRawReadFact::from_existing_authority(
+            "GET",
+            &raw,
+            VerifiedReadDecision::DirectOwner {
+                owner: &owner,
+                capabilities: enabled,
+                target: VerifiedOwnerTarget::WorkspaceEvents {
+                    raw_target: &raw,
+                    query: &pairs,
+                },
+            },
+        );
+        let reply = runtime.serve_verified(Some(runtime.bind_verified_request(fact)));
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body["schema"], "universal.workspace-events.v1");
+        assert_eq!(reply.body["head"], head);
+        assert_eq!(reply.body["cursor"], cursor);
+        let got_ids: Vec<_> = reply.body["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["seq"].as_i64().unwrap())
+            .collect();
+        assert_eq!(got_ids, ids);
+        if after == 0 && head == 9 {
+            assert_eq!(
+                reply.body["events"][0],
+                json!({
+                    "seq":1,"source":"fixture","message_id":"m1","conversation_id":"direct",
+                    "sender":"fictional sender","body":"fictional body","received_at":1.25,
+                    "direction":"incoming","sender_is_bot":1,
+                    "route_id":"route","account_ref":"account","peer_id":"peer",
+                    "conversation_kind":"direct"
+                })
+            );
+        }
+    }
+
+    let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+    let raw = "/v1/workspace/events?limit=1";
+    let pairs = [("limit", "1")];
+    let wrong_pairs = [("limit", "2")];
+    for (target, capabilities, code) in [
+        (
+            VerifiedOwnerTarget::WorkspaceEvents {
+                raw_target: raw,
+                query: &pairs,
+            },
+            VerifiedCapabilityMask {
+                read: false,
+                ..enabled
+            },
+            "read_capability_disabled",
+        ),
+        (
+            VerifiedOwnerTarget::WorkspaceEvents {
+                raw_target: "/v1/workspace/events?limit=2",
+                query: &pairs,
+            },
+            enabled,
+            "forbidden",
+        ),
+        (
+            VerifiedOwnerTarget::WorkspaceEvents {
+                raw_target: raw,
+                query: &wrong_pairs,
+            },
+            enabled,
+            "forbidden",
+        ),
+        (VerifiedOwnerTarget::Runtime, enabled, "forbidden"),
+    ] {
+        let fact = VerifiedRawReadFact::from_existing_authority(
+            "GET",
+            raw,
+            VerifiedReadDecision::DirectOwner {
+                owner: &owner,
+                capabilities,
+                target,
+            },
+        );
+        assert_eq!(
+            runtime.serve_verified(Some(runtime.bind_verified_request(fact))),
+            NativeReadReply {
+                status: 403,
+                body: json!({"error":code})
+            }
+        );
+    }
+    let invalid = "/v1/workspace/events?after=-1";
+    let invalid_pairs = [("after", "-1")];
+    let bad_cursor = VerifiedRawReadFact::from_existing_authority(
+        "GET",
+        invalid,
+        VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: enabled,
+            target: VerifiedOwnerTarget::WorkspaceEvents {
+                raw_target: invalid,
+                query: &invalid_pairs,
+            },
+        },
+    );
+    assert_eq!(
+        runtime.serve_verified(Some(runtime.bind_verified_request(bad_cursor))),
+        NativeReadReply {
+            status: 400,
+            body: json!({"error":"invalid workspace event cursor or limit"})
+        }
+    );
+    let unverified = VerifiedRawReadFact::from_existing_authority(
+        "GET",
+        raw,
+        VerifiedReadDecision::Refused(VerifiedOuterRefusal::Unauthorized),
+    );
+    assert_eq!(
+        runtime.serve_verified(Some(runtime.bind_verified_request(unverified))),
+        NativeReadReply {
+            status: 401,
+            body: json!({"error":"unauthorized"})
+        }
+    );
+    assert_eq!(runtime.serve_verified(None).status, 503);
+
+    // A ticket for this exact already-opened handle cannot be replayed into
+    // even a second legitimate handle to the same disposable fixture file.
+    let other = compose_read_runtime(&config, Some(proof(&config, &db, None, None))).unwrap();
+    let fact = VerifiedRawReadFact::from_existing_authority(
+        "GET",
+        raw,
+        VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: enabled,
+            target: VerifiedOwnerTarget::WorkspaceEvents {
+                raw_target: raw,
+                query: &pairs,
+            },
+        },
+    );
+    assert_eq!(
+        other.serve_verified(Some(runtime.bind_verified_request(fact))),
+        NativeReadReply {
+            status: 403,
+            body: json!({"error":"forbidden"})
+        }
+    );
+    assert_eq!(runtime.dependency_state(), ReadDependencyState::Unverified);
+    assert!(runtime
+        .service()
+        .store()
+        .connection
+        .is_readonly("main")
+        .unwrap());
+    assert_eq!(
+        runtime
+            .service()
+            .store()
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE seen_at IS NOT NULL",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+        0
+    );
+    drop(other);
+    drop(runtime);
+    assert_eq!(fs::read(&db).unwrap(), before);
+}
