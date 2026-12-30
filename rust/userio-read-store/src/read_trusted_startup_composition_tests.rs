@@ -1,4 +1,4 @@
-use super::super::{select_startup, DATABASE, RELEASE};
+use super::super::{select_startup, DATABASE, IMAGE_MODEL, RELEASE, TEXT_MODEL};
 use super::*;
 #[path = "read_runtime_reading_preference_tests.rs"]
 mod reading_preference;
@@ -85,6 +85,7 @@ fn selected(database: &str, release: Option<&Path>) -> ProcessSelectedReadStartu
     select_startup(|name| match name {
         DATABASE => Some(OsString::from(database)),
         RELEASE => release.map(|p| p.as_os_str().to_owned()),
+        TEXT_MODEL | IMAGE_MODEL => None,
         _ => panic!("unexpected non-secret selection"),
     })
     .unwrap()

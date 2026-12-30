@@ -34,9 +34,9 @@ impl PrivateReadService {
     /// Construct both actual public read effects from this instance's store.
     /// The capability fact must be supplied by the existing verified owner
     /// decision, never inferred from request fields or database rows.
-    /// Only existing literal list/accounts and reading preference paths
-    /// receive these dependencies. Reading metadata uses only the same
-    /// opened store; it does not call list or phone effects. Recognizing the
+    /// Only existing literal list/accounts and verified owner metadata
+    /// preference paths receive these dependencies. Preference metadata
+    /// uses only the same opened store, not list or phone effects. Recognizing the
     /// raw route is not admission: the exact verified raw and decoded checks
     /// still run inside the unchanged service. Unsupported paths keep absent
     /// dependencies and independent runtime metadata behavior.
@@ -53,7 +53,12 @@ impl PrivateReadService {
         if method != "GET"
             || !matches!(
                 path,
-                "/v1/conversations" | "/v1/accounts" | "/v1/preferences/reading"
+                "/v1/conversations"
+                    | "/v1/accounts"
+                    | "/v1/preferences/reading"
+                    | "/v1/preferences/ai"
+                    | "/v1/preferences/send"
+                    | "/v1/preferences/capabilities"
             )
         {
             return self.serve(

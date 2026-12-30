@@ -13,7 +13,10 @@ def test_existing_verified_reading_route_has_exact_concrete_store_dependency():
     )
     assert guard, "existing literal concrete-route dependency guard missing"
     routes = re.findall(r'"([^"]+)"', guard.group(1))
-    assert set(routes) == {"/v1/conversations", "/v1/accounts", "/v1/preferences/reading"}
+    assert set(routes) == {
+        "/v1/conversations", "/v1/accounts", "/v1/preferences/reading",
+        "/v1/preferences/ai", "/v1/preferences/send", "/v1/preferences/capabilities",
+    }
     assert "Some(BoundReadEffects::for_existing_store(" in concrete
     handle = (ROOT / "read_trusted_startup_composition.rs").read_text()
     assert "std::ptr::eq(self, request.runtime)" in handle
