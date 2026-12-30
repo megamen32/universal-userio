@@ -4,6 +4,7 @@ Runs only after principal admission. No real permission, send or other
 capability effect is invoked or granted.
 """
 import ast
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -37,7 +38,11 @@ def test_owner_capability_preferences_python_reference():
                and ast.unparse(node.test) == "path == '/v1/preferences/capabilities'"]
     wrapper = ast.parse("def admitted_get(self, service, user_id, query):\n    pass\n").body[0]
     wrapper.body = branch.body
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper], type_ignores=[])),
+    reply_methods = [next(node for node in ast.walk(tree)
+                          if isinstance(node, ast.FunctionDef) and node.name == name)
+                     for name in ("_reply", "_send_auto_account_cookie")]
+    scope["json"] = json
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper] + reply_methods, type_ignores=[])),
                  "<existing admitted capability preferences GET>", "exec"), scope)
 
     db = sqlite3.connect(":memory:")
@@ -58,9 +63,33 @@ def test_owner_capability_preferences_python_reference():
                 SimpleNamespace(_store=store), case["owner"], parse_qs(case["query"]),
             )
             assert replies == [(200, {"capabilities": case["capabilities"]})], case
+            statuses, headers, body = [], [], io.BytesIO()
+            request = SimpleNamespace(wfile=body, send_response=statuses.append,
+                                      send_header=lambda k, v: headers.append((k, v)),
+                                      end_headers=lambda: None)
+            for name in ("_reply", "_send_auto_account_cookie"):
+                setattr(request, name, scope[name].__get__(request))
+            scope["admitted_get"](request, SimpleNamespace(_store=store),
+                                  case["owner"], parse_qs(case["query"]))
+            ordered = {"capabilities": {name: case["capabilities"][name] for name in
+                                        ("read", "subscribe", "download", "send")}}
+            expected = json.dumps(ordered, ensure_ascii=False).encode()
+            assert body.getvalue() == expected
+            assert statuses == [200]
+            assert headers == [("Content-Type", "application/json; charset=utf-8"),
+                               ("Content-Length", str(len(expected)))]
         assert [tuple(row) for row in db.execute("SELECT * FROM user_preferences")] == original
     finally:
         db.close()
+
+
+def test_private_transport_capability_renderer_is_bound_to_existing_read():
+    source = (ROOT / "rust/userio-read-store/src/private_read_response_parts.rs").read_text()
+    assert '"/v1/preferences/capabilities"' in source
+    assert '["read", "subscribe", "download", "send"]' in source
+    assert "serve_verified_raw_read(" in source
+    assert "complete_without_refusal(raw_target)" in source
+    assert "capabilities.len() != 4" in source
 
 
 if __name__ == "__main__":
