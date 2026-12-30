@@ -151,6 +151,76 @@ fn runtime_parts(reply: OwnerGetReply) -> ReadResponseProjection {
     ))
 }
 
+/// Existing SQL-selected analysis policy rows have exactly nine strings,
+/// two booleans and one integer revision. No float or null is in the
+/// supported shape; refuse both rather than invent Python float formatting.
+/// Explicit Python SQL/assignment order, UTF-8 scalar strings with the
+/// standard JSON string escapes. No general map or value encoder.
+fn analysis_policy_parts(reply: OwnerGetReply) -> ReadResponseProjection {
+    let OwnerGetReply::Handled { status, body } = reply else {
+        return ReadResponseProjection::NoResponseProjected;
+    };
+    let Some(object) = body.as_object() else {
+        return ReadResponseProjection::Unavailable;
+    };
+    // These are only the exact existing legacy route-local GET replies.
+    // Generic forbidden/unavailable errors are not outer auth refusals.
+    let known_error = match status {
+        403 => Some("read_capability_disabled"),
+        404 => Some("conversation not found"),
+        _ => None,
+    };
+    if let Some(reason) = known_error {
+        if object.len() == 1 && object.get("error").and_then(|v| v.as_str()) == Some(reason) {
+            return ReadResponseProjection::Response(json_parts(
+                status,
+                format!("{{\"error\": \"{reason}\"}}").into_bytes(),
+                None,
+            ));
+        }
+        return ReadResponseProjection::Unavailable;
+    }
+    let Some(policy) = object.get("analysis_policy").and_then(|v| v.as_object()) else {
+        return ReadResponseProjection::Unavailable;
+    };
+    if status != 200 || object.len() != 1 || policy.len() != 12 {
+        return ReadResponseProjection::Unavailable;
+    }
+    let mut fields = Vec::with_capacity(12);
+    for key in [
+        "conversation_id",
+        "source",
+        "account_ref",
+        "peer_id",
+        "chat_name",
+        "conversation_kind",
+        "action",
+        "reason",
+        "allowed",
+        "account_ai_disabled",
+        "effective_action",
+        "policy_revision",
+    ] {
+        let Some(value) = policy.get(key) else {
+            return ReadResponseProjection::Unavailable;
+        };
+        let encoded = match key {
+            "allowed" | "account_ai_disabled" => value.as_bool().map(|v| v.to_string()),
+            "policy_revision" => value.as_i64().filter(|v| *v >= 0).map(|v| v.to_string()),
+            _ => value.as_str().and_then(|v| serde_json::to_string(v).ok()),
+        };
+        let Some(encoded) = encoded else {
+            return ReadResponseProjection::Unavailable;
+        };
+        fields.push(format!("\"{key}\": {encoded}"));
+    }
+    ReadResponseProjection::Response(json_parts(
+        200,
+        format!("{{\"analysis_policy\": {{{}}}}}", fields.join(", ")).into_bytes(),
+        None,
+    ))
+}
+
 /// Consume the same verified raw fact and store dependencies as the existing
 /// service. The opaque request observations are from that very request;
 /// unknown/pending cookie or route effects refuse projection before reads.
@@ -197,9 +267,12 @@ where
             if !observations.complete_without_refusal(raw_target) {
                 return ReadResponseProjection::Unavailable;
             }
-            let runtime = raw_target.split('?').next() == Some("/v1/runtime");
+            let path = raw_target.split('?').next().unwrap_or("");
+            let runtime = path == "/v1/runtime";
+            let analysis_policy =
+                path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy");
             let preference = preference_key(raw_target);
-            if !runtime && preference.is_none() {
+            if !runtime && !analysis_policy && preference.is_none() {
                 return ReadResponseProjection::NoResponseProjected;
             }
             let reply = serve_verified_raw_read(
@@ -211,6 +284,8 @@ where
             );
             if runtime {
                 runtime_parts(reply)
+            } else if analysis_policy {
+                analysis_policy_parts(reply)
             } else if let Some(key) = preference {
                 preference_parts(key, reply)
             } else {
@@ -310,5 +385,45 @@ mod tests {
                 ReadResponseProjection::Unavailable
             );
         }
+    }
+    #[test]
+    fn analysis_policy_refuses_unproven_shape_and_errors() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/owner_analysis_policy_route.json"
+        ))
+        .unwrap();
+        let body = fixture[0]["python_response"]["body"].clone();
+        for (key, value) in [
+            ("chat_name", json!(null)),
+            ("reason", json!(7)),
+            ("policy_revision", json!(1.5)),
+            ("allowed", json!("true")),
+            ("policy_revision", json!(-1)),
+            ("extra", json!(false)),
+        ] {
+            let mut bad = body.clone();
+            bad["analysis_policy"][key] = value;
+            assert_eq!(
+                analysis_policy_parts(OwnerGetReply::Handled {
+                    status: 200,
+                    body: bad
+                }),
+                ReadResponseProjection::Unavailable
+            );
+        }
+        assert_eq!(
+            analysis_policy_parts(OwnerGetReply::Handled {
+                status: 403,
+                body: json!({"error":"forbidden"})
+            }),
+            ReadResponseProjection::Unavailable
+        );
+        assert_eq!(
+            analysis_policy_parts(OwnerGetReply::Handled {
+                status: 500,
+                body: json!({"error":"analysis policy unavailable"})
+            }),
+            ReadResponseProjection::Unavailable
+        );
     }
 }
