@@ -76,3 +76,23 @@ def test_attachment_page_and_revalidation_use_one_immutable_fact():
     assert matcher.index("!fact.capabilities.read || !fact.capabilities.download") < matcher.index(
         "self.connection.prepare"
     )
+
+def test_attachment_candidate_revalidation_requires_original_opened_store():
+    # Identical fixture rows in two independent stores do not prove that the
+    # candidate from one is valid evidence for the other. The actual SQL
+    # cannot distinguish them; the private identity gate must precede SQL.
+    with fixture() as original, fixture() as other:
+        case = CASES[0]
+        candidate = actual_page(original, case)[-1]
+        assert len(actual_page(original, case, candidate)) == 1
+        assert list(actual_page(original, case, candidate)[0]) == list(
+            actual_page(other, case, candidate)[0]
+        )
+    source = (ROOT / "rust/userio-read-store/src/search_attachment_exact.rs").read_text()
+    candidate = source.split("pub(crate) struct ScopedExactAttachmentCandidate", 1)[1].split("}", 1)[0]
+    assert "store: &'s ReadStore" in candidate
+    revalidation = source.split("fn revalidate_indexed_exact_attachment", 1)[1].split(
+        "fn attachment_matches", 1
+    )[0]
+    assert revalidation.index("std::ptr::eq(self, candidate.store)") < revalidation.index("attachment_matches")
+    assert revalidation.index("std::ptr::eq(fact, candidate.fact)") < revalidation.index("attachment_matches")
