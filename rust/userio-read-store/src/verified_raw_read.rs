@@ -515,6 +515,35 @@ mod tests {
             serve_verified_raw_read("GET", target, Some(fact), no_dependencies(), None),
             error(503, "read service unavailable")
         );
+        // The private wire projection consumes the same verified raw fact
+        // and existing synthetic release metadata, never a request map.
+        use super::private_read_response_parts::{serve_verified_read_response_parts, ReadResponseProjection, ResponseParts};
+        use crate::verified_read_admission::outer_refusal_envelope::OrdinaryGetObservations;
+        use crate::runtime_identity::ReleaseFileFacts;
+        let release = format!("{{\"schema_version\":1,\"commit\":\"{}\",\"manifest_sha256\":\"{}\"}}", "a".repeat(40), "b".repeat(64));
+        let verified = RuntimeIdentity::from_release_facts(Some(ReleaseFileFacts {
+            regular_file: true, mode: 0o644, reported_size: release.len() as u64, bytes: release.as_bytes(),
+        }));
+        let verified_body = format!("{{\"schema_version\": 1, \"commit\": \"{}\", \"manifest_sha256\": \"{}\", \"verified\": true}}", "a".repeat(40), "b".repeat(64));
+        for (identity, body) in [
+            (&identity, "{\"schema_version\": 1, \"commit\": null, \"manifest_sha256\": null, \"verified\": false}"),
+            (&verified, verified_body.as_str()),
+        ] {
+            let fact = VerifiedRawReadFact::from_existing_authority("GET", target, direct());
+            assert_eq!(serve_verified_read_response_parts(
+                "GET", target, Some(fact), &OrdinaryGetObservations::fictional_complete(target),
+                no_dependencies(), Some(identity),
+            ), ReadResponseProjection::Response(ResponseParts {
+                status: 200,
+                headers: vec![("Content-Type","application/json; charset=utf-8".into()), ("Content-Length",body.len().to_string())],
+                body: body.as_bytes().to_vec(),
+            }));
+        }
+        let fact = VerifiedRawReadFact::from_existing_authority("GET", target, direct());
+        assert_eq!(serve_verified_read_response_parts(
+            "GET", target, Some(fact), &OrdinaryGetObservations::fictional_complete(target),
+            no_dependencies(), None,
+        ), ReadResponseProjection::Unavailable);
         // Outer raw request binding remains exact despite query-independent metadata.
         let fact = VerifiedRawReadFact::from_existing_authority("GET", target, direct());
         assert_eq!(
