@@ -97,6 +97,7 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core-python/src/lib.rs',
     'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core/src/live_history_identity_plan.rs',
+    'rust/userio-core/src/guarded_delivery_resolution.rs',
     'rust/userio-core-python/src/message_projection.rs',
 )
 
@@ -127,6 +128,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
 BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core/src/live_history_identity_plan.rs',
+    'rust/userio-core/src/guarded_delivery_resolution.rs',
     'rust/userio-core-python/src/message_projection.rs',
     'connectors/telegram-grammers/src/history_page.rs',
     'connectors/telegram-grammers/src/contact_resolve.rs',
