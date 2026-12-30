@@ -9,6 +9,7 @@ use std::{path::Path, time::Duration};
 mod accounts;
 mod conversation_identity;
 mod message_history;
+mod read_contract;
 pub use conversation_identity::ConversationIdentity;
 
 /// An already-admitted owner, not a credential and not a new auth mechanism.
