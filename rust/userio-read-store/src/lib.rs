@@ -28,6 +28,8 @@ mod vk_captured_adapter;
 mod sms_read_adapter;
 pub mod whatsapp_captured_read;
 pub mod whatsapp_queue_read;
+#[cfg(unix)]
+pub mod himalaya_read_process;
 #[allow(dead_code)]
 mod sms_read_sdk_bridge;
 #[allow(dead_code)]
