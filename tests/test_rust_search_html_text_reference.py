@@ -7,7 +7,7 @@ import re
 from universal_userio.channels.gmail import html_to_accessible_text
 from universal_userio.search import _hit
 
-FIXTURE = Path(__file__).resolve().parents[1] / "rust/userio-core/tests/fixtures/search_html_text.json"
+FIXTURE = Path(__file__).resolve().parents[1] / "rust/userio-core/tests/fixtures"
 
 
 class Events(HTMLParser):
@@ -59,5 +59,6 @@ def actual(case):
 
 
 def test_native_search_html_text_reference():
-    for case in json.loads(FIXTURE.read_text()):
-        assert actual(case) == {key: case[key] for key in ("is_html", "events", "rendered")}, case["name"]
+    for filename in ("search_html_text.json", "search_html_text_edge_cases.json"):
+        for case in json.loads((FIXTURE / filename).read_text()):
+            assert actual(case) == {key: case[key] for key in ("is_html", "events", "rendered")}, case["name"]

@@ -280,9 +280,14 @@ mod tests {
     use serde_json::Value;
     #[test]
     fn exact_existing_fictional_reference_subset() {
-        let cases: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/search_html_text.json")).unwrap();
-        for case in cases.as_array().unwrap() {
+        let cases: Vec<Value> = [
+            include_str!("../tests/fixtures/search_html_text.json"),
+            include_str!("../tests/fixtures/search_html_text_edge_cases.json"),
+        ]
+        .into_iter()
+        .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
+        .collect();
+        for case in &cases {
             let result = prepare_native_search_snippet(
                 case["channel"].as_str().unwrap(),
                 case["body"].as_str().unwrap(),
