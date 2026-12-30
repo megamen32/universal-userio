@@ -22,6 +22,7 @@ mod accounts;
 mod events;
 mod format;
 mod links;
+mod lifecycle;
 mod login;
 mod media;
 mod notices;
