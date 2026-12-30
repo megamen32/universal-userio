@@ -79,6 +79,9 @@ mod oauth_refresh_plan;
 // Private lexical normalization only; no verified authority or listener.
 #[allow(dead_code)]
 mod bearer_header_text;
+// Private selection of parsed headers; no credential verification or grant.
+#[allow(dead_code)]
+mod request_credential_selection;
 // Private stage ordering only; actual trusted adapters remain mandatory.
 #[allow(dead_code)]
 mod principal_resolution;

@@ -90,6 +90,14 @@ def test_legacy_repeated_fields_are_first_value_but_candidate_refuses_ambiguity(
     raw_source=(ROOT/"rust/userio-read-store/src/request_credential_selection.rs").read_text()
     assert "AmbiguousAuthorization" in raw_source
     assert "eq_ignore_ascii_case" in raw_source
-    assert "raw_header_selection_drives_existing_lazy_stages_without_route_inference" in raw_source
+    fixture_source=(ROOT/"rust/userio-read-store/src/principal_verified_stage_tests.rs").read_text()
+    assert "raw_header_selection_drives_existing_lazy_stages_without_route_inference" in fixture_source
+    assert "use crate::request_credential_selection::{HeaderSelectionError, RequestCredentialSelection}" in fixture_source
+    library=(ROOT/"rust/userio-read-store/src/lib.rs").read_text()
+    assert "#[allow(dead_code)]\nmod request_credential_selection;" in library
+    production=raw_source.split("#[test]",1)[0]
+    assert "pub fn " not in production and "pub struct " not in production
+    code="\n".join(line for line in production.splitlines() if not line.lstrip().startswith("//"))
+    assert "AdmittedOwner" not in code and "VerifiedReadAdmission" not in code
     _,calls=observe(b"X-UserIO-Authenticated: 1\r\nX-UserIO-Proxy-Token: fictional-unresolved-proxy\r\n")
     assert calls==[("visitor",None)]
