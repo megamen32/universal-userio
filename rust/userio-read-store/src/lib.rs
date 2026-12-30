@@ -29,6 +29,9 @@ mod private_read_http;
 // Private target parser; no listener or request admission wiring.
 #[allow(dead_code)]
 mod private_read_target;
+// Pure post-verification web-session projection; no parser, hash or admission.
+#[allow(dead_code)]
+mod web_session_projection;
 // Private verified direct owner facts; no credential boundary or listener.
 #[allow(dead_code)]
 mod verified_read_admission;
