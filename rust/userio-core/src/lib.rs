@@ -53,6 +53,7 @@ mod connector_capabilities;
 pub mod contact_projection;
 mod context_budget;
 mod draft_formatting;
+pub mod draft_edit_transition;
 mod delivery_command;
 mod delivery_presentation;
 mod limits;
