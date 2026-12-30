@@ -35,6 +35,15 @@ the existing projection without constructing a session or scope. The actual
 native MAX client binding is still absent; the adapter cannot activate it,
 change permissions, or fall back to another client.
 
+The fixed native `bound_catalog` adapter composes the existing SDK catalog
+projection with one already-admitted logical catalog read at count 50. It
+requires explicit account-level catalog scope independently of history
+permission, rechecks it before effect, and accepts only already resolved
+title labels with provider-ordered rows. Existing marker ownership and
+participant-name resolution remain in the bound client; no new native
+contact discovery or account/session selection is added. Real client
+binding remains unactivated.
+
 Focused synthetic Rust tests:
 
 ```sh

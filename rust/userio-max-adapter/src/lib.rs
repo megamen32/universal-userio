@@ -9,6 +9,7 @@ use std::convert::Infallible;
 use time::OffsetDateTime;
 
 pub mod bound_history;
+pub mod bound_catalog;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadError<E = Infallible> {
