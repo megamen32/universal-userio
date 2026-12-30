@@ -18,6 +18,9 @@ mod search_hit_composition;
 // Private normalized lexical preparation; unsupported unindexed path refuses.
 #[allow(dead_code)]
 mod search_normalized_terms;
+// Private lexical tail; raw NFKC/full casefold remain external.
+#[allow(dead_code)]
+mod search_lexical_tail;
 #[allow(dead_code)]
 mod search_score;
 // Internal accessible HTML event projection; tokenizer not activated.
