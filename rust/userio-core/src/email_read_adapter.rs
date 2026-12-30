@@ -129,15 +129,22 @@ pub fn project_message<D>(row: EmailHistoryRow<D>) -> EmailChatMessage<D> {
 /// Preserve provider page order and the first occurrence of each nonempty
 /// sender, matching the insertion-ordered Python chat summary dictionary.
 pub fn project_chat_summaries<D>(rows: Vec<EmailHistoryRow<D>>) -> Vec<EmailChatSummary> {
+    project_sender_summaries(rows.into_iter().map(|row| row.sender))
+}
+
+/// Pure display summary projection without message bodies or attachment data.
+pub(crate) fn project_sender_summaries(
+    senders: impl IntoIterator<Item = String>,
+) -> Vec<EmailChatSummary> {
     let mut seen = HashSet::new();
     let mut summaries = Vec::new();
-    for row in rows {
-        if row.sender.is_empty() || !seen.insert(row.sender.clone()) {
+    for sender in senders {
+        if sender.is_empty() || !seen.insert(sender.clone()) {
             continue;
         }
         summaries.push(EmailChatSummary {
-            id: row.sender.clone(),
-            title: row.sender,
+            id: sender.clone(),
+            title: sender,
             username: None,
             kind: "dm",
             unread_count: 0,

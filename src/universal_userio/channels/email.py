@@ -455,6 +455,28 @@ def _native_email_read_message(row, first_attachment, evaluator) -> ChatMessage:
     return ChatMessage(**{**result, "date": date})
 
 
+def _native_email_chat_summaries(rows, evaluator) -> list[ChatSummary]:
+    """Project only sender display strings from the existing decoded page."""
+    from universal_userio.rust_core_binding import CoreBindingError, evaluate_result
+
+    senders = [str(row.get("sender") or "") for row in rows]
+    result = evaluate_result(evaluator, "adapter.email.list_chats", {"senders": senders})
+    expected_ids = set(senders) - {""}
+    if type(result) is not list or len(result) != len(expected_ids):
+        raise CoreBindingError()
+    seen = set()
+    for summary in result:
+        if (type(summary) is not dict
+                or set(summary) != {"id", "title", "username", "kind", "unread_count"}
+                or type(summary["id"]) is not str or summary["id"] not in expected_ids
+                or summary["id"] in seen or summary["title"] != summary["id"]
+                or summary["username"] is not None or summary["kind"] != "dm"
+                or type(summary["unread_count"]) is not int or summary["unread_count"] != 0):
+            raise CoreBindingError()
+        seen.add(summary["id"])
+    return [ChatSummary(**summary) for summary in result]
+
+
 # REMOVE_AFTER 2027-02-28: retire the Python direct email channel/account config path after
 # registered Rust mail capabilities preserve stable operator IDs, native readback and media parity.
 class EmailChannel:
@@ -564,6 +586,13 @@ class EmailChannel:
 
     async def list_chats(self) -> list[ChatSummary]:
         rows = await asyncio.to_thread(self._transport.fetch, limit=100)
+        if self._projection_evaluator is _CONFIGURED_PROJECTION:
+            from universal_userio.rust_core_binding import configured_read_evaluator
+            self._projection_evaluator = configured_read_evaluator()
+        if self._projection_evaluator is not None:
+            return _native_email_chat_summaries(rows, self._projection_evaluator)
+        # REMOVE_AFTER 2027-03-31: retain explicit Python summary rollback
+        # until the selected compiled adapter parity is accepted.
         chats: dict[str, ChatSummary] = {}
         for row in rows:
             sender = str(row.get("sender") or "")

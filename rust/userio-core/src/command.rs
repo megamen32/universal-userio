@@ -62,6 +62,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("adapter.email.list_chats") => match crate::mail_read_sdk_bridge::project_email_chat_summaries(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("telemost.order_metadata_times") => match crate::telemost_metadata_adapter::order_times_input(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

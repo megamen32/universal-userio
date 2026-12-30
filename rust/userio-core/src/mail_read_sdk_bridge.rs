@@ -66,6 +66,18 @@ pub(crate) fn read_gmail_poll<E: GmailPollEffects>(
     gmail_poll_adapter::poll(effects, request, monotonic).map_err(GmailSdkPollError::Poll)
 }
 
+/// Pure summary projection for sender display strings from an existing page.
+pub(crate) fn project_email_chat_summaries(input: &Value) -> Result<Value, &'static str> {
+    if !crate::command::keys(input, &["senders"]) {
+        return Err("invalid_request");
+    }
+    let senders = input["senders"].as_array().ok_or("invalid_request")?
+        .iter().map(|value| value.as_str().map(str::to_owned).ok_or("invalid_request"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let summaries = email_read_adapter::project_sender_summaries(senders);
+    Ok(Value::Array(summaries.iter().map(email_sdk_summary).collect()))
+}
+
 /// Pure local command for one already-decoded EmailChannel row. Unlike the
 /// SDK effect wrapper above, this receives no transport and never fetches.
 pub(crate) fn project_email_read_message(input: &Value) -> Result<Value, &'static str> {
