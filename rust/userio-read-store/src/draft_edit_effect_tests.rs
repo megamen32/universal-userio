@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 const NOW: f64 = 300_000.0;
 
-fn fixture(case: &Value) -> DisposableDraftFixture {
+pub(super) fn fixture(case: &Value) -> DisposableDraftFixture {
     let fixture = DisposableDraftFixture::new().unwrap();
     let db = &fixture.connection;
     db.execute_batch(include_str!("../tests/fixtures/draft_edit_effect.sql"))
@@ -32,7 +32,7 @@ fn fixture(case: &Value) -> DisposableDraftFixture {
     fixture
 }
 
-fn drafts(db: &Connection, owner: &str) -> Vec<Value> {
+pub(super) fn drafts(db: &Connection, owner: &str) -> Vec<Value> {
     let mut statement = db.prepare(
         "SELECT id,body,status,outbox_receipt FROM main.drafts WHERE user_id=?1 ORDER BY id"
     ).unwrap();
