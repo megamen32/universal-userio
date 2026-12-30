@@ -78,6 +78,8 @@ mod search_request_params;
 mod search_exact_composition;
 #[allow(dead_code)]
 mod search_private_entry;
+#[cfg(test)]
+mod search_exact_bench;
 // Private already-admitted owner list read effects.
 #[allow(dead_code)]
 mod owner_list_read_effects;
