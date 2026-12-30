@@ -91,6 +91,9 @@ jobs:
         run: |
           set -euo pipefail
           cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml
+          cargo +1.95.0 test --locked --manifest-path rust/userio-max-adapter/Cargo.toml
+          python rust/userio-core/tests/fixtures/email_read_adapter_legacy_reference.py
+          python rust/userio-read-store/tests/vk_captured_adapter_reference.py
           cargo +1.95.0 build --locked --manifest-path rust/userio-core/Cargo.toml --bin userio-core
           PYTHONPATH=src python tests/test_rust_delivery_state_reference.py --binary rust/userio-core/target/debug/userio-core
           USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py tests/test_rust_core_message_cutover.py tests/test_context_budget_native.py tests/test_search_distance_native.py tests/test_draft_formatting_native.py tests/test_delivery_fields_native.py tests/test_wav_track_core.py tests/test_rust_core_scheduled_preflight.py tests/test_registered_telegram_contact_history.py tests/test_rust_core_limits_consumer.py tests/test_connector_capability_projection.py tests/test_rust_core_file_limits.py tests/test_registered_group_create_receipt.py tests/test_telegram_member_readback_core.py tests/test_rust_core_bulk_differential.py tests/test_rust_core_batch_binding.py rust/userio-core-python/tests/test_batch_binding.py tests/test_message_batch_projection.py tests/test_message_direct_projection.py tests/test_contact_object_projection.py tests/test_contact_object_route.py tests/test_contact_direct_projection.py tests/test_rust_core_search_page_benchmark.py
