@@ -112,3 +112,17 @@ def test_native_unread_selection_sql_matches_actual_legacy_store():
                 assert actual==store.new_messages(source=source,limit=limit,user_id="a")
     finally:
         store._connection.close()
+
+def test_inbox_requires_actual_readonly_or_test_only_query_only_before_rows():
+    store = fixture()
+    try:
+        assert store._connection.execute("PRAGMA query_only").fetchone()[0] == 1
+        store._connection.execute("PRAGMA query_only=OFF")
+        assert store._connection.execute("PRAGMA query_only").fetchone()[0] == 0
+    finally:
+        store._connection.close()
+    body = SOURCE.read_text().split("fn project_private_mcp_inbox", 1)[1]
+    assert body.index("verified.read") < body.index('is_readonly("main")')
+    assert body.index('is_readonly("main")') < body.index("unchecked_transaction()")
+    assert body.index("#[cfg(test)]") < body.index('"PRAGMA query_only"') < body.index("unchecked_transaction()")
+    assert body.index("if !readonly") < body.index("unchecked_transaction()") < body.index("unread_rows(")

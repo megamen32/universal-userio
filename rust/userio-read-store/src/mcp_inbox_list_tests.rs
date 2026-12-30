@@ -153,3 +153,35 @@ fn receipt_scope_and_read_decision_precede_sql() {
         Err(InboxError::Unavailable)
     );
 }
+
+#[test]
+fn writable_fixture_without_query_only_cannot_project_even_exact_fact() {
+    let store = fixture();
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let args = json!({"channel":"telegram","limit":1});
+    let observed = InboxSelection {
+        source: Some("telegram".to_owned()),
+        limit: 1,
+        ignored: BTreeSet::new(),
+    };
+    let fact = VerifiedPrimaryInbox {
+        store: &store,
+        owner: &owner,
+        arguments: &args,
+        read: ReadCapabilityFact::Enabled,
+        selection: &observed,
+    };
+    assert!(matches!(
+        store.project_private_mcp_inbox(TOOL, &args, Some(&fact)),
+        Ok(PrivateInboxPage::PendingAssociation(_))
+    ));
+    store
+        .connection
+        .execute_batch("PRAGMA query_only=OFF;")
+        .unwrap();
+    assert!(!store.connection.is_readonly("main").unwrap());
+    assert_eq!(
+        store.project_private_mcp_inbox(TOOL, &args, Some(&fact)),
+        Err(InboxError::Unavailable)
+    );
+}
