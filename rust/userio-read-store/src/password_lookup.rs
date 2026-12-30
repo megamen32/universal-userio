@@ -7,6 +7,9 @@ use crate::password_verification::{verify_password, PasswordMatch, PasswordRecor
 use rusqlite::{params, Connection, Row};
 use serde_json::Value;
 
+#[path = "password_issuance_transaction_fixture.rs"]
+mod password_issuance_transaction_fixture;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct LookupUnavailable;
 
@@ -51,6 +54,25 @@ struct ObservedPasswordMatch<'a> {
     user_id: String,
     username: String,
     role: String,
+}
+
+impl ObservedPasswordMatch<'_> {
+    fn fixture_observation(&self, store: &FixturePasswordLookup) -> Option<super::VerifiedFixture> {
+        if !std::ptr::eq(self.store, store) {
+            return None;
+        }
+        // Only the existing same-store verified observation. This
+        // synthetic users fixture has no service or scoped grants.
+        Some(super::VerifiedFixture {
+            origin: super::VerifiedFixtureOrigin::Password,
+            identity: super::Identity {
+                user_id: self.user_id.clone(),
+                username: self.username.clone(),
+                role: self.role.clone(),
+            },
+            restricted: false,
+        })
+    }
 }
 
 struct FixturePasswordLookup {
@@ -186,8 +208,8 @@ fn lookup_does_not_cache_identity_or_turn_unavailable_into_match() {
 // record/commit prerequisite using its fixed fictional projection fixture.
 #[test]
 fn actual_owned_match_reaches_only_private_issuance_prerequisite() {
-    use super::{login_plan, session_plan, status, CommitObservation, Identity,
-                PlanStatus, SessionLifetime, VerifiedFixture, VerifiedFixtureOrigin};
+    use super::{login_plan, session_plan, status, CommitObservation,
+                PlanStatus, SessionLifetime};
     let fixture: Value = serde_json::from_str(include_str!(
         "../tests/fixtures/private_issuance_plan.json"
     )).unwrap();
@@ -210,20 +232,7 @@ fn actual_owned_match_reaches_only_private_issuance_prerequisite() {
             case["requested_username"].as_str().unwrap(),
             case["attempt"].as_str().unwrap(),
         ).unwrap();
-        let observed = matched.as_ref().map(|actual| {
-            assert!(std::ptr::eq(actual.store, &store));
-            // Password lookup has no scoped/service grants. This fixture
-            // has only the independently observed exact users row.
-            VerifiedFixture {
-                origin: VerifiedFixtureOrigin::Password,
-                identity: Identity {
-                    user_id: actual.user_id.clone(),
-                    username: actual.username.clone(),
-                    role: actual.role.clone(),
-                },
-                restricted: false,
-            }
-        });
+        let observed = matched.as_ref().and_then(|actual| actual.fixture_observation(&store));
         let login = login_plan(observed.as_ref(),
             fixture["token_id"].as_str().unwrap(),
             fixture["token"].as_str().unwrap(),
