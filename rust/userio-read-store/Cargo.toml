@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
-rusqlite = "=0.37.0"
+rusqlite = { version = "=0.37.0", features = ["hooks"] }
 serde = "=1.0.230"
 serde_json = "=1.0.157"
 unicode-general-category = "=0.6.0"

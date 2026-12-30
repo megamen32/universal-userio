@@ -68,6 +68,8 @@ mod search_exact_revalidation;
 // Private bounded scoped fuzzy candidate pages; no search route.
 #[allow(dead_code)]
 mod search_fuzzy_page;
+#[allow(dead_code)]
+mod search_fuzzy_deadline;
 // Private search request parameters; unsupported match modes remain refused.
 #[allow(dead_code)]
 mod search_request_params;
