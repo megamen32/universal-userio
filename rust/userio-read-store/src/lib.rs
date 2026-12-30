@@ -30,6 +30,9 @@ mod message_reads;
 // Private caller-owned ordinary message schema DDL, not read-only startup.
 #[allow(dead_code)]
 mod message_read_schema_migration;
+// Private caller-owned additive attachment metadata DDL, no media effects.
+#[allow(dead_code)]
+mod attachment_metadata_schema_migration;
 // Private local reconciliation pagination hint, never delivery evidence.
 #[allow(dead_code)]
 mod telegram_delivery_hint;
