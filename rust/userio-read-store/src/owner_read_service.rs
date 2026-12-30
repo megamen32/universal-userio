@@ -32,6 +32,11 @@ pub(crate) enum OwnerReadRequest<'a> {
         source: &'a str,
         account_ref: &'a str,
     },
+    /// The HTTP-shaped request requires the dedicated effect-aware handler.
+    PhoneHistory {
+        conversation_id: &'a str,
+        decoded_query: &'a [(&'a str, &'a str)],
+    },
 }
 
 #[derive(Debug)]
@@ -45,6 +50,7 @@ pub(crate) enum OwnerReadResponse {
 #[derive(Debug)]
 pub(crate) enum OwnerReadError {
     Denied,
+    ReadCapabilityDisabled,
     InvalidQuery,
     Storage(rusqlite::Error),
 }
@@ -119,6 +125,8 @@ pub(crate) fn execute_owner_read<'a>(
             source,
             account_ref,
         )?),
+        // Never allow this effect-free dispatcher to produce a phone HTTP response.
+        OwnerReadRequest::PhoneHistory { .. } => return Err(OwnerReadError::InvalidQuery),
     })
 }
 
