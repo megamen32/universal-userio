@@ -9,7 +9,7 @@ use std::{
 use tiny_http::{Header, Response, Server};
 #[cfg(test)]
 use userio_native_server::route;
-use userio_native_server::{local_host, parse_port, BootstrapRuntime, Reply};
+use userio_native_server::{local_host, parse_startup_port, BootstrapRuntime, Reply};
 
 // A signal requests normal shutdown; the handler never performs I/O or
 // touches a listener/resource handle. Linux AtomicBool is lock-free.
@@ -71,7 +71,7 @@ fn response_for(reply: Reply, target: &str) -> Response<Cursor<Vec<u8>>> {
 fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let port = parse_port(&args).map_err(io::Error::other)?;
+    let port = parse_startup_port(&args, |name| std::env::var_os(name)).map_err(io::Error::other)?;
     install_shutdown_signals()?;
     if STOP.load(Ordering::Relaxed) {
         return Ok(());

@@ -1,6 +1,7 @@
 //! Pure bootstrap policy. No data route, principal, connection or write effect.
 
 use serde_json::{json, Value};
+use std::ffi::{OsStr, OsString};
 mod read_store_startup;
 pub use read_store_startup::BootstrapRuntime;
 
@@ -23,6 +24,29 @@ pub fn parse_port(args: &[&str]) -> Result<u16, &'static str> {
         }
         _ => Err("usage: userio-native-server --port <0..65535>"),
     }
+}
+
+/// Keep the existing explicit CLI by default. An operator can select the
+/// ordinary legacy core's port configuration explicitly, but the only
+/// accepted host is still the native transport's exact IPv4 loopback.
+pub fn parse_startup_port(
+    args: &[&str],
+    mut legacy_env: impl FnMut(&str) -> Option<OsString>,
+) -> Result<u16, &'static str> {
+    if args != ["--legacy-loopback-env"] {
+        return parse_port(args);
+    }
+    if legacy_env("USERIO_HOST")
+        .as_deref()
+        .is_some_and(|host| host != OsStr::new("127.0.0.1"))
+    {
+        return Err("invalid legacy loopback host");
+    }
+    let Some(port) = legacy_env("USERIO_PORT") else {
+        return Ok(18093);
+    };
+    let port = port.to_str().ok_or("invalid legacy port")?;
+    parse_port(&["--port", port]).map_err(|_| "invalid legacy port")
 }
 
 fn unavailable_readiness() -> Reply {

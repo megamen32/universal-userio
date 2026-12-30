@@ -2,8 +2,12 @@
 
 This **candidate** binary is deliberately not the production UserIO daemon.
 It binds only IPv4 loopback, with the explicit CLI `--port <0..65535>`;
-port 0 selects an ephemeral port. No environment fallback, configurable
-bind address, proxy, provider connection, store opening, or credentials.
+port 0 selects an ephemeral port. An explicit `--legacy-loopback-env` instead
+reads the existing core's `USERIO_PORT` (default 18093 if absent) and accepts
+`USERIO_HOST` only if absent or exactly `127.0.0.1`. Explicit `--port` never
+reads these variables, and either syntax retains the same loopback listener.
+No implicit environment fallback, configurable bind address, proxy,
+provider connection, or credential admission.
 After binding, it flushes one listener line on stdout. Normal OS process
 shutdown on Linux handles SIGTERM/SIGINT even as container PID 1: the signal
 only sets a stop flag, idle receive polls at 100 ms, an already admitted
@@ -51,8 +55,9 @@ docker build --target native-server -t userio-native-server-fixture .
 docker run --rm --network none --read-only userio-native-server-fixture --port 0
 ```
 
-The CLI still requires an explicit port. No port is published or exposed; the
-listener is loopback-only inside the isolated container. The hosted image smoke
+The CLI still requires the explicit port or explicit legacy-loopback mode.
+No port is published or exposed; the listener is loopback-only inside the
+isolated container. The hosted image smoke
 checks the actual PID 1 executable, source and binary receipts, liveness,
 refused data route, **503 readiness**, and a clean exit on bounded SIGTERM. This is executable bootstrap
 acceptance, not full native UserIO parity, service readiness, an authorized
