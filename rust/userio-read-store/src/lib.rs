@@ -64,11 +64,12 @@ mod oauth_refresh_plan;
 // Private stage ordering only; actual trusted adapters remain mandatory.
 #[allow(dead_code)]
 mod principal_resolution;
-#[cfg(test)]
-mod principal_verified_stage_tests;
 // Private configured credential comparison in the authority-owned crate.
 #[allow(dead_code)]
 mod configured_auth_match;
+// Private planning only; no verified visitor adapter or admission.
+#[allow(dead_code)]
+mod anonymous_visitor_plan;
 // Unactivated stored bearer verification and shared digest.
 #[allow(dead_code)]
 mod private_token_digest;
@@ -257,3 +258,23 @@ mod draft_prepare_contract;
 // Separate synthetic MAX task-reply metadata (no activation).
 #[cfg(test)]
 mod max_task_reply_fixture;
+
+// Explicit draft approval prerequisite, never executes approval.
+#[cfg(test)]
+mod draft_approval_prerequisite;
+
+// Legacy no-snapshot HTTP approval preflight only.
+#[cfg(test)]
+mod http_draft_approve_prerequisite;
+
+// Test-only committed historical approval replay metadata.
+#[cfg(test)]
+mod draft_approved_replay_fixture;
+
+// Test-only exact read-only draft counter-read (no expiry effect).
+#[cfg(test)]
+mod draft_status_fixture;
+
+// Test-only private stored reconciliation history fields.
+#[cfg(test)]
+mod draft_delivery_history_fixture;

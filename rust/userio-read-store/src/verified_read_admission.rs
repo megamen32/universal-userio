@@ -359,3 +359,8 @@ impl RuntimeMetadataAdmission for VerifiedReadAdmission<'_, '_> {
 #[cfg(test)]
 #[path = "verified_read_admission_tests.rs"]
 mod tests;
+
+// Private application response envelope for already observed ordinary GET
+// refusals only. No listener/admission or cookie effects.
+#[path = "outer_refusal_envelope.rs"]
+pub(crate) mod outer_refusal_envelope;

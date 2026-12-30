@@ -9,6 +9,10 @@ use crate::private_token_digest::credential_digest;
 use crate::web_session_cookie::{select_web_session_digest, CookieDigestSelection};
 use rusqlite::{params, Connection};
 
+// Compose the same existing observer, not a second cookie verifier.
+#[path = "principal_verified_stage_tests.rs"]
+mod principal_verified_stage_tests;
+
 enum Scenario {
     Normal,
     CurrentRole,

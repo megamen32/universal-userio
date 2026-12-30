@@ -43,8 +43,7 @@ fn mask(read: bool) -> VerifiedCapabilityMask {
 #[test]
 fn exact_old_ai_preference_through_verified_raw_fact() {
     let fixture: Value =
-        serde_json::from_str(include_str!("../tests/fixtures/owner_ai_preference.json"))
-            .unwrap();
+        serde_json::from_str(include_str!("../tests/fixtures/owner_ai_preference.json")).unwrap();
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(include_str!("../tests/fixtures/owner_ai_preference.sql"))
         .unwrap();
@@ -85,6 +84,72 @@ fn exact_old_ai_preference_through_verified_raw_fact() {
                 status: 200,
                 body: serde_json::json!({"paused": case["paused"]}),
             }
+        );
+        use super::private_read_response_parts::{
+            serve_verified_read_response_parts, ReadResponseProjection, ResponseParts,
+        };
+        use crate::verified_read_admission::outer_refusal_envelope::OrdinaryGetObservations;
+        let fact = VerifiedRawReadFact::from_existing_authority(
+            "GET",
+            &raw,
+            VerifiedReadDecision::DirectOwner {
+                owner: &owner,
+                capabilities: mask(case["read"].as_bool().unwrap()),
+                target: VerifiedOwnerTarget::AiPreference { query: &pairs },
+            },
+        );
+        let body = format!("{{\"paused\": {}}}", case["paused"].as_bool().unwrap()).into_bytes();
+        assert_eq!(
+            serve_verified_read_response_parts(
+                "GET",
+                &raw,
+                Some(fact),
+                &OrdinaryGetObservations::fictional_complete(&raw),
+                Some(OwnerRouteDependencies {
+                    store: &store,
+                    list: &effects,
+                    phone: &effects
+                }),
+                None,
+            ),
+            ReadResponseProjection::Response(ResponseParts {
+                status: 200,
+                headers: vec![
+                    ("Content-Type", "application/json; charset=utf-8".into()),
+                    ("Content-Length", body.len().to_string())
+                ],
+                body,
+            })
+        );
+        let refusal = VerifiedRawReadFact::from_existing_authority(
+            "GET",
+            &raw,
+            VerifiedReadDecision::Refused(
+                crate::verified_read_admission::VerifiedOuterRefusal::Unauthorized,
+            ),
+        );
+        let body = b"{\"error\": \"unauthorized\"}".to_vec();
+        assert_eq!(
+            serve_verified_read_response_parts(
+                "GET",
+                &raw,
+                Some(refusal),
+                &OrdinaryGetObservations::fictional_principal_refusal(&raw),
+                Some(OwnerRouteDependencies {
+                    store: &store,
+                    list: &effects,
+                    phone: &effects
+                }),
+                None,
+            ),
+            ReadResponseProjection::Response(ResponseParts {
+                status: 401,
+                headers: vec![
+                    ("Content-Type", "application/json; charset=utf-8".into()),
+                    ("Content-Length", body.len().to_string())
+                ],
+                body,
+            })
         );
     }
 }

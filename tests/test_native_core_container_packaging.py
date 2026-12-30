@@ -373,6 +373,9 @@ class CoreContainerPackaging(unittest.TestCase):
             if test.endswith('/login_challenge_plan_tests.rs'):
                 self.assertNotIn(test, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
                 self.assertIn(test, container_release.BACKEND_RETIRED_LOGIN_CHALLENGE_SOURCES)
+            elif test.endswith('/anonymous_visitor_plan_tests.rs'):
+                self.assertNotIn(test, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+                self.assertIn(test, container_release.BACKEND_RETIRED_VISITOR_PLAN_SOURCES)
             else:
                 self.assertIn(test, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
             self.assertTrue(runtime_release.native_core_source(test))
@@ -434,7 +437,9 @@ class CoreContainerPackaging(unittest.TestCase):
 
     def test_anonymous_visitor_plan_provenance_follows_revision_presence(self):
         module = 'rust/userio-core/src/anonymous_visitor_plan.rs'
-        self.assertIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertNotIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
+        self.assertNotIn(module, container_release.BACKEND_SOURCE_HASH_PATHS)
+        self.assertIn(module, container_release.BACKEND_RETIRED_VISITOR_PLAN_SOURCES)
         self.assertIn(module, container_release.BACKEND_REVISION_ADDED_SOURCES)
         self.assertTrue(runtime_release.native_core_source(module))
         with patch.object(container_release, 'output', return_value=MARKER):
@@ -443,6 +448,23 @@ class CoreContainerPackaging(unittest.TestCase):
             self.assertIn(module, container_release.backend_recovery_hash_paths('with-visitor-plan', {}))
         self.assertEqual(container_release.backend_source_target(module),
                          '/opt/universal-userio/native-core-source/' + module)
+
+    def test_relocated_visitor_paths_keep_exact_historical_order_and_current_absence(self):
+        plan, test = container_release.BACKEND_RETIRED_VISITOR_PLAN_SOURCES
+        compare = container_release.BACKEND_AUTH_COMPARE_MARKER
+        inbound = 'rust/userio-core/src/inbound_auth_contract.rs'
+        with patch.object(container_release, 'output', return_value='\n'.join(
+                [MARKER, compare, plan, test, inbound])):
+            restored = container_release.backend_recovery_hash_paths('historical-visitor', {})
+            self.assertEqual(restored[restored.index(compare):restored.index(inbound)+1],
+                             (compare, plan, test, inbound))
+        with patch.object(container_release, 'output', return_value='\n'.join(
+                [MARKER, compare, inbound])):
+            current = container_release.backend_recovery_hash_paths('relocated-visitor', {})
+            self.assertEqual(current[current.index(compare):current.index(inbound)+1],
+                             (compare, inbound))
+        self.assertNotIn(plan, container_release.BACKEND_SOURCE_HASH_PATHS)
+        self.assertNotIn(test, container_release.BACKEND_SOURCE_HASH_PATHS)
 
     def test_inbound_auth_contract_provenance_follows_revision_presence(self):
         module = 'rust/userio-core/src/inbound_auth_contract.rs'
