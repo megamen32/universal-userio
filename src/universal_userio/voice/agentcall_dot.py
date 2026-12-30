@@ -8,6 +8,7 @@ import asyncio
 import audioop
 import math
 import os
+import re
 import struct
 import sys
 import time
@@ -65,6 +66,54 @@ def phone_dot() -> Dot | None:
         return _named(Path(os.environ.get("AGENTCALL_DOT_SWITCH", STATE + "incoming-dot")).read_text().strip())
     except OSError:
         return None
+
+
+def named_phone_dot(caller_digits: str) -> Dot | None:
+    """Select an exact registered name from the private incoming caller map.
+
+    Called only after the existing host incoming admission; this is routing,
+    not caller authentication or an owner-mode grant. Unset means disabled.
+    """
+    filename = os.environ.get("AGENTCALL_PHONE_DOT_MAP")
+    if not filename or not re.fullmatch(r"[1-9][0-9]{7,14}", caller_digits):
+        return None
+    try:
+        lines = Path(filename).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        raise ValueError("named_dot_route_unavailable") from None
+    routes = {}
+    for line in lines:
+        if not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            raise ValueError("named_dot_route_unavailable")
+        number, name = parts
+        # The private map uses canonical normalized ASCII digits only.
+        if (not re.fullmatch(r"[1-9][0-9]{7,14}", number)
+                or (len(number) == 11 and number.startswith("8"))
+                or name == "on" or number in routes):
+            raise ValueError("named_dot_route_unavailable")
+        routes[number] = name
+    name = routes.get(caller_digits)
+    if name is None:
+        return None
+    registered = dots()
+    matches = [item for item in registered if item.name == name]
+    if len(matches) != 1:
+        raise ValueError("named_dot_route_unavailable")
+    selected = matches[0]
+    primary = phone_dot()
+    if primary is not None and selected.name == primary.name:
+        raise ValueError("named_dot_route_unavailable")
+    ports = {selected.request_port, selected.sound_port}
+    # Reusing either bridge endpoint can select the wrong running Dot.
+    if (len(ports) != 2 or not all(0 < port <= 65535 for port in ports)
+            or any(item is not selected and item.host == selected.host
+                   and ports.intersection((item.request_port, item.sound_port))
+                   for item in registered)):
+        raise ValueError("named_dot_route_unavailable")
+    return selected
 
 
 def matrix_dot(caller: str, callee: str) -> Dot | None:
@@ -148,7 +197,7 @@ class _CallerPCM:
         return frame(self.kind, converted)
 
 
-async def talk_to_dot(reader, writer, dot: Dot, *, words: bytes = b"", phone=None, answer_seconds: float = ANSWER_SECONDS) -> str:
+async def talk_to_dot(reader, writer, dot: Dot, *, words: bytes = b"", phone=None, answer_seconds: float = ANSWER_SECONDS, remember_redial: bool = True) -> str:
     """Join the caller with the dot. Returns 'hung_up', or why the assistant takes over:
     'no_answer', 'key' or 'dot_left'. `words` (8 kHz speech) are heard before the ringing. `phone` reports keys that never become a sound (PhoneKeys)."""
     global _last_dot_call
@@ -254,7 +303,7 @@ async def talk_to_dot(reader, writer, dot: Dot, *, words: bytes = b"", phone=Non
         if dot_writer is not None:
             dot_writer.close()
         lasted = time.monotonic() - started
-        if outcome == "hung_up":
+        if outcome == "hung_up" and remember_redial:
             _last_dot_call = (time.monotonic(), lasted)
         print(f"[agentcall] dot picked_up={'no' if picked_up is None else f'{picked_up:.1f}s'} spoke={spoken / 50:.1f}s "
               f"lasted={lasted:.1f}s", file=sys.stderr, flush=True)
