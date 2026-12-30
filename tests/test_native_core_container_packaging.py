@@ -285,14 +285,55 @@ class CoreContainerPackaging(unittest.TestCase):
             self.assertNotIn(module, recovered)
             for test in tests:
                 self.assertNotIn(test, recovered)
-        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, module, *tests])):
-            recovered = container_release.backend_recovery_hash_paths('after-compare', {})
+        present = '\n'.join([MARKER, module, *tests])
+        login_test = 'rust/userio-core/src/login_challenge_plan_tests.rs'
+        prior = 'BACKEND_NATIVE_CORE_HASH_PATHS = ' + repr(tuple(t for t in tests if t != login_test))
+        current = 'BACKEND_NATIVE_CORE_HASH_PATHS = ' + repr(tuple(tests))
+        with patch.object(container_release, 'output', side_effect=[present, prior]):
+            recovered = container_release.backend_recovery_hash_paths('after-compare-before-login-test-hash', {})
+            self.assertIn(module, recovered)
+            self.assertNotIn(login_test, recovered)
+            for test in tests:
+                if test != login_test:
+                    self.assertIn(test, recovered)
+        with patch.object(container_release, 'output', side_effect=[present, current]):
+            recovered = container_release.backend_recovery_hash_paths('after-login-test-hash', {})
             self.assertIn(module, recovered)
             self.assertNotIn('rust/userio-core/src/configured_auth_match.rs', recovered)
             for test in tests:
                 self.assertIn(test, recovered)
                 self.assertEqual(container_release.backend_source_target(test),
                                  '/opt/universal-userio/native-core-source/' + test)
+        with patch.object(container_release, 'output', side_effect=[present, 'BACKEND_NATIVE_CORE_HASH_PATHS = dynamic()']):
+            with self.assertRaises(RuntimeError):
+                container_release.backend_recovery_hash_paths('unknown-native-manifest', {})
+
+    def test_login_challenge_test_recovery_uses_historical_declaration(self):
+        module = 'rust/userio-core/src/ascii_compare.rs'
+        path = 'rust/userio-core/src/login_challenge_plan_tests.rs'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            root.mkdir()
+            git(root, 'init', '-q', '-b', 'main')
+            git(root, 'config', 'user.email', 'fixture@example.invalid')
+            git(root, 'config', 'user.name', 'Fixture')
+            for relative in (module, path, MARKER):
+                file = root / relative
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text('fictional source already present')
+            manifest = root / 'scripts/container_release.py'
+            manifest.parent.mkdir(exist_ok=True)
+            manifest.write_text('BACKEND_NATIVE_CORE_HASH_PATHS = ' + repr((module,)))
+            git(root, 'add', '-A')
+            git(root, 'commit', '-qm', 'test existed before hashed')
+            old = git(root, 'rev-parse', 'HEAD')
+            manifest.write_text('BACKEND_NATIVE_CORE_HASH_PATHS = ' + repr((module, path)))
+            git(root, 'add', '-A')
+            git(root, 'commit', '-qm', 'begin hashing unchanged test')
+            new = git(root, 'rev-parse', 'HEAD')
+            with patch.object(container_release, 'ROOT', root):
+                self.assertNotIn(path, container_release.backend_recovery_hash_paths(old, {}))
+                self.assertIn(path, container_release.backend_recovery_hash_paths(new, {}))
 
     def test_anonymous_visitor_plan_provenance_follows_revision_presence(self):
         module = 'rust/userio-core/src/anonymous_visitor_plan.rs'

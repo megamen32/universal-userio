@@ -260,23 +260,31 @@ BACKEND_EXISTING_HASH_GATES = {
 }
 
 
-def _historical_button_prepare_hash_path(revision):
-    """The file existed before the release manifest actually hashed it.
+def _historical_manifest_tree(revision):
+    # Parse only immutable historical source; never execute the release script
+    # or derive expected source membership from the receipt being checked.
+    return ast.parse(output(repo_git_argv(
+        ROOT, 'show', f'{revision}:scripts/container_release.py')))
 
-    Parse only the immutable historical declaration, never execute its code
-    or trust the receipt to decide which source may be omitted. An unknown
-    declaration shape refuses recovery rather than silently dropping a hash.
-    """
-    historical = output(repo_git_argv(
-        ROOT, 'show', f'{revision}:scripts/container_release.py'))
-    tree = ast.parse(historical)
+
+def _historical_manifest_assignment(tree, name):
     assignments = [node for node in tree.body if isinstance(node, ast.Assign)
-                   and any(isinstance(target, ast.Name) and target.id == 'BACKEND_SOURCE_HASH_PATHS'
+                   and any(isinstance(target, ast.Name) and target.id == name
                            for target in node.targets)]
     if len(assignments) != 1:
         raise RuntimeError('invalid historical backend source manifest')
+    return assignments[0].value
+
+
+def _historical_button_prepare_hash_path(tree):
+    """The file existed before the release manifest actually hashed it.
+
+    An unknown declaration shape refuses recovery rather than silently dropping
+    a hash.
+    """
+    sources = _historical_manifest_assignment(tree, 'BACKEND_SOURCE_HASH_PATHS')
     connector_blocks = [
-        node for node in ast.walk(assignments[0].value)
+        node for node in ast.walk(sources)
         if isinstance(node, ast.GeneratorExp)
         and isinstance(node.elt, ast.BinOp)
         and isinstance(node.elt.op, ast.Add)
@@ -298,6 +306,19 @@ def _historical_button_prepare_hash_path(revision):
     return any(item.value == 'src/button_prepare.rs' for item in items.elts)
 
 
+def _historical_login_test_hash_path(tree, path):
+    # The comparator's presence no longer uniquely marks this later addition:
+    # some immutable receipts have the test file and comparator, but did not
+    # hash the test. Its own static historical declaration is authoritative.
+    items = _historical_manifest_assignment(tree, 'BACKEND_NATIVE_CORE_HASH_PATHS')
+    if not isinstance(items, ast.Tuple) or not all(
+            isinstance(item, ast.Constant) and isinstance(item.value, str)
+            or isinstance(item, ast.Name) and item.id == 'NATIVE_CORE_PACKAGING_MARKER'
+            for item in items.elts):
+        raise RuntimeError('unknown historical native source manifest')
+    return any(isinstance(item, ast.Constant) and item.value == path for item in items.elts)
+
+
 def backend_recovery_hash_paths(revision, recorded_hashes):
     sources = BACKEND_SOURCE_HASH_PATHS
     if '/opt/userio-telegram-qr/server.mjs' in recorded_hashes:
@@ -317,8 +338,14 @@ def backend_recovery_hash_paths(revision, recorded_hashes):
     if not present <= set(markers):
         raise RuntimeError('invalid revision source-tree selection')
     button = 'connectors/telegram-grammers/src/button_prepare.rs'
-    if button in present and not _historical_button_prepare_hash_path(revision):
-        present.remove(button)
+    login_test = 'rust/userio-core/src/login_challenge_plan_tests.rs'
+    check_login = login_test in present and BACKEND_AUTH_COMPARE_MARKER in present
+    if button in present or check_login:
+        historical = _historical_manifest_tree(revision)
+        if button in present and not _historical_button_prepare_hash_path(historical):
+            present.remove(button)
+        if check_login and not _historical_login_test_hash_path(historical, login_test):
+            present.remove(login_test)
     return tuple(path for path in sources
                  if (path not in additions or path in present)
                  and (path not in BACKEND_EXISTING_HASH_GATES
