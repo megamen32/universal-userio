@@ -44,6 +44,12 @@ mod workspace_chat_policy_reader;
 // Explicit startup configuration only; not a readiness or authority adapter.
 #[allow(dead_code)]
 mod read_startup_config;
+// Private startup dependency opening; no readiness or listener transition.
+#[allow(dead_code)]
+mod read_startup_dependencies;
+// Internal already-admitted search routing metadata read.
+#[allow(dead_code)]
+mod search_routing;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;
