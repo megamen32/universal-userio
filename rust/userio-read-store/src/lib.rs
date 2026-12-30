@@ -107,6 +107,9 @@ mod draft_expiry_effect;
 // Disposable draft edit composition is a synthetic test only.
 #[cfg(test)]
 mod draft_edit_effect;
+// Private pending list projection after separate verified owner-wide expiry.
+#[allow(dead_code)]
+mod pending_draft_list;
 // Private poll observation effect; no writable runtime composition.
 #[allow(dead_code)]
 mod poll_observation_effect;
