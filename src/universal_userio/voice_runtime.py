@@ -28,6 +28,6 @@ def voice_runtime_plan(environment: Mapping[str, str]) -> VoiceRuntimePlan:
     }
     return VoiceRuntimePlan(
         matrix_inbound=bool(accounts),
-        question_phone=config_ready(config_from_env(environment)),
+        question_phone=(str(environment.get("USERIO_QUESTION_PHONE_ENABLED", "")).strip() == "1" or config_ready(config_from_env(environment))),
         telemost_recorder=telemost,
     )

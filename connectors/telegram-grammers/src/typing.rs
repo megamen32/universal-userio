@@ -130,10 +130,10 @@ mod tests {
         let db=Connection::open(&path).unwrap();
         db.execute_batch("CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT);
             CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,can_reply INTEGER,enabled INTEGER);
-            CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT,provider_thread_id TEXT);
+            CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT,provider_thread_id TEXT,provider_reply_to TEXT);
             INSERT INTO conversations VALUES('u','room','telegram:123','telegram','12');
             INSERT INTO provider_accounts VALUES('u','telegram:123','telegram',1,1,1);").unwrap();
-        db.execute("INSERT INTO messages VALUES('u','room','telegram','telegram:123|12:77',NULL,?)",params![thread]).unwrap();
+        db.execute("INSERT INTO messages VALUES('u','room','telegram','telegram:123|12:77',NULL,?,NULL)",params![thread]).unwrap();
         (root,Config {user:"u".into(),account:"telegram:123".into(),db:path.to_string_lossy().into_owned(),token_file:String::new()},db)
     }
     fn input(active:bool,thread:&str)->Value {json!({"schema":"userio.messenger.v1","action":"typing","channel":"telegram",
@@ -196,7 +196,7 @@ mod tests {
     #[tokio::test]
     async fn megagroup_topic_typing_and_broadcast_refusal_match_node_reference(){
         let peer=PeerId::channel(51).unwrap().bot_api_dialog_id().unwrap().to_string();
-        let intent=Intent{reference:ScopedMessage{conversation_id:"room".into(),peer_id:peer,message_id:"fixture".into()},
+        let intent=Intent{reference:ScopedMessage{conversation_id:"room".into(),peer_id:peer,message_id:"fixture".into(),provider_reply_to:None,provider_thread_id:None},
             account:"telegram:123".into(),active:true,thread:Some(70)};
         let group=ChannelFixture{calls:AtomicUsize::new(0),broadcast:false};
         let result=intent.execute(&group,&group_scope()).await.unwrap();
