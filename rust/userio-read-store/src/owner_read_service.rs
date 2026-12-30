@@ -237,6 +237,17 @@ mod tests {
                     &store,
                     &admission,
                     OwnerReadRequest::Cursor {
+                        conversation_id: "old",
+                        message_id: "nonexistent"
+                    }
+                ),
+                Ok(OwnerReadResponse::Cursor(None))
+            ));
+            assert!(matches!(
+                execute_owner_read(
+                    &store,
+                    &admission,
+                    OwnerReadRequest::Cursor {
                         conversation_id: "canonical",
                         message_id: "target"
                     }
