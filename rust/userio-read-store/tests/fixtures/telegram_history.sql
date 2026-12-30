@@ -24,6 +24,7 @@ INSERT INTO conversations VALUES
     ('owner-a','chat-a','telegram','telegram:fixture-a'),
     ('owner-a','chat-b','telegram','telegram:fixture-b'),
     ('owner-a','sms-chat','sms','sms:fixture'),
+    ('owner-a','legacy-blank','telegram',''),
     ('owner-b','chat-a','telegram','telegram:fixture-a');
 INSERT INTO phone_conversation_aliases VALUES
     ('owner-a','alias-a','chat-a'),
@@ -36,6 +37,7 @@ INSERT INTO messages VALUES
     ('owner-a','telegram','msg-12','chat-a','A','boundary','incoming',5,NULL,NULL,NULL,NULL),
     ('owner-a','telegram','no-provider-id','chat-a','A','not a cursor row','incoming',50,NULL,NULL,NULL,NULL),
     ('owner-a','telegram','msg-8','chat-b','B','other account','incoming',60,NULL,NULL,NULL,NULL),
+    ('owner-a','telegram','msg-6','legacy-blank','A','legacy no account','incoming',55,NULL,NULL,NULL,NULL),
     ('owner-b','telegram','msg-10','chat-a','B','other owner','incoming',70,NULL,NULL,NULL,NULL);
 INSERT INTO message_attachments VALUES
     ('owner-a','telegram','msg-9',2,'file','text/plain','second.txt',20,NULL,NULL,NULL,NULL,NULL,NULL,NULL),

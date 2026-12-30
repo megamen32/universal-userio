@@ -63,6 +63,11 @@ impl ReadStore {
         before_id: i64,
         limit: i64,
     ) -> Result<Vec<StoredTelegramMessage>, TelegramHistoryError> {
+        // An unbound legacy row is not an explicitly admitted account. Refuse
+        // before any SQL, including starting a read snapshot.
+        if account_ref.is_empty() {
+            return Err(TelegramHistoryError::ConversationNotFound);
+        }
         let snapshot = self.connection.unchecked_transaction()?;
         let messages = telegram_page(
             &snapshot,
@@ -245,6 +250,23 @@ mod tests {
                 .body,
             "other account"
         );
+    }
+
+    #[test]
+    fn empty_account_ref_is_refused_even_for_legacy_blank_and_before_sql() {
+        let store = fixture();
+        let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+        assert!(matches!(
+            store.telegram_history_page(&owner, "", "legacy-blank", 12, 10),
+            Err(TelegramHistoryError::ConversationNotFound)
+        ));
+        let no_schema = ReadStore {
+            connection: Connection::open_in_memory().unwrap(),
+        };
+        assert!(matches!(
+            no_schema.telegram_history_page(&owner, "", "legacy-blank", 12, 10),
+            Err(TelegramHistoryError::ConversationNotFound)
+        ));
     }
 
     #[test]
