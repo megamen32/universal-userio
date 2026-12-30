@@ -69,3 +69,5 @@ mod question_acquire;
 mod attachment_presentation;
 mod telegram_member_readback;
 pub mod poll_contract;
+
+pub mod poll_observation;
