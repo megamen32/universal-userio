@@ -2,7 +2,7 @@
 //! Use the maintained cookie parser, never percent-decode, and deliberately
 //! refuse ambiguous/nonstandard headers rather than broaden authentication.
 //! No digest, store access, session verification, principal or grant.
-//! Cargo lock resolution and native tests are not yet completed.
+//! Cargo lock is resolved; native tests are still pending.
 
 use cookie::Cookie;
 use std::collections::HashSet;
@@ -42,9 +42,9 @@ fn valid_cookie_value(raw: &str, trimmed: &str) -> bool {
     if raw.starts_with('"') != raw.ends_with('"') {
         return false;
     }
-    trimmed.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || b"!#$%&'()*+-./:<=>?@[]^_`{|}~".contains(&b)
-    })
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'()*+-./:<=>?@[]^_`{|}~".contains(&b))
 }
 
 fn select_web_session_cookie(headers: &[&str]) -> CookieSelection {
@@ -54,7 +54,9 @@ fn select_web_session_cookie(headers: &[&str]) -> CookieSelection {
         _ => return CookieSelection::Refused,
     };
     if header.len() > MAX_HEADER
-        || !header.bytes().all(|b| (b' '..=b'~').contains(&b) || b == b'\t')
+        || !header
+            .bytes()
+            .all(|b| (b' '..=b'~').contains(&b) || b == b'\t')
     {
         return CookieSelection::Refused;
     }
@@ -86,9 +88,9 @@ fn select_web_session_cookie(headers: &[&str]) -> CookieSelection {
             // Existing create_oauth_session generates 32 random bytes as
             // an unpadded URL-safe string. No alternate representation.
             if value.len() != SESSION_LENGTH
-                || !value.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
-                })
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             {
                 return CookieSelection::Refused;
             }
@@ -109,12 +111,22 @@ fn legacy_valid_input_and_conservative_refusals() {
     use serde_json::Value;
     let fixture: Value = serde_json::from_str(include_str!(
         "../tests/fixtures/web_session_cookie_contract.json"
-    )).unwrap();
+    ))
+    .unwrap();
     let token = "fictional_".to_owned() + &"x".repeat(33);
     let other = "fictional_".to_owned() + &"y".repeat(33);
     for case in fixture.as_array().unwrap() {
-        let headers: Vec<_> = case["headers"].as_array().unwrap().iter()
-            .map(|header| header.as_str().unwrap().replace("$TOKEN", &token).replace("$OTHER", &other))
+        let headers: Vec<_> = case["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|header| {
+                header
+                    .as_str()
+                    .unwrap()
+                    .replace("$TOKEN", &token)
+                    .replace("$OTHER", &other)
+            })
             .collect();
         let borrowed: Vec<&str> = headers.iter().map(String::as_str).collect();
         let actual = match select_web_session_cookie(&borrowed) {
@@ -125,6 +137,11 @@ fn legacy_valid_input_and_conservative_refusals() {
                 "parsed"
             }
         };
-        assert_eq!(actual, case["candidate"].as_str().unwrap(), "{}", case["name"]);
+        assert_eq!(
+            actual,
+            case["candidate"].as_str().unwrap(),
+            "{}",
+            case["name"]
+        );
     }
 }
