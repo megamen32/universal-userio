@@ -36,6 +36,23 @@ impl<'a, 'r> VerifiedRawReadFact<'a, 'r> {
             decision,
         }
     }
+    /// The opaque cross-crate service ticket uses only this original bound
+    /// request and capability from its existing admission decision. No second
+    /// externally supplied capability can disagree with the actual decision.
+    pub(crate) fn bound_request(
+        &self,
+    ) -> (&'r str, &'r str, crate::workspace_chat_policy::ReadCapabilityFact) {
+        use crate::workspace_chat_policy::ReadCapabilityFact;
+        let read = match &self.decision {
+            VerifiedReadDecision::DirectOwner { capabilities, .. } if capabilities.read => {
+                ReadCapabilityFact::Enabled
+            }
+            VerifiedReadDecision::DirectOwner { .. } => ReadCapabilityFact::Disabled,
+            _ => ReadCapabilityFact::Unverified,
+        };
+        (self.method, self.raw_target, read)
+    }
+
     /// Supplemental exact negative HTTP envelope for an already observed
     /// ordinary GET refusal. This does not change the existing generic
     /// OwnerGetReply path, create a cookie effect, or admit any request.

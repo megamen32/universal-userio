@@ -409,3 +409,66 @@ fn runtime_composition_requires_existing_exact_proof_and_rejects_lost_query_only
     assert!(matches!(startup.into_read_runtime(),Err(StartupCompositionError::OpenedPathMismatch)));
     assert_eq!(fs::read(&db).unwrap(),original);
 }
+
+#[test]
+fn opaque_read_ticket_preserves_verified_request_and_exact_runtime() {
+    use crate::{
+        verified_read_admission::{
+            VerifiedCapabilityMask, VerifiedOuterRefusal, VerifiedOwnerTarget, VerifiedReadDecision,
+        },
+        AdmittedOwner,
+    };
+    let dir = Fixture::new();
+    let db = dir.database("opaque.sqlite");
+    let other_db = dir.database("foreign.sqlite");
+    let before = fs::read(&db).unwrap();
+    let config = selected(db.to_str().unwrap(), Some(Path::new("")));
+    let other = selected(other_db.to_str().unwrap(), Some(Path::new("")));
+    let runtime = compose_read_runtime(&config, Some(proof(&config,&db,None,None))).unwrap();
+    // Even another valid custody-opened handle to the same file is distinct.
+    let same_file = compose_read_runtime(&config, Some(proof(&config,&db,None,None))).unwrap();
+    let foreign = compose_read_runtime(&other, Some(proof(&other,&other_db,None,None))).unwrap();
+    let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();
+    let fact = || VerifiedRawReadFact::from_existing_authority(
+        "GET", "/v1/runtime", VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: VerifiedCapabilityMask { read:false,send:false,download:false },
+            target:VerifiedOwnerTarget::Runtime,
+        }
+    );
+
+    assert_eq!(runtime.serve_verified(None), NativeReadReply {
+        status:503,body:json!({"error":"read service unavailable"}),
+    });
+    let ticket = runtime.bind_verified_request(fact());
+    assert_eq!(same_file.serve_verified(Some(ticket)), NativeReadReply {
+        status:403,body:json!({"error":"forbidden"}),
+    });
+    let ticket = runtime.bind_verified_request(fact());
+    assert_eq!(foreign.serve_verified(Some(ticket)), NativeReadReply {
+        status:403,body:json!({"error":"forbidden"}),
+    });
+    let ticket = runtime.bind_verified_request(fact());
+    assert_eq!(runtime.serve_verified(Some(ticket)), NativeReadReply {
+        status:200,body:json!({"schema_version":1,"commit":null,"manifest_sha256":null,"verified":false}),
+    });
+    // The existing verified refusal is passed intact; a ticket itself is not
+    // an owner grant. Duplicate consumption is rejected by the compile-fail
+    // doctest on NativeVerifiedReadRequest (neither Clone nor Copy).
+    let refused = VerifiedRawReadFact::from_existing_authority(
+        "GET","/v1/runtime",VerifiedReadDecision::Refused(VerifiedOuterRefusal::Unauthorized),
+    );
+    assert_eq!(runtime.serve_verified(Some(runtime.bind_verified_request(refused))), NativeReadReply {
+        status:401,body:json!({"error":"unauthorized"}),
+    });
+    let wrong = VerifiedRawReadFact::from_existing_authority(
+        "GET","/v1/accounts",VerifiedReadDecision::DirectOwner {
+            owner:&owner,
+            capabilities:VerifiedCapabilityMask {read:true,send:false,download:false},
+            target:VerifiedOwnerTarget::Runtime,
+        }
+    );
+    assert_eq!(runtime.serve_verified(Some(runtime.bind_verified_request(wrong))).status,403);
+    assert_eq!(runtime.dependency_state(),ReadDependencyState::Unverified);
+    assert_eq!(fs::read(&db).unwrap(),before);
+}

@@ -233,6 +233,12 @@ mod read_state_effect;
 mod read_contract;
 pub use conversation_identity::ConversationIdentity;
 pub use cursor_reads::ReadCursor;
+// Opaque native boundary types only; actual custody and admission issuers
+// remain mandatory and private, with no public construction or active route.
+#[cfg(unix)]
+pub use read_process_startup::trusted_composition::{
+    NativeReadReply, NativeReadRuntimeHandle, NativeVerifiedReadRequest,
+};
 
 /// An already-admitted owner, not a credential and not a new auth mechanism.
 /// The crate-private constructor is reserved for the future actual admission

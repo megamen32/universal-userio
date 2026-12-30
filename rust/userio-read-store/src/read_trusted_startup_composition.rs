@@ -9,9 +9,11 @@ use super::ProcessSelectedReadStartup;
 use crate::{
     core_read_dependency_plan::{CoreReadDependencyPlan, ReportedCoreReadFacts},
     core_read_schema::{ReadCoreSchemaFacts, ReadSchemaUnavailable},
+    owner_read_router::OwnerGetReply,
     private_read_service::PrivateReadService,
     read_startup_config::{ReadDependencyState, ReadStartupConfig},
     read_startup_dependencies::{open_selected_read_dependencies, OpenedReadDependencies},
+    verified_raw_read::VerifiedRawReadFact,
 };
 use std::{
     fs,
@@ -92,13 +94,88 @@ struct PrivateOpenedStartup {
 /// Own the already selected and custody-checked read service for its lifetime.
 /// Schema diagnostics stay attached to that same opened dependency, not a
 /// second configuration/open. This is not a readiness or authority receipt.
-struct PrivateReadRuntime {
+///
+/// ```compile_fail
+/// use userio_read_store::NativeReadRuntimeHandle;
+/// fn forge() -> NativeReadRuntimeHandle {
+///     NativeReadRuntimeHandle::new("/fictional/path", "fictional-owner")
+/// }
+/// ```
+pub struct NativeReadRuntimeHandle {
     service: PrivateReadService,
     diagnostic: CoreReadDependencyPlan,
     schema: Result<ReadCoreSchemaFacts, ReadSchemaUnavailable>,
 }
 
-impl PrivateReadRuntime {
+/// Single-use request ticket from the existing verified raw admission path.
+/// The original request and exact runtime remain borrowed. No public factory,
+/// fields, Clone/Copy/Default or path/principal input.
+///
+/// ```compile_fail
+/// use userio_read_store::{NativeReadRuntimeHandle, NativeVerifiedReadRequest};
+/// fn reuse(runtime: &NativeReadRuntimeHandle, ticket: NativeVerifiedReadRequest<'_, '_, '_>) {
+///     let _ = runtime.serve_verified(Some(ticket));
+///     let _ = runtime.serve_verified(Some(ticket));
+/// }
+/// ```
+pub struct NativeVerifiedReadRequest<'s, 'a, 'r> {
+    runtime: &'s NativeReadRuntimeHandle,
+    fact: VerifiedRawReadFact<'a, 'r>,
+}
+
+/// Transport-independent response from the existing private read composer.
+/// This is not a readiness signal or a general HTTP route.
+#[derive(Debug, PartialEq)]
+pub struct NativeReadReply {
+    pub status: u16,
+    pub body: serde_json::Value,
+}
+
+impl NativeReadRuntimeHandle {
+    /// Bind an existing verified admission decision (including refusals) to
+    /// the already custody-checked opened runtime. The real producer of that
+    /// decision remains absent; this private seam creates no authority.
+    fn bind_verified_request<'s, 'a, 'r>(
+        &'s self,
+        fact: VerifiedRawReadFact<'a, 'r>,
+    ) -> NativeVerifiedReadRequest<'s, 'a, 'r> {
+        NativeVerifiedReadRequest {
+            runtime: self,
+            fact,
+        }
+    }
+
+    /// The external consumer can only present the opaque ticket, not supply
+    /// a new method/path/owner/capability or separately opened store. Consume
+    /// it once and let the existing admission and read effects run unchanged.
+    pub fn serve_verified(
+        &self,
+        request: Option<NativeVerifiedReadRequest<'_, '_, '_>>,
+    ) -> NativeReadReply {
+        use serde_json::json;
+        let unavailable = || NativeReadReply {
+            status: 503,
+            body: json!({"error":"read service unavailable"}),
+        };
+        let Some(request) = request else {
+            return unavailable();
+        };
+        if !std::ptr::eq(self, request.runtime) {
+            return NativeReadReply {
+                status: 403,
+                body: json!({"error":"forbidden"}),
+            };
+        }
+        let (method, raw_target, read) = request.fact.bound_request();
+        match self
+            .service
+            .serve_concrete_owner_reads(method, raw_target, Some(request.fact), read)
+        {
+            OwnerGetReply::Handled { status, body } => NativeReadReply { status, body },
+            OwnerGetReply::Unhandled => unavailable(),
+        }
+    }
+
     fn service(&self) -> &PrivateReadService {
         &self.service
     }
@@ -139,7 +216,7 @@ impl PrivateOpenedStartup {
     /// second path lookup/open, no raw-path constructor, and no inferred
     /// owner admission. Recheck connection-local restrictions before transfer;
     /// losing them cannot become a successful private service construction.
-    fn into_read_runtime(self) -> Result<PrivateReadRuntime, StartupCompositionError> {
+    fn into_read_runtime(self) -> Result<NativeReadRuntimeHandle, StartupCompositionError> {
         let db = &self.dependencies.store().connection;
         let unavailable = |_| StartupCompositionError::QueryOnlyUnavailable;
         let query_only: bool = db
@@ -160,7 +237,7 @@ impl PrivateOpenedStartup {
         if attachments != 0 {
             return Err(StartupCompositionError::OpenedPathMismatch);
         }
-        Ok(PrivateReadRuntime {
+        Ok(NativeReadRuntimeHandle {
             service: PrivateReadService::from_opened(self.dependencies),
             diagnostic: self.diagnostic,
             schema: self.schema,
@@ -365,7 +442,7 @@ fn compose_startup(
 fn compose_read_runtime(
     selection: &ProcessSelectedReadStartup,
     proof: Option<TrustedStartupProvenance<'_>>,
-) -> Result<PrivateReadRuntime, StartupCompositionError> {
+) -> Result<NativeReadRuntimeHandle, StartupCompositionError> {
     compose_startup(selection, proof)?.into_read_runtime()
 }
 
