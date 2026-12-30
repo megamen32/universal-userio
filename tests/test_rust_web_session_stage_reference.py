@@ -151,3 +151,113 @@ def test_same_readonly_fixture_connection_both_legacy_verifiers(tmp_path):
     finally:
         connection.close()
     assert path.read_bytes() == before
+
+
+def test_three_actual_legacy_stages_share_one_readonly_database_and_stop_lazily():
+    """Only real legacy lookup methods; the unresolved visitor is a sentinel."""
+    import hmac
+    import json
+    import pytest
+    tree = ast.parse((ROOT / "src/universal_userio/store.py").read_text())
+    names = ["_token_hash", "_authenticate_token", "authenticate_token", "oauth_session_user", "owner"]
+    functions = [method(tree, name) for name in names]
+    functions[0].decorator_list = []
+    clock = SimpleNamespace(time=lambda: 10.0)
+    scope = {"hashlib": hashlib, "json": json, "UserPrincipal": UserPrincipal, "time": clock}
+    exec(compile(ast.Module(body=functions, type_ignores=[]), "<unchanged legacy store>", "exec"), scope)
+    http_tree = ast.parse((ROOT / "src/universal_userio/http_api.py").read_text())
+    class UnresolvedVisitor(Exception):
+        pass
+    service_token = "fictional-stage-service"
+    stored_token = "fictional-stage-stored"
+
+    for scenario in ("normal", "missing_owner", "missing_stored", "missing_web", "expired", "orphan"):
+        with sqlite3.connect(":memory:") as connection:
+            connection.row_factory = sqlite3.Row
+            connection.executescript("""
+                CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+                CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
+                    revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+                CREATE TABLE oauth_sessions(session_hash BLOB PRIMARY KEY,user_id TEXT NOT NULL,expires_at REAL NOT NULL);
+                INSERT INTO users VALUES('fictional-service-owner','fixture-service','owner'),
+                                        ('fictional-stored-user','fixture-stored','user'),
+                                        ('fictional-session-user','fixture-session','owner');
+                INSERT INTO settings VALUES('service_owner_user_id','fictional-service-owner');
+                UPDATE users SET username='fixture-session-current',role='user' WHERE id='fictional-session-user';
+            """)
+            for ident, raw in [("fixture-overlap", service_token), ("fixture-stored", stored_token)]:
+                connection.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope)"
+                                   " VALUES(?,'fictional-stored-user',?,'personal','access','read_only')",
+                                   (ident, scope["_token_hash"](raw)))
+            connection.execute("INSERT INTO oauth_sessions VALUES(?,'fictional-session-user',11.0)",
+                               (scope["_token_hash"](FICTIONAL),))
+            alterations = {
+                "missing_owner": "DELETE FROM settings",
+                "missing_stored": "DROP TABLE api_tokens",
+                "missing_web": "DROP TABLE oauth_sessions",
+                "expired": "UPDATE oauth_sessions SET expires_at=10.0",
+                "orphan": "DELETE FROM users WHERE id='fictional-session-user'",
+            }
+            if scenario != "normal":
+                connection.execute(alterations[scenario])
+            connection.commit()
+            connection.execute("PRAGMA query_only=ON")
+            store = SimpleNamespace(_connection=connection, _lock=RLock(), _token_hash=scope["_token_hash"])
+            for name in names[1:]:
+                setattr(store, name, scope[name].__get__(store))
+            calls = []
+            for name in ("owner", "authenticate_token", "oauth_session_user"):
+                actual = getattr(store, name)
+                def traced(*args, name=name, actual=actual):
+                    calls.append(name)
+                    return actual(*args)
+                setattr(store, name, traced)
+            http_scope = {"SimpleCookie": SimpleCookie, "CookieError": CookieError,
+                          "UserPrincipal": UserPrincipal, "hmac": hmac, "token": service_token,
+                          "trusted_proxy_token": "fictional-unresolved-proxy", "service": SimpleNamespace(_store=store)}
+            methods = [method(http_tree, name) for name in ("_principal", "_cookie_principal")]
+            exec(compile(ast.Module(body=methods, type_ignores=[]), "<unchanged legacy stages>", "exec"), http_scope)
+            def visitor():
+                calls.append("visitor")
+                raise UnresolvedVisitor
+            def observe(authorization=""):
+                calls.clear()
+                req = SimpleNamespace(
+                    headers={"Authorization": authorization,
+                             "Cookie": 'theme=day; userio_web_session="' + FICTIONAL + '"'},
+                    _auto_account_principal=visitor,
+                )
+                req._cookie_principal = http_scope["_cookie_principal"].__get__(req)
+                return http_scope["_principal"](req, allow_proxy=True)
+            if scenario == "normal":
+                assert observe("Bearer "+service_token) == UserPrincipal(
+                    "fictional-service-owner", "fixture-service", "owner", service_account=True)
+                assert calls == ["owner"]
+                assert observe("Bearer  "+stored_token+"  ") == UserPrincipal(
+                    "fictional-stored-user", "fixture-stored", "user", read_only=True, token_id="fixture-stored")
+                assert calls == ["authenticate_token"]
+                assert observe("Bearer fictional-absent") == UserPrincipal(
+                    "fictional-session-user", "fixture-session-current", "user")
+                assert calls == ["authenticate_token", "oauth_session_user"]
+                with pytest.raises(TypeError):
+                    observe("Bearer fictional-é")
+                assert calls == []
+            elif scenario == "missing_owner":
+                with pytest.raises(RuntimeError, match="owner user is not configured"):
+                    observe("Bearer "+service_token)
+                assert calls == ["owner"]
+            elif scenario == "missing_stored":
+                with pytest.raises(sqlite3.OperationalError):
+                    observe("Bearer fictional-absent")
+                assert calls == ["authenticate_token"]
+            elif scenario == "missing_web":
+                with pytest.raises(sqlite3.OperationalError):
+                    observe("Bearer fictional-absent")
+                assert calls == ["authenticate_token", "oauth_session_user"]
+                assert observe("Bearer "+stored_token).read_only
+                assert calls == ["authenticate_token"]
+            else:
+                with pytest.raises(UnresolvedVisitor):
+                    observe("Bearer fictional-absent")
+                assert calls == ["authenticate_token", "oauth_session_user", "visitor"]

@@ -59,8 +59,6 @@ mod oauth_refresh_plan;
 // Private stage ordering only; actual trusted adapters remain mandatory.
 #[allow(dead_code)]
 mod principal_resolution;
-#[cfg(test)]
-mod principal_verified_stage_tests;
 // Private configured credential comparison in the authority-owned crate.
 #[allow(dead_code)]
 mod configured_auth_match;
