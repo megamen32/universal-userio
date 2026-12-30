@@ -95,6 +95,11 @@ jobs:
           python tests/forum_topics_mcp.py
           python tests/poll_public_mcp.py
           python tests/combined_download.py
+      - name: Verify guarded handover startup proof
+        working-directory: connectors/telegram-grammers
+        env:
+          USERIO_INCOMING_FIXTURE_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/incoming-fixture
+        run: python -m pytest -q ../../tests/test_inbound_connector_startup.py::test_inbound_credential_is_account_and_room_bound
 
   # The release binary for a layer over the running image, built where the
   # tests ran, so that nobody compiles it on a cluster node.
