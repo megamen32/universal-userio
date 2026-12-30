@@ -247,6 +247,7 @@ mod search_request_params;
 mod search_exact_composition;
 #[allow(dead_code)]
 mod search_private_entry;
+mod search_relational_base_schema;
 #[cfg(test)]
 mod search_exact_bench;
 // Private already-admitted owner list read effects.
