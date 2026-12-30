@@ -238,3 +238,7 @@ mod tests {
 // Disposable read-only fictional identity lookup; no production access.
 #[cfg(test)]
 mod login_identity_lookup;
+
+// Test-only exact read-only draft counter-read (no expiry effect).
+#[cfg(test)]
+mod draft_status_fixture;
