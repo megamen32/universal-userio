@@ -76,6 +76,8 @@ mod search_request_params;
 // Private exact text-only search composition, no public route or fallback.
 #[allow(dead_code)]
 mod search_exact_composition;
+#[allow(dead_code)]
+mod search_private_entry;
 // Private already-admitted owner list read effects.
 #[allow(dead_code)]
 mod owner_list_read_effects;
