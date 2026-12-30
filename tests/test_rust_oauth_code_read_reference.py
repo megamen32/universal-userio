@@ -14,6 +14,24 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "rust/userio-read-store/tests/fixtures/oauth_code_read.json"
 
 
+class LegacyProofUnavailable(Exception):
+    """The actual legacy constant-time comparison refused non-ASCII text."""
+
+
+def observe_compare_digest(left, right):
+    try:
+        return hmac.compare_digest(left, right)
+    except TypeError as error:
+        # Only the documented non-ASCII text rejection is a proof refusal.
+        # Tuple indexing, malformed instrumentation or unrelated TypeErrors
+        # must fail the test, not become protocol outcomes.
+        if isinstance(left, str) and isinstance(right, str) and (
+            not left.isascii() or not right.isascii()
+        ):
+            raise LegacyProofUnavailable from error
+        raise
+
+
 def actual_read_prefix():
     tree = ast.parse((ROOT / "src/universal_userio/store.py").read_text())
     method, = [node for node in ast.walk(tree)
@@ -29,7 +47,8 @@ def actual_read_prefix():
         ast.parse('return (str(row["user_id"]), str(row["scope"]))').body[0]
     ]
     method.body = method.body[:2]
-    scope = {"hmac": hmac, "time": SimpleNamespace(time=lambda: 10.0)}
+    scope = {"hmac": SimpleNamespace(compare_digest=observe_compare_digest),
+             "time": SimpleNamespace(time=lambda: 10.0)}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])),
                  "<legacy read-only code prefix>", "exec"), scope)
     return scope["redeem_oauth_code"]
@@ -64,6 +83,8 @@ def reference():
                     used_at=None, expires=20, scope="userio")
         case.update(changes)
         db = sqlite3.connect(":memory:")
+        # Match SQLiteUserIOStore's actual named-row access contract.
+        db.row_factory = sqlite3.Row
         try:
             db.execute("CREATE TABLE oauth_authorization_codes (code_hash BLOB PRIMARY KEY,"
                        "user_id TEXT, client_id TEXT, redirect_uri TEXT, code_challenge TEXT,"
@@ -74,6 +95,9 @@ def reference():
             ))
             db.commit()
             db.execute("PRAGMA query_only=ON")
+            assert db.execute("PRAGMA query_only").fetchone()[0] == 1
+            before = [tuple(row) for row in db.execute("SELECT * FROM oauth_authorization_codes")]
+            changes_before = db.total_changes
             # Actual token() preconditions, no client authentication or code
             # consume. Public missing verifier and unregistered redirect refuse
             # before the read-only prefix.
@@ -87,17 +111,30 @@ def reference():
                 try:
                     result = actual_read_prefix()(store, code=case["attempt_code"], client_id="fixture-client",
                                                   redirect_uri=case["requested_redirect"], code_challenge=computed)
-                except TypeError:
+                except LegacyProofUnavailable:
                     outcome = "unavailable"
                 else:
                     outcome = "consume_required" if result is not None else "invalid_grant"
             assert db.execute("SELECT used_at FROM oauth_authorization_codes").fetchone()[0] == case["used_at"]
+            assert db.total_changes == changes_before
+            assert [tuple(row) for row in db.execute("SELECT * FROM oauth_authorization_codes")] == before
             case["legacy_read"] = outcome
             case["expected"] = "unavailable" if name == "unknown_scope" else outcome
             rows.append(case)
         finally:
             db.close()
     return rows
+
+
+def test_only_actual_nonascii_comparison_maps_to_unavailable():
+    import pytest
+
+    with pytest.raises(LegacyProofUnavailable):
+        observe_compare_digest("é", "x")
+    with pytest.raises(TypeError):
+        observe_compare_digest(None, "x")
+    assert observe_compare_digest("x", "x")
+    assert not observe_compare_digest("x", "y")
 
 
 def test_actual_oauth_code_read_prefix_and_pkce_fixture():
