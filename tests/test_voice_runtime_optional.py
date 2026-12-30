@@ -45,7 +45,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from universal_userio.telemost.recorder_config import APPROVED_SSH_HOSTS, recorder_mode
+from universal_userio.telemost_recorder_config import APPROVED_SSH_HOSTS, recorder_mode
 
 
 @pytest.mark.parametrize("environment,expected", [
