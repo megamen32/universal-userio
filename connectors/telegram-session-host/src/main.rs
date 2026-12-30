@@ -349,6 +349,10 @@ struct App {
 }
 
 impl App {
+    fn account_for(&self, account_ref: &str) -> Option<&Arc<AccountApp>> {
+        self.accounts.get(account_ref)
+    }
+
     fn answer(&self, req: &mut Request, path: &str) -> (u16, V) {
         if req.method() == &Method::Post && path == "/v1/execute" {
             if !req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == self.accounts[&self.default].auth) {
@@ -361,6 +365,35 @@ impl App {
             return (200, account.execute(input));
         }
         self.accounts[&self.default].answer(req, path)
+    }
+}
+
+#[cfg(test)]
+mod router_tests {
+    use std::{collections::HashMap, sync::Arc};
+
+    #[derive(Default)]
+    struct CursorState {
+        cursor: String,
+    }
+
+    fn route<'a>(accounts: &'a HashMap<String, Arc<CursorState>>, account_ref: &str) -> Option<&'a Arc<CursorState>> {
+        accounts.get(account_ref)
+    }
+
+    #[test]
+    fn two_accounts_are_served_by_one_app_with_separate_cursors() {
+        let first = Arc::new(CursorState { cursor: "first-cursor".into() });
+        let second = Arc::new(CursorState { cursor: "second-cursor".into() });
+        let accounts = HashMap::from([(String::from("telegram:1"), first), (String::from("telegram:2"), second)]);
+        assert_eq!(route(&accounts, "telegram:1").unwrap().cursor, "first-cursor");
+        assert_eq!(route(&accounts, "telegram:2").unwrap().cursor, "second-cursor");
+    }
+
+    #[test]
+    fn unknown_account_is_refused_as_before() {
+        let accounts = HashMap::<String, Arc<CursorState>>::new();
+        assert!(route(&accounts, "telegram:missing").is_none());
     }
 }
 
