@@ -1694,14 +1694,6 @@ class UserIOService:
                 draft_id, user_id=resolved_user_id,
                 expected_generation=attempt_generation, reason="provider_preflight_proved_not_submitted")
             raise
-        except DeliveryUnavailableError:
-            raise
-        except ValueError as error:
-            # The claim stays "sending" and blocks any second send, so the
-            # caller must be told the outcome is unknown, not "try again".
-            raise DeliveryUnavailableError(
-                "Результат отправки неизвестен. Повтор заблокирован.",
-                code="delivery_outcome_unknown") from error
         return self._commit_accepted_draft(
             draft_id, receipt, user_id=resolved_user_id,
             expected_attempt_generation=attempt_generation)

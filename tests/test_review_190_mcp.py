@@ -113,13 +113,26 @@ def _draft_service(tmp_path):
     return store, service, draft
 
 
-def _send(service, store, draft, send_error):
-    def prepare(claimed, *, user_id, expected_snapshot=None):
-        def send():
-            raise send_error
-        return send
+class _Registry:
+    """A connector registry whose provider answered with a receipt nobody can read."""
 
-    service._prepare_claimed_draft = prepare
+    def __init__(self, answer):
+        self.answer = answer
+
+    def has_account(self, user_id, account_ref):
+        return True
+
+    def select_with_capabilities(self, user_id, account_ref, operation):
+        return object(), set()
+
+    def execute(self, *args, **kwargs):
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def _send(service, store, draft, answer):
+    service.connector_registry = _Registry(answer)
     from universal_userio.mcp_dispatch import UserIOToolDispatcher
     return UserIOToolDispatcher(store, service).dispatch("userio.messages.send", {
         "draft_id": draft.id, "confirm": True, "expected_text": draft.body,
@@ -129,7 +142,7 @@ def _send(service, store, draft, send_error):
 
 def test_an_unreadable_connector_receipt_is_never_offered_for_retry(tmp_path):
     store, service, draft = _draft_service(tmp_path)
-    result = _send(service, store, draft, ValueError("connector_receipt_unknown"))
+    result = _send(service, store, draft, {"status": "sent"})
     assert result["ok"] is False
     assert result["code"] == "delivery_outcome_unknown"
     assert result["retry_allowed"] is False
@@ -138,9 +151,9 @@ def test_an_unreadable_connector_receipt_is_never_offered_for_retry(tmp_path):
 
 
 def test_a_provably_unsent_draft_stays_retryable(tmp_path):
-    from universal_userio.contracts import DeliveryNotSubmittedError
+    from universal_userio.connector_contract import ConnectorError
     store, service, draft = _draft_service(tmp_path)
-    result = _send(service, store, draft, DeliveryNotSubmittedError("connector refused before submission"))
+    result = _send(service, store, draft, ConnectorError("unavailable", effect="none"))
     assert result["ok"] is False and result["retry_allowed"] is True
     assert store.draft(draft.id).status == "proposed"
     store.close()
