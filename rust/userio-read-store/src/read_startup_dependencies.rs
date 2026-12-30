@@ -61,7 +61,14 @@ impl OpenedReadDependencies {
 pub(crate) fn open_read_dependencies(
     config: &ReadStartupConfig,
 ) -> Result<OpenedReadDependencies, ReadDependencyError> {
-    open_paths(config, config.database_path(), config.release_file())
+    open_paths(
+        config,
+        config.database_path(),
+        config.release_file(),
+        |path| {
+            ReadStore::open_read_only(path).map_err(|_| ReadDependencyError::DatabaseUnavailable)
+        },
+    )
 }
 
 /// The production selected-path entry accepts only the opaque custody-checked
@@ -70,7 +77,37 @@ pub(crate) fn open_read_dependencies(
 pub(super) fn open_selected_read_dependencies(
     paths: &ValidatedSelectedStartup<'_>,
 ) -> Result<OpenedReadDependencies, ReadDependencyError> {
-    open_paths(paths.config(), paths.database(), paths.release())
+    open_paths(
+        paths.config(),
+        paths.database(),
+        paths.release(),
+        open_validated_readonly,
+    )
+}
+
+/// Require SQLite's final-filename symlink check at open, not only the
+/// preceding pathname metadata checks. The supported standard Unix VFS is
+/// explicit; unavailable VFS/version/open is a refusal, never another open.
+/// This does not establish opened descriptor inode/device or mount custody.
+#[cfg(unix)]
+fn open_validated_readonly(path: &Path) -> Result<ReadStore, ReadDependencyError> {
+    use rusqlite::{Connection, OpenFlags};
+    use std::time::Duration;
+
+    let unavailable = ReadDependencyError::DatabaseUnavailable;
+    if rusqlite::version_number() < 3_031_000 {
+        return Err(unavailable);
+    }
+    let connection = Connection::open_with_flags_and_vfs(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        "unix",
+    )
+    .map_err(|_| unavailable)?;
+    connection
+        .busy_timeout(Duration::from_secs(30))
+        .map_err(|_| unavailable)?;
+    Ok(ReadStore { connection })
 }
 
 /// Shared low-level effect, accessible only through verified selection or
@@ -79,6 +116,7 @@ fn open_paths(
     config: &ReadStartupConfig,
     path: &Path,
     release: Option<&Path>,
+    open: impl FnOnce(&Path) -> Result<ReadStore, ReadDependencyError>,
 ) -> Result<OpenedReadDependencies, ReadDependencyError> {
     let unavailable = ReadDependencyError::DatabaseUnavailable;
     let Some(text) = path.to_str() else {
@@ -94,7 +132,7 @@ fn open_paths(
     if !metadata.is_file() || metadata.len() == 0 {
         return Err(unavailable);
     }
-    let store = ReadStore::open_read_only(path).map_err(|_| unavailable)?;
+    let store = open(path)?;
     if !store
         .connection
         .is_readonly("main")
@@ -265,6 +303,47 @@ mod tests {
                 Some(ReadDependencyError::DatabaseUnavailable)
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn actual_validated_sqlite_open_refuses_symlink_without_path_precheck() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new();
+        let db = f.database().canonicalize().unwrap();
+        let before = fs::read(&db).unwrap();
+        let link = db.with_file_name("substituted.sqlite");
+        symlink(&db, &link).unwrap();
+
+        // Directly call the actual opener, bypassing only fixture metadata
+        // prechecks to exercise SQLite's final-filename symlink refusal.
+        assert_eq!(
+            open_validated_readonly(&link).err(),
+            Some(ReadDependencyError::DatabaseUnavailable)
+        );
+        if rusqlite::version_number() < 3_031_000 {
+            assert_eq!(
+                open_validated_readonly(&db).err(),
+                Some(ReadDependencyError::DatabaseUnavailable)
+            );
+        } else {
+            let opened = open_validated_readonly(&db).unwrap();
+            assert!(opened.connection.is_readonly("main").unwrap());
+            assert_eq!(
+                opened
+                    .connection
+                    .query_row("SELECT value FROM fixture", [], |row| row
+                        .get::<_, String>(0))
+                    .unwrap(),
+                "synthetic"
+            );
+            assert!(opened
+                .connection
+                .execute("DELETE FROM fixture", [])
+                .is_err());
+            drop(opened);
+        }
+        assert_eq!(fs::read(&db).unwrap(), before);
     }
 
     #[cfg(unix)]

@@ -82,3 +82,13 @@ if the schema is complete. Readiness is always Unverified. No owner,
 route, readiness or authority is constructed.
 
 The selected-path low-level opener accepts only the private custody-checked configuration/path witness minted by the uncalled trusted composition after identity revalidation. The original raw-path entry is compiled only for disposable tests. No sibling runtime module can substitute an unrelated database or release path through that opener. This still does not establish a production custody issuer, owner trust or readiness.
+
+The private validated selected-path open additionally requires SQLite 3.31 or
+later and its standard Unix VFS with `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW`.
+The flag adds SQLite's final-filename symlink refusal at open, independently
+of the earlier pathname checks. It is not a guarantee of ancestor symlink
+refusal or atomic pathname resolution across SQLite versions. An
+unavailable version, VFS or open refuses without retrying a weaker open. The
+low-level legacy/test path is unchanged. This check is defense in depth, not
+an opened descriptor device/inode or mount custody proof; readiness and the
+other independently verified prerequisites remain unchanged.

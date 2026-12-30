@@ -162,3 +162,49 @@ def test_only_custody_checked_selection_reaches_production_path_open():
     assert body.index("PRAGMA query_only=ON") < body.index("observe_selected_core_schema(&dependencies)")
     assert "store_and_schema: matches!(&schema, Ok(facts) if facts.issues().is_empty())" in body
     assert "admission_boundary: false" in body and "same_store_read_effects: false" in body
+
+
+def test_validated_open_uses_sqlite_final_symlink_refusal(tmp_path):
+    import shutil
+    import sqlite3
+    import subprocess
+    import pytest
+
+    dependencies = (ROOT / "rust/userio-read-store/src/read_startup_dependencies.rs").read_text()
+    selected = dependencies.split("fn open_selected_read_dependencies", 1)[1].split("fn open_validated_readonly", 1)[0]
+    actual = dependencies.split("fn open_validated_readonly", 1)[1].split("fn open_paths", 1)[0]
+    assert "open_validated_readonly" in selected
+    assert "rusqlite::version_number() < 3_031_000" in actual
+    assert "OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW" in actual
+    assert '"unix"' in actual and "Connection::open_with_flags_and_vfs(" in actual
+    assert "ReadStore::open_read_only" not in actual
+
+    # Reference the installed maintained SQLite CLI, which exposes the
+    # same open flags. The Rust native fixture exercises the actual wrapper.
+    cli = shutil.which("sqlite3")
+    if cli is None:
+        pytest.skip("SQLite CLI unavailable; native Rust test covers the opener")
+    help_result = subprocess.run([cli, "-help"], capture_output=True, text=True, check=False)
+    if "-nofollow" not in help_result.stdout + help_result.stderr:
+        pytest.skip("SQLite CLI lacks nofollow option; native Rust test covers versions")
+    db = tmp_path.resolve() / "fixture.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE fixture(value TEXT)")
+        connection.execute("INSERT INTO fixture VALUES('synthetic')")
+    before = db.read_bytes()
+    alias = db.with_name("substituted.sqlite")
+    alias.symlink_to(db)
+
+    def read(path, nofollow, query="SELECT value FROM fixture"):
+        options = [cli, "-batch", "-readonly", "-vfs", "unix"]
+        if nofollow:
+            options.append("-nofollow")
+        return subprocess.run(options + [str(path), query], capture_output=True, text=True, check=False)
+
+    baseline = read(alias, False)
+    assert baseline.returncode == 0 and baseline.stdout.strip() == "synthetic"
+    assert read(alias, True).returncode != 0
+    plain = read(db, True)
+    assert plain.returncode == 0 and plain.stdout.strip() == "synthetic"
+    assert read(db, True, "DELETE FROM fixture").returncode != 0
+    assert db.read_bytes() == before
