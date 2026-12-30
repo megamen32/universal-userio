@@ -97,3 +97,29 @@ def test_actual_fictional_scoped_and_expiring_token_metadata():
                     assert store._connection.execute(query("MATCH_DIGEST"),(digest,expiry)).fetchone() is None
         finally:
             store.close()
+
+def test_recheck_requires_previous_digest_and_current_user_row():
+    with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "python",
+                                 "USERIO_INBOUND_CONNECTORS": "[]",
+                                 "USERIO_AUTO_ACCOUNT_HOSTS": ""}, clear=True):
+        store = SQLiteUserIOStore(":memory:")
+        try:
+            owner = store.owner()
+            issued = PersonalTokens(store).create(owner.user_id, "fixture-recheck", scope="read_only")
+            token_id = issued["id"]
+            digest = hashlib.sha256(issued["token"].encode()).digest()
+            old = store._connection.execute(query("MATCH_DIGEST"), (digest, 10)).fetchone()
+            assert old is not None
+            assert store.authenticate_token_id(token_id) == store.authenticate_token(issued["token"])
+            store._connection.execute("UPDATE users SET role='user' WHERE id=?", (owner.user_id,))
+            changed = store._connection.execute(query("RECHECK_ID"), (token_id, 10, digest)).fetchone()
+            assert changed is not None and tuple(changed) != tuple(old)
+            assert store.authenticate_token_id(token_id).role == "user"
+            replacement = hashlib.sha256(b"fictional-replacement").digest()
+            store._connection.execute("UPDATE api_tokens SET token_hash=? WHERE id=?", (replacement, token_id))
+            assert store.authenticate_token(issued["token"]) is None
+            assert store._connection.execute(query("RECHECK_ID"), (token_id, 10, digest)).fetchone() is None
+            store._connection.execute("DELETE FROM users WHERE id=?", (owner.user_id,))
+            assert store._connection.execute(query("RECHECK_ID"), (token_id, 10, replacement)).fetchone() is None
+        finally:
+            store.close()

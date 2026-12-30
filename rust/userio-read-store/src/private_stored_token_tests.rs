@@ -178,3 +178,45 @@ fn exact_grant_metadata_and_malformed_restrictions_fail_closed() {
         ));
     }
 }
+
+#[test]
+fn receipt_rechecks_same_digest_and_current_user_facts() {
+    let db = fixture();
+    insert(
+        &db,
+        "receipt-id",
+        "fixture-receipt",
+        "personal",
+        "access",
+        Some("read_only"),
+        None,
+        None,
+    );
+    let matched = match_stored_bearer(&db, "fixture-receipt", 10.0)
+        .unwrap()
+        .unwrap();
+    db.execute(
+        "UPDATE users SET role='owner' WHERE id='fictional-owner'",
+        [],
+    )
+    .unwrap();
+    assert!(!matched.still_matches(10.0).unwrap());
+    db.execute(
+        "UPDATE users SET role='user' WHERE id='fictional-owner'",
+        [],
+    )
+    .unwrap();
+    assert!(matched.still_matches(10.0).unwrap());
+    db.execute(
+        "UPDATE api_tokens SET token_hash=?1 WHERE id='receipt-id'",
+        [credential_digest("different-fixture-input").as_slice()],
+    )
+    .unwrap();
+    assert!(!matched.still_matches(10.0).unwrap());
+    assert!(match_stored_bearer(&db, "fixture-receipt", 10.0)
+        .unwrap()
+        .is_none());
+    db.execute("DELETE FROM users WHERE id='fictional-owner'", [])
+        .unwrap();
+    assert!(!matched.still_matches(10.0).unwrap());
+}
