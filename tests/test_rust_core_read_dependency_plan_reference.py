@@ -45,7 +45,24 @@ def test_native_plan_has_no_voice_or_readiness_activation():
     assert "ReadDependencyState::Unverified" in implementation
     # The current bootstrap is not composed with admitted owner reads.
     bootstrap = (ROOT / "rust/userio-native-server/src/lib.rs").read_text()
-    assert re.search(r'\("GET",\s*"/readyz"\)\s*=>\s*\(\s*503,', bootstrap)
+    # The current native bootstrap delegates both readiness entrypoints to
+    # one fixed helper. Assert the exact fail-closed helper *and* both routes,
+    # including success/failure of process path selection; do not infer
+    # readiness from the helper name alone.
+    code = re.sub(r"//[^\n]*", "", bootstrap)
+    assert re.search(
+        r'fn unavailable_readiness\(\)\s*->\s*Reply\s*\{\s*Reply\s*\{'
+        r'\s*status:\s*503,\s*body:\s*json!\(\{\s*"status"\s*:\s*"unavailable",'
+        r'\s*"error"\s*:\s*"dependencies_unavailable"\s*\}\),\s*\}\s*\}',
+        code,
+    )
+    assert re.search(r'\("GET",\s*"/readyz"\)\s*=>\s*return unavailable_readiness\(\),', code)
+    assert re.search(
+        r'if\s*\(method,\s*path\)\s*==\s*\("GET",\s*"/readyz"\)\s*\{'
+        r'\s*return match &self\.selection\s*\{\s*Ok\(_\)\s*\|\s*Err\(_\)'
+        r'\s*=>\s*unavailable_readiness\(\),\s*\};\s*\}',
+        code,
+    )
 
 
 def test_existing_core_startup_is_not_guarded_by_voice_plan():
