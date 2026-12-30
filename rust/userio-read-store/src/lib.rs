@@ -87,6 +87,9 @@ mod search_exact_bench;
 // Private already-admitted owner list read effects.
 #[allow(dead_code)]
 mod owner_list_read_effects;
+// Private context preference projection; trusted runtime model facts still required.
+#[allow(dead_code)]
+mod owner_context_preference;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
 mod call_audio_projection;
