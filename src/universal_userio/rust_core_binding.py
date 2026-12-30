@@ -155,7 +155,12 @@ def _reset_contact_request_ids():
     # Fail closed if reseeding the forked child fails; never reuse parent IDs.
     _contact_request_prefix = None
     _contact_request_sequence = count()
-    _contact_request_prefix = f"contact-{os.getpid()}-{uuid.uuid4().hex}"
+    try:
+        _contact_request_prefix = f"contact-{os.getpid()}-{uuid.uuid4().hex}"
+    except Exception:
+        # Keep module import and unrelated paths available. The direct contact
+        # invocation reports the usual generic refusal without using old IDs.
+        return
 
 
 _reset_contact_request_ids()

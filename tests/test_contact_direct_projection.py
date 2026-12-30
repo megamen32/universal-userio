@@ -156,5 +156,24 @@ assert len({before,child,after}) == 3
 print(before)
 """
     # Distinct spawned processes, each with a child fork and parent continuation.
-    receipts = [subprocess.check_output([sys.executable,"-c",code], text=True).strip() for _ in range(2)]
+    receipts = [subprocess.check_output([sys.executable,"-c",code], text=True, timeout=10).strip() for _ in range(2)]
     assert receipts[0] != receipts[1]
+
+
+def test_contact_failed_reseed_leaves_only_local_contact_path_unavailable(monkeypatch):
+    prior_prefix = binding._contact_request_prefix
+    monkeypatch.setattr(binding, "_contact_request_prefix", prior_prefix)
+    monkeypatch.setattr(binding, "_contact_request_sequence", binding._contact_request_sequence)
+    def failed_entropy():
+        raise OSError("synthetic entropy failure")
+    monkeypatch.setattr(binding.uuid, "uuid4", failed_entropy)
+    binding._reset_contact_request_ids()
+    assert binding._contact_request_prefix is None
+    called = []
+    def direct(*args):
+        called.append(args)
+        return response("old")
+    with pytest.raises(binding.CoreBindingError, match="^unknown$"):
+        project_registered_telegram_contact_direct(direct, ACCOUNT, USERNAME, RESULT)
+    assert called == []
+    assert project_registered_telegram_contact(None, ACCOUNT, USERNAME, RESULT) == PROJECTION
