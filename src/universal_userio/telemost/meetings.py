@@ -34,14 +34,12 @@ class Meetings:
         return data.getvalue()
 
     def _command(self):
-        if os.environ.get('USERIO_TELEMOST_LOCAL')=='1':
-            import sys
-            return [sys.executable,'-m','universal_userio.telemost.client']
-        host=os.environ.get('USERIO_TELEMOST_SSH_HOST','')
-        if host not in {'192.168.2.5','192.168.2.75'}:raise RuntimeError('Telemost recorder not configured')
-        return ['runuser','-u','roomhacker','--','ssh','-o','BatchMode=yes','-o','ConnectTimeout=5',
-                'roomhacker@'+host,'env','PYTHONPATH='+REMOTE+'/source',REMOTE+'/venv/bin/python',
-                '-m','universal_userio.telemost.client']
+        from ..voice_runtime import telemost_recorder_command
+
+        command = telemost_recorder_command(os.environ)
+        if command is None:
+            raise RuntimeError('Telemost recorder not configured')
+        return command
 
     # REMOVE_AFTER 2027-03-14: retire the direct Python local/SSH meeting command selection in favor of a registered recorder adapter;
     # preserve exact owner/meeting/request binding, bounded transfers and same-ID lookup.

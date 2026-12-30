@@ -292,6 +292,40 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     return service
 
 
+def start_optional_voice_workers(service, environment):
+    """Start only explicitly configured voice workers at the runtime boundary."""
+    from .voice_runtime import voice_runtime_plan
+
+    plan = voice_runtime_plan(environment)
+    inbound_calls = None
+    allowed_accounts = tuple(
+        item.strip()
+        for item in (environment.get("USERIO_MATRIX_INBOUND_ACCOUNTS", "") or "").split(",")
+        if item.strip()
+    )
+    if plan.matrix_inbound:
+        from .matrix_inbound_calls import MatrixInboundCallWorker
+        inbound_calls = MatrixInboundCallWorker(
+            service,
+            allowed_accounts=allowed_accounts,
+            rtc_auth_url=environment.get("USERIO_MATRIX_RTC_AUTH_URL", ""),
+            call_root=environment.get(
+                "USERIO_MATRIX_INBOUND_CALL_ROOT",
+                "/var/lib/universal-userio/matrix-calls",
+            ),
+        )
+        inbound_calls.start()
+    if plan.question_phone:
+        from .question_phone_gateway import install as install_question_phone
+        install_question_phone(service, environment)
+    if plan.telemost_recorder:
+        try:
+            from .telemost.meetings import meetings_for
+            meetings_for(service).resume()
+        except Exception:
+            pass
+    return inbound_calls
+
 def main() -> None:
     environment = os.environ
     database_warmup = start_database_warmup(_required(environment, "USERIO_DB_PATH"))
@@ -337,42 +371,16 @@ def main() -> None:
     from .account_connections import UserAccountPoller
     connected_poller = UserAccountPoller(service)
     connected_poller.start()
-    # Voice workers are optional. Base-only installations must not import or
-    # start any voice component; each worker is gated by its own pure plan.
-    from .voice_runtime import voice_runtime_plan
-    voice_plan = voice_runtime_plan(environment)
-    inbound_calls = None
-    allowed_accounts = tuple(
-        item.strip() for item in
-        (environment.get("USERIO_MATRIX_INBOUND_ACCOUNTS", "") or "").split(",") if item.strip())
-    if voice_plan.matrix_inbound:
-        from .matrix_inbound_calls import MatrixInboundCallWorker
-        inbound_calls = MatrixInboundCallWorker(
-            service,
-            allowed_accounts=allowed_accounts,
-            rtc_auth_url=environment.get("USERIO_MATRIX_RTC_AUTH_URL", ""),
-            call_root=environment.get("USERIO_MATRIX_INBOUND_CALL_ROOT", "/var/lib/universal-userio/matrix-calls"),
-        )
-        inbound_calls.start()
+    # Voice workers are optional and start only from explicit configuration.
+    inbound_calls = start_optional_voice_workers(service, environment)
     telegram_delivery_reconciliation = TelegramDeliveryReconciliationWorker(
         service,
         interval_seconds=float(environment.get("USERIO_TELEGRAM_DELIVERY_RECONCILE_POLL_SECONDS", "5") or "5"),
     )
     telegram_delivery_reconciliation.start()
-    # Owner question calls: off unless enabled; drains waiting attempts once.
-    if voice_plan.question_phone:
-        from .question_phone_gateway import install as install_question_phone
-        install_question_phone(service, environment)
     from .webhooks import WebhookDeliveryWorker
     webhook_delivery = WebhookDeliveryWorker(service._store)
     webhook_delivery.start()
-    # A backend restart must not abandon a recording the worker is still making.
-    if voice_plan.telemost_recorder:
-        try:
-            from .telemost.meetings import meetings_for
-            meetings_for(service).resume()
-        except Exception:
-            pass
     # SIGTERM stops accepting; serve_forever returns and running requests get a
     # bounded drain. A send still running after it stays durably "sending",
     # which reconciliation resolves as unknown and never resends.
