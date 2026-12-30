@@ -3,6 +3,9 @@
 
 pub mod command;
 pub mod read_contract;
+// Internal live-page validation; no command or route until reviewed integration.
+#[allow(dead_code)]
+mod live_history_header;
 
 mod archive_wav;
 mod archive_timeline;
