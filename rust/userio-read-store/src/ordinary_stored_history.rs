@@ -3,7 +3,7 @@
 //! edit-capability and audio enrichment are not migrated here. No cursor is
 //! invented for ordinary GET, which always selects the latest 200 rows.
 use crate::{AdmittedOwner, ReadStore};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct OrdinaryStoredMessage {
@@ -39,52 +39,66 @@ impl ReadStore {
         raw_conversation_id: &str,
     ) -> rusqlite::Result<OrdinaryStoredHistory> {
         let snapshot = self.connection.unchecked_transaction()?;
-        let selected: Option<(String, String)> = snapshot
-            .query_row(
-                "SELECT id,source FROM conversations WHERE user_id=?1 AND id=COALESCE(
-                (SELECT canonical_id FROM phone_conversation_aliases
-                 WHERE user_id=?1 AND old_id=?2),?2)",
-                params![owner.user_id(), raw_conversation_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let result = match selected {
-            None => OrdinaryStoredHistory::Missing,
-            Some((_, source)) if source == "phone" => OrdinaryStoredHistory::UnsupportedPhone,
-            Some((conversation_id, _)) => {
-                let messages = {
-                    let mut stmt = snapshot.prepare(
-                        "SELECT * FROM (
-                            SELECT source,message_id,sender,body,direction,received_at,seen_at,edited_at,provider_read
-                            FROM messages WHERE user_id=?1 AND conversation_id=?2 AND deleted_at IS NULL
-                            ORDER BY received_at DESC,rowid DESC LIMIT 200
-                        ) ORDER BY received_at,message_id",
-                    )?;
-                    let rows = stmt.query_map(params![owner.user_id(), &conversation_id], |r| {
-                        Ok(OrdinaryStoredMessage {
-                            source: r.get(0)?,
-                            message_id: r.get(1)?,
-                            sender: r.get(2)?,
-                            body: r.get(3)?,
-                            direction: r.get(4)?,
-                            received_at: r.get(5)?,
-                            seen_at: r.get(6)?,
-                            edited_at: r.get(7)?,
-                            provider_read: r.get(8)?,
-                        })
-                    })?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()?
-                };
-                OrdinaryStoredHistory::Stored {
-                    conversation_id,
-                    messages,
-                }
-            }
-        };
+        let result = ordinary_stored_history_in_snapshot(&snapshot, owner, raw_conversation_id)?;
         snapshot.commit()?;
         Ok(result)
     }
 }
+
+/// Reuse exactly the original same-owner alias and latest-200 selection in
+/// the caller's single SQLite snapshot. No authority or route is inferred.
+fn ordinary_stored_history_in_snapshot(
+    connection: &Connection,
+    owner: &AdmittedOwner<'_>,
+    raw_conversation_id: &str,
+) -> rusqlite::Result<OrdinaryStoredHistory> {
+    let selected: Option<(String, String)> = connection
+        .query_row(
+            "SELECT id,source FROM conversations WHERE user_id=?1 AND id=COALESCE(
+            (SELECT canonical_id FROM phone_conversation_aliases
+             WHERE user_id=?1 AND old_id=?2),?2)",
+            params![owner.user_id(), raw_conversation_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let result = match selected {
+        None => OrdinaryStoredHistory::Missing,
+        Some((_, source)) if source == "phone" => OrdinaryStoredHistory::UnsupportedPhone,
+        Some((conversation_id, _)) => {
+            let messages = {
+                let mut stmt = connection.prepare(
+                    "SELECT * FROM (
+                        SELECT source,message_id,sender,body,direction,received_at,seen_at,edited_at,provider_read
+                        FROM messages WHERE user_id=?1 AND conversation_id=?2 AND deleted_at IS NULL
+                        ORDER BY received_at DESC,rowid DESC LIMIT 200
+                    ) ORDER BY received_at,message_id",
+                )?;
+                let rows = stmt.query_map(params![owner.user_id(), &conversation_id], |r| {
+                    Ok(OrdinaryStoredMessage {
+                        source: r.get(0)?,
+                        message_id: r.get(1)?,
+                        sender: r.get(2)?,
+                        body: r.get(3)?,
+                        direction: r.get(4)?,
+                        received_at: r.get(5)?,
+                        seen_at: r.get(6)?,
+                        edited_at: r.get(7)?,
+                        provider_read: r.get(8)?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            OrdinaryStoredHistory::Stored {
+                conversation_id,
+                messages,
+            }
+        }
+    };
+    Ok(result)
+}
+
+#[path = "ordinary_history_enrichment.rs"]
+mod enrichment;
 
 #[cfg(test)]
 mod tests {

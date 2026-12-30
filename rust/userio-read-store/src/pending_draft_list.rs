@@ -4,9 +4,7 @@
 //! timestamps, or construct an owner/read grant or an expiry proof here.
 //! The caller owns the actual verified admission and just-completed expiry.
 
-use crate::{
-    workspace_chat_policy::ReadCapabilityFact, AdmittedOwner, ReadStore,
-};
+use crate::{workspace_chat_policy::ReadCapabilityFact, AdmittedOwner, ReadStore};
 use rusqlite::params;
 use serde_json::{json, Value};
 
@@ -37,9 +35,25 @@ struct AdmittedPendingDraftList<'a> {
 /// composition. It binds that completed step to this exact owner instance and
 /// selected read store. This candidate has no production constructor and
 /// does not make the legacy two separate steps globally atomic.
-struct CompletedPendingDraftExpiry<'a> {
+pub(crate) struct CompletedPendingDraftExpiry<'a> {
     owner: &'a AdmittedOwner<'a>,
     store: &'a ReadStore,
+}
+
+impl<'a> CompletedPendingDraftExpiry<'a> {
+    /// Share the existing exact owner-wide expiry receipt with another
+    /// private read composition. No successful production constructor.
+    pub(crate) fn matches(&self, owner: &AdmittedOwner<'_>, store: &ReadStore) -> bool {
+        std::ptr::eq(self.owner, owner) && std::ptr::eq(self.store, store)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_synthetic_fixture(
+        owner: &'a AdmittedOwner<'a>,
+        store: &'a ReadStore,
+    ) -> Self {
+        Self { owner, store }
+    }
 }
 
 struct PendingDraftRow {
@@ -80,11 +94,15 @@ impl ReadStore {
     ) -> Result<Value, PendingDraftListError> {
         match admitted.read {
             ReadCapabilityFact::Enabled => {}
-            ReadCapabilityFact::Disabled => return Err(PendingDraftListError::ReadCapabilityDisabled),
-            ReadCapabilityFact::Unverified => return Err(PendingDraftListError::ReadCapabilityUnverified),
+            ReadCapabilityFact::Disabled => {
+                return Err(PendingDraftListError::ReadCapabilityDisabled)
+            }
+            ReadCapabilityFact::Unverified => {
+                return Err(PendingDraftListError::ReadCapabilityUnverified)
+            }
         }
         let expiry = expiry.ok_or(PendingDraftListError::MissingVerifiedExpiry)?;
-        if !std::ptr::eq(admitted.owner, expiry.owner) || !std::ptr::eq(self, expiry.store) {
+        if !expiry.matches(admitted.owner, self) {
             return Err(PendingDraftListError::ExpiryScopeMismatch);
         }
         let limit = selected_limit.clamp(1, 200);
