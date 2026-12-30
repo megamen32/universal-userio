@@ -36,14 +36,15 @@ from .channels.core import AdapterNotSupported
 from .contracts import UserPrincipal
 from .login_codes import LoginCodeService, LoginCodeSettings
 from .mcp_surface import UserIOMcpSurface
-from .mcp_transport import MODERN_PROTOCOL_VERSION, ResourceSubscriptionHub, json_rpc_response, sse_message
+from .mcp_events import NAMED_METHODS, EventSubscriptions
+from .mcp_transport import MODERN_PROTOCOL_VERSION, json_rpc_response, sse_message
 from .oauth import OAuthError, OAuthProvider
 from .personal_tokens import PersonalTokens
 from .token_permissions import read_only_http_allowed, meeting_recorder_http_allowed
 from .search import PUBLIC_WEB_URL, run_search_index, search_conversations, search_coverage, search_messages
 from .service import DeliveryUnavailableError, UserIOService
 from .semantic_index import public_settings as public_search_settings
-from .webhooks import send_test as send_webhook_test, validate_webhook_url
+from .webhooks import WebhookDeliveryWorker, send_test as send_webhook_test, validate_webhook_url
 
 
 _STATIC_ROOT = Path(__file__).with_name("static")
@@ -158,7 +159,7 @@ def _disconnect_telegram_qr(*, token: str, user_id: str, account_id: str,
 def handler(
     service: UserIOService, *, token: str, vkid_app_id: str = "",
     trusted_proxy_token: str = "", runtime_identity: Mapping[str, object] | None = None,
-    login_service: LoginCodeService | None = None,
+    login_service: LoginCodeService | None = None, webhook_delivery: WebhookDeliveryWorker | None = None,
 ) -> Type[BaseHTTPRequestHandler]:
     from .question_runtime import QuestionRuntime
     service.question_runtime = (
@@ -177,7 +178,8 @@ def handler(
     surface = UserIOMcpSurface(service._store, service)
     oauth = OAuthProvider(service._store)
     personal_tokens = PersonalTokens(service._store)
-    subscriptions = ResourceSubscriptionHub()
+    # The delivery worker owns the subscriptions when it runs, so verification and delivery share one cache and vault.
+    events = webhook_delivery.events if webhook_delivery is not None else EventSubscriptions(service._store)
     login_codes = login_service or LoginCodeService(
         service._store, settings=LoginCodeSettings.from_env())
     from .max_accounts import MaxAccounts
@@ -189,7 +191,6 @@ def handler(
         "manifest_sha256": supplied_identity.get("manifest_sha256"),
         "verified": supplied_identity.get("verified", False),
     }
-    service.add_inbound_listener(lambda user_id, _conversation_id, _message: subscriptions.publish(user_id, "userio://inbox/unread"))
     auto_account_hosts = frozenset(
         value.strip().lower().rstrip(".")
         for value in os.environ.get("USERIO_AUTO_ACCOUNT_HOSTS", "").split(",")
@@ -981,11 +982,13 @@ def handler(
                             expected_name = request_params.get("name")
                         elif request.get("method") == "resources/read" and isinstance(request_params, dict):
                             expected_name = request_params.get("uri")
+                        elif request.get("method") in NAMED_METHODS and isinstance(request_params, dict):
+                            expected_name = request_params.get("name")
                         if expected_name is not None and self.headers.get("Mcp-Name") != expected_name:
                             header_mismatch("Mcp-Name header is missing or does not match request name")
                             return
                     response = json_rpc_response(
-                        surface, request, principal=principal, subscription_hub=subscriptions,
+                        surface, request, principal=principal, events=events,
                         # Only a browser on our own page sends this: it draws the rows as they are stored.
                         compact=self.headers.get("Sec-Fetch-Site") != "same-origin",
                     )
@@ -2224,9 +2227,9 @@ def handler(
                 self.end_headers()
                 ready = {"jsonrpc": "2.0", "method": "userio/ready", "params": {"endpoint": "/mcp", "username": principal.username}}
                 self.wfile.write(sse_message(ready)); self.wfile.flush()
-                event = subscriptions.wait(principal.user_id, timeout=30.0)
-                if event is not None:
-                    self.wfile.write(sse_message(event)); self.wfile.flush()
+                # Nothing more is pushed on this stream: events arrive through the MCP Events extension.
+                # Hold it as long as the old notification wait did, so legacy clients do not reconnect in a tight loop.
+                time.sleep(30.0)
                 return
             if requested_path == "/login":
                 if self._auto_account_enabled() or self._cookie_principal("userio_web_session") is not None:
