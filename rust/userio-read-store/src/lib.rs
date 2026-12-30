@@ -35,6 +35,9 @@ mod verified_read_admission;
 // Private raw request composition; no public listener or credential admission.
 #[allow(dead_code)]
 mod verified_raw_read;
+// Private composition of already-opened read dependencies and verified facts.
+#[allow(dead_code)]
+mod private_read_service;
 // Pure workspace policy response; trusted snapshot adapter remains absent.
 #[allow(dead_code)]
 mod workspace_chat_policy;
