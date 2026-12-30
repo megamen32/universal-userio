@@ -8,7 +8,7 @@ use crate::{
         exact_live_matches, exact_live_normalizer_input, ExactRevalidationError,
         NormalizedLiveEvidence,
     },
-    search_final_rows::{SearchFinalError, SearchFinalLocator, SearchFinalScope},
+    search_final_rows::{SearchFinalError, SearchFinalLocator, SearchFinalRow, SearchFinalScope},
     search_routing::{SearchRoutingError, SearchRoutingLocator},
     AdmittedOwner, ReadStore,
 };
@@ -30,6 +30,50 @@ pub(crate) enum ExactSearchError {
     Routing(SearchRoutingError),
     Projection(&'static str),
     Storage(rusqlite::Error),
+}
+
+/// Private typed exact-body match, not owner authority. The caller must pass
+/// the actual current row obtained from its same-store admitted selection.
+/// Only this module constructs the match after actual native normalization.
+pub(crate) struct VerifiedExactBodyRow<'s, 'a> {
+    store: &'s ReadStore,
+    owner: &'a AdmittedOwner<'a>,
+    row: SearchFinalRow,
+}
+
+pub(crate) fn verify_exact_body_row<'s, 'a>(
+    store: &'s ReadStore,
+    owner: &'a AdmittedOwner<'a>,
+    row: SearchFinalRow,
+    tokens: &[&str],
+) -> Result<Option<VerifiedExactBodyRow<'s, 'a>>, ExactSearchError> {
+    let raw = exact_live_normalizer_input(owner, &row).map_err(ExactSearchError::Revalidation)?;
+    let normalized = normalize_search_text(&raw);
+    // Construct typed evidence from this live row and actual native
+    // normalizer return right here. No caller assertion or index text.
+    let evidence = NormalizedLiveEvidence {
+        owner: &row.admitted_owner,
+        document_id: row.document_id,
+        message_rowid: row.message_rowid,
+        source: &row.source,
+        account_ref: &row.account_ref,
+        conversation_id: &row.conversation_id,
+        message_id: &row.message_id,
+        body: &row.body,
+        message_sender: row
+            .message_sender
+            .as_deref()
+            .ok_or(ExactSearchError::Revalidation(
+                ExactRevalidationError::InvalidLiveRow,
+            ))?,
+        normalized_text: &normalized,
+    };
+    if !exact_live_matches(owner, &row, tokens, Some(evidence))
+        .map_err(ExactSearchError::Revalidation)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(VerifiedExactBodyRow { store, owner, row }))
 }
 
 impl ReadStore {
@@ -86,32 +130,36 @@ impl ReadStore {
             .map_err(ExactSearchError::Final)?;
         let mut eligible = Vec::with_capacity(rows.len());
         for row in rows {
-            let raw =
-                exact_live_normalizer_input(owner, &row).map_err(ExactSearchError::Revalidation)?;
-            let normalized = normalize_search_text(&raw);
-            // Construct typed evidence from this live row and actual native
-            // normalizer return right here. No caller assertion or index text.
-            let evidence = NormalizedLiveEvidence {
-                owner: &row.admitted_owner,
-                document_id: row.document_id,
-                message_rowid: row.message_rowid,
-                source: &row.source,
-                account_ref: &row.account_ref,
-                conversation_id: &row.conversation_id,
-                message_id: &row.message_id,
-                body: &row.body,
-                message_sender: row.message_sender.as_deref().ok_or(
-                    ExactSearchError::Revalidation(ExactRevalidationError::InvalidLiveRow),
-                )?,
-                normalized_text: &normalized,
-            };
-            if !exact_live_matches(owner, &row, &terms.tokens, Some(evidence))
-                .map_err(ExactSearchError::Revalidation)?
-            {
-                continue;
+            if let Some(verified) = verify_exact_body_row(self, owner, row, &terms.tokens)? {
+                eligible.push(verified);
             }
-            eligible.push(row);
         }
+        let result = self.project_verified_exact_body_rows(owner, eligible, trusted_base_url)?;
+        snapshot.commit().map_err(ExactSearchError::Storage)?;
+        Ok(result)
+    }
+
+    /// The exact legacy hit fields, from actual live body proof and the
+    /// existing bounded same-owner routing metadata batch. No attachment
+    /// content or envelope/admission is added.
+    pub(crate) fn project_verified_exact_body_rows<'s, 'a>(
+        &'s self,
+        owner: &'a AdmittedOwner<'a>,
+        eligible: Vec<VerifiedExactBodyRow<'s, 'a>>,
+        trusted_base_url: &str,
+    ) -> Result<Vec<Value>, ExactSearchError> {
+        if eligible.len() > 200
+            || eligible.iter().any(|verified| {
+                !std::ptr::eq(verified.store, self)
+                    || !std::ptr::eq(verified.owner, owner)
+                    || verified.row.admitted_owner != owner.user_id()
+            })
+        {
+            return Err(ExactSearchError::Revalidation(
+                ExactRevalidationError::EvidenceMismatch,
+            ));
+        }
+        let eligible: Vec<_> = eligible.into_iter().map(|verified| verified.row).collect();
         let keys: Vec<_> = eligible
             .iter()
             .map(|row| SearchRoutingLocator {
@@ -169,7 +217,6 @@ impl ReadStore {
             .map_err(ExactSearchError::Projection)?;
             result.push(projected);
         }
-        snapshot.commit().map_err(ExactSearchError::Storage)?;
         Ok(result)
     }
 }
@@ -185,13 +232,15 @@ mod tests {
         ))
         .unwrap();
         db.execute_batch("PRAGMA query_only=ON;").unwrap();
-        let cases: Value = Value::Array([
-            include_str!("../tests/fixtures/search_exact_composition.json"),
-            include_str!("../tests/fixtures/search_exact_composition_filters.json"),
-        ]
-        .into_iter()
-        .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
-        .collect());
+        let cases: Value = Value::Array(
+            [
+                include_str!("../tests/fixtures/search_exact_composition.json"),
+                include_str!("../tests/fixtures/search_exact_composition_filters.json"),
+            ]
+            .into_iter()
+            .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
+            .collect(),
+        );
         (ReadStore { connection: db }, cases)
     }
     fn text<'a>(v: &'a Value, k: &str) -> &'a str {

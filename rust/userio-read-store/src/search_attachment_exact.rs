@@ -260,6 +260,10 @@ impl ReadStore {
     }
 }
 
+// Private next-gate composition, no HTTP/MCP activation.
+#[path = "search_combined_final.rs"]
+pub(crate) mod combined_final;
+
 #[cfg(test)]
 #[path = "search_attachment_exact_tests.rs"]
 mod tests;
