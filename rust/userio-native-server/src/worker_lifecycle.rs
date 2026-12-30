@@ -85,8 +85,8 @@ impl<H: OwnedWorkerHandle> WorkerLifecycle<H, MonotonicClock> {
     }
 }
 
-impl<H: OwnedWorkerHandle, C: StopClock> WorkerLifecycle<H, C> {
-    pub fn with_clock(handle: H, clock: C) -> Self {
+impl<H: OwnedWorkerHandle, C> WorkerLifecycle<H, C> {
+    fn from_handle(handle: H, clock: C) -> Self {
         Self {
             handle: Some(handle),
             clock,
@@ -118,6 +118,41 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerLifecycle<H, C> {
         Ok(Some(result))
     }
 
+    fn begin_graceful(&mut self, deadline: Duration) -> io::Result<()> {
+        if matches!(self.phase, Phase::Running) {
+            // An error may mean the request was delivered. Record before effect.
+            self.phase = Phase::Grace(deadline);
+            self.handle
+                .as_mut()
+                .expect("worker handle")
+                .request_graceful_stop()?;
+        }
+        Ok(())
+    }
+
+    fn begin_force(&mut self, deadline: Duration) -> io::Result<()> {
+        if matches!(self.phase, Phase::Grace(_)) {
+            self.phase = Phase::Forced(deadline);
+            self.handle.as_mut().expect("worker handle").force_stop()?;
+        }
+        Ok(())
+    }
+
+    fn outcome(&self) -> StopOutcome {
+        match self.phase {
+            Phase::Finished(result) => result,
+            phase => StopOutcome::Pending {
+                forced: matches!(phase, Phase::Forced(_)),
+            },
+        }
+    }
+}
+
+impl<H: OwnedWorkerHandle, C: StopClock> WorkerLifecycle<H, C> {
+    pub fn with_clock(handle: H, clock: C) -> Self {
+        Self::from_handle(handle, clock)
+    }
+
     /// Use the Python supervisor's five-second graceful window and
     /// three-second forced-reap window, without an unbounded wait.
     /// Pending explicitly means ownership and cleanup are still outstanding.
@@ -129,19 +164,12 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerLifecycle<H, C> {
             let now = self.clock.now();
             match self.phase {
                 Phase::Running => {
-                    // Record the attempt before the effect: even an error may
-                    // mean the request was delivered. Never send it twice.
-                    self.phase = Phase::Grace(now.saturating_add(GRACE));
-                    self.handle
-                        .as_mut()
-                        .expect("worker handle")
-                        .request_graceful_stop()?;
+                    self.begin_graceful(now.saturating_add(GRACE))?;
                 }
                 Phase::Grace(deadline) if now >= deadline => {
                     // Reconcile above first, so an already-reaped worker is
                     // never force-stopped.
-                    self.phase = Phase::Forced(now.saturating_add(FORCE_GRACE));
-                    self.handle.as_mut().expect("worker handle").force_stop()?;
+                    self.begin_force(now.saturating_add(FORCE_GRACE))?;
                 }
                 Phase::Forced(deadline) if now >= deadline => {
                     return Ok(StopOutcome::Pending { forced: true });
@@ -151,6 +179,249 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerLifecycle<H, C> {
                 }
                 Phase::Finished(result) => return Ok(result),
             }
+        }
+    }
+}
+
+/// A configured slot may never have started; only an actually registered
+/// owned handle may be signalled. Its identity is retained after completion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerStatus {
+    NotStarted,
+    Owned(StopOutcome),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkerReport {
+    pub id: String,
+    pub status: WorkerStatus,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SupervisorReport {
+    pub workers: Vec<WorkerReport>,
+}
+
+impl SupervisorReport {
+    pub fn complete(&self) -> bool {
+        self.workers.iter().all(|row| {
+            matches!(
+                row.status,
+                WorkerStatus::NotStarted | WorkerStatus::Owned(StopOutcome::Exited { .. })
+            )
+        })
+    }
+
+    pub fn clean(&self) -> bool {
+        self.workers.iter().all(|row| match row.status {
+            WorkerStatus::NotStarted => true,
+            WorkerStatus::Owned(outcome) => outcome.clean(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegistrationError {
+    UnknownWorker,
+    AlreadyRegistered,
+    Stopping,
+}
+
+/// Return a refused handle to its existing owner, rather than silently
+/// discarding it or taking responsibility for an unknown worker.
+pub struct RejectedWorker<H> {
+    pub reason: RegistrationError,
+    pub handle: H,
+}
+
+struct WorkerSlot<H> {
+    id: String,
+    lifecycle: Option<WorkerLifecycle<H, ()>>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Group {
+    Secondary,
+    Primary,
+    Done,
+}
+
+#[derive(Clone, Copy)]
+enum Window {
+    New,
+    Grace(Duration),
+    Forced(Duration),
+}
+
+/// Ordered shutdown of already-owned workers. The primary writer is stopped
+/// only after all started secondary workers are confirmed reaped. Each group
+/// has one monotonic 5s + 3s budget, not a fresh window per worker.
+/// Registration is a trusted supervisor composition step, not a request API.
+pub struct WorkerSupervisor<H, C = MonotonicClock> {
+    slots: Vec<WorkerSlot<H>>,
+    primary: usize,
+    clock: C,
+    stopping: bool,
+    group: Group,
+    window: Window,
+}
+
+impl<H: OwnedWorkerHandle> WorkerSupervisor<H> {
+    pub fn new(ids: Vec<String>, primary: &str) -> Result<Self, &'static str> {
+        Self::with_clock(ids, primary, MonotonicClock::default())
+    }
+}
+
+impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
+    pub fn with_clock(ids: Vec<String>, primary: &str, clock: C) -> Result<Self, &'static str> {
+        let mut unique = std::collections::HashSet::new();
+        if ids.iter().any(|id| id.is_empty() || !unique.insert(id)) {
+            return Err("empty or duplicate worker identity");
+        }
+        let primary = ids
+            .iter()
+            .position(|id| id == primary)
+            .ok_or("unknown primary worker")?;
+        Ok(Self {
+            slots: ids
+                .into_iter()
+                .map(|id| WorkerSlot {
+                    id,
+                    lifecycle: None,
+                })
+                .collect(),
+            primary,
+            clock,
+            stopping: false,
+            group: Group::Secondary,
+            window: Window::New,
+        })
+    }
+
+    pub fn register(&mut self, id: &str, handle: H) -> Result<(), RejectedWorker<H>> {
+        let reason = if self.stopping {
+            RegistrationError::Stopping
+        } else if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
+            if slot.lifecycle.is_none() {
+                slot.lifecycle = Some(WorkerLifecycle::from_handle(handle, ()));
+                return Ok(());
+            }
+            RegistrationError::AlreadyRegistered
+        } else {
+            RegistrationError::UnknownWorker
+        };
+        Err(RejectedWorker { reason, handle })
+    }
+
+    pub fn report(&self) -> SupervisorReport {
+        SupervisorReport {
+            workers: self
+                .slots
+                .iter()
+                .map(|slot| WorkerReport {
+                    id: slot.id.clone(),
+                    status: slot
+                        .lifecycle
+                        .as_ref()
+                        .map(|worker| WorkerStatus::Owned(worker.outcome()))
+                        .unwrap_or(WorkerStatus::NotStarted),
+                })
+                .collect(),
+        }
+    }
+
+    /// Check existing handles without sending any stop effects. A failure from
+    /// one worker does not discard its handle or prevent siblings being reaped.
+    pub fn reconcile(&mut self) -> io::Result<SupervisorReport> {
+        let mut error = None;
+        for worker in self
+            .slots
+            .iter_mut()
+            .filter_map(|slot| slot.lifecycle.as_mut())
+        {
+            if let Err(cause) = worker.reconcile() {
+                error.get_or_insert(cause);
+            }
+        }
+        match error {
+            Some(cause) => Err(cause),
+            None => Ok(self.report()),
+        }
+    }
+
+    /// Advance each group in configured order. If a worker's stop/poll
+    /// result is uncertain, preserve the attempt and surface the error; a
+    /// later call may reconcile but cannot restart the shared window.
+    pub fn stop(&mut self) -> io::Result<SupervisorReport> {
+        self.stopping = true;
+        loop {
+            if self.group == Group::Done {
+                return Ok(self.report());
+            }
+            let now = self.clock.now();
+            self.window = match self.window {
+                Window::New => Window::Grace(now.saturating_add(GRACE)),
+                Window::Grace(deadline) if now >= deadline => {
+                    Window::Forced(deadline.saturating_add(FORCE_GRACE))
+                }
+                window => window,
+            };
+            let mut error = None;
+            let mut pending = false;
+            for (index, slot) in self.slots.iter_mut().enumerate() {
+                if (index == self.primary) != (self.group == Group::Primary) {
+                    continue;
+                }
+                let Some(worker) = slot.lifecycle.as_mut() else {
+                    continue;
+                };
+                match worker.reconcile() {
+                    Ok(Some(_)) => continue,
+                    Ok(None) => pending = true,
+                    Err(cause) => {
+                        pending = true;
+                        error.get_or_insert(cause);
+                        continue; // unknown state is not permission to signal
+                    }
+                }
+                let effect = match self.window {
+                    Window::Grace(deadline) if self.clock.now() < deadline => {
+                        worker.begin_graceful(deadline)
+                    }
+                    Window::Forced(deadline) if self.clock.now() < deadline => {
+                        worker.begin_force(deadline)
+                    }
+                    // A worker never gracefully signalled because its status
+                    // was unavailable must not skip straight to forced stop.
+                    // Expired windows never create fresh effects.
+                    _ => Ok(()),
+                };
+                if let Err(cause) = effect {
+                    error.get_or_insert(cause);
+                }
+            }
+            if let Some(cause) = error {
+                return Err(cause);
+            }
+            if !pending {
+                self.group = if self.group == Group::Secondary {
+                    Group::Primary
+                } else {
+                    Group::Done
+                };
+                self.window = Window::New;
+                continue;
+            }
+            let deadline = match self.window {
+                Window::Grace(deadline) => deadline,
+                Window::Forced(deadline) if now >= deadline => return Ok(self.report()),
+                Window::Forced(deadline) => deadline,
+                Window::New => unreachable!("window initialized above"),
+            };
+            // Recompute remaining time after effects, so no extra sleep is
+            // granted if the shared deadline expired while reconciling.
+            self.clock
+                .sleep(POLL.min(deadline.saturating_sub(self.clock.now())));
         }
     }
 }
@@ -348,5 +619,216 @@ mod tests {
         let state = state.borrow();
         assert_eq!(state.now, GRACE + FORCE_GRACE);
         assert_eq!((state.graceful, state.forced, state.dropped), (1, 1, 0));
+    }
+}
+
+#[cfg(test)]
+mod supervisor_tests {
+    use super::*;
+    use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+    #[derive(Default)]
+    struct GroupState {
+        now: Duration,
+        exits: HashMap<&'static str, (Duration, bool)>,
+        poll_error: Option<&'static str>,
+        effects: Vec<(&'static str, &'static str, Duration)>,
+    }
+    struct GroupHandle(&'static str, Rc<RefCell<GroupState>>);
+    impl GroupHandle {
+        fn effect(&self, effect: &'static str) {
+            let mut state = self.1.borrow_mut();
+            let at = state.now;
+            state.effects.push((self.0, effect, at));
+        }
+    }
+    impl OwnedWorkerHandle for GroupHandle {
+        fn try_reap(&mut self) -> io::Result<Option<bool>> {
+            let state = self.1.borrow();
+            if state.poll_error == Some(self.0) {
+                return Err(io::Error::other("unavailable worker status"));
+            }
+            Ok(state
+                .exits
+                .get(self.0)
+                .filter(|(at, _)| *at <= state.now)
+                .map(|(_, success)| *success))
+        }
+        fn request_graceful_stop(&mut self) -> io::Result<()> {
+            self.effect("grace");
+            Ok(())
+        }
+        fn force_stop(&mut self) -> io::Result<()> {
+            self.effect("force");
+            Ok(())
+        }
+    }
+    impl Drop for GroupHandle {
+        fn drop(&mut self) {
+            self.effect("release");
+        }
+    }
+    struct GroupClock(Rc<RefCell<GroupState>>);
+    impl StopClock for GroupClock {
+        fn now(&self) -> Duration {
+            self.0.borrow().now
+        }
+        fn sleep(&mut self, duration: Duration) {
+            self.0.borrow_mut().now += duration;
+        }
+    }
+
+    fn supervisor() -> (
+        WorkerSupervisor<GroupHandle, GroupClock>,
+        Rc<RefCell<GroupState>>,
+    ) {
+        let state = Rc::new(RefCell::new(GroupState::default()));
+        let mut supervisor = WorkerSupervisor::with_clock(
+            ["primary", "ingress", "dispatcher", "not-started"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            "primary",
+            GroupClock(state.clone()),
+        )
+        .unwrap();
+        for id in ["primary", "ingress", "dispatcher"] {
+            assert!(supervisor
+                .register(id, GroupHandle(id, state.clone()))
+                .is_ok());
+        }
+        (supervisor, state)
+    }
+
+    fn seconds(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn one_shared_window_and_primary_last_even_when_both_workers_need_force() {
+        let (mut supervisor, state) = supervisor();
+        state.borrow_mut().exits.extend([
+            ("ingress", (seconds(6), true)),
+            ("dispatcher", (seconds(7), false)),
+            ("primary", (seconds(8), true)),
+        ]);
+        let report = supervisor.stop().unwrap();
+        assert!(report.complete());
+        assert!(!report.clean());
+        assert_eq!(report.workers[3].status, WorkerStatus::NotStarted);
+        assert_eq!(supervisor.stop().unwrap(), report);
+        assert_eq!(
+            state.borrow().effects,
+            vec![
+                ("ingress", "grace", seconds(0)),
+                ("dispatcher", "grace", seconds(0)),
+                ("ingress", "force", seconds(5)),
+                ("dispatcher", "force", seconds(5)),
+                ("ingress", "release", seconds(6)),
+                ("dispatcher", "release", seconds(7)),
+                ("primary", "grace", seconds(7)),
+                ("primary", "release", seconds(8)),
+            ]
+        );
+    }
+
+    #[test]
+    fn bounded_pending_group_keeps_primary_and_never_resends() {
+        let (mut supervisor, state) = supervisor();
+        state
+            .borrow_mut()
+            .exits
+            .insert("primary", (seconds(9), true));
+        let report = supervisor.stop().unwrap();
+        assert!(!report.complete());
+        assert!(!report.clean());
+        assert_eq!(state.borrow().now, seconds(8));
+        assert_eq!(supervisor.stop().unwrap(), report);
+        assert_eq!(state.borrow().effects.len(), 4);
+        // Both children actually finish; the next call may release them and
+        // then begin the primary's own, previously unused shared window.
+        state.borrow_mut().exits.extend([
+            ("ingress", (seconds(8), true)),
+            ("dispatcher", (seconds(8), true)),
+        ]);
+        let report = supervisor.stop().unwrap();
+        assert!(report.complete());
+        assert!(!report.clean()); // forced secondary exits remain recorded
+        assert_eq!(state.borrow().effects[6], ("primary", "grace", seconds(8)));
+        assert_eq!(state.borrow().effects.len(), 8);
+    }
+
+    #[test]
+    fn unavailable_status_preserves_handle_and_signals_other_known_workers() {
+        let (mut supervisor, state) = supervisor();
+        state.borrow_mut().poll_error = Some("ingress");
+        assert!(supervisor.stop().is_err());
+        assert_eq!(
+            state.borrow().effects,
+            vec![("dispatcher", "grace", seconds(0))]
+        );
+        assert!(supervisor.stop().is_err());
+        assert_eq!(state.borrow().effects.len(), 1);
+        {
+            let mut state = state.borrow_mut();
+            state.now = seconds(8);
+            state.poll_error = None;
+            state.exits.insert("dispatcher", (seconds(7), true));
+        }
+        let report = supervisor.stop().unwrap();
+        assert!(!report.complete());
+        assert_eq!(
+            state.borrow().effects,
+            vec![
+                ("dispatcher", "grace", seconds(0)),
+                ("dispatcher", "release", seconds(8)),
+            ]
+        ); // no force on unknown/never-graceful worker; primary still held
+    }
+
+    #[test]
+    fn clean_graceful_shutdown_and_configured_id_admission() {
+        let (mut supervisor, state) = supervisor();
+        assert!(WorkerSupervisor::<GroupHandle, _>::with_clock(
+            vec!["a".into(), "a".into()],
+            "a",
+            GroupClock(state.clone())
+        )
+        .is_err());
+        assert!(WorkerSupervisor::<GroupHandle, _>::with_clock(
+            vec!["a".into()],
+            "unknown",
+            GroupClock(state.clone())
+        )
+        .is_err());
+        let rejected = supervisor
+            .register("unknown", GroupHandle("rejected", state.clone()))
+            .err()
+            .unwrap();
+        assert_eq!(rejected.reason, RegistrationError::UnknownWorker);
+        assert_eq!(rejected.handle.0, "rejected");
+        let duplicate = supervisor
+            .register("ingress", GroupHandle("duplicate", state.clone()))
+            .err()
+            .unwrap();
+        assert_eq!(duplicate.reason, RegistrationError::AlreadyRegistered);
+        assert_eq!(duplicate.handle.0, "duplicate");
+        state.borrow_mut().exits.extend([
+            ("ingress", (seconds(1), true)),
+            ("dispatcher", (seconds(1), true)),
+            ("primary", (seconds(2), true)),
+        ]);
+        assert!(supervisor.stop().unwrap().clean());
+        let late = supervisor
+            .register("not-started", GroupHandle("late", state.clone()))
+            .err()
+            .unwrap();
+        assert_eq!(late.reason, RegistrationError::Stopping);
+        assert_eq!(late.handle.0, "late");
+        assert!(!state
+            .borrow()
+            .effects
+            .iter()
+            .any(|(id, _, _)| ["rejected", "duplicate", "late"].contains(id)));
     }
 }
