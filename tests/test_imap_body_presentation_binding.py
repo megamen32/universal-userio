@@ -1,6 +1,7 @@
 """Existing generic IMAP poller with fictional decoded messages and mocked transport."""
 from email.message import EmailMessage
 import json
+import os
 import re
 from types import SimpleNamespace
 import unittest
@@ -19,6 +20,14 @@ def fixture(content=None, *, html=False, attachment_only=False):
     else:
         message.set_content(content, subtype='html' if html else 'plain')
     return message.as_bytes()
+
+
+def fixture_packets():
+    return [
+        fixture(''), fixture('\u001c \t '), fixture('  ' + 'é' * 50_001 + '  '),
+        fixture('<p> First&nbsp; word </p><div hidden>invisible fixture</div>', html=True),
+        fixture(attachment_only=True),
+    ]
 
 
 class FakeImap:
@@ -62,11 +71,7 @@ class ImapBodyPresentationBinding(unittest.TestCase):
         return service, fake
 
     def test_selected_imap_matches_legacy_body_and_effects(self):
-        packets = [
-            fixture(''), fixture('\u001c \t '), fixture('  ' + 'é' * 50_001 + '  '),
-            fixture('<p> First&nbsp; word </p><div hidden>invisible fixture</div>', html=True),
-            fixture(attachment_only=True),
-        ]
+        packets = fixture_packets()
         operations = []
 
         def selected(raw):
@@ -104,6 +109,20 @@ class ImapBodyPresentationBinding(unittest.TestCase):
             self.assertEqual(call.args[0].message_id, f'email:fixture:7:{index}')
             self.assertEqual(call.kwargs, {'route_id': 'email-read-only', 'user_id': 'fiction-user',
                                          'account_ref': 'email:fixture'})
+
+    @unittest.skipUnless(os.environ.get("USERIO_TEST_NATIVE_CORE") == "1", "installed native core CI only")
+    def test_installed_native_imap_matches_legacy(self):
+        from _userio_core import evaluate
+        packets = fixture_packets()
+        legacy, first_transport = self.poll(None, packets)
+        native, next_transport = self.poll(evaluate, packets)
+        self.assertEqual(first_transport.calls, next_transport.calls)
+        self.assertEqual(legacy.receive.call_args_list, native.receive.call_args_list)
+        self.assertEqual(legacy._store.set_user_preference.call_args_list,
+                         native._store.set_user_preference.call_args_list)
+        self.assertEqual(len(native.receive.call_args_list), 5)
+        self.assertEqual(len(native.receive.call_args_list[2].args[0].body),
+                         len('Тема: Fixture subject\n\n') + 50_000)
 
     def test_selected_failure_never_commits_message_or_cursor(self):
         def malformed(raw):

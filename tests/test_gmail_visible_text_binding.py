@@ -1,5 +1,6 @@
 """Existing Gmail reader and selected pure visible-text formatting, fake transport only."""
 import json
+import os
 import re
 import unittest
 from unittest.mock import Mock, patch
@@ -45,6 +46,16 @@ class GmailVisibleTextBinding(unittest.TestCase):
         self.assertEqual(outputs[0], outputs[1])
         self.assertEqual(len(calls), 1)
         self.assertEqual(html_to_accessible_text(HTML), outputs[0].body)
+
+    @unittest.skipUnless(os.environ.get("USERIO_TEST_NATIVE_CORE") == "1", "installed native core CI only")
+    def test_installed_native_reader_matches_legacy(self):
+        from _userio_core import evaluate
+        reader = HimalayaReader('unused-fixture', 'fixture', html_text_evaluator=evaluate)
+        reader._run = Mock(return_value={'parts': [{'body': {'Html': HTML}}], 'html_body': [0]})
+        message = reader._read({'id': 'fixture-msg', 'from': [{'email': 'sender@example.test'}]})
+        self.assertEqual(message.body, html_to_accessible_text(HTML))
+        self.assertEqual(message.body, 'First word\nalternate\nline\nline\nnext\nfinal')
+        reader._run.assert_called_once()
 
     def test_selected_invalid_result_does_not_fall_back(self):
         def malformed(raw):
