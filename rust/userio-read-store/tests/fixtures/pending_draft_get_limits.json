@@ -1,0 +1,18 @@
+[
+  {"name":"missing","raw_query":"","limit":100},
+  {"name":"first nonblank","raw_query":"limit=&limit=2&limit=3","limit":2},
+  {"name":"invalid first","raw_query":"limit=bad&limit=4","limit":100},
+  {"name":"whitespace first","raw_query":"limit=+&limit=4","limit":100},
+  {"name":"explicit plus","raw_query":"limit=%2B12","limit":12},
+  {"name":"negative","raw_query":"limit=-999999999999999999999999999999999","limit":1},
+  {"name":"zero","raw_query":"limit=0","limit":1},
+  {"name":"large","raw_query":"limit=999999999999999999999999999999999","limit":200},
+  {"name":"underscores","raw_query":"limit=1_2","limit":12},
+  {"name":"bad underscores","raw_query":"limit=1__2","limit":100},
+  {"name":"Unicode decimal","raw_query":"limit=%D9%A1%D9%A2","limit":12},
+  {"name":"mixed decimal","raw_query":"limit=%D9%A1_2","limit":12},
+  {"name":"trim Unicode whitespace","raw_query":"limit=%C2%A012%C2%A0","limit":12},
+  {"name":"ASCII separators invalid","raw_query":"limit=%1C12","limit":100},
+  {"name":"invalid encoded byte","raw_query":"limit=%FF","limit":100},
+  {"name":"unknown filter ignored","raw_query":"offset=4&owner=foreign&limit=3","limit":3}
+]

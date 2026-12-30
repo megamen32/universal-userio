@@ -187,3 +187,11 @@ fn status<'a>(plan: &'a ConsumptionRequired<'a>, observation: ConsumeObservation
 #[cfg(test)]
 #[path = "oauth_code_exchange_plan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "oauth_code_read_fixture_tests.rs"]
+mod read_fixture_tests;
+
+#[cfg(test)]
+#[path = "oauth_code_transaction_fixture_tests.rs"]
+mod transaction_fixture_tests;

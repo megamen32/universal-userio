@@ -141,6 +141,12 @@ impl ReadStore {
     }
 }
 
+// Only the internal post-expiry GET composer uses these private types. A
+// trusted boundary must bind method, exact received target and decoded query;
+// a request string cannot construct an admitted owner or completed expiry.
+#[path = "pending_draft_get.rs"]
+mod get;
+
 #[cfg(test)]
 #[path = "pending_draft_list_tests.rs"]
 mod tests;

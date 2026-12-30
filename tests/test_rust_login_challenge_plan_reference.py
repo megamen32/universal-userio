@@ -155,6 +155,6 @@ def test_comparison_and_commit_observation_order_no_identity_inference():
     assert events[1] == ("lookup", {"channel": "email", "identifier": DESTINATION,
                                     "display_name": "fictional"})
     # No externally asserted identity can construct the private pure fact.
-    source = (ROOT / "rust/userio-core/src/login_challenge_plan.rs").read_text()
+    source = (ROOT / "rust/userio-read-store/src/login_challenge_plan.rs").read_text()
     assert "pub " not in source and "pub(crate)" not in source
     assert "IdentityLookupRequired" in source and "Consumption::Committed" in source

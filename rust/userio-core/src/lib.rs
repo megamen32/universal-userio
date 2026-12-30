@@ -84,7 +84,3 @@ mod telegram_member_readback;
 pub mod poll_contract;
 
 pub mod poll_observation;
-
-// Private login challenge plan; no verification effect or route activation.
-#[allow(dead_code)]
-mod login_challenge_plan;

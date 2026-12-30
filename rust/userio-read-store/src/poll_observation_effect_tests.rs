@@ -467,3 +467,91 @@ fn corrected_message_timestamp_hides_stale_poll_until_fresh_observation() {
     assert_eq!(record["observed_at"].as_f64(), Some(1700000091.0));
     assert_eq!(record["poll"], unknown());
 }
+
+#[test]
+fn existing_message_field_preserves_aggregate_only_and_refuses_other_scope() {
+    use super::message_field::{read_field, FieldError, PollField, VerifiedMessageRead};
+    let mut db = fixture();
+    let s = scope();
+    let owner = AdmittedOwner::from_admission(s.user_id).unwrap();
+    let binding = CanonicalProviderBinding { scope: s };
+    let mut effect = PollObservationEffect {
+        connection: &mut db,
+    };
+    let mut fact = VerifiedMessageRead {
+        owner: &owner,
+        tool: "userio.channels.read",
+        channel: s.channel,
+        message_id: s.message_id,
+        conversation_id: s.conversation_id,
+        account_ref: s.account_ref,
+        read_allowed: true,
+        ignored: false,
+        message_at: 1700000077.0,
+        binding: &binding,
+    };
+    assert_eq!(
+        read_field(&effect, &fact).unwrap(),
+        PollField::NoCurrentObservation
+    );
+    apply(
+        &mut effect,
+        &owner,
+        Some(&binding),
+        s,
+        first(),
+        json!(1700000077),
+        json!(1700000090),
+    )
+    .unwrap();
+    assert_eq!(
+        read_field(&effect, &fact).unwrap(),
+        PollField::Field(json!({"poll":first()}))
+    );
+    fact.read_allowed = false;
+    assert!(matches!(
+        read_field(&effect, &fact),
+        Err(FieldError::Refused)
+    ));
+    fact.read_allowed = true;
+    fact.ignored = true;
+    assert!(matches!(
+        read_field(&effect, &fact),
+        Err(FieldError::Refused)
+    ));
+    fact.ignored = false;
+    fact.message_id = "foreign";
+    assert!(matches!(
+        read_field(&effect, &fact),
+        Err(FieldError::Refused)
+    ));
+    fact.message_id = s.message_id;
+    fact.message_at = 1700000078.0;
+    assert!(matches!(
+        read_field(&effect, &fact),
+        Err(FieldError::Refused)
+    ));
+    fact.message_at = 1700000077.0;
+    apply(
+        &mut effect,
+        &owner,
+        Some(&binding),
+        s,
+        unknown(),
+        json!(1700000077),
+        json!(1700000091),
+    )
+    .unwrap();
+    assert_eq!(
+        read_field(&effect, &fact).unwrap(),
+        PollField::Field(json!({"poll":unknown()}))
+    );
+    effect
+        .connection
+        .execute("UPDATE messages SET received_at=1700000078", [])
+        .unwrap();
+    assert_eq!(
+        read_field(&effect, &fact).unwrap(),
+        PollField::NoCurrentObservation
+    );
+}

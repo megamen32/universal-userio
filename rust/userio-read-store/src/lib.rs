@@ -47,6 +47,8 @@ mod web_ticket_redemption_plan;
 // Unactivated pure authorization-code exchange eligibility/consume plan.
 #[allow(dead_code)]
 mod oauth_code_exchange_plan;
+#[cfg(test)]
+mod oauth_client_read_fixture_tests;
 // Private verified direct owner facts; no credential boundary or listener.
 #[allow(dead_code)]
 mod verified_read_admission;
@@ -75,9 +77,6 @@ mod private_stored_token;
 // Private password comparison only; no verified authority or login effects.
 #[allow(dead_code)]
 mod password_verification;
-// Actual lookup on disposable fictional SQLite only; never runtime auth.
-#[cfg(test)]
-mod password_lookup;
 // Private consent-binding checks only, no action/route activation.
 #[allow(dead_code)]
 mod question_consent_binding;
@@ -90,6 +89,9 @@ mod verified_raw_read;
 // Private composition of already-opened read dependencies and verified facts.
 #[allow(dead_code)]
 mod private_read_service;
+// Existing incoming profile-share display metadata only, no grant authority.
+#[allow(dead_code)]
+mod profile_share_metadata;
 // Private concrete list/accounts effects, no phone or public listener.
 #[allow(dead_code)]
 mod concrete_owner_read_service;
@@ -165,6 +167,9 @@ mod draft_expiry_effect;
 // Disposable draft edit composition is a synthetic test only.
 #[cfg(test)]
 mod draft_edit_effect;
+// Disposable test-only distinct DELETE, never a production writer.
+#[cfg(test)]
+mod draft_delete_contract;
 // Private pending list projection after separate verified owner-wide expiry.
 #[allow(dead_code)]
 mod pending_draft_list;
@@ -238,6 +243,14 @@ mod tests {
     }
 }
 
-// Disposable read-only fictional identity lookup; no production access.
+// Private login challenge plan; no verification effect or route activation.
+#[allow(dead_code)]
+mod login_challenge_plan;
+
+// Private synthetic prepare contract only.
 #[cfg(test)]
-mod login_identity_lookup;
+mod draft_prepare_contract;
+
+// Separate synthetic MAX task-reply metadata (no activation).
+#[cfg(test)]
+mod max_task_reply_fixture;
