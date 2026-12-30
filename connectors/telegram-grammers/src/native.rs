@@ -562,6 +562,9 @@ impl RunningClient {
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> {
         crate::lifecycle::request_react(&self.requests,db,user,account,id,emoji).await
     }
+    pub async fn button_prepare_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str)->Result<Vec<u8>,&'static str> {
+        crate::lifecycle::request_button_prepare(&self.requests,db,user,account,id,row,column,text).await
+    }
     pub async fn button_click_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
         crate::lifecycle::request_button_click(&self.requests,db,user,account,id,row,column,text,data).await
     }

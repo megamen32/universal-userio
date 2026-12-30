@@ -24,6 +24,7 @@ fn not_submitted(id:&str)->Value {
     json!({"version":1,"request_id":id,"ok":false,"error":{"code":"not_found","effect":"none"}})
 }
 
+#[path = "button_prepare.rs"] mod button_prepare;
 pub enum VerifiedOwner { Client(crate::native::RunningClient), Synthetic(crate::lifecycle::SyntheticRunner) }
 impl VerifiedOwner {
     fn actor_finished(&self)->bool {
@@ -359,8 +360,7 @@ pub(crate) fn execute(config: &Config, request: &Value, owner:Option<(&VerifiedO
     }
     if request["operation"]=="button_click" {
         let Some((owner,runtime))=owner else {return error("unsupported_operation")};
-        if !matches!(owner,VerifiedOwner::Client(_)) && std::env::var("USERIO_TEST_DRAFT").ok().as_deref()!=Some("1") {return error("unsupported_operation")}
-        if matches!(owner,VerifiedOwner::Client(_)) && !reply_ready(config) { return error("forbidden") }
+        if let Err(code)=button_prepare::owner_ready(config,owner) {return error(code)}
         let input=&request["input"];
         let Some(mid)=input["source_message_id"].as_str() else {return error("invalid_request")};
         let Some(row)=input["payload"]["row"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v<=99) else {return error("invalid_request")};
@@ -681,11 +681,12 @@ pub(crate) fn handle_request(mut request:tiny_http::Request,config:&Config,owner
             if owner.is_some_and(|(owner,_)| matches!(owner,VerifiedOwner::Client(_))) && typing_ready(config) {caps.push("typing");}
             if owner.is_some_and(|(owner,_)| group_create_owner(owner)) && group_create_ready(config) { caps.push("group_create"); }
             (200,json!({"version":1,"capabilities":caps}))
-        } else if request.method().as_str() == "POST" && request.url() == "/v1/execute" {
+        } else if request.method().as_str() == "POST" && matches!(request.url(), "/v1/execute" | "/button/prepare") {
+            let prepare = request.url() == "/button/prepare";
             let mut bytes = Vec::new();
             let read = request.as_reader().take(65537).read_to_end(&mut bytes);
             let body = if read.is_ok() && bytes.len() <= 65536 { serde_json::from_slice(&bytes).unwrap_or(Value::Null) } else { Value::Null };
-            (200, execute(config, &body,owner))
+            (200, if prepare {button_prepare::prepare(config,&body,owner)} else {execute(config, &body,owner)})
         } else { (404, json!({"error":"not_found"})) };
         let response = Response::from_string(body.to_string()).with_status_code(StatusCode(status))
             .with_header(Header::from_bytes("Content-Type", "application/json").unwrap());

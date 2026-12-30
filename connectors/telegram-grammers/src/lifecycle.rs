@@ -200,6 +200,7 @@ pub enum Command {
     DownloadStored(PathBuf,String,String,String,usize,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
     ButtonClickStored(PathBuf,String,String,String,u32,u32,String,Vec<u8>,oneshot::Sender<Result<String,&'static str>>),
+    ButtonPrepareStored(PathBuf,String,String,String,u32,u32,String,oneshot::Sender<Result<Vec<u8>,&'static str>>),
     DraftStored(PathBuf,String,String,String,String,i64,serde_json::Value,oneshot::Sender<Result<String,&'static str>>),
     Post(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadAckStored(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
@@ -374,20 +375,17 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
             }
             Command::ButtonClickStored(db,user,account,id,row,column,text,data,reply) => {
                 let result=async {
-                    if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden") }
                     let config=crate::store::Config {user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new()};
-                    let conn=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_|"scope unavailable")?;
-                    let writable:bool=conn.query_row("SELECT enabled=1 AND can_reply=1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram'",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false);
-                    if !writable { return Err("forbidden") }
-                    let reference=config.scoped_message(&id).map_err(|_|"scope unavailable")?.ok_or("scope forbidden")?;
-                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
-                    let message_id=stored_message_id(&reference.message_id,&account,&reference.peer_id).ok_or("scope forbidden")?;
-                    let scope=Scope {account_ref:account.clone(),peer:peer.id.into(),input_peer:peer.into()};
-                    let message=provider::fetch(&invoker,&scope,&scope.account_ref,message_id).await.map_err(|_|"unknown")?;
-                    let data=callback_button_data(&message,row,column,&text).filter(|actual|actual==&data).ok_or("scope forbidden")?;
-                    invoker.invoke(&callback_answer_request(scope.input_peer,message_id,data)).await.map_err(|_|"unknown")?;
-                    Ok(format!("telegram-button:{account}:{}:{message_id}:{row}:{column}",reference.peer_id))
+                    let (scope,peer_id,message_id,actual)=read_stored_button(&invoker,library.as_ref(),session.as_deref(),guard,expected,&config,&id,row,column,&text).await?;
+                    if actual!=data { return Err("scope forbidden") }
+                    invoker.invoke(&callback_answer_request(scope.input_peer,message_id,actual)).await.map_err(|_|"unknown")?;
+                    Ok(format!("telegram-button:{account}:{peer_id}:{message_id}:{row}:{column}"))
                 }.await;
+                let _=reply.send(result);
+            }
+            Command::ButtonPrepareStored(db,user,account,id,row,column,text,reply) => {
+                let config=crate::store::Config {user,account,db:db.to_string_lossy().into_owned(),token_file:String::new()};
+                let result=read_stored_button(&invoker,library.as_ref(),session.as_deref(),guard,expected,&config,&id,row,column,&text).await.map(|(_,_,_,data)|data);
                 let _=reply.send(result);
             }
             Command::ReadAckStored(config,input,reply) => {
@@ -504,6 +502,9 @@ impl SyntheticRunner {
         request_draft(&self.requests,db,user,account,chat,text,random,anchor).await
     }
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> { request_react(&self.requests,db,user,account,id,emoji).await }
+    pub async fn button_prepare_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str)->Result<Vec<u8>,&'static str> {
+        request_button_prepare(&self.requests,db,user,account,id,row,column,text).await
+    }
     pub async fn button_click_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
         request_button_click(&self.requests,db,user,account,id,row,column,text,data).await
     }
@@ -542,6 +543,26 @@ fn reply_to_message(message_id:i32,top_msg_id:Option<i32>)->grammers_tl_types::e
     use grammers_tl_types::{enums as e,types as t};
     e::InputReplyTo::Message(t::InputReplyToMessage {reply_to_msg_id:message_id,top_msg_id,reply_to_peer_id:None,
         quote_text:None,quote_entities:None,quote_offset:None,monoforum_peer_id:None,todo_item_id:None,poll_option:None})
+}
+// One shared authority/read boundary for prepare and the actual callback.
+// It never invokes a callback or writes a claim. Effect code above re-reads
+// it and compares the provider bytes before invoking the existing action.
+async fn read_stored_button<I:Invoker,S:grammers_session::Session>(
+    invoker:&I,library:Option<&grammers_client::Client>,session:Option<&S>,
+    guard:&OwnershipGuard,expected:i64,config:&crate::store::Config,id:&str,
+    row:u32,column:u32,text:&str,
+)->Result<(Scope,String,i32,Vec<u8>),&'static str> {
+    if !guard.matches(expected) || config.account!=format!("telegram:{expected}") { return Err("scope forbidden") }
+    let conn=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_|"scope unavailable")?;
+    let writable:bool=conn.query_row("SELECT enabled=1 AND can_reply=1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram'",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false);
+    if !writable { return Err("forbidden") }
+    let reference=config.scoped_message(id).map_err(|_|"scope unavailable")?.ok_or("scope forbidden")?;
+    let peer=read_message_peer(library,invoker,session.ok_or("session unavailable")?,&reference).await?;
+    let message_id=stored_message_id(&reference.message_id,&config.account,&reference.peer_id).ok_or("scope forbidden")?;
+    let scope=Scope {account_ref:config.account.clone(),peer:peer.id.into(),input_peer:peer.into()};
+    let message=provider::fetch(invoker,&scope,&scope.account_ref,message_id).await.map_err(|_|"unknown")?;
+    let data=callback_button_data(&message,row,column,text).ok_or("scope forbidden")?;
+    Ok((scope,reference.peer_id,message_id,data))
 }
 fn callback_button_data(message:&grammers_tl_types::enums::Message,row:u32,column:u32,text:&str)->Option<Vec<u8>> {
     use grammers_tl_types::enums as e;
@@ -602,6 +623,11 @@ pub async fn request_react(requests:&mpsc::Sender<Command>,db:&std::path::Path,u
     let (tx,rx)=oneshot::channel();
     requests.send(Command::ReactStored(db.into(),user.into(),account.into(),id.into(),emoji.into(),tx)).await.map_err(|_| "unknown")?;
     rx.await.map_err(|_| "unknown")?
+}
+pub async fn request_button_prepare(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str)->Result<Vec<u8>,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::ButtonPrepareStored(db.into(),user.into(),account.into(),id.into(),row,column,text.into(),tx)).await.map_err(|_|"unavailable")?;
+    rx.await.map_err(|_|"unavailable")?
 }
 pub async fn request_button_click(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
     let (tx,rx)=oneshot::channel();
