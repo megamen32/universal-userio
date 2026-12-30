@@ -93,6 +93,7 @@ jobs:
           cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml
           cargo +1.95.0 test --locked --manifest-path rust/userio-max-adapter/Cargo.toml
           python rust/userio-core/tests/fixtures/email_read_adapter_legacy_reference.py
+          python rust/userio-core/tests/fixtures/email_read_projection_runtime_reference.py
           python rust/userio-read-store/tests/vk_captured_adapter_reference.py
           python rust/userio-read-store/tests/fixtures/sms_read_adapter_legacy_reference.py
           python rust/userio-core/tests/fixtures/gmail_poll_adapter_legacy_reference.py
