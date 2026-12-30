@@ -156,7 +156,7 @@ fn buttons_input(args: &Value) -> Result<Value,String> {
         "send" => &["request_id","text","buttons"],
         "status" => &["request_id"],
         "poll" => &["cursor"],
-        _ => return Err("\`mode\` must be send, status, or poll".into()),
+        _ => return Err("`mode` must be send, status, or poll".into()),
     };
     if args.as_object().is_some_and(|o| o.keys().any(|k|
         !["account_ref","chat_id","mode"].contains(&k.as_str()) && !allowed.contains(&k.as_str()))) {
@@ -166,11 +166,11 @@ fn buttons_input(args: &Value) -> Result<Value,String> {
     if mode == "poll" {
         let cursor = match args.get("cursor") {
             None => 0,
-            Some(c) => c.as_i64().filter(|n| *n >= 0).ok_or("\`cursor\` must be a non-negative integer")?,
+            Some(c) => c.as_i64().filter(|n| *n >= 0).ok_or("`cursor` must be a non-negative integer")?,
         };
         input["cursor"] = json!(cursor);
     } else {
-        if need(args,"request_id")?.len() > 160 { return Err("\`request_id\` exceeds 160 bytes".into()); }
+        if need(args,"request_id")?.len() > 160 { return Err("`request_id` exceeds 160 bytes".into()); }
         if mode == "send" {
             let text = need(args,"text")?;
             let buttons = args["buttons"].as_array().filter(|v| (1..=8).contains(&v.len()))

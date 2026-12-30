@@ -29,29 +29,29 @@ it is not deployed.
 
 ## Interactive text and taps
 
-Opt-in operation \`message.buttons\` uses one authenticated, explicitly permitted
+Opt-in operation `message.buttons` uses one authenticated, explicitly permitted
 account and chat binding. A grant for this operation permits sends, their status
 reads and tap polls for that binding; it is not implied by text reply or history
 permission. Current carrier: the
 [verified Telegram connector](../connectors/telegram-grammers/README.md#inline-helper-for-interactive-messages-opt-in).
 
-- \`input: {"mode":"send","chat_id":"…","text":"…","buttons":[{"id":"done","text":"Done"}]}\`
-  uses the envelope's stable \`request_id\`. IDs are unique within the message
-  and text/labels are plain text. A confirmed result has \`status:"sent"\`,
-  the original \`request_id\`, \`chat_id\`, \`peer_ref\`, and \`message_ref\`.
+- `input: {"mode":"send","chat_id":"…","text":"…","buttons":[{"id":"done","text":"Done"}]}`
+  uses the envelope's stable `request_id`. IDs are unique within the message
+  and text/labels are plain text. A confirmed result has `status:"sent"`,
+  the original `request_id`, `chat_id`, `peer_ref`, and `message_ref`.
   Reusing a committed request with different content is refused.
-- \`input: {"mode":"status","chat_id":"…"}\` uses the original send's envelope
-  \`request_id\` and never sends. The connector reads back the original message
+- `input: {"mode":"status","chat_id":"…"}` uses the original send's envelope
+  `request_id` and never sends. The connector reads back the original message
   and exact keyboard when a transport receipt is incomplete. A missing history
   match after submission is not evidence that the message was never sent.
-- \`input: {"mode":"poll","chat_id":"…","cursor":0}\` reads a bounded page of
-  durable tap events and returns \`next_cursor\`. Events carry \`event_id\`,
-  the original send \`request_id\`, \`message_ref\`, \`button_id\` and \`actor_ref\`.
+- `input: {"mode":"poll","chat_id":"…","cursor":0}` reads a bounded page of
+  durable tap events and returns `next_cursor`. Events carry `event_id`,
+  the original send `request_id`, `message_ref`, `button_id` and `actor_ref`.
   The chat identifies the **originating send**, not independent proof of where
   the Telegram client tapped. A tap is stored once per provider query identity.
   Retrying the same cursor may replay the same event ID: consumers should
   commit their processing and cursor atomically or deduplicate by event ID.
-  Continue polling when \`provider_pending\` is true even if this page is empty;
+  Continue polling when `provider_pending` is true even if this page is empty;
   null means provider progress was unavailable but stored events were returned.
 
 ## Discovery
