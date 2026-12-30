@@ -546,6 +546,8 @@ class UserIOToolDispatcher:
             return self._failure(str(error), retry_allowed=False,
                                  next_step="Read the error, fix the reported condition, then call again.")
         except (KeyError, TypeError, ValueError) as error:
+            if str(error) == "connector_receipt_unknown":
+                return {"ok": False, "error": "delivery outcome is unknown; reconciliation is required before retry", "code": "delivery_outcome_unknown", "retry_allowed": False}
             message = format_tool_error(error)
             payload = self._failure(message, retry_allowed=True)
             code = getattr(error, "code", "")

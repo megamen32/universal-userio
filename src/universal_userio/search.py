@@ -1016,12 +1016,15 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                 + "SELECT *,ROW_NUMBER() OVER (PARTITION BY conversation_id "
                 + "ORDER BY (kind='contact') DESC,received_at DESC,id DESC) AS rn FROM hits)"
                 + " SELECT * FROM ranked WHERE rn=1 ORDER BY (kind='contact') DESC,"
-                + "COALESCE(received_at,updated_at) DESC,conversation_id",
+                + "CASE WHEN kind='contact' THEN updated_at ELSE received_at END DESC,conversation_id",
                 [*args, *ids, *found_args],
             ).fetchall()
         else:
             exact = []
         selected=[(dict(r),'exact') for r in exact] if match_type!='fuzzy' else []
+        # Do not hold the shared store lock while reading/ranking large fuzzy
+        # histories. Reacquire it before the final projection below.
+        store._lock.release()
         if match_type!='exact' and (match_type == 'fuzzy' or len(exact) < limit):
             # Contacts are small and must not be truncated. Message typos use
             # the global trigram ranking before applying the conversation scope.
@@ -1038,9 +1041,12 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                     int(row[0]) for row in _rows_until(
                         deadline,
                         store._connection,
-                        "SELECT rowid FROM search_fts WHERE search_fts MATCH ?"
-                        " ORDER BY rank LIMIT 5000",
-                        (fuzzy_match,),
+                        "SELECT d.rowid FROM search_fts f "
+                        "CROSS JOIN search_documents d ON d.rowid=f.rowid "
+                        "JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id "
+                        "WHERE search_fts MATCH ? AND " + " AND ".join(where) +
+                        " AND d.kind='message' ORDER BY rank LIMIT 5000",
+                        [fuzzy_match, *args],
                     )
                 ]
                 if ranked_ids:
@@ -1075,6 +1081,7 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                 if cid not in found or rank<found[cid][0]: found[cid]=(rank,dict(r))
             fuzzy=[(r,'fuzzy') for _,r in sorted(found.values(),key=lambda x:x[0])]
             selected+=fuzzy[offset:offset+limit] if match_type=='fuzzy' else fuzzy[:max(0,limit-len(selected))]
+        store._lock.acquire()
         results=[]
         latest_by_chat, unread_by_chat = _conversation_context(
             store, uid, [str(row['conversation_id']) for row, _ in selected]
