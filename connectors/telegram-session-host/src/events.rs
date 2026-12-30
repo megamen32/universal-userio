@@ -1,6 +1,6 @@
 use super::*;
 
-impl App {
+impl AccountApp {
     fn origin(&self, message: &V) -> Result<&'static str> {
         let peer = message["peer_id"].as_i64().context("peer")?.to_string();
         let mid = id(&message["id"])?;
