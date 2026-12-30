@@ -51,6 +51,9 @@ mod draft_schema_migration;
 // Private fixed contact and draft CREATE only, no runtime activation.
 #[allow(dead_code)]
 mod contact_draft_base_schema;
+// Private fixed account/preference CREATE only, no values or admission.
+#[allow(dead_code)]
+mod account_preference_base_schema;
 mod conversation_schema_migration;
 // Private local reconciliation pagination hint, never delivery evidence.
 #[allow(dead_code)]
