@@ -30,3 +30,9 @@ pub(super) fn read_send_enabled(store: &ReadStore, owner: &AdmittedOwner<'_>) ->
         .optional()?;
     Ok(project_capability_status(value.as_deref()))
 }
+
+// Test-only exact self-connection diagnostic; shares the legacy preference
+// display projection, never introduces a public route or permission grant.
+#[cfg(test)]
+#[path = "connection_principal_fixture.rs"]
+mod connection_principal_fixture;
