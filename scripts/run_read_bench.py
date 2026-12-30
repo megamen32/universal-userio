@@ -117,12 +117,12 @@ def _arguments_for_chat(store, chat):
     message = store._connection.execute(
         "SELECT m.source,m.message_id,m.conversation_id,c.account_ref "
         "FROM messages m JOIN conversations c ON c.id=m.conversation_id "
-        "WHERE m.user_id=? ORDER BY m.rowid LIMIT 1",
-        (store._user(None),),
+        "WHERE m.user_id=? AND m.conversation_id=? ORDER BY m.rowid LIMIT 1",
+        (store._user(None), chat),
     ).fetchone()
     telegram_chat = store._connection.execute(
-        "SELECT id FROM conversations WHERE user_id=? AND source='telegram' LIMIT 1",
-        (store._user(None),),
+        "SELECT id FROM conversations WHERE user_id=? AND source='telegram' AND id=? LIMIT 1",
+        (store._user(None), chat),
     ).fetchone()
     attachment = store._connection.execute(
         "SELECT source,message_id FROM message_attachments ORDER BY message_id LIMIT 1"
