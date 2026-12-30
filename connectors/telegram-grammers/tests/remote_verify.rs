@@ -107,7 +107,7 @@ async fn verified_owner_reads_scoped_stored_channel_poll() {
     let root=tempfile::tempdir().unwrap();
     let db=root.path().join("store.sqlite");
     let conn=rusqlite::Connection::open(&db).unwrap();
-    conn.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,enabled INTEGER); CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT); CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT); INSERT INTO provider_accounts VALUES('u','telegram:123','telegram',1,1); INSERT INTO conversations VALUES('u','room','telegram:123','telegram','-1000000000042'); INSERT INTO messages VALUES('u','room','telegram','1',NULL);").unwrap();
+    conn.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,enabled INTEGER); CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT,peer_id TEXT); CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,deleted_at TEXT,provider_reply_to TEXT,provider_thread_id TEXT); INSERT INTO provider_accounts VALUES('u','telegram:123','telegram',1,1); INSERT INTO conversations VALUES('u','room','telegram:123','telegram','-1000000000042'); INSERT INTO messages VALUES('u','room','telegram','1',NULL,NULL,NULL);").unwrap();
     let session=Arc::new(MemorySession::default());
     session.cache_peer(PeerInfo::Channel { id:42,auth:Some(PeerAuth::from_hash(123)),kind:None }).await.unwrap();
     let guard=userio_telegram_grammers::native::OwnershipGuard::live(root.path(),"telegram:123",&[42u8;256]).unwrap();

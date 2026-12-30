@@ -52,7 +52,7 @@ TOOL_SPECS = (
     ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", _schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
     ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", _schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
     ToolSpec("userio.channels.list", "List this user's chats across connected channels, or search their retained history when a search query is given. Read chats from the MCP CallToolResult `structuredContent.chats` array (or `chats` if your client unwraps it); do not assume `chats` is a top-level property on the MCP wrapper.", _schema({
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
+        "channel": {"type": "string", "enum": ["mail", "gmail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"]},
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
         "ignored_chats": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
         "search": {"type": "string", "minLength": 2, "maxLength": 256},
@@ -1044,7 +1044,10 @@ class UserIOMcpSurface:
         except RuntimeError as error:
             return {"ok": False, "error": str(error)}
         except (KeyError, TypeError, ValueError) as error:
-            payload = {"ok": False, "error": str(error).strip("'") or "invalid_arguments"}
+            if str(error) == "connector_receipt_unknown":
+                return {"ok": False, "error": "delivery outcome is unknown; reconciliation is required before retry", "code": "delivery_outcome_unknown", "retry_allowed": False}
+            from .error_formatting import format_tool_error
+            payload = {"ok": False, "error": format_tool_error(error, arguments)}
             code = getattr(error, "code", "")
             if code:
                 # A stable machine-readable reason. A consumer must branch on

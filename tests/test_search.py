@@ -165,3 +165,138 @@ def test_initial_search_backfill_is_bounded_and_resumable(tmp_path):
     ).fetchone()[0] == "1"
     assert search_conversations(reopened, "архипелаг", match_type="exact")
     reopened.close()
+
+
+def test_conversation_exact_plan_does_not_scan_all_messages(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "conversation-plan.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    service.receive(
+        InboxMessage("sms", "needle", "peer", "needle", 1.0),
+        route_id="sms",
+    )
+    store.set_user_capability("download", True)
+    with store._connection:
+        store._connection.execute(
+            "INSERT INTO attachment_search_text(user_id,source,message_id,idx,text)"
+            " VALUES(?,?,?,?,?)",
+            (store._user(None), "sms", "needle", 0, "attachment needle"),
+        )
+    traced = []
+    store._connection.set_trace_callback(traced.append)
+    try:
+        assert search_conversations(store, "needle", match_type="exact")
+    finally:
+        store._connection.set_trace_callback(None)
+    query = next(statement for statement in traced if "SELECT d.*" in statement)
+    plan = [
+        row[3]
+        for row in store._connection.execute(
+            "EXPLAIN QUERY PLAN " + query
+        )
+    ]
+    assert not any(
+        "SCAN m" in step or "SCAN messages" in step
+        for step in plan
+    )
+    store.close()
+
+
+def test_conversation_search_keeps_old_typo_contact_and_offset_results(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "conversation-correctness.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    old_typo, _ = service.receive(
+        InboxMessage("sms", "old-typo", "old-peer", "архипелаг", 1.0),
+        route_id="sms",
+    )
+    old_contact, _ = service.receive(
+        InboxMessage("sms", "old-contact", "Oldest Contact", "ordinary", 2.0),
+        route_id="sms",
+    )
+    shared, _ = service.receive(
+        InboxMessage("sms", "shared-old", "shared-old", "shared common", 3.0),
+        route_id="sms",
+    )
+    for index in range(1200):
+        service.receive(
+            InboxMessage(
+                "sms",
+                f"filler-{index}",
+                f"filler-{index}",
+                f"filler text {index}",
+                float(index + 10),
+            ),
+            route_id="sms",
+        )
+    for index in range(20):
+        service.receive(
+            InboxMessage(
+                "sms",
+                f"shared-{index}",
+                f"shared-{index}",
+                "shared common",
+                float(index + 2000),
+            ),
+            route_id="sms",
+        )
+
+    typo_ids = [
+        row["id"]
+        for row in search_conversations(
+            store,
+            "архипелагг",
+            match_type="fuzzy",
+            limit=20,
+        )
+    ]
+    assert old_typo in typo_ids
+
+    contact_ids = [
+        row["id"]
+        for row in search_conversations(
+            store,
+            "Oldest Contcat",
+            match_type="fuzzy",
+            limit=20,
+        )
+    ]
+    assert old_contact in contact_ids
+
+    last_page = search_conversations(
+        store,
+        "shared common",
+        match_type="exact",
+        limit=5,
+        offset=20,
+    )
+    assert [row["id"] for row in last_page] == [shared]
+    store.close()
+
+
+def test_full_exact_page_skips_fuzzy_candidate_query(tmp_path, monkeypatch):
+    from universal_userio import search
+
+    store = SQLiteUserIOStore(tmp_path / "skip-fuzzy.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    for index in range(3):
+        service.receive(
+            InboxMessage(
+                "sms",
+                f"exact-{index}",
+                f"peer-{index}",
+                "exact searchable text",
+                float(index + 1),
+            ),
+            route_id="sms",
+        )
+    fuzzy_queries = []
+    original_rows_until = search._rows_until
+
+    def record_rows(deadline, db, sql, values):
+        if "ORDER BY rank" in sql:
+            fuzzy_queries.append(sql)
+        return original_rows_until(deadline, db, sql, values)
+
+    monkeypatch.setattr(search, "_rows_until", record_rows)
+    assert len(search_conversations(store, "exact", limit=1)) == 1
+    assert not fuzzy_queries
+    store.close()

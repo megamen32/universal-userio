@@ -11,12 +11,14 @@ Use private files and a persistent, account-specific SQLite path `CLAIMS` for
 draft keys, intent digests and sent ids. Keep the same consumer and executor.
 Never run a second reader on this binding. See the [v1 contract](../../docs/connector-contract-v1.md).
 
-Only approved text draft `reply` is advertised with `rpc` and `send_message`.
+Approved text draft `reply` is advertised with `rpc` and `send_message`. With `send_file` on
+the host `media_send` and `media_inline` are advertised too: one file of at most 16 MiB with a
+caption. The bytes are checked and staged on the host before the draft is claimed.
 `formatting` is advertised when the host grant lists `formatting_entities`: draft and
 forward `entities` (UTF-16 offsets) then go out as explicit host entities. A span that does
 not fit the text, or an older host, sends the same plain text.
 Numeric reply anchors require `get_messages` and an exact text match. Unsupported:
-attachments, threaded sends, group search and public unbounded history reads.
+albums, threaded sends, group search and public unbounded history reads.
 The passive stream requires `events` and `events.subscribe`. The host owns the
 cursor. Pending sends are reconciled by key only; unresolved outgoing events
 remain unattributed. A missing receipt never authorizes another send.
@@ -75,7 +77,7 @@ loses neither a link nor a person in the middle of a login. One who signs in aft
 was cancelled or expired is logged out, and an unconfirmed logout is repeated until Telegram
 confirms it. The QR text and the password pass through memory only.
 
-`set_profile` is never offered for a linked account. `first_contact` needs both sending and
+`set_profile` and `set_showcase` are never offered for a linked account. `first_contact` needs both sending and
 `get_entity`: a stranger is resolved by username, or was seen in a group, before the first message.
 
 `deploy/links.yaml` runs it next to the session host. Run one such process. Offline CI: build with `cargo build`, then run `cargo test`,
@@ -90,3 +92,5 @@ confirms it. The QR text and the password pass through memory only.
 Хост не умеет атомарно переслать оригинал с дополнительным текстом. Ссылка `original` состоит из `peer_ref` и `message_ref`; сначала идёт пересылка с автором, затем текст ответом на неё. При ошибке вторая часть может отсутствовать. Не повторяйте неопределённую операцию. Хост не гарантирует приём заявки в закрытую группу и не возвращает список удалённых сообщений: коннектор проверяет отсутствие сообщения отдельно.
 
 `own_profile` возвращает имя, описание, юзернейм, последнее фото аккаунта и пределы длины. `set_profile` меняет имя, описание и фото или убирает фото по `photo_ref`. Имя передаётся целиком в `display_name`. У каждой части свой ключ: повтор с тем же `request_id` доделывает недостающее и не загружает фото второй раз. Прежние фото остаются в профиле, поэтому удаление нового возвращает прежнее.
+
+`own_showcase` возвращает дату рождения, сториз и музыку профиля. `set_showcase` делает ровно одно изменение за запрос: `birthday`, `story`, `music` или снимает их через `remove_birthday`, `remove_story_ref`, `remove_music_ref`. Сториз видят все 24 часа, с `keep` она остаётся в профиле. Файл до 10 МиБ. Повтор с тем же `request_id` не публикует второй раз. Пока файл уходит в Telegram, лента и сообщения аккаунта не ждут.

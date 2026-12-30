@@ -42,7 +42,7 @@ def connected(store, principal):
 
 
 def linked_principal(store, principal, operation, args):
-    if operation not in LINK_OPERATIONS or args.get('operation') == 'set_profile':
+    if operation not in LINK_OPERATIONS or args.get('operation') in ('set_profile', 'set_showcase'):
         return principal
     if operation == 'propose' and args.get('action') not in ('reply', 'file'):
         return principal

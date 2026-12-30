@@ -14,7 +14,8 @@ CANCEL = '${{ github.event_name == \'pull_request\' }}'
 
 def _triggers(workflow):
     # PyYAML parses a bare `on` key as boolean True (YAML 1.1).
-    return workflow.get(True) or workflow.get('on') or {}
+    triggers = workflow.get(True) or workflow.get('on') or {}
+    return [triggers] if isinstance(triggers, str) else triggers
 
 
 def _offenders():
