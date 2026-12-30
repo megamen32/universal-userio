@@ -5,7 +5,7 @@
 use crate::{
     conversations::ConversationListRow,
     workspace_chat_policy::{
-        project_workspace_policy, ConversationKind, ExplicitRule, LegacyExclusion, PolicyAction,
+        project_workspace_policy_for_scope, ConversationKind, ExplicitRule, LegacyExclusion, PolicyAction,
         ReadCapabilityFact, VerifiedWorkspacePolicyFacts, WorkspacePolicyScope,
         WorkspaceProjectionError,
     },
@@ -18,6 +18,7 @@ use serde_json::Value;
 pub(crate) enum WorkspacePolicyReadError {
     Projection(WorkspaceProjectionError),
     ConversationNotFound,
+    InvalidConversationId,
     InvalidStoredFacts,
     Storage(rusqlite::Error),
 }
@@ -107,32 +108,69 @@ impl ReadStore {
         row: &ConversationListRow,
         read: ReadCapabilityFact,
     ) -> Result<Value, WorkspacePolicyReadError> {
-        match read {
-            ReadCapabilityFact::Enabled => (),
-            ReadCapabilityFact::Disabled => {
-                return Err(WorkspaceProjectionError::ReadCapabilityDisabled.into())
-            }
-            ReadCapabilityFact::Unverified => {
-                return Err(WorkspaceProjectionError::ReadCapabilityUnverified.into())
-            }
-        }
+        require_verified_read(read)?;
         let snapshot = self.connection.unchecked_transaction()?;
-        let result = read_snapshot(&snapshot, owner, row, read)?;
+        let scope = WorkspacePolicyScope {
+            owner: owner.user_id(),
+            conversation_id: &row.id,
+            source: &row.source,
+            account_ref: &row.account_ref,
+            peer_id: &row.peer_id,
+            chat_name: &row.sender,
+        };
+        let result = read_snapshot(&snapshot, owner, &row.id, Some(scope), read)?;
         snapshot.commit()?;
         Ok(result)
+    }
+
+    /// The already-verified direct owner has selected this exact decoded ID.
+    /// Legacy resolve_conversation_id does one owner-scoped alias lookup before
+    /// trimming/validating the selected ID. The canonical SELECT also excludes
+    /// alias rows, matching the second legacy lookup plus output-ID check:
+    /// chains are missing, never recursively followed. One snapshot for all.
+    pub(crate) fn workspace_policy_for_conversation_id(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        decoded_id: &str,
+        read: ReadCapabilityFact,
+    ) -> Result<Value, WorkspacePolicyReadError> {
+        require_verified_read(read)?;
+        let snapshot = self.connection.unchecked_transaction()?;
+        let resolved: Option<String> = snapshot.query_row(
+            "SELECT canonical_id FROM phone_conversation_aliases WHERE user_id=?1 AND old_id=?2",
+            params![owner.user_id(), decoded_id],
+            |r| r.get(0),
+        ).optional()?;
+        let canonical = resolved.as_deref().unwrap_or(decoded_id)
+            .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
+        if canonical.is_empty() || canonical.chars().count() > 128 {
+            return Err(WorkspacePolicyReadError::InvalidConversationId);
+        }
+        let result = read_snapshot(&snapshot, owner, canonical, None, read)?;
+        snapshot.commit()?;
+        Ok(result)
+    }
+}
+
+fn require_verified_read(read: ReadCapabilityFact) -> Result<(), WorkspacePolicyReadError> {
+    match read {
+        ReadCapabilityFact::Enabled => Ok(()),
+        ReadCapabilityFact::Disabled => Err(WorkspaceProjectionError::ReadCapabilityDisabled.into()),
+        ReadCapabilityFact::Unverified => Err(WorkspaceProjectionError::ReadCapabilityUnverified.into()),
     }
 }
 
 fn read_snapshot(
     db: &Connection,
     owner: &AdmittedOwner<'_>,
-    row: &ConversationListRow,
+    conversation_id: &str,
+    expected_scope: Option<WorkspacePolicyScope<'_>>,
     read: ReadCapabilityFact,
 ) -> Result<Value, WorkspacePolicyReadError> {
     let uid = owner.user_id();
-    // Exactly the existing workspace_chat_rules joins, narrowed to the
-    // canonical row already selected by conversations(): no alias resolution
-    // here can change the identity selected by the admitted list.
+    // Same exact owner-scoped workspace_chat_rules joins. List callers also
+    // require the originally selected row scope; direct callers supply only
+    // the already admitted and resolved canonical ID. Aliases never appear.
     let stored = db
         .query_row(
             "SELECT c.id,c.source,c.account_ref,c.peer_id,c.sender,c.conversation_kind,
@@ -143,7 +181,7 @@ fn read_snapshot(
            ON x.user_id=c.user_id AND x.conversation_id=c.id
          WHERE c.user_id=?1 AND c.id=?2 AND NOT EXISTS (
            SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)",
-            params![uid, row.id],
+            params![uid, conversation_id],
             |r| {
                 Ok(StoredScope {
                     id: r.get(0)?,
@@ -162,17 +200,20 @@ fn read_snapshot(
         )
         .optional()?
         .ok_or(WorkspacePolicyReadError::ConversationNotFound)?;
-    if stored.id != row.id
-        || stored.source != row.source
-        || stored.account_ref != row.account_ref
-        || stored.peer_id != row.peer_id
-        || stored.chat_name != row.sender
-    {
+    let scope = WorkspacePolicyScope {
+        owner: uid,
+        conversation_id: &stored.id,
+        source: &stored.source,
+        account_ref: &stored.account_ref,
+        peer_id: &stored.peer_id,
+        chat_name: &stored.chat_name,
+    };
+    if stored.id != conversation_id || expected_scope.is_some_and(|expected| expected != scope) {
         return Err(WorkspaceProjectionError::ScopeMismatch.into());
     }
     let kind = kind(&stored.kind)?;
     let explicit_rule = match (&stored.rule_id, &stored.rule_action) {
-        (Some(id), Some(raw)) if id == &row.id => Some(ExplicitRule {
+        (Some(id), Some(raw)) if id == &stored.id => Some(ExplicitRule {
             action: action(raw)?,
             reason: stored.rule_reason.as_deref(),
         }),
@@ -180,7 +221,7 @@ fn read_snapshot(
         _ => return Err(WorkspacePolicyReadError::InvalidStoredFacts),
     };
     let exclusion = match &stored.excluded_id {
-        Some(id) if id == &row.id => Some(LegacyExclusion {
+        Some(id) if id == &stored.id => Some(LegacyExclusion {
             reason: stored.excluded_reason.as_deref(),
         }),
         None if stored.excluded_reason.is_none() => None,
@@ -209,14 +250,7 @@ fn read_snapshot(
             == Some("1")
     };
     let facts = VerifiedWorkspacePolicyFacts {
-        scope: WorkspacePolicyScope {
-            owner: uid,
-            conversation_id: &stored.id,
-            source: &stored.source,
-            account_ref: &stored.account_ref,
-            peer_id: &stored.peer_id,
-            chat_name: &stored.chat_name,
-        },
+        scope,
         read,
         kind,
         explicit_rule,
@@ -225,7 +259,7 @@ fn read_snapshot(
         account_pref_is_one,
         revision,
     };
-    Ok(project_workspace_policy(owner, row, facts)?)
+    Ok(project_workspace_policy_for_scope(owner, expected_scope.unwrap_or(scope), facts)?)
 }
 
 #[cfg(test)]

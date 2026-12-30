@@ -89,6 +89,10 @@ where
 }
 
 #[cfg(test)]
+#[path = "verified_raw_analysis_policy_tests.rs"]
+mod analysis_policy_tests;
+
+#[cfg(test)]
 #[path = "verified_raw_ai_preference_tests.rs"]
 mod ai_preference_tests;
 

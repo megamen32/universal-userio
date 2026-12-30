@@ -72,6 +72,11 @@ pub(crate) enum VerifiedOwnerTarget<'r> {
     Conversations {
         query: &'r [(&'r str, &'r str)],
     },
+    AnalysisPolicy {
+        raw_path: &'r str,
+        decoded_conversation: Option<&'r str>,
+        query: &'r [(&'r str, &'r str)],
+    },
     PhoneHistory {
         raw_path: &'r str,
         decoded_conversation: Option<&'r str>,
@@ -207,6 +212,43 @@ impl<'a> OwnerGetAdmission<'a> for VerifiedReadAdmission<'a, '_> {
             return Err(OwnerReadError::Denied);
         };
         if *bound != query {
+            return Err(OwnerReadError::Denied);
+        }
+        self.require_read()
+    }
+
+    fn admit_analysis_policy_route(
+        &self,
+        raw_path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        let VerifiedOwnerTarget::AnalysisPolicy {
+            raw_path: bound_path,
+            query: bound,
+            ..
+        } = &self.target else {
+            return Err(OwnerReadError::Denied);
+        };
+        if *bound_path != raw_path || *bound != query {
+            return Err(OwnerReadError::Denied);
+        }
+        self.require_read()
+    }
+
+    fn admit_analysis_policy_selection(
+        &self,
+        raw_path: &str,
+        decoded_id: &str,
+        query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        let VerifiedOwnerTarget::AnalysisPolicy {
+            raw_path: bound_path,
+            decoded_conversation: Some(bound_id),
+            query: bound,
+        } = &self.target else {
+            return Err(OwnerReadError::Denied);
+        };
+        if *bound_path != raw_path || *bound_id != decoded_id || *bound != query {
             return Err(OwnerReadError::Denied);
         }
         self.require_read()

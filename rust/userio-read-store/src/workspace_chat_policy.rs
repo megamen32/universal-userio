@@ -104,6 +104,24 @@ pub(crate) fn project_workspace_policy(
     row: &ConversationListRow,
     facts: VerifiedWorkspacePolicyFacts<'_>,
 ) -> Result<Value, WorkspaceProjectionError> {
+    let scope = WorkspacePolicyScope {
+        owner: owner.user_id(),
+        conversation_id: &row.id,
+        source: &row.source,
+        account_ref: &row.account_ref,
+        peer_id: &row.peer_id,
+        chat_name: &row.sender,
+    };
+    project_workspace_policy_for_scope(owner, scope, facts)
+}
+
+/// Share the same projection with an authoritative direct-chat snapshot.
+/// The owner and exact selected scope must still agree with trusted facts.
+pub(crate) fn project_workspace_policy_for_scope(
+    owner: &AdmittedOwner<'_>,
+    scope: WorkspacePolicyScope<'_>,
+    facts: VerifiedWorkspacePolicyFacts<'_>,
+) -> Result<Value, WorkspaceProjectionError> {
     // Defensive response gate only, never establishes an admitted owner.
     match facts.read {
         ReadCapabilityFact::Enabled => (),
@@ -114,24 +132,16 @@ pub(crate) fn project_workspace_policy(
             return Err(WorkspaceProjectionError::ReadCapabilityUnverified)
         }
     }
-    let scope = WorkspacePolicyScope {
-        owner: owner.user_id(),
-        conversation_id: &row.id,
-        source: &row.source,
-        account_ref: &row.account_ref,
-        peer_id: &row.peer_id,
-        chat_name: &row.sender,
-    };
-    if scope != facts.scope {
+    if scope.owner != owner.user_id() || scope != facts.scope {
         return Err(WorkspaceProjectionError::ScopeMismatch);
     }
-    if row.id.is_empty()
-        || row.id.chars().count() > 128
-        || row
-            .id
+    if scope.conversation_id.is_empty()
+        || scope.conversation_id.chars().count() > 128
+        || scope
+            .conversation_id
             .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-            != row.id
-        || row.source.is_empty()
+            != scope.conversation_id
+        || scope.source.is_empty()
         || facts.revision < 0
     {
         return Err(WorkspaceProjectionError::InvalidFacts);
@@ -155,16 +165,16 @@ pub(crate) fn project_workspace_policy(
     let default = facts
         .default_override
         .unwrap_or_else(|| facts.kind.default_enabled());
-    let account_disabled = !row.account_ref.is_empty() && facts.account_pref_is_one;
+    let account_disabled = !scope.account_ref.is_empty() && facts.account_pref_is_one;
     let allowed = (action == PolicyAction::Allow || (action == PolicyAction::Inherit && default))
         && facts.exclusion.is_none()
         && !account_disabled;
     Ok(json!({
-        "conversation_id": row.id,
-        "source": row.source,
-        "account_ref": row.account_ref,
-        "peer_id": row.peer_id,
-        "chat_name": row.sender,
+        "conversation_id": scope.conversation_id,
+        "source": scope.source,
+        "account_ref": scope.account_ref,
+        "peer_id": scope.peer_id,
+        "chat_name": scope.chat_name,
         "conversation_kind": facts.kind.as_str(),
         "action": action.as_str(),
         "reason": reason,

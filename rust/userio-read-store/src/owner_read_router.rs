@@ -8,6 +8,8 @@ use crate::{
     conversations::ConversationListRow,
     owner_read_service::{OwnerReadAdmission, OwnerReadError, OwnerReadRequest},
     phone_history_handler::{handle_owner_phone_history, PhoneHistoryEffects},
+    workspace_chat_policy::ReadCapabilityFact,
+    workspace_chat_policy_reader::WorkspacePolicyReadError,
     AdmittedOwner, ReadStore,
 };
 use serde_json::{json, Value};
@@ -77,6 +79,27 @@ pub(crate) trait OwnerGetAdmission<'a>: OwnerReadAdmission<'a> {
         &self,
         decoded_query: &[(&str, &str)],
     ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError>;
+
+    /// Analysis policy is read-only status metadata, but the existing GET
+    /// requires the owner's read-content capability before decoding the ID.
+    fn admit_analysis_policy_route(
+        &self,
+        _raw_path: &str,
+        _query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        Err(OwnerReadError::Denied)
+    }
+
+    /// Match the exact decoded selection independently verified by the same
+    /// existing authority, not an identifier inferred from the request.
+    fn admit_analysis_policy_selection(
+        &self,
+        _raw_path: &str,
+        _decoded_id: &str,
+        _query: &[(&str, &str)],
+    ) -> Result<&'a AdmittedOwner<'a>, OwnerReadError> {
+        Err(OwnerReadError::Denied)
+    }
 
     /// Same existing owner/session/read-capability gate for the recognized raw
     /// phone path, before percent decoding or parsing any query. The exact
@@ -210,14 +233,18 @@ fn parse_list_query(pairs: &[(&str, &str)]) -> Result<ListQuery, &'static str> {
 /// urllib.parse.unquote after path prefix/suffix removal and slash stripping.
 /// The already parsed path is not a request target, and '+' is literal here.
 fn decoded_phone_id(path: &str) -> Option<String> {
-    if !path.ends_with("/phone-history") {
+    decoded_conversation_id(path, "/phone-history")
+}
+
+fn decoded_conversation_id(path: &str, suffix: &str) -> Option<String> {
+    if !path.ends_with(suffix) {
         return None;
     }
     let without_prefix = path.strip_prefix("/v1/conversations/")?;
     // Python performs removeprefix then removesuffix (which can overlap the
     // original prefix for /v1/conversations/phone-history).
     let raw = without_prefix
-        .strip_suffix("/phone-history")
+        .strip_suffix(suffix)
         .unwrap_or(without_prefix)
         .trim_matches('/');
     let bytes = raw.as_bytes();
@@ -399,6 +426,34 @@ pub(crate) fn route_owner_get<'a>(
             Err(_) => return unavailable(),
         };
         return project_list(rows, enrichment);
+    }
+    if path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy") {
+        let refusal = |error_kind| match error_kind {
+            OwnerReadError::Denied => error(403, "forbidden"),
+            OwnerReadError::ReadCapabilityDisabled => error(403, "read_capability_disabled"),
+            _ => error(500, "analysis policy unavailable"),
+        };
+        let owner = match admission.admit_analysis_policy_route(path, decoded_query) {
+            Ok(owner) => owner,
+            Err(error_kind) => return refusal(error_kind),
+        };
+        let Some(id) = decoded_conversation_id(path, "/analysis-policy") else {
+            return error(400, "invalid conversation_id");
+        };
+        match admission.admit_analysis_policy_selection(path, &id, decoded_query) {
+            Ok(selected) if std::ptr::eq(owner, selected) => {}
+            Ok(_) => return error(403, "forbidden"),
+            Err(error_kind) => return refusal(error_kind),
+        }
+        return match store.workspace_policy_for_conversation_id(owner, &id, ReadCapabilityFact::Enabled) {
+            Ok(chat) => OwnerGetReply::Handled {
+                status: 200,
+                body: json!({"analysis_policy": chat}),
+            },
+            Err(WorkspacePolicyReadError::ConversationNotFound) => error(404, "conversation not found"),
+            Err(WorkspacePolicyReadError::InvalidConversationId) => error(400, "invalid conversation_id"),
+            Err(_) => error(500, "analysis policy unavailable"),
+        };
     }
     if path.starts_with("/v1/conversations/") && path.ends_with("/phone-history") {
         let owner = match admission.admit_phone_route(path, decoded_query) {
