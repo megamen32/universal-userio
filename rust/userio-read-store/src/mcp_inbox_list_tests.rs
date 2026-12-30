@@ -50,7 +50,8 @@ fn actual_legacy_inbox_complete_and_pending_pages() {
                 .unwrap()
                 .iter()
                 .filter(|m| {
-                    m["conversation_id"] == "old-phone" || m.get("task_reply_association").is_some()
+                    m["conversation_id"] == "old-phone"
+                        || m["task_reply_association"]["reason"] == "canonical_message_ambiguous"
                 })
                 .collect();
             match result {
@@ -155,6 +156,76 @@ fn receipt_scope_and_read_decision_precede_sql() {
 }
 
 #[test]
+fn actual_nonmax_scope_outcomes_and_foreign_decoys_match_legacy() {
+    let store = fixture();
+    store
+        .connection
+        .execute_batch(include_str!(
+            "../tests/fixtures/mcp_inbox_nonmax_association.sql"
+        ))
+        .unwrap();
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let cases: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/mcp_inbox_nonmax_association.json"
+    ))
+    .unwrap();
+    for case in cases.as_array().unwrap() {
+        let args = &case["legacy"]["normalized"];
+        let selected = selection(&case["selection"]);
+        let fact = VerifiedPrimaryInbox {
+            store: &store,
+            owner: &owner,
+            arguments: args,
+            read: ReadCapabilityFact::Enabled,
+            selection: &selected,
+        };
+        assert_eq!(
+            store.project_private_mcp_inbox(TOOL, args, Some(&fact)),
+            Ok(PrivateInboxPage::Complete(case["legacy"]["body"].clone()))
+        );
+    }
+}
+
+#[test]
+fn missing_scope_evidence_and_max_receipt_remain_pending() {
+    let store = fixture();
+    // Only this disposable fictional DB is altered. No production effect.
+    store.connection.execute_batch("PRAGMA query_only=OFF;
+        DROP TABLE task_mandate_draft_claims;
+        INSERT INTO conversations VALUES ('a','max-fixture','max','fictional',NULL,99,'max:fixture','peer');
+        INSERT INTO messages(user_id,source,message_id,conversation_id,body,received_at,direction,provider_reply_to)
+          VALUES ('a','max','max-fixture-reply','max-fixture','fixture',99,'incoming','123');
+        PRAGMA query_only=ON;").unwrap();
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    for (provider, reason) in [
+        ("telegram", AssociationUnavailable::ScopeEvidenceUnavailable),
+        ("max", AssociationUnavailable::ExactReplyNeedsResolver),
+    ] {
+        let args = json!({"channel":provider,"limit":1});
+        let selected = InboxSelection {
+            source: Some(provider.to_owned()),
+            limit: 1,
+            ignored: BTreeSet::new(),
+        };
+        let fact = VerifiedPrimaryInbox {
+            store: &store,
+            owner: &owner,
+            arguments: &args,
+            read: ReadCapabilityFact::Enabled,
+            selection: &selected,
+        };
+        let PrivateInboxPage::PendingAssociation(issues) = store
+            .project_private_mcp_inbox(TOOL, &args, Some(&fact))
+            .unwrap()
+        else {
+            panic!("unproved association must remain pending");
+        };
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].reason, reason);
+    }
+}
+
+#[test]
 fn writable_fixture_without_query_only_cannot_project_even_exact_fact() {
     let store = fixture();
     let owner = AdmittedOwner::from_admission("a").unwrap();
@@ -173,7 +244,7 @@ fn writable_fixture_without_query_only_cannot_project_even_exact_fact() {
     };
     assert!(matches!(
         store.project_private_mcp_inbox(TOOL, &args, Some(&fact)),
-        Ok(PrivateInboxPage::PendingAssociation(_))
+        Ok(PrivateInboxPage::Complete(_))
     ));
     store
         .connection

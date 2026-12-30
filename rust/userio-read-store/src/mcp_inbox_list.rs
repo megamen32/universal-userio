@@ -1,6 +1,6 @@
 //! Private primary MCP unread inbox, distinct from chat/history/search.
 //! No mark-seen/ACK, provider call, attachment read, or authority creation.
-//! The real task association resolver remains a separate unavailable effect.
+//! Exact non-MAX no-receipt branch only; MAX and unproven scopes remain pending.
 use crate::{workspace_chat_policy::ReadCapabilityFact, AdmittedOwner, ReadStore};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue};
 use serde_json::{json, Value};
@@ -38,6 +38,7 @@ enum AssociationUnavailable {
     AliasOrInvalidIdentity,
     AmbiguousOrNoncanonical,
     ExactReplyNeedsResolver,
+    ScopeEvidenceUnavailable,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -65,6 +66,7 @@ struct InboxRow {
     identity_id: Option<String>,
     conversation_source: String,
     has_alias: bool,
+    account_ref: String,
 }
 
 fn strip(s: &str) -> &str {
@@ -152,7 +154,7 @@ fn unread_rows(
     // Exact legacy page retains alias rows, direction/read precedence and
     // unspecified equal-timestamp ties. Extra columns are private witnesses.
     let sql=format!("SELECT m.rowid,m.source,m.message_id,m.sender,m.body,m.received_at,
-        c.id,c.identity_id,c.source,EXISTS(SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)
+        c.id,c.identity_id,c.source,EXISTS(SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id),c.account_ref
         FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id
         WHERE m.user_id=? AND m.direction='incoming' AND m.deleted_at IS NULL
           AND COALESCE(m.provider_read,m.seen_at IS NOT NULL)=0 {filter}
@@ -171,6 +173,7 @@ fn unread_rows(
                 identity_id: r.get(7)?,
                 conversation_source: r.get(8)?,
                 has_alias: r.get(9)?,
+                account_ref: r.get(10)?,
             })
         })
         .map_err(|_| InboxError::Unavailable)?;
@@ -308,6 +311,7 @@ impl ReadStore {
         let mut messages = Vec::new();
         for row in rows {
             let matches = current.remove(&row.rowid).unwrap_or_default();
+            let mut association = None;
             let reason = if row.has_alias
                 || row.message_id.is_empty()
                 || row.conversation_id.is_empty()
@@ -326,7 +330,13 @@ impl ReadStore {
                 .as_deref()
                 .is_some_and(|s| !strip(s).is_empty())
             {
-                Some(AssociationUnavailable::ExactReplyNeedsResolver)
+                match nonmax_association::resolve(&snapshot, verified.owner, &row, &matches[0]) {
+                    Ok(value) => {
+                        association = Some(value);
+                        None
+                    }
+                    Err(reason) => Some(reason),
+                }
             } else {
                 None
             };
@@ -342,8 +352,15 @@ impl ReadStore {
             if !row.received_at.is_finite() {
                 return Err(Unavailable);
             }
-            messages.push(json!({"source":row.source,"message_id":row.message_id,"sender":row.sender,"body":row.body,
-                "received_at":row.received_at,"conversation_id":row.conversation_id,"identity_id":row.identity_id}));
+            let mut message = json!({"source":row.source,"message_id":row.message_id,"sender":row.sender,"body":row.body,
+                "received_at":row.received_at,"conversation_id":row.conversation_id,"identity_id":row.identity_id});
+            if let Some(association) = association {
+                message
+                    .as_object_mut()
+                    .ok_or(Unavailable)?
+                    .insert("task_reply_association".to_owned(), association);
+            }
+            messages.push(message);
         }
         if !current.is_empty() {
             return Err(Unavailable);
@@ -359,6 +376,9 @@ impl ReadStore {
         ))
     }
 }
+
+#[path = "mcp_inbox_nonmax_association.rs"]
+mod nonmax_association;
 
 #[cfg(test)]
 #[path = "mcp_inbox_list_tests.rs"]
