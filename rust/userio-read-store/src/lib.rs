@@ -44,6 +44,9 @@ mod verified_read_admission;
 // Test-only logout/named token revocation oracle, no writes.
 #[cfg(test)]
 mod private_revocation_plan_contract;
+// Unactivated pure OAuth refresh lifecycle plan.
+#[allow(dead_code)]
+mod oauth_refresh_plan;
 // Private stage ordering only; actual trusted adapters remain mandatory.
 #[allow(dead_code)]
 mod principal_resolution;
