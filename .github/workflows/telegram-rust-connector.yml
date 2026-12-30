@@ -69,7 +69,7 @@ jobs:
           cargo build --locked --example native-fixture
           cargo build --locked --example verified-fixture
           cargo build --locked --example ownership-fixture
-          cargo build --locked --example ownership_process --example handover_fixture
+          cargo build --locked --example ownership_process --example handover_fixture --example incoming-fixture
           cargo test --locked
       - name: Verify real MCP read against disposable store
         working-directory: connectors/telegram-grammers
