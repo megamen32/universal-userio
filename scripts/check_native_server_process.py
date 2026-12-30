@@ -76,17 +76,23 @@ def native_child(tracer_pid, binary):
     return pid
 
 
-def request(port, method, path, status):
+def request(port, method, path, status, expected, *, host=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     try:
-        connection.request(method, path, headers={"Connection": "close", "Accept": "application/json"})
+        headers = {"Connection": "close", "Accept": "application/json"}
+        if host is not None:
+            headers["Host"] = host
+        connection.request(method, path, headers=headers)
         response = connection.getresponse()
         require(response.status == status, f"{method} {path}: expected HTTP {status}, got {response.status}")
         require(response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() == "application/json", f"{path}: expected JSON content type")
+        require(response.getheader("Cache-Control") == "no-store", f"{path}: expected no-store")
+        require(response.getheader("X-Content-Type-Options") == "nosniff", f"{path}: expected nosniff")
+        require(response.getheader("Access-Control-Allow-Origin") is None, f"{path}: unexpected CORS allowance")
         data = response.read(16_385)
         require(len(data) <= 16_384, f"{path}: response exceeded acceptance bound")
         value = json.loads(data)
-        require(isinstance(value, dict), f"{path}: expected a JSON object")
+        require(isinstance(value, dict) and value == expected, f"{path}: unexpected exact JSON contract")
         return value
     finally:
         connection.close()
@@ -126,11 +132,13 @@ def smoke(binary):
             try:
                 port = wait_for_listener(process, time.monotonic() + 8)
                 pid = native_child(process.pid, binary)
-                health = request(port, "GET", "/healthz", 200)
-                readiness = request(port, "GET", "/readyz", 503)
-                request(port, "GET", "/v1/conversations", 404)
-                request(port, "GET", "/mcp", 404)
-                request(port, "POST", "/healthz", 405)
+                health = request(port, "GET", "/healthz", 200, {"status": "ok", "service": "userio-native-server"})
+                readiness = request(port, "GET", "/readyz", 503, {"status": "unavailable", "error": "dependencies_unavailable"})
+                request(port, "GET", "/v1/conversations", 404, {"error": "route_not_available"})
+                request(port, "GET", "/mcp", 404, {"error": "route_not_available"})
+                request(port, "POST", "/healthz", 405, {"error": "method_not_allowed"})
+                # Still connected only to loopback; verify the exact host gate.
+                request(port, "GET", "/healthz", 400, {"error": "local_request_required"}, host="other.invalid")
                 require(native_child(process.pid, binary) == pid, "native process changed during HTTP checks")
             finally:
                 if pid is not None and process.poll() is None:
