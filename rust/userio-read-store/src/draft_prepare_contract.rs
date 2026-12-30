@@ -26,6 +26,7 @@ struct Plan<'a> {
     request: &'a VerifiedPrepare<'a>,
     id: String,
     conversation: &'a str,
+    account: &'a str,
     channel: &'a str,
     body: String,
 }
@@ -109,6 +110,7 @@ fn prepare<'a>(
         request,
         id: format!("draft_web_{hash:x}"),
         conversation: o.canonical_id,
+        account: o.account,
         channel: o.channel,
         body: text.to_owned(),
     })
@@ -219,3 +221,6 @@ fn gate_and_validation_precede_observation() {
     request.path = "/v1/drafts";
     assert!(matches!(prepare(&request, None), Err(Refusal::WrongRoute)));
 }
+
+#[path = "draft_prepare_storage_fixture.rs"]
+mod storage_fixture;
