@@ -100,6 +100,19 @@ impl<'a> PollObservation<'a> {
         }))
     }
 
+    /// Borrow the immutable caller-validated scope and original JSON times.
+    pub fn scope(&self) -> PollObservationScope<'a> {
+        self.scope
+    }
+
+    pub fn message_at(&self) -> &'a Number {
+        self.message_at
+    }
+
+    pub fn observed_at(&self) -> &'a Number {
+        self.observed_at
+    }
+
     /// The existing aggregate poll shape is unchanged for the read projection.
     pub fn aggregate(&self) -> Value {
         let options: Vec<_> = self

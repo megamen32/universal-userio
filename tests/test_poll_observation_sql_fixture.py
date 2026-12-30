@@ -12,7 +12,7 @@ import pytest
 from universal_userio.store import SQLiteUserIOStore
 
 
-SQL = (Path(__file__).resolve().parents[1] / "rust/userio-core/tests/fixtures"
+SQL = (Path(__file__).resolve().parents[1] / "rust/userio-read-store/tests/fixtures"
        / "poll_observations_v1.sql").read_text()
 SCHEMA, statements = SQL.split("-- upsert\n")
 UPSERT, READ = statements.split("-- read\n")

@@ -92,6 +92,9 @@ mod owner_list_read_effects;
 mod owner_context_preference;
 mod phone_history_legacy_policy;
 mod draft_expiry_effect;
+// Private poll observation effect; no writable runtime composition.
+#[allow(dead_code)]
+mod poll_observation_effect;
 mod call_audio_projection;
 // Private phone audio eligibility and archive metadata; no recording availability.
 #[allow(dead_code)]
