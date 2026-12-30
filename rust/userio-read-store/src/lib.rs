@@ -117,6 +117,9 @@ mod concrete_owner_read_service;
 // Pure workspace policy response; trusted snapshot adapter remains absent.
 #[allow(dead_code)]
 mod workspace_chat_policy;
+// Existing owner-wide workspace cursor page; no route or claim.
+#[allow(dead_code)]
+mod workspace_events_read;
 // Private scoped workspace policy reader, no AI or listener authority.
 #[allow(dead_code)]
 mod workspace_chat_policy_reader;
