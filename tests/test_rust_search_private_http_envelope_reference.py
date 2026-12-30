@@ -213,3 +213,46 @@ def test_actual_ignored_chat_filter_occurs_after_global_page():
             assert result["next_offset"] == 2
     finally:
         store._connection.close()
+
+
+def observed_mcp_dispatch(request, *, read_only=False, meeting=False, messenger=False, service=False, read=True):
+    # Actual legacy transport and dispatch, fictional verified principal and
+    # read-capability observation. Stop at the existing search function, before
+    # any store/provider lookup. No credentials, real records or network.
+    from universal_userio.contracts import UserPrincipal
+    from universal_userio.mcp_surface import UserIOMcpSurface
+    from universal_userio.mcp_transport import json_rpc_response
+    from universal_userio.token_permissions import read_only_http_allowed, meeting_recorder_http_allowed
+    principal = UserPrincipal("fixture-owner","fixture","owner", service_account=service,
+        read_only=read_only, meeting_recorder=meeting, messenger_accounts=() if messenger else None)
+    if read_only:
+        assert read_only_http_allowed("POST","/mcp")
+    if meeting:
+        assert meeting_recorder_http_allowed("POST","/mcp")
+    store = SimpleNamespace(capability_enabled=lambda capability, **kw: read if capability == "read" else False)
+    surface = UserIOMcpSurface(store, SimpleNamespace(), principal=principal)
+    observed = []
+    def next_gate(_store, arguments, *, user_id, source, ignored):
+        observed.append({"arguments":arguments,"user_id":user_id,"source":source,"ignored":sorted(ignored)})
+        return {"ok":True,"next_gate":True}
+    with patch("universal_userio.search_surface.search_tool_response", side_effect=next_gate):
+        reply = json_rpc_response(surface,request,principal=principal)
+    if observed:
+        assert len(observed)==1
+        return {"next_gate":observed[0],"warnings":reply["result"]["structuredContent"].get("warnings",[])}
+    if reply is None:
+        return {"notification":True}
+    if "error" in reply:
+        return {"rpc_error":reply["error"]["code"]}
+    return {"tool_error":reply["result"]["structuredContent"].get("error")}
+
+
+def test_mcp_dispatch_admission_actual_transport_and_restriction_reference():
+    fixture=Path(__file__).resolve().parents[1]/"rust/userio-core/tests/fixtures/mcp_search_boundary.json"
+    for case in json.loads(fixture.read_text()):
+        assert observed_mcp_dispatch(case["request"],**case["principal"])==case["legacy_expected"]
+    source=(fixture.parents[2]/"src/mcp_search_boundary.rs").read_text()
+    assert "restrict_http(" in source and "restrict_mcp_tail(" in source
+    assert "std::ptr::eq(" in source
+    assert "Unavailable" in source and "ContinueToNextGate" in source
+    assert "AdmittedOwner" not in source

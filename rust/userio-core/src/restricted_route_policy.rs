@@ -206,3 +206,7 @@ pub(crate) fn restrict_mcp_tail(p: &PrincipalRestrictions, name: &str) -> Option
 #[cfg(test)]
 #[path = "restricted_route_policy_tests.rs"]
 mod tests;
+
+// Private MCP search dispatch observation gate, no public auth bridge.
+#[path = "mcp_search_boundary.rs"]
+mod mcp_search_boundary;
