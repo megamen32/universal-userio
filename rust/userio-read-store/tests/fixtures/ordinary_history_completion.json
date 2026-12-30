@@ -38,8 +38,7 @@
           "provider_read": null,
           "sender_name": ""
         }
-      ],
-      "drafts": []
+      ]
     }
   },
   {
@@ -57,7 +56,6 @@
       "conversation_kind": "direct",
       "display_name": "@empty",
       "messages": [],
-      "drafts": [],
       "history": {
         "status": "unverified"
       }
@@ -65,8 +63,8 @@
   },
   {
     "id": "sms-detail",
-    "outcome": "partial",
-    "header": {
+    "outcome": "complete",
+    "body": {
       "id": "sms-detail",
       "route_id": "route-sms",
       "response_mode": "approve",
@@ -76,69 +74,66 @@
       "account_ref": "sms:fixture",
       "peer_id": "peer-sms",
       "conversation_kind": "direct",
-      "display_name": ""
-    },
-    "messages": [
-      {
-        "source": "sms",
-        "message_id": "s1",
-        "sender": "sender-sms",
-        "body": "Exact approved reply",
-        "direction": "outgoing",
-        "received_at": 30.0,
-        "seen_at": null,
-        "edited_at": null,
-        "provider_read": null,
-        "outbox_receipt": "fictional-receipt"
-      },
-      {
-        "source": "sms",
-        "message_id": "s2",
-        "sender": "sender-sms",
-        "body": "Different body",
-        "direction": "outgoing",
-        "received_at": 31.0,
-        "seen_at": null,
-        "edited_at": null,
-        "provider_read": null
-      },
-      {
-        "source": "sms",
-        "message_id": "s3",
-        "sender": "sender-sms",
-        "body": "Rejected reply",
-        "direction": "outgoing",
-        "received_at": 32.0,
-        "seen_at": null,
-        "edited_at": null,
-        "provider_read": null
-      },
-      {
-        "source": "sms",
-        "message_id": "s-expired",
-        "sender": "sender-sms",
-        "body": "Expired reply",
-        "direction": "outgoing",
-        "received_at": 33.0,
-        "seen_at": null,
-        "edited_at": null,
-        "provider_read": null
-      },
-      {
-        "source": "sms",
-        "message_id": "s4",
-        "sender": "sender-sms",
-        "body": "Foreign reply",
-        "direction": "outgoing",
-        "received_at": 33.0,
-        "seen_at": null,
-        "edited_at": null,
-        "provider_read": null
-      }
-    ],
-    "missing": [
-      "drafts"
-    ]
+      "display_name": "",
+      "messages": [
+        {
+          "source": "sms",
+          "message_id": "s1",
+          "sender": "sender-sms",
+          "body": "Exact approved reply",
+          "direction": "outgoing",
+          "received_at": 30.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null,
+          "outbox_receipt": "fictional-receipt"
+        },
+        {
+          "source": "sms",
+          "message_id": "s2",
+          "sender": "sender-sms",
+          "body": "Different body",
+          "direction": "outgoing",
+          "received_at": 31.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null
+        },
+        {
+          "source": "sms",
+          "message_id": "s3",
+          "sender": "sender-sms",
+          "body": "Rejected reply",
+          "direction": "outgoing",
+          "received_at": 32.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null
+        },
+        {
+          "source": "sms",
+          "message_id": "s-expired",
+          "sender": "sender-sms",
+          "body": "Expired reply",
+          "direction": "outgoing",
+          "received_at": 33.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null
+        },
+        {
+          "source": "sms",
+          "message_id": "s4",
+          "sender": "sender-sms",
+          "body": "Foreign reply",
+          "direction": "outgoing",
+          "received_at": 33.0,
+          "seen_at": null,
+          "edited_at": null,
+          "provider_read": null
+        }
+      ]
+    }
   },
   {
     "id": "history-alias",
@@ -225,7 +220,6 @@
       }
     ],
     "missing": [
-      "drafts",
       "can_edit",
       "call_audio"
     ]

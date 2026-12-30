@@ -15,6 +15,7 @@ from universal_userio.store import SQLiteUserIOStore
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "rust/userio-read-store/tests/fixtures"
 CASES = FIXTURES / "ordinary_history_completion.json"
+DRAFTS = FIXTURES / "ordinary_history_draft_details.json"
 
 
 def reference():
@@ -31,7 +32,14 @@ def reference():
             with store._connection:
                 for file in ("ordinary_history_enrichment.sql", "ordinary_history_completion.sql"):
                     store._connection.executescript((FIXTURES / file).read_text())
+            # Actual legacy owner-wide expiry removes old proposed rows, not
+            # any retained statuses; Rust fixture starts after that effect.
+            with store._connection:
+                store._connection.execute("INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at) VALUES ('owner-a','old-proposal','sms-detail','Expired proposal','proposed',1)")
+            store.expire_proposed_drafts(user_id="owner-a", now=1800000000)
+            assert store._connection.execute("SELECT id FROM drafts WHERE id='old-proposal'").fetchone() is None
             result = []
+            details = {}
             for cid in ["max-group", "empty", "sms-detail", "history-alias", "matrix-audio", "phone", "foreign"]:
                 record = store.conversation(cid, user_id="owner-a")
                 case = {"id": cid}
@@ -41,8 +49,7 @@ def reference():
                     case["outcome"] = "phone"
                 else:
                     missing = []
-                    if record["drafts"]:
-                        missing.append("drafts")
+                    details[cid] = record.pop("drafts")
                     if eval(edit_required, {"record": record}):
                         missing.append("can_edit")
                     # Execute the existing eligibility branch with an effect
@@ -54,32 +61,56 @@ def reference():
                         missing.append("call_audio")
                     if missing:
                         messages = record.pop("messages")
-                        record.pop("drafts")
                         case.update(outcome="partial", header=record, messages=messages, missing=missing)
                     else:
                         case.update(outcome="complete", body=record)
                 result.append(case)
-            # Proposed-only list is empty, while the actual detail has kept
-            # approved/rejected/expired rows. It cannot certify drafts == [].
-            assert store.pending_drafts(user_id="owner-a") == []
-            return result
+            # Proposed-only list does not include any retained details.
+            assert [d["id"] for d in store.pending_drafts(user_id="owner-a")] == ["fixture-fresh"]
+            return result, details
         finally:
             store.close()
 
 
 def test_exact_ordinary_completion_and_partial_dependencies():
-    cases = reference()
+    cases, details = reference()
     assert cases == json.loads(CASES.read_text())
+    assert details == json.loads(DRAFTS.read_text())
     by_id = {case["id"]: case for case in cases}
     for cid in ["max-group", "empty"]:
         assert by_id[cid]["outcome"] == "complete"
-        assert by_id[cid]["body"]["drafts"] == []
-    assert by_id["sms-detail"]["missing"] == ["drafts"]
-    assert by_id["history-alias"]["missing"] == ["drafts", "can_edit", "call_audio"]
+        assert details[cid] == []
+    assert by_id["sms-detail"]["outcome"] == "complete"
+    sms = details["sms-detail"]
+    assert {d["status"] for d in sms} == {"approved", "rejected", "expired", "sending", "proposed"}
+    scheduled = next(d for d in sms if d["id"] == "fixture-scheduled")
+    assert scheduled["sent"] is False
+    assert scheduled["context_status"] == "stale"
+    assert [e["reason"] for e in scheduled["delivery_history"]] == [f"event {i}" for i in range(21, 1, -1)]
+    assert details["history-alias"][0]["context_status"] == "current"
+    assert [d["id"] for d in details["history-alias"]] == ["fixture-tg-draft", "fixture-tg-stale"]
+    assert details["history-alias"][1]["context_status"] == "stale"
+    assert by_id["history-alias"]["missing"] == ["can_edit", "call_audio"]
     assert by_id["matrix-audio"]["missing"] == ["call_audio"]
     assert by_id["phone"]["outcome"] == "phone"
     assert by_id["foreign"]["outcome"] == "missing"
 
 
+def test_fractional_context_is_current_in_legacy_not_assumed_stale():
+    with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "python"}, clear=True):
+        store = SQLiteUserIOStore(":memory:")
+        try:
+            with store._connection:
+                for file in ("ordinary_history_enrichment.sql", "ordinary_history_completion.sql",
+                             "ordinary_history_fractional_context.sql"):
+                    store._connection.executescript((FIXTURES / file).read_text())
+            record = store.conversation("history-alias", user_id="owner-a")
+            assert record["drafts"][0]["context_status"] == "current"
+        finally:
+            store.close()
+
+
 if __name__ == "__main__":
-    CASES.write_text(json.dumps(reference(), ensure_ascii=False, indent=2) + "\n")
+    cases, details = reference()
+    CASES.write_text(json.dumps(cases, ensure_ascii=False, indent=2) + "\n")
+    DRAFTS.write_text(json.dumps(details, ensure_ascii=False, indent=2) + "\n")

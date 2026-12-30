@@ -1,5 +1,5 @@
 //! Private composition for the exact ordinary detail envelope only when the
-//! required post-expiry stored facts prove no dynamic enrichment is needed.
+//! required post-expiry stored facts and enrichment are complete.
 //! No route, status 200, expiry/write, provider, audio, ACK, download or grant.
 //! The complete variant is not itself HTTP admission.
 use super::{
@@ -10,7 +10,6 @@ use crate::{
     call_audio_projection::eligible_message, pending_draft_list::CompletedPendingDraftExpiry,
     ReadStore,
 };
-use rusqlite::params;
 use serde_json::{json, Value};
 
 #[derive(Debug)]
@@ -47,13 +46,14 @@ enum OrdinaryCompletion {
     Missing,
     UnsupportedPhone,
     /// Real stored slice, explicitly incomplete. Never serialized as a
-    /// legacy response or silently filled with an empty drafts list.
+    /// legacy response or silently filled with missing facts.
     Partial {
         header: Value,
         messages: Vec<Value>,
+        drafts: Option<Vec<Value>>,
         missing: Vec<MissingEnrichment>,
     },
-    /// Exact legacy envelope for a proven empty draft collection and no
+    /// Exact legacy envelope for complete stored drafts and no
     /// applicable provider/audio enrichment. Still not a public route.
     Complete(Value),
 }
@@ -91,18 +91,11 @@ impl ReadStore {
                     .as_str()
                     .ok_or(OrdinaryEnrichmentError::InvalidStoredFacts)?;
 
-                // The independent pending-draft list is proposed-only and
-                // bounded, not the legacy detail's ALL draft records. Only
-                // actual absence of any same-owner Conversation draft row,
-                // in this exact post-expiry read snapshot, proves [].
-                let has_drafts: bool = snapshot.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM drafts WHERE user_id=?1 AND conversation_id=?2)",
-                    params![admitted.owner.user_id(), id],
-                    |row| row.get(0),
-                ).map_err(OrdinaryEnrichmentError::from)?;
-
+                // Resolve once using the already-selected canonical conversation.
+                // All retained statuses and events are from this same snapshot.
+                let drafts = draft_details::read_all(&snapshot, admitted.owner, id)?;
                 let mut missing = Vec::new();
-                if has_drafts {
+                if drafts.is_none() {
                     missing.push(MissingEnrichment::AllDraftDetails);
                 }
                 // The legacy handler adds can_edit even when the answer is
@@ -124,6 +117,7 @@ impl ReadStore {
                     OrdinaryCompletion::Partial {
                         header,
                         messages,
+                        drafts,
                         missing,
                     }
                 } else {
@@ -133,7 +127,12 @@ impl ReadStore {
                     if object
                         .insert("messages".to_owned(), json!(messages))
                         .is_some()
-                        || object.insert("drafts".to_owned(), json!([])).is_some()
+                        || object
+                            .insert(
+                                "drafts".to_owned(),
+                                json!(drafts.ok_or(OrdinaryEnrichmentError::InvalidStoredFacts)?),
+                            )
+                            .is_some()
                     {
                         return Err(OrdinaryEnrichmentError::InvalidStoredFacts.into());
                     }
@@ -145,6 +144,9 @@ impl ReadStore {
         Ok(result)
     }
 }
+
+#[path = "ordinary_history_draft_details.rs"]
+mod draft_details;
 
 #[cfg(test)]
 #[path = "ordinary_history_completion_tests.rs"]

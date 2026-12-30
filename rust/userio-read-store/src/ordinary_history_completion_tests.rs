@@ -29,6 +29,10 @@ fn exact_complete_subset_and_explicit_partial_dependencies() {
         "../tests/fixtures/ordinary_history_completion.json"
     ))
     .unwrap();
+    let drafts_by_id: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/ordinary_history_draft_details.json"
+    ))
+    .unwrap();
     for case in cases.as_array().unwrap() {
         let admitted = AdmittedOrdinaryHistory {
             owner: &owner,
@@ -39,18 +43,25 @@ fn exact_complete_subset_and_explicit_partial_dependencies() {
             .complete_ordinary_history(&admitted, Some(observed_expiry(&admitted, &store)))
             .unwrap();
         match result {
-            OrdinaryCompletion::Complete(body) => {
+            OrdinaryCompletion::Complete(mut body) => {
                 assert_eq!(case["outcome"], "complete");
+                let drafts = body.as_object_mut().unwrap().remove("drafts").unwrap();
+                assert_eq!(drafts, drafts_by_id[case["id"].as_str().unwrap()]);
                 assert_eq!(body, case["body"]);
             }
             OrdinaryCompletion::Partial {
                 header,
                 messages,
+                drafts,
                 missing,
             } => {
                 assert_eq!(case["outcome"], "partial");
                 assert_eq!(header, case["header"]);
                 assert_eq!(json!(messages), case["messages"]);
+                assert_eq!(
+                    json!(drafts.unwrap()),
+                    drafts_by_id[case["id"].as_str().unwrap()]
+                );
                 let labels: Vec<_> = missing
                     .iter()
                     .map(|reason| match reason {
@@ -138,4 +149,28 @@ fn missing_or_foreign_expiry_and_exact_request_mismatch_refuse_before_read() {
         unavailable.complete_ordinary_history(&a, Some(observed_expiry(&a, &unavailable))),
         Err(CompletionError::Stored(OrdinaryEnrichmentError::Storage(_)))
     ));
+}
+
+#[test]
+fn unsupported_fractional_fingerprint_never_claims_stale_or_complete() {
+    let store = super::super::tests::fixture_with_extra(concat!(
+        include_str!("../tests/fixtures/ordinary_history_completion.sql"),
+        include_str!("../tests/fixtures/ordinary_history_fractional_context.sql")
+    ));
+    let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+    let admitted = AdmittedOrdinaryHistory {
+        owner: &owner,
+        read: ReadCapabilityFact::Enabled,
+        raw_conversation_id: "history-alias",
+    };
+    let result = store
+        .complete_ordinary_history(&admitted, Some(observed_expiry(&admitted, &store)))
+        .unwrap();
+    assert!(matches!(result, OrdinaryCompletion::Partial {
+        drafts: None, missing, ..
+    } if missing == vec![
+        MissingEnrichment::AllDraftDetails,
+        MissingEnrichment::TelegramEditCapability,
+        MissingEnrichment::CallAudio,
+    ]));
 }

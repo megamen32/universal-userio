@@ -26,7 +26,15 @@ pub(super) fn fixture_with_extra(extra: &str) -> ReadStore {
          transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,
          PRIMARY KEY(user_id,source,message_id,idx));
          CREATE TABLE drafts(user_id TEXT,id TEXT,conversation_id TEXT,body TEXT,status TEXT,created_at REAL,
-         outbox_receipt TEXT,PRIMARY KEY(user_id,id));",
+         outbox_receipt TEXT,sending_at REAL,delivery_state TEXT NOT NULL DEFAULT '',
+         delivery_attempts INTEGER NOT NULL DEFAULT 0,delivery_next_check_at REAL,
+         delivery_last_checked_at REAL,delivery_reason TEXT NOT NULL DEFAULT '',
+         delivery_evidence_json TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(user_id,id));
+         CREATE INDEX drafts_conversation_idx ON drafts(user_id,conversation_id,created_at);
+         CREATE TABLE draft_context_snapshots(user_id TEXT,draft_id TEXT,conversation_id TEXT,context_json TEXT,PRIMARY KEY(user_id,draft_id));
+         CREATE TABLE draft_delivery_reconciliation_events(event_id INTEGER PRIMARY KEY,user_id TEXT,draft_id TEXT,
+         checked_at REAL,automatic INTEGER,previous_status TEXT,previous_delivery_state TEXT,new_status TEXT,
+         new_delivery_state TEXT,resolution TEXT,reason TEXT,evidence_json TEXT);",
     ).unwrap();
     db.execute_batch(include_str!(
         "../tests/fixtures/ordinary_history_enrichment.sql"
