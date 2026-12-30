@@ -1062,8 +1062,8 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                     deadline,
                     store._connection,
                     base + ' WHERE ' + ' AND '.join(where)
-                    + " AND d.kind='message' ORDER BY m.received_at DESC",
-                    args,
+                    + " AND d.kind='message' ORDER BY m.received_at DESC,d.id DESC LIMIT ?",
+                    [*args, FUZZY_PAGE],
                 )
             rows = [*contact_rows, *message_rows]
             near = lru_cache(maxsize=32768)(_distance)
@@ -1185,3 +1185,19 @@ def lookup_message(store: Any, message_id: str, *, source: str | None = None,
     if len(rows) > 1:
         raise ValueError('message_id is ambiguous; provide channel')
     return _hit(store, uid, dict(rows[0]), kind='exact', score=1.0, base_url=base_url)
+
+
+def _rank_fuzzy_page(rows, tokens, *, evaluator, near, deadline):
+    """Pure bounded ranking for one fuzzy page."""
+    found = {}
+    for index, row in enumerate(rows):
+        if index % 200 == 0 and time.monotonic() >= deadline:
+            break
+        score = _fuzzy_score(tokens, row['text'], row['text'].split(), evaluator=evaluator, near=near)
+        if score is None:
+            continue
+        cid = str(row['conversation_id'])
+        rank = (score, 0 if row['kind'] == 'contact' else 1, -float(row['received_at'] or row['updated_at']))
+        if cid not in found or rank < found[cid][0]:
+            found[cid] = (rank, dict(row))
+    return found
