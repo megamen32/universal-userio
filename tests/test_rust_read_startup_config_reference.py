@@ -70,3 +70,39 @@ def test_process_selection_uses_actual_legacy_nonsecret_source_only():
     assert "select(DATABASE)" in production and "select(RELEASE)" in production
     assert "ReadDependencyState::Unverified" in production
     assert "AdmittedOwner::" not in production and "ReadStore::" not in production
+
+
+def test_actual_selection_and_owned_readonly_path_metadata(tmp_path):
+    import sqlite3
+    # Actual legacy expressions over supplied synthetic deployment settings,
+    # then a disposable SQLite read-only open. Legacy selection itself never
+    # proves path custody or core schema readiness.
+    db = tmp_path / "fixture.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE fixture(value TEXT)")
+    env, (database, release) = old_selection()
+    env["environment"] = {"USERIO_DB_PATH": " fixture.sqlite ", "USERIO_RELEASE_FILE": ""}
+    assert eval(database, env) == "fixture.sqlite"
+    assert eval(release, env) == ""
+    selected = tmp_path / eval(database, env)
+    before = selected.stat()
+    contents = selected.read_bytes()
+    with sqlite3.connect(selected.as_uri() + "?mode=ro", uri=True) as connection:
+        assert connection.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()[0] == str(selected)
+        assert connection.execute("PRAGMA schema_version").fetchone()[0] > 0
+        try:
+            connection.execute("INSERT INTO fixture VALUES ('not allowed')")
+        except sqlite3.OperationalError:
+            pass
+        else:
+            raise AssertionError("read-only fixture accepted a write")
+    after = selected.stat()
+    assert (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+    assert selected.read_bytes() == contents
+    alias = tmp_path / "alias.sqlite"
+    alias.symlink_to(selected)
+    assert alias.is_symlink() and alias.lstat().st_ino != before.st_ino
+    source = (ROOT / "rust/userio-read-store/src/read_trusted_startup_composition.rs").read_text()
+    assert "ReadDependencyState::Unverified" in source
+    assert "ReportedCoreReadFacts::default()" in source
+    assert "std::env::" not in source and "AdmittedOwner" not in source

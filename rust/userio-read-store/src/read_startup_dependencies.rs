@@ -13,7 +13,7 @@ use crate::{
     runtime_identity_file::load_release_identity,
     ReadStore,
 };
-use std::fs;
+use std::{fs, path::Path};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReadDependencyError {
@@ -46,12 +46,29 @@ impl OpenedReadDependencies {
     pub(crate) fn dependency_state(&self) -> ReadDependencyState {
         ReadDependencyState::Unverified
     }
+
+    /// Optional public release metadata may lose its trusted path witness
+    /// after open. Discard it without making the core store unavailable.
+    pub(super) fn discard_release_identity(&mut self) {
+        self.identity = RuntimeIdentity::default();
+    }
 }
 
 pub(crate) fn open_read_dependencies(
     config: &ReadStartupConfig,
 ) -> Result<OpenedReadDependencies, ReadDependencyError> {
-    let path = config.database_path();
+    open_selected_read_dependencies(config, config.database_path(), config.release_file())
+}
+
+/// Reuse the same read-only open with already selected deployment paths.
+/// This lower-level effect is not path provenance or an admission decision.
+/// A separate startup composition supplies verified absolute path resolution
+/// and omits optional release metadata when its path is not verified.
+pub(super) fn open_selected_read_dependencies(
+    config: &ReadStartupConfig,
+    path: &Path,
+    release: Option<&Path>,
+) -> Result<OpenedReadDependencies, ReadDependencyError> {
     let unavailable = ReadDependencyError::DatabaseUnavailable;
     let Some(text) = path.to_str() else {
         return Err(unavailable);
@@ -81,10 +98,7 @@ pub(crate) fn open_read_dependencies(
         .connection
         .query_row("PRAGMA schema_version", [], |row| row.get(0))
         .map_err(|_| unavailable)?;
-    let identity = config
-        .release_file()
-        .map(load_release_identity)
-        .unwrap_or_default();
+    let identity = release.map(load_release_identity).unwrap_or_default();
     Ok(OpenedReadDependencies {
         store,
         identity,
