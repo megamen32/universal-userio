@@ -1,0 +1,61 @@
+//! Candidate read-side SQLite effect layer for the standalone Rust UserIO
+//! service. No listeners, credentials, provider operations, or write authority.
+//! Authentication/capability admission remains outside this crate until an
+//! exact service principal adapter is implemented and reviewed.
+
+use rusqlite::{Connection, OpenFlags};
+use std::{path::Path, time::Duration};
+
+mod accounts;
+mod conversation_identity;
+mod conversations;
+mod message_history;
+mod read_contract;
+pub use conversation_identity::ConversationIdentity;
+
+/// An already-admitted owner, not a credential and not a new auth mechanism.
+/// The crate-private constructor is reserved for the future actual admission
+/// adapter. There is deliberately no default-user or public string-to-owner API.
+pub struct AdmittedOwner<'a>(&'a str);
+
+impl<'a> AdmittedOwner<'a> {
+    pub(crate) fn from_admission(user_id: &'a str) -> Option<Self> {
+        if user_id.is_empty() {
+            None
+        } else {
+            Some(Self(user_id))
+        }
+    }
+
+    pub(crate) fn user_id(&self) -> &str {
+        self.0
+    }
+}
+
+/// Read-only connection to the existing SQLite schema. Never creates a
+/// database, migrates tables, or loads a credential. Actual production
+/// composition is deliberately absent.
+pub struct ReadStore {
+    pub(crate) connection: Connection,
+}
+
+impl ReadStore {
+    pub fn open_read_only(path: &Path) -> rusqlite::Result<Self> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        // Match the existing Python store's default wait for a busy database.
+        // Future service composition must pass its validated configured value
+        // if it differs; this candidate does not read process environment.
+        connection.busy_timeout(Duration::from_secs(30))?;
+        Ok(Self { connection })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn report_linked_sqlite_version() {
+        let version = rusqlite::version();
+        assert!(!version.is_empty());
+        println!("read-store linked SQLite version: {version}");
+    }
+}

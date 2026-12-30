@@ -34,7 +34,7 @@ jobs:
         # Ubuntu 24.04 blocks network namespaces for ordinary users; two tests need one.
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
+          sudo apt-get install --yes --no-install-recommends ffmpeg libsqlite3-dev pkg-config
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build the archive helper used by the tests
         run: |
@@ -88,6 +88,17 @@ jobs:
           cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml --example userio-core-bench
           cargo +1.95.0 build --locked --release --manifest-path rust/userio-core/Cargo.toml --example userio-core-bench
           python -I scripts/benchmark_standalone_core.py --source-root "$GITHUB_WORKSPACE" --rust-bin rust/userio-core/target/release/examples/userio-core-bench --rows 1000 --warm-repeat 7
+      - name: Test standalone scoped Rust SQLite read-store slice
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustc +1.95.0 -vV
+          pkg-config --modversion sqlite3
+          python -c 'import sqlite3; print("Python linked SQLite version:", sqlite3.sqlite_version)'
+          sha256sum rust/userio-read-store/Cargo.lock
+          cargo +1.95.0 test --locked --manifest-path rust/userio-read-store/Cargo.toml -- --nocapture
+          python -m pytest -q tests/test_rust_conversation_identity_reference.py tests/test_rust_account_freshness_reference.py
+          sha256sum -c "$RUNNER_TEMP/userio-native-tested.sha256"
       - run: python -m pytest -q -n auto
       - name: Record exact tested native extension identity
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
