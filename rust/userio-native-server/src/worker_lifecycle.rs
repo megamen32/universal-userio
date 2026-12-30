@@ -661,10 +661,16 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
             };
             let mut error = None;
             let mut pending = false;
+            let mut unresolved = false;
             for (index, slot) in self.slots.iter_mut().enumerate() {
                 if (index == self.primary) != (self.group == Group::Primary) {
                     continue;
                 }
+                // A failed attachment or an unresolved launch reservation can
+                // still own a child outside this supervisor. Keep the current
+                // stop group until the caller has reconciled that ownership,
+                // even if there is no tracked handle or the prior is reaped.
+                unresolved |= slot.initial_pending || slot.pending_attempt.is_some();
                 let Some(worker) = slot.lifecycle.as_mut() else {
                     continue;
                 };
@@ -697,6 +703,14 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                 return Err(cause);
             }
             if !pending {
+                if unresolved {
+                    // There is nothing more this call can signal or reap.
+                    // Return the incomplete receipt so the caller can
+                    // resolve its external ownership before advancing.
+                    // Do not wait merely on a reservation, reset the shared
+                    // stop window, or start the primary's own window.
+                    return Ok(self.report());
+                }
                 self.group = if self.group == Group::Secondary {
                     Group::Primary
                 } else {
@@ -1049,6 +1063,92 @@ mod supervisor_tests {
         assert!(!report.clean()); // forced secondary exits remain recorded
         assert_eq!(state.borrow().effects[6], ("primary", "grace", seconds(8)));
         assert_eq!(state.borrow().effects.len(), 8);
+    }
+
+    #[test]
+    fn unresolved_secondary_initial_reservation_holds_primary_until_caller_resolves() {
+        let (mut supervisor, state) = supervisor();
+        assert!(supervisor.reserve_initial("not-started").is_ok());
+        state.borrow_mut().exits.extend([
+            ("ingress", (seconds(1), true)),
+            ("dispatcher", (seconds(1), true)),
+            ("primary", (seconds(2), true)),
+        ]);
+        let first = supervisor.stop().unwrap();
+        assert!(!first.complete());
+        assert!(!first.clean());
+        assert!(first.workers[3].initial_start_pending);
+        assert_eq!(state.borrow().now, seconds(1));
+        assert_eq!(supervisor.stop().unwrap(), first);
+        assert_eq!(
+            state.borrow().effects,
+            vec![
+                ("ingress", "grace", seconds(0)),
+                ("dispatcher", "grace", seconds(0)),
+                ("ingress", "release", seconds(1)),
+                ("dispatcher", "release", seconds(1)),
+            ]
+        );
+
+        // The caller has proved that the reservation produced no live child
+        // (or independently reaped a returned handle). Only now is the
+        // supervisor allowed to reach the primary worker's stop window.
+        supervisor.resolve_initial_failure("not-started").unwrap();
+        let final_report = supervisor.stop().unwrap();
+        assert!(final_report.complete());
+        assert!(final_report.clean());
+        assert_eq!(
+            state.borrow().effects[4..],
+            [
+                ("primary", "grace", seconds(1)),
+                ("primary", "release", seconds(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn unresolved_secondary_replacement_holds_primary_even_after_prior_generation_reaped() {
+        let (mut supervisor, state) = supervisor();
+        state.borrow_mut().exits.extend([
+            ("ingress", (seconds(0), true)),
+            ("dispatcher", (seconds(4), true)),
+            ("primary", (seconds(5), true)),
+        ]);
+        supervisor.reconcile().unwrap();
+        let first_generation = supervisor.report().workers[1].generation.clone().unwrap();
+        state.borrow_mut().now = seconds(3);
+        let ticket = supervisor
+            .reserve_replacement("ingress", &first_generation)
+            .unwrap();
+
+        let first = supervisor.stop().unwrap();
+        assert!(!first.complete());
+        assert!(!first.clean());
+        assert!(first.workers[1].replacement_pending);
+        assert_eq!(state.borrow().now, seconds(4));
+        assert_eq!(supervisor.stop().unwrap(), first);
+        assert_eq!(
+            state.borrow().effects,
+            vec![
+                ("ingress", "release", seconds(0)),
+                ("dispatcher", "grace", seconds(3)),
+                ("dispatcher", "release", seconds(4)),
+            ]
+        );
+
+        // The caller resolves the attempted replacement after independent
+        // ownership reconciliation; the prior generation was already reaped.
+        supervisor.cancel_replacement(&ticket).unwrap();
+        let final_report = supervisor.stop().unwrap();
+        assert!(final_report.complete());
+        assert!(final_report.clean());
+        assert_eq!(
+            state.borrow().effects[3..],
+            [
+                ("primary", "grace", seconds(4)),
+                ("primary", "release", seconds(5)),
+            ]
+        );
     }
 
     #[test]
