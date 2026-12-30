@@ -656,6 +656,21 @@ class SQLiteUserIOStore:
                 sender_is_bot INTEGER NOT NULL DEFAULT 0,edited_at REAL,
                 PRIMARY KEY(user_id,source,message_id)
             );
+            CREATE TABLE IF NOT EXISTS poll_observations_v1 (
+                user_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                account_ref TEXT NOT NULL,
+                peer_id TEXT NOT NULL,
+                provider_message_id TEXT NOT NULL,
+                message_at REAL NOT NULL CHECK (message_at > 0),
+                observed_at REAL NOT NULL CHECK (observed_at > 0),
+                aggregate_json TEXT NOT NULL CHECK (json_valid(aggregate_json)),
+                PRIMARY KEY (user_id, channel, message_id),
+                FOREIGN KEY (user_id, channel, message_id)
+                  REFERENCES messages (user_id, source, message_id) ON DELETE CASCADE
+            );
             CREATE INDEX IF NOT EXISTS messages_conversation_idx
                 ON messages(user_id,conversation_id,received_at);
             CREATE INDEX IF NOT EXISTS messages_source_freshness_idx
@@ -3732,6 +3747,12 @@ class SQLiteUserIOStore:
             )
             self._connection.execute(
                 "DELETE FROM drafts WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)
+            )
+            # Derived poll observations follow the existing conversation
+            # deletion boundary even when foreign-key enforcement is off.
+            self._connection.execute(
+                "DELETE FROM poll_observations_v1 WHERE user_id=? AND conversation_id=?",
+                (user_id, conversation_id),
             )
             self._connection.execute(
                 "DELETE FROM messages WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)

@@ -1,6 +1,7 @@
 """Synthetic in-memory SQL effect fixture for the proposed Rust poll record.
 
-No production migration, runtime, provider, or on-disk database is modified.
+The production schema owner runs only against an in-memory synthetic database.
+No actual runtime database or provider is accessed.
 The input records mirror PollObservation::record after its pure validation;
 the fixture exercises only parameter binding and persistence semantics.
 """
@@ -172,3 +173,38 @@ def test_changed_message_timestamp_hides_stale_observation_until_fresh_read(data
     assert result["message_at"] == 1700000078
     assert result["poll"] == UNKNOWN
     assert result["observed_at"] == 1700000091
+
+
+def test_production_migration_installs_empty_exact_poll_table_without_manual_fixture(database):
+    db = database
+    existing = db.execute("SELECT sql FROM sqlite_master WHERE name='poll_observations_v1'").fetchone()
+    assert existing is not None
+    reference = SCHEMA[SCHEMA.index("CREATE TABLE"):].strip().rstrip(";")
+    normalize = lambda sql: " ".join(sql.replace("IF NOT EXISTS ", "").split())
+    assert normalize(existing[0]) == normalize(reference)
+    assert db.execute("SELECT count(*) FROM poll_observations_v1").fetchone()[0] == 0
+    assert read(db, SCOPE) is None
+    assert insert(db, SCOPE, FIRST) == 1
+    assert read(db, SCOPE)["poll"] == FIRST
+    assert insert(db, SCOPE, UNKNOWN, 1700000091.125) == 1
+    assert insert(db, SCOPE, FIRST, 1700000091.125) == 0
+    assert read(db, SCOPE)["poll"] == UNKNOWN
+    assert read(db, {**SCOPE, "account_ref": "telegram:456"}) is None
+
+
+def test_existing_conversation_deletion_removes_only_its_derived_poll():
+    store = SQLiteUserIOStore(":memory:")
+    db = store._connection
+    other = {**SCOPE, "user_id": "fixture-other-owner"}
+    try:
+        # Legacy connections need not enable foreign-key enforcement.
+        db.execute("PRAGMA foreign_keys=OFF")
+        for scope in (SCOPE, other):
+            seed(db, scope)
+            assert insert(db, scope, FIRST) == 1
+        db.commit()
+        assert store.delete_conversation(SCOPE["conversation_id"], user_id=SCOPE["user_id"])
+        assert db.execute("SELECT COUNT(*) FROM poll_observations_v1 WHERE user_id=?", (SCOPE["user_id"],)).fetchone()[0] == 0
+        assert read(db, other)["poll"] == FIRST
+    finally:
+        store.close()

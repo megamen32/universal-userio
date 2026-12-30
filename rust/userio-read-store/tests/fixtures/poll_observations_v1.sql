@@ -1,4 +1,4 @@
--- Synthetic candidate only: not a production migration.
+-- Synthetic SQL reference matching the additive production schema.
 -- Keep original messages/conversations untouched. The PK matches the
 -- migrated legacy messages PK. Remaining source coordinates are immutable.
 -- Bind named arguments only from PollObservation::record (after the caller
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS poll_observations_v1 (
     aggregate_json TEXT NOT NULL CHECK (json_valid(aggregate_json)),
     PRIMARY KEY (user_id, channel, message_id),
     FOREIGN KEY (user_id, channel, message_id)
-      REFERENCES messages (user_id, source, message_id)
+      REFERENCES messages (user_id, source, message_id) ON DELETE CASCADE
 );
 
 -- upsert
