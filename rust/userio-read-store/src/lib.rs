@@ -41,6 +41,9 @@ mod web_ticket_redemption_plan;
 // Private verified direct owner facts; no credential boundary or listener.
 #[allow(dead_code)]
 mod verified_read_admission;
+// Test-only logout/named token revocation oracle, no writes.
+#[cfg(test)]
+mod private_revocation_plan_contract;
 // Private stage ordering only; actual trusted adapters remain mandatory.
 #[allow(dead_code)]
 mod principal_resolution;
