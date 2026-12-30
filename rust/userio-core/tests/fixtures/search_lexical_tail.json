@@ -1,0 +1,219 @@
+[
+  {
+    "name": "empty",
+    "raw": "",
+    "nfkc_casefolded": "",
+    "phone_folded": "",
+    "expected": ""
+  },
+  {
+    "name": "whitespace_and_punct",
+    "raw": "  !!! …  ",
+    "nfkc_casefolded": "  !!! ...  ",
+    "phone_folded": "  !!! ...  ",
+    "expected": ""
+  },
+  {
+    "name": "yo",
+    "raw": "Ёж ёлка",
+    "nfkc_casefolded": "ёж ёлка",
+    "phone_folded": "еж елка",
+    "expected": "еж елка"
+  },
+  {
+    "name": "word_marks",
+    "raw": "é aͅ e̸",
+    "nfkc_casefolded": "é aι e̸",
+    "phone_folded": "é aι e̸",
+    "expected": "é aι e"
+  },
+  {
+    "name": "letter_number",
+    "raw": "Ⅷ ² 中 ١ foo_bar",
+    "nfkc_casefolded": "viii 2 中 ١ foo_bar",
+    "phone_folded": "viii 2 中 ١ foo_bar",
+    "expected": "viii 2 中 ١ foo_bar"
+  },
+  {
+    "name": "joiner",
+    "raw": "x‍y‌z",
+    "nfkc_casefolded": "x‍y‌z",
+    "phone_folded": "x‍y‌z",
+    "expected": "x y z"
+  },
+  {
+    "name": "short_failed",
+    "raw": "0 0 0",
+    "nfkc_casefolded": "0 0 0",
+    "phone_folded": "0 0 0",
+    "expected": "0 0 0"
+  },
+  {
+    "name": "minimum_span",
+    "raw": "0     0",
+    "nfkc_casefolded": "0     0",
+    "phone_folded": "00",
+    "expected": "00"
+  },
+  {
+    "name": "just_below_span",
+    "raw": "0    0",
+    "nfkc_casefolded": "0    0",
+    "phone_folded": "0    0",
+    "expected": "0 0"
+  },
+  {
+    "name": "greedy_last_digit",
+    "raw": "0 0 0 0---",
+    "nfkc_casefolded": "0 0 0 0---",
+    "phone_folded": "0000---",
+    "expected": "0000"
+  },
+  {
+    "name": "trailing_non_digits",
+    "raw": "0-0-0-0 ()-- tail",
+    "nfkc_casefolded": "0-0-0-0 ()-- tail",
+    "phone_folded": "0000 ()-- tail",
+    "expected": "0000 tail"
+  },
+  {
+    "name": "digits_only",
+    "raw": "0000000",
+    "nfkc_casefolded": "0000000",
+    "phone_folded": "0000000",
+    "expected": "0000000"
+  },
+  {
+    "name": "optional_plus",
+    "raw": "+0 (0) 0",
+    "nfkc_casefolded": "+0 (0) 0",
+    "phone_folded": "000",
+    "expected": "000"
+  },
+  {
+    "name": "no_digit_after_plus",
+    "raw": "+ foo 0   0",
+    "nfkc_casefolded": "+ foo 0   0",
+    "phone_folded": "+ foo 0   0",
+    "expected": "foo 0 0"
+  },
+  {
+    "name": "plus_breaks_runs",
+    "raw": "0 0 0 0+0 0 0 0",
+    "nfkc_casefolded": "0 0 0 0+0 0 0 0",
+    "phone_folded": "00000000",
+    "expected": "00000000"
+  },
+  {
+    "name": "two_nonoverlap",
+    "raw": "+0--0--0; +0 0 0 0",
+    "nfkc_casefolded": "+0--0--0; +0 0 0 0",
+    "phone_folded": "000; 0000",
+    "expected": "000 0000"
+  },
+  {
+    "name": "greedy_join_adjacent",
+    "raw": "0-0-0-0 0 (0) 0",
+    "nfkc_casefolded": "0-0-0-0 0 (0) 0",
+    "phone_folded": "0000000",
+    "expected": "0000000"
+  },
+  {
+    "name": "failed_run_then_valid",
+    "raw": "0--0 x 0-0-0-0",
+    "nfkc_casefolded": "0--0 x 0-0-0-0",
+    "phone_folded": "0--0 x 0000",
+    "expected": "0 0 x 0000"
+  },
+  {
+    "name": "parenthesis_balancing_irrelevant",
+    "raw": "0( - )0",
+    "nfkc_casefolded": "0( - )0",
+    "phone_folded": "00",
+    "expected": "00"
+  },
+  {
+    "name": "decimal_unicode",
+    "raw": "٠ (٠) ٠",
+    "nfkc_casefolded": "٠ (٠) ٠",
+    "phone_folded": "٠٠٠",
+    "expected": "٠٠٠"
+  },
+  {
+    "name": "mixed_decimal",
+    "raw": "٠-०-0-０",
+    "nfkc_casefolded": "٠-०-0-0",
+    "phone_folded": "٠०00",
+    "expected": "٠०00"
+  },
+  {
+    "name": "non_decimal_numeric",
+    "raw": "Ⅷ-Ⅷ-Ⅷ-Ⅷ",
+    "nfkc_casefolded": "viii-viii-viii-viii",
+    "phone_folded": "viii-viii-viii-viii",
+    "expected": "viii viii viii viii"
+  },
+  {
+    "name": "superscript_nfkc",
+    "raw": "²-²-²-²",
+    "nfkc_casefolded": "2-2-2-2",
+    "phone_folded": "2222",
+    "expected": "2222"
+  },
+  {
+    "name": "tab_breaks",
+    "raw": "0-0\t0-0-0-0",
+    "nfkc_casefolded": "0-0\t0-0-0-0",
+    "phone_folded": "0-0\t0000",
+    "expected": "0 0 0000"
+  },
+  {
+    "name": "newline_breaks",
+    "raw": "0-0\n0-0-0-0",
+    "nfkc_casefolded": "0-0\n0-0-0-0",
+    "phone_folded": "0-0\n0000",
+    "expected": "0 0 0000"
+  },
+  {
+    "name": "unicode_space_nfkc",
+    "raw": "0 (0) 0",
+    "nfkc_casefolded": "0 (0) 0",
+    "phone_folded": "000",
+    "expected": "000"
+  },
+  {
+    "name": "emoji_breaks",
+    "raw": "0-0😀0-0-0-0",
+    "nfkc_casefolded": "0-0😀0-0-0-0",
+    "phone_folded": "0-0😀0000",
+    "expected": "0 0 0000"
+  },
+  {
+    "name": "word_adjacent",
+    "raw": "foo0-0-0-0bar",
+    "nfkc_casefolded": "foo0-0-0-0bar",
+    "phone_folded": "foo0000bar",
+    "expected": "foo0000bar"
+  },
+  {
+    "name": "leading_zeros",
+    "raw": "+0 (00) 00",
+    "nfkc_casefolded": "+0 (00) 00",
+    "phone_folded": "00000",
+    "expected": "00000"
+  },
+  {
+    "name": "all_separators",
+    "raw": "- + ( ) --",
+    "nfkc_casefolded": "- + ( ) --",
+    "phone_folded": "- + ( ) --",
+    "expected": ""
+  },
+  {
+    "name": "multi_word",
+    "raw": "alpha__beta, gamma",
+    "nfkc_casefolded": "alpha__beta, gamma",
+    "phone_folded": "alpha__beta, gamma",
+    "expected": "alpha__beta gamma"
+  }
+]
