@@ -12,6 +12,9 @@ mod conversations;
 mod cursor_reads;
 mod message_history;
 mod message_reads;
+// Private ordinary stored history selection; no complete detail route or authority.
+#[allow(dead_code)]
+mod ordinary_stored_history;
 mod owner_read_service;
 mod owner_read_router;
 // Private binding-independent public account effect; no provider authority.
