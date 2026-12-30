@@ -257,15 +257,32 @@ fn inspect_schema(db: &Connection) -> Result<ReadCoreSchemaFacts, ReadSchemaUnav
         // semantics. An explicit collation is conservatively incompatible:
         // checking only PK-index collation misses column overrides. Query a
         // boolean from schema metadata, not DDL text or any stored values.
-        let explicit_collation: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
+        let explicit_collation: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
                 WHERE type='table' AND name=?1 COLLATE NOCASE
                   AND instr(upper(COALESCE(sql,'')), 'COLLATE')>0)",
-            [name],
-            |row| row.get(0),
-        ).map_err(unavailable)?;
-        if kind != "table" || temp.is_some() || (needs_rowid && without_rowid != 0)
-            || rowid_shadow || explicit_collation
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(unavailable)?;
+        // Checking ordinals of required columns alone cannot establish the
+        // complete primary key if an additional column extends it. Missing
+        // members still receive the existing per-column diagnostics below.
+        let pk_members: i64 = db
+            .query_row(
+                "SELECT count(*) FROM pragma_table_xinfo(?1,'main') WHERE pk>0",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(unavailable)?;
+        let expected_pk_members = columns.iter().filter(|spec| spec.3 > 0).count() as i64;
+        if kind != "table"
+            || temp.is_some()
+            || (needs_rowid && without_rowid != 0)
+            || pk_members > expected_pk_members
+            || rowid_shadow
+            || explicit_collation
         {
             issues.push(ReadSchemaIssue::IncompatibleTable(required));
             continue;

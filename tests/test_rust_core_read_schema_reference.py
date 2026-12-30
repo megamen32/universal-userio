@@ -43,7 +43,12 @@ def reference_facts(db):
             "AND name=? COLLATE NOCASE AND instr(upper(COALESCE(sql,'')), 'COLLATE')>0)",
             (table,),
         ).fetchone()[0]
+        pk_members = db.execute(
+            "SELECT count(*) FROM pragma_table_xinfo(?, 'main') WHERE pk>0", (table,)
+        ).fetchone()[0]
+        expected_pk_members = sum(pk > 0 for _, _, _, pk in case["columns"])
         if (main[0] != "table" or shadow is not None or explicit_collation
+                or pk_members > expected_pk_members
                 or (case["requires_rowid"] and (main[1] or rowid_shadow))):
             issues.append(("incompatible_table", table))
             continue
@@ -89,6 +94,10 @@ def fixture_database(path, sql=""):
          [("incompatible_column", "user_preferences", "value")]),
         ("DROP TABLE user_preferences;"
          "CREATE VIEW user_preferences AS SELECT '' user_id,'' key,'' value;",
+         [("incompatible_table", "user_preferences")]),
+        ("DROP TABLE user_preferences;"
+         "CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,"
+         "value TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(user_id,key,version));",
          [("incompatible_table", "user_preferences")]),
         ("ALTER TABLE messages ADD COLUMN rowid INTEGER",
          [("incompatible_table", "messages")]),

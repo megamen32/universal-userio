@@ -120,6 +120,25 @@ fn missing_table_column_type_and_primary_key_are_typed_facts() {
 }
 
 #[test]
+fn extra_primary_key_member_is_incompatible() {
+    // Metadata-only; the required column ordinals and declarations are unchanged.
+    let f = Fixture::new();
+    let path = f.database(
+        "DROP TABLE user_preferences;
+         CREATE TABLE user_preferences(user_id TEXT NOT NULL, key TEXT NOT NULL,
+           value TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(user_id,key,version));",
+    );
+    let before = fs::read(&path).unwrap();
+    let store = ReadStore::open_read_only(&path).unwrap();
+    assert_eq!(
+        store.inspect_core_read_schema().unwrap().issues(),
+        &[ReadSchemaIssue::IncompatibleTable(UserPreferences)]
+    );
+    drop(store);
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn explicit_column_collation_is_incompatible_even_with_binary_pk_index() {
     // Metadata-only counterexamples: same declarations, PK order and
     // nullability, but different owner equality semantics. Do not select or
