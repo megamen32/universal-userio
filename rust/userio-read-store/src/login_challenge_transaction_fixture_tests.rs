@@ -18,7 +18,7 @@ const ITERATIONS: u32 = 120_000;
 const LIMIT: i64 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum FixtureOutcome {
+pub(crate) enum FixtureOutcome {
     Denied,
     Unavailable,
     AttemptsCommitted,
@@ -26,7 +26,7 @@ enum FixtureOutcome {
 }
 
 #[derive(Clone, Copy)]
-enum FixtureFailure {
+pub(crate) enum FixtureFailure {
     None,
     Bump,
     Consume,
@@ -42,7 +42,7 @@ struct CandidateRow {
     request_ip: String,
 }
 
-struct OwnedChallengeFixture {
+pub(crate) struct OwnedChallengeFixture {
     db: Connection,
     lookup_reads: usize,
 }
@@ -102,7 +102,35 @@ impl OwnedChallengeFixture {
         Self { db, lookup_reads: 0 }
     }
 
+    /// Seed only this newly-owned memory database before attempting a
+    /// challenge. The supplied test closure has no external DB access here.
+    pub(crate) fn new_with_identity_seed(
+        failure: FixtureFailure,
+        seed: impl FnOnce(&Connection),
+    ) -> Self {
+        let fixture = Self::new(failure);
+        seed(&fixture.db);
+        fixture
+    }
+
     fn attempt(&mut self, enabled: bool, destination: &str, code: &str, now: f64) -> FixtureOutcome {
+        self.attempt_inner(enabled, destination, code, now, None)
+    }
+
+    /// The observer receives only a committed fictional row selected by the
+    /// existing typed plan and this same database, frozen read-only.
+    /// No observation on refusal, attempts-only commit, or rollback.
+    pub(crate) fn attempt_then_observe(
+        &mut self, enabled: bool, destination: &str, code: &str, now: f64,
+        observer: &mut dyn FnMut(&Connection, &str, &str, f64),
+    ) -> FixtureOutcome {
+        self.attempt_inner(enabled, destination, code, now, Some(observer))
+    }
+
+    fn attempt_inner(
+        &mut self, enabled: bool, destination: &str, code: &str, now: f64,
+        observer: Option<&mut dyn FnMut(&Connection, &str, &str, f64)>,
+    ) -> FixtureOutcome {
         use FixtureOutcome::*;
         // Only this pre-normalized fictional scope is eligible. A full email
         // normalization adapter is not implemented here. Legacy Python \d is
@@ -203,8 +231,17 @@ impl OwnedChallengeFixture {
                 // plan observation; never before commit and never on another row.
                 observations[index].consumption = Consumption::Committed;
                 match plan_verification(enabled, &request, &limits, now, &candidates, &observations) {
-                    VerifyPlan::IdentityLookupRequired(exact_scope) if std::ptr::eq(exact_scope, &scope) =>
-                        ConsumePrerequisiteCommitted,
+                    VerifyPlan::IdentityLookupRequired(exact_scope) if std::ptr::eq(exact_scope, &scope) => {
+                        // Only the existing same-plan committed scope can
+                        // request this fictional current-identity observation.
+                        if let Some(observer) = observer {
+                            if self.db.pragma_update(None, "query_only", true).is_err() {
+                                return Unavailable;
+                            }
+                            observer(&self.db, &row.id, exact_scope.destination, now);
+                        }
+                        ConsumePrerequisiteCommitted
+                    }
                     _ => Unavailable,
                 }
             }

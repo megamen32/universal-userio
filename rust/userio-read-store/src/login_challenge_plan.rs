@@ -219,4 +219,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "login_challenge_transaction_fixture_tests.rs"]
-mod transaction_fixture_tests;
+pub(crate) mod transaction_fixture_tests;
