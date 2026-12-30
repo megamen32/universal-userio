@@ -6,7 +6,9 @@
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
 
+mod accounts;
 mod conversation_identity;
+mod message_history;
 pub use conversation_identity::ConversationIdentity;
 
 /// An already-admitted owner, not a credential and not a new auth mechanism.
@@ -43,5 +45,15 @@ impl ReadStore {
         // if it differs; this candidate does not read process environment.
         connection.busy_timeout(Duration::from_secs(30))?;
         Ok(Self { connection })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn report_linked_sqlite_version() {
+        let version = rusqlite::version();
+        assert!(!version.is_empty());
+        println!("read-store linked SQLite version: {version}");
     }
 }

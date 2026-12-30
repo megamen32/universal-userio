@@ -326,4 +326,15 @@ mod tests {
             .phone_history_page(&owner, "canonical", "call-199", 1)
             .is_ok());
     }
+    #[test]
+    fn missing_schema_is_storage_error_not_missing_owned_row() {
+        let store = ReadStore {
+            connection: Connection::open_in_memory().unwrap(),
+        };
+        let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+        assert!(matches!(
+            store.phone_history_page(&owner, "fixture", "call-1", 10),
+            Err(PhoneHistoryError::Storage(_))
+        ));
+    }
 }
