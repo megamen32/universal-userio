@@ -129,21 +129,57 @@ impl Fixture {
     }
 }
 
-// Python encodes SQLite REAL timestamps as binary64 decimal. Admit only
-// integral/quarter-second values in a plain-decimal range whose canonical
-// repr is shared by Python and serde_json; other receipt shapes remain
-// unavailable instead of treating a hash mismatch as stale.
+// Python's repr and locked serde_json/zmij both choose shortest
+// round-tripping decimal values. Preserve the old exact quarter-second
+// domain. For modern positive 10-digit timestamps admit additional plain
+// decimals only when the neighboring values on the same decimal grid
+// cannot round-trip to this binary64. Then the shortest value is unique;
+// a Python/formatter tie cannot silently change the fingerprint bytes.
 fn context_time(v: f64) -> Result<f64, Unavailable> {
-    if v.is_finite()
-        && v.abs() <= 1_000_000_000_000.0
-        && (v * 4.0).fract() == 0.0
-        && !(v == 0.0 && v.is_sign_negative())
-    {
-        Ok(v)
-    } else {
-        Err(Unavailable::InvalidEvidence)
+    if !v.is_finite() || (v == 0.0 && v.is_sign_negative()) {
+        return Err(Unavailable::InvalidEvidence);
     }
+    if v.abs() <= 1_000_000_000_000.0 && (v * 4.0).fract() == 0.0 {
+        return Ok(v);
+    }
+    // Keep away from digit-count/exponent boundaries. Outside this
+    // ordinary timestamp range we have not proved formatting equivalence.
+    if !(1_000_000_001.0..=9_999_999_999.0).contains(&v) {
+        return Err(Unavailable::InvalidEvidence);
+    }
+    let raw = serde_json::to_string(&v).map_err(|_| Unavailable::InvalidEvidence)?;
+    let (whole, fraction) = raw.split_once('.').ok_or(Unavailable::InvalidEvidence)?;
+    if whole.len() != 10
+        || !(1..=8).contains(&fraction.len())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return Err(Unavailable::InvalidEvidence);
+    }
+    let scale = fraction.len();
+    let divisor = 10u64.pow(scale as u32);
+    let coefficient = format!("{whole}{fraction}")
+        .parse::<u64>()
+        .map_err(|_| Unavailable::InvalidEvidence)?;
+    for neighbor in [coefficient - 1, coefficient + 1] {
+        let candidate = format!(
+            "{whole}.{fraction:0width$}",
+            whole = neighbor / divisor,
+            fraction = neighbor % divisor,
+            width = scale
+        );
+        let candidate = candidate
+            .parse::<f64>()
+            .map_err(|_| Unavailable::InvalidEvidence)?;
+        if candidate.to_bits() == v.to_bits() {
+            return Err(Unavailable::InvalidEvidence);
+        }
+    }
+    Ok(v)
 }
+
 fn read_context(
     tx: &Connection,
     detail: &VerifiedDetail<'_>,
@@ -524,3 +560,6 @@ fn same_owner_saved_context_current_and_stale_without_fabricating_preview() {
         Err(Unavailable::MissingOrChanged)
     );
 }
+
+#[path = "draft_context_float_tests.rs"]
+mod float_tests;
