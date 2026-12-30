@@ -274,7 +274,8 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertIn(module, container_release.BACKEND_REVISION_ADDED_SOURCES)
         self.assertTrue(runtime_release.native_core_source(module))
         tests = container_release.BACKEND_AUTH_TEST_HASH_ADDITIONS
-        self.assertEqual(len(tests), 3)
+        self.assertEqual(len(tests), 4)
+        self.assertIn('rust/userio-core/src/login_challenge_plan_tests.rs', tests)
         for test in tests:
             self.assertIn(test, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)
             self.assertTrue(runtime_release.native_core_source(test))

@@ -95,6 +95,7 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/inbound_auth_contract.rs',
     'rust/userio-core/src/inbound_auth_contract_tests.rs',
     'rust/userio-core/src/login_challenge_plan.rs',
+    'rust/userio-core/src/login_challenge_plan_tests.rs',
     'rust/userio-core/src/draft_formatting.rs', 'rust/userio-core/src/delivery_command.rs',
     'rust/userio-core/src/delivery_presentation.rs', 'rust/userio-core/src/delivery_state.rs',
     'rust/userio-core/src/group_create_receipt.rs',
@@ -167,6 +168,7 @@ BACKEND_AUTH_TEST_HASH_ADDITIONS = (
     'rust/userio-core/src/restricted_route_policy_tests.rs',
     'rust/userio-core/src/anonymous_visitor_plan_tests.rs',
     'rust/userio-core/src/inbound_auth_contract_tests.rs',
+    'rust/userio-core/src/login_challenge_plan_tests.rs',
 )
 BACKEND_AUTH_COMPARE_MARKER = 'rust/userio-core/src/ascii_compare.rs'
 
@@ -226,6 +228,7 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/inbound_auth_contract.rs',
     'rust/userio-core/src/inbound_auth_contract_tests.rs',
     'rust/userio-core/src/login_challenge_plan.rs',
+    'rust/userio-core/src/login_challenge_plan_tests.rs',
     'rust/userio-core/src/draft_formatting.rs',
     'rust/userio-core/src/limits.rs',
     'rust/userio-core/src/mail_display.rs',
