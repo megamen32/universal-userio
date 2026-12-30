@@ -130,3 +130,7 @@ fn project_private_read_catalog(
 #[cfg(test)]
 #[path = "mcp_read_catalog_tests.rs"]
 mod tests;
+
+// Private MCP control envelope; shares exact descriptor proof, no public route.
+#[path = "mcp_control.rs"]
+mod mcp_control;
