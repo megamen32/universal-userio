@@ -28,7 +28,10 @@ def fixture():
     return store
 
 
-def reference(arguments, *, read_only=False):
+def reference(arguments, *, read_only=False, compact=False):
+    # The private Rust projection is the full body before transport compaction.
+    # None deliberately leaves the actual public transport default untouched.
+    transport = {} if compact is None else {"compact": compact}
     store = fixture()
     principal = UserPrincipal("a", "fixture", "owner", read_only=read_only)
     surface = UserIOMcpSurface(store, SimpleNamespace(), principal=principal)
@@ -41,7 +44,7 @@ def reference(arguments, *, read_only=False):
     try:
         with patch.dict(os.environ, {}, clear=True), patch.object(surface, "dispatch", side_effect=capture):
             reply = json_rpc_response(surface, {"jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":"userio.channels.list","arguments":arguments}}, principal=principal)
+                "params":{"name":"userio.channels.list","arguments":arguments}}, principal=principal, **transport)
         return {"normalized":observed[0] if observed else None,"body":reply["result"]["structuredContent"]}
     finally:
         store._connection.close()
@@ -71,6 +74,27 @@ def test_primary_legacy_mcp_channels_list_actual_response():
     assert "project_private_mcp_channels_list" in source
     assert ".conversations(" in source and "project_stored_chat_fields" in source
     assert "AdmittedOwner::from_admission" not in source.split("#[cfg(test)]",1)[0]
+
+
+def test_public_default_compaction_preserves_channel_list_semantics():
+    from universal_userio.mcp_compaction import compact_tool_result
+
+    # Existing full-body fixture includes three same-channel rows.
+    case = json.loads((FIXTURES / "mcp_channels_list.json").read_text())[1]
+    full = reference(case["arguments"])
+    assert full == case["legacy"]
+    wire = reference(case["arguments"], compact=None)
+    assert wire["normalized"] == full["normalized"]
+    assert wire["body"] == compact_tool_result("userio.channels.list", full["body"])
+    rows, compacted = full["body"]["chats"], wire["body"]["chats"]
+    assert len(rows) == len(compacted) >= 3
+    assert [row["id"] for row in compacted] == [row["id"] for row in rows]
+    common = wire["body"]["chats_common"]
+    assert common["channel"] == rows[0]["channel"]
+    for row, short in zip(rows, compacted):
+        assert "channel" not in short
+        assert {**common, **short} == {
+            key: value for key, value in row.items() if value not in (None, "", [], {})}
 
 
 def test_actual_primary_list_filters_after_page_not_before():

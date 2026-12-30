@@ -43,7 +43,10 @@ def fixture(*, scope_fixture=False, max_fixture=False, mutation=None):
     return store
 
 
-def reference(arguments, *, scope_fixture=False, max_fixture=False, mutation=None):
+def reference(arguments, *, scope_fixture=False, max_fixture=False, mutation=None, compact=False):
+    # The private Rust page is the full body, not the public compact transport.
+    # None deliberately exercises the transport's actual default.
+    transport = {} if compact is None else {"compact": compact}
     store=fixture(scope_fixture=scope_fixture,max_fixture=max_fixture,mutation=mutation)
     service=UserIOService.__new__(UserIOService)
     service._store=store
@@ -56,7 +59,7 @@ def reference(arguments, *, scope_fixture=False, max_fixture=False, mutation=Non
     try:
         with patch.dict(os.environ,{},clear=True),patch.object(surface,"dispatch",side_effect=capture):
             reply=json_rpc_response(surface,{"jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":"userio.inbox.list_new","arguments":arguments}},principal=surface._principal)
+                "params":{"name":"userio.inbox.list_new","arguments":arguments}},principal=surface._principal,**transport)
         return {"normalized":observed[0] if observed else None,"body":reply["result"]["structuredContent"]}
     finally:
         store._connection.close()
@@ -77,6 +80,37 @@ def test_exact_primary_inbox_legacy_receipts_and_unread_order():
     assert "project_private_mcp_inbox" in source and "provider_reply_to" in source
     assert "AdmittedOwner::from_admission" not in source.split("#[cfg(test)]",1)[0]
     assert "PendingAssociation" in source
+
+
+def test_public_default_compaction_preserves_inbox_ids_and_associations():
+    from universal_userio.mcp_compaction import compact_tool_result
+
+    cases = (
+        ("mcp_inbox_list.json", {}),
+        ("mcp_inbox_nonmax_association.json", {"scope_fixture": True}),
+        ("mcp_inbox_max_association.json", {"max_fixture": True}),
+    )
+    for file, options in cases:
+        case = json.loads((FIXTURES / file).read_text())[0]
+        if "mutation" in case:
+            options = {**options, "mutation": case["mutation"]}
+        full = reference(case["arguments"], **options)
+        assert full == case["legacy"]
+        wire = reference(case["arguments"], compact=None, **options)
+        assert wire["normalized"] == full["normalized"]
+        assert wire["body"] == compact_tool_result("userio.inbox.list_new", full["body"])
+        rows, compacted = full["body"]["messages"], wire["body"]["messages"]
+        assert [(row["message_id"], row["conversation_id"]) for row in compacted] == [
+            (row["message_id"], row["conversation_id"]) for row in rows]
+        common = wire["body"].get("messages_common", {})
+        if file == "mcp_inbox_list.json":
+            assert len(rows) >= 3 and common["sender"] == rows[0]["sender"]
+        for row, short in zip(rows, compacted):
+            expanded = {**common, **short}
+            for field in ("body", "received_at", "sender", "source", "identity_id",
+                          "task_reply_association"):
+                if field in row and row[field] not in (None, "", [], {}):
+                    assert expanded[field] == row[field]
 
 
 def test_actual_inbox_association_gate_and_post_page_ignored():
