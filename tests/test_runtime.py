@@ -3,6 +3,9 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -180,6 +183,34 @@ def test_database_warmup_starts_without_blocking_and_reads_database_and_wal(tmp_
     assert not warmup.is_alive()
     assert records == [(len(database.read_bytes()) + len(wal.read_bytes()))]
     assert "userio database warmup complete" in caplog.text
+
+
+def test_database_warmup_never_opens_the_database_in_this_process(tmp_path, monkeypatch):
+    # Closing any descriptor of the database drops the POSIX locks of the whole process. Another process then
+    # takes itself for the last one and deletes the WAL in use: "disk I/O error" and two writers with two WALs.
+    # Newer SQLite builds survive the second half of this test, so the first half guards the rule itself.
+    database = tmp_path / "userio.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("CREATE TABLE t(x)")
+    connection.commit()
+    wal = Path(str(database) + "-wal")
+    expected, inode, records = database.stat().st_size + wal.stat().st_size, wal.stat().st_ino, []
+
+    def refuse(self, *_args, **_kwargs):
+        raise OSError("opened in the process of the store")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", refuse)
+        start_database_warmup(database, record=records.append).join(timeout=10)
+    assert records == [expected]
+
+    subprocess.run([sys.executable, "-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]);"
+                    "c.execute('select * from t').fetchall(); c.close()", str(database)], check=True)
+    assert wal.stat().st_ino == inode
+    connection.execute("INSERT INTO t VALUES(1)")
+    connection.commit()
+    connection.close()
 
 
 def test_database_warmup_missing_file_does_not_fail_start(tmp_path, caplog):
