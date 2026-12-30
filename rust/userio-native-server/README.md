@@ -10,7 +10,9 @@ termination stops this stateless bootstrap.
 - GET /healthz: 200 process liveness only.
 - GET /readyz: 503 unconditionally; the trusted admission and real service
   dependency composition has not been installed.
-- Other GET routes: 404; non-GET: 405. A missing, duplicate or wrong Host or
+- Other GET routes: 404; non-GET: 405. The 405 carries `Allow: GET` for the
+  two exact probe targets, and an empty Allow for unavailable targets.
+  A missing, duplicate or wrong Host or
   non-loopback peer is rejected, and there is no CORS grant.
 
 This is not yet a replacement for Python HTTP. A future adapter must bind the
