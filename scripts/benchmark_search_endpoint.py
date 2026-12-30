@@ -6,6 +6,8 @@ identity and authenticated MCP search must work; no fallback is permitted.
 Without that option, the Rust binding comparison is diagnostic only. Each case opens a fresh copy of the exact SQLite
 snapshot. "Cold" means first request after a fresh store/server, NOT cold OS
 page cache. The warm median excludes the first request and all failures abort.
+The HTTP benchmark measures the public default compact MCP response. Wire
+byte counts are actual response-body bytes, not expanded or direct JSON sizes.
 Profile timings are diagnostic exclusive *self* times on a separate direct
 call; do not subtract them from HTTP wall time or treat them as whole phases.
 """
@@ -50,7 +52,7 @@ def arguments(case):
     return {"scope": "message", "mode": "text", "limit": 50, **CASES[case]}
 
 
-def signature(payload):
+def signature(payload, *, compact=False):
     if (not isinstance(payload, dict) or payload.get("ok") is not True
             or payload.get("scope") != "message"
             or payload.get("mode_used") != "text"):
@@ -67,12 +69,29 @@ def signature(payload):
     coverage = {key: {k: v for k, v in value.items() if k != "age_seconds"}
                 if isinstance(value, dict) else value for key, value in coverage.items()}
     keys = ("source", "account_ref", "conversation_id", "message_id", "match_type")
+    common = {}
+    if compact and "results_common" in payload:
+        common = payload["results_common"]
+        if (not isinstance(common, dict) or not common or len(rows) < 3
+                or {"id", "conversation_id", "message_id", "chat_id"} & common.keys()):
+            raise ValueError("invalid compact search common fields")
     identities = []
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("invalid search hit")
-        identity = [row.get(k) for k in keys]
-        if not all(isinstance(part, str) for part in identity) or not identity[2] or not identity[3]:
+        if common.keys() & row.keys():
+            raise ValueError("conflicting compact search common fields")
+        # Only the result list's own common fields participate. Keep an
+        # omitted account as None, not an inferred empty account: the full
+        # Python reference must independently prove that omission is valid.
+        fields = {**common, **row}
+        identity = [fields.get(k) for k in keys]
+        for index, part in enumerate(identity):
+            if compact and index == 1 and keys[index] not in fields:
+                continue
+            if not isinstance(part, str):
+                raise ValueError("missing hit identity")
+        if not identity[2] or not identity[3]:
             raise ValueError("missing hit identity")
         identities.append(identity)
     if len({tuple(row[:4]) for row in identities}) != len(identities):
@@ -83,7 +102,24 @@ def signature(payload):
     response = json.dumps({**payload, "coverage": coverage}, sort_keys=True,
                           ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return {"count": len(rows), "ids": identities, "coverage": coverage,
-            "response_json": response}
+            "response_json": response, "representation": "compact" if compact else "full"}
+
+
+def validate_compact_identities(full_ids, wire_ids):
+    """Match compact IDs against independently validated full Python rows."""
+    if len(full_ids) != len(wire_ids):
+        raise ValueError("compact search identity count mismatch")
+    for full, wire in zip(full_ids, wire_ids):
+        if (len(full) != 5 or len(wire) != 5
+                or not all(isinstance(part, str) for part in full)):
+            raise ValueError("invalid full search identity witness")
+        # The public transport may omit an empty account_ref, but only the
+        # independently expected full row can establish that it was empty.
+        observed = list(wire)
+        if observed[1] is None and full[1] == "":
+            observed[1] = ""
+        if list(full) != observed:
+            raise ValueError("compact search identity mismatch")
 
 
 def partition_profile(stats):
@@ -115,6 +151,13 @@ def compare_cases(python, rust):
     ratios = {}
     for case in python:
         left, right = python[case], rust[case]
+        if left["signature"].get("representation") == "compact":
+            if "full_ids" not in left:
+                raise ValueError("missing full search identity witness: " + case)
+            try:
+                validate_compact_identities(left["full_ids"], right["signature"]["ids"])
+            except ValueError as error:
+                raise ValueError("search parity mismatch: " + case) from error
         if left["signature"] != right["signature"]:
             raise ValueError("search parity mismatch: " + case)
         ratios[case] = {"rust_over_python_cold": right["cold_s"] / left["cold_s"],
@@ -205,10 +248,11 @@ def read_http(base, args):
     result = rpc.get("result")
     if rpc.get("error") or not isinstance(result, dict) or result.get("isError") is not False:
         raise ValueError("MCP search failed")
-    return wall, signature(result.get("structuredContent"))
+    return wall, signature(result.get("structuredContent"), compact=True), len(raw)
 
 
 def profile_search(store, args, expected):
+    from universal_userio.mcp_compaction import compact_tool_result
     from universal_userio.search_surface import search_tool_response
     profile = cProfile.Profile()
     profile.enable()
@@ -216,16 +260,24 @@ def profile_search(store, args, expected):
         result = search_tool_response(store, args, user_id=store._user(None))
     finally:
         profile.disable()
+    # First validate the original complete response, independently of any
+    # compact wire omissions, then project its public transport representation.
+    full = signature(result)
+    validate_compact_identities(full["ids"], expected["ids"])
     before = time.perf_counter()
-    encoded = json.dumps(result, ensure_ascii=False)
+    compacted = compact_tool_result(TOOL, result)
+    compact_seconds = time.perf_counter() - before
+    before = time.perf_counter()
+    encoded = json.dumps(compacted, ensure_ascii=False)
     json_seconds = time.perf_counter() - before
-    if signature(result) != expected:
+    if signature(compacted, compact=True) != expected:
         raise ValueError("direct profile and HTTP search differ")
     stats = pstats.Stats(profile, stream=io.StringIO()).stats
     binding_calls = sum(value[1] for (filename, _, name), value in stats.items()
                         if Path(filename).name == "rust_core_binding.py" and name == "evaluate_result")
-    return {**partition_profile(stats), "binding_calls": binding_calls,
-            "json_s": json_seconds, "json_bytes": len(encoded.encode())}
+    return ({**partition_profile(stats), "binding_calls": binding_calls,
+             "compact_s": compact_seconds, "json_s": json_seconds,
+             "json_bytes": len(encoded.encode())}, full["ids"])
 
 
 def run_case(snapshot, number, case, mode, repeats):
@@ -246,7 +298,8 @@ def run_case(snapshot, number, case, mode, repeats):
             try:
                 base = f"http://127.0.0.1:{server.server_port}"
                 result = sample_case(base, number, case, repeats)
-                result["profile"] = profile_search(store, arguments(case), result["signature"])
+                result["profile"], result["full_ids"] = profile_search(
+                    store, arguments(case), result["signature"])
                 return result
             finally:
                 server.shutdown()
@@ -258,20 +311,22 @@ def run_case(snapshot, number, case, mode, repeats):
 
 def sample_case(base, number, case, repeats):
     args = arguments(case)
-    cold, expected = read_http(base, args)
+    cold, expected, cold_bytes = read_http(base, args)
     prefix = "attachment" if case == "attachment" else "exact"
     ids = {identity[3] for identity in expected["ids"]}
     first = MATCHES if prefix == "attachment" else 0
     expected_ids = {f"{prefix}-{i}" for i in range(first, first + MATCHES)}
     if ids != expected_ids or expected["coverage"]["text"]["messages"] != number:
         raise ValueError("fixture expectations failed: " + case)
-    scores = []
+    scores, wire_bytes = [], []
     for _ in range(repeats):
-        elapsed, actual = read_http(base, args)
+        elapsed, actual, size = read_http(base, args)
         if actual != expected:
             raise ValueError("warm search parity mismatch: " + case)
         scores.append(elapsed)
+        wire_bytes.append(size)
     return {"cold_s": cold, "warm_median_s": median(scores), "warm_samples_s": scores,
+            "cold_wire_bytes": cold_bytes, "warm_wire_bytes": wire_bytes,
             "signature": expected, "profile": None}
 
 

@@ -47,6 +47,48 @@ def test_signature_detects_every_deterministic_response_change(change):
     assert signature(original) != signature(altered)
 
 
+
+def test_compact_signature_resolves_only_local_common_and_requires_full_account_witness():
+    full = result()
+    full["results"][0]["account_ref"] = ""
+    full["results"] = [{**full["results"][0], "message_id": f"fixture-{i}"}
+                       for i in range(3)]
+    payload = {**full, "results": [
+        {key: value for key, value in row.items()
+         if key not in {"source", "account_ref", "match_type"}}
+        for row in full["results"]],
+        "results_common": {"source": "sms", "match_type": "exact"},
+        "other_common": {"account_ref": "unrelated"}}
+    wire = signature(payload, compact=True)
+    full_ids = signature(full)["ids"]
+    assert all(identity[1] is None for identity in wire["ids"])
+    bench["validate_compact_identities"](full_ids, wire["ids"])
+    nonempty = [list(identity) for identity in full_ids]
+    nonempty[0][1] = "expected-nonempty"
+    with pytest.raises(ValueError, match="identity mismatch"):
+        bench["validate_compact_identities"](nonempty, wire["ids"])
+    compact_case = {"signature": wire, "cold_s": .2, "warm_median_s": .1}
+    with pytest.raises(ValueError, match="missing full search identity witness"):
+        pair({"exact": compact_case}, {"exact": compact_case})
+    with pytest.raises(ValueError, match="search parity mismatch"):
+        pair({"exact": {**compact_case, "full_ids": nonempty}}, {"exact": compact_case})
+    assert pair({"exact": {**compact_case, "full_ids": full_ids}}, {"exact": compact_case})
+    with pytest.raises(ValueError, match="missing hit identity"):
+        signature(payload)  # full-row comparison never expands compact fields
+    for change in (
+        {"results_common": {"source": "sms", "match_type": "exact", "message_id": "wrong"}},
+        {"results_common": {"source": "sms", "match_type": "exact", "conversation_id": "wrong"}},
+        {"results_common": {"source": "sms", "match_type": "exact", "snippet": "collision"}},
+        {"results_common": {"match_type": "exact"}},
+        {"results_common": {"source": "sms"}},
+    ):
+        with pytest.raises(ValueError):
+            signature({**payload, **change}, compact=True)
+    missing = {**payload, "results": [dict(row) for row in payload["results"]]}
+    del missing["results"][0]["message_id"]
+    with pytest.raises(ValueError, match="missing hit identity"):
+        signature(missing, compact=True)
+
 def test_disjoint_profile_uses_self_not_cumulative_and_includes_fetching():
     stats = {
         ("search.py", 1, "search_coverage_payload"): (1, 1, .2, 1.8, {}),
@@ -80,6 +122,13 @@ def test_synthetic_fixture_hits_all_three_real_http_cases(tmp_path, monkeypatch)
     for result in results.values():
         assert result["signature"]["count"] == bench["MATCHES"]
         assert len(result["warm_samples_s"]) == 2
+        assert result["cold_wire_bytes"] > 0
+        assert len(result["warm_wire_bytes"]) == 2
+        assert all(size > 0 for size in result["warm_wire_bytes"])
+        assert result["signature"]["representation"] == "compact"
+        assert '"results_common"' in result["signature"]["response_json"]
+        assert all(identity[1] == "" for identity in result["full_ids"])
+        assert all(identity[1] is None for identity in result["signature"]["ids"])
         assert result["profile"]["sqlite_self_s"] > 0
         assert result["profile"]["binding_calls"] == 0
     assert snapshot.read_bytes() == original
@@ -146,6 +195,22 @@ class Handler(BaseHTTPRequestHandler):
             del results[0]["snippet"]
         elif CHANGE == "next_offset":
             del response["next_offset"]
+        # Independently model only the compact wire for the synthetic SMS
+        # fixture above. Do not import the runtime compaction implementation.
+        compacted=[]
+        for row in results:
+            author={key:value for key,value in row["author"].items() if value}
+            compacted.append({key:(author if key=="author" else value)
+                for key,value in row.items() if value not in (None,"",[],{})})
+        common={}
+        for key in ("source","channel","direction","match_type","score","snippet"):
+            if key in compacted[0] and all(key in row and row[key]==compacted[0][key]
+                                           for row in compacted):
+                common[key]=compacted[0][key]
+        response["results"]=[{key:value for key,value in row.items() if key not in common}
+                             for row in compacted]
+        if common:
+            response["results_common"]=common
         self.reply({"jsonrpc":"2.0","id":1,"result":{"isError":False,"structuredContent":response}})
 server=HTTPServer(("127.0.0.1",0),Handler)
 print("USERIO_NATIVE_LISTEN=127.0.0.1:"+str(server.server_port),flush=True)
