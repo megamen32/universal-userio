@@ -11,6 +11,7 @@ mod conversation_identity;
 mod conversations;
 mod cursor_reads;
 mod message_history;
+mod owner_read_service;
 mod read_contract;
 pub use conversation_identity::ConversationIdentity;
 pub use cursor_reads::ReadCursor;
