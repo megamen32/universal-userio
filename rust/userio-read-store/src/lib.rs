@@ -9,6 +9,9 @@ use std::{path::Path, time::Duration};
 mod accounts;
 mod conversation_identity;
 mod conversations;
+// Private existing secretary stored job read; no service admission or dispatch.
+#[allow(dead_code)]
+mod secretary_store_read;
 // Private primary MCP stored list body, no authority or route activation.
 #[allow(dead_code)]
 mod mcp_channels_list;
