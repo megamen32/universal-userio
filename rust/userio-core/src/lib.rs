@@ -17,6 +17,9 @@ mod search_score;
 // Internal accessible HTML event projection; tokenizer not activated.
 #[allow(dead_code)]
 mod search_html_text;
+// Bounded private HTML tokenizer subset; unsupported syntax refuses.
+#[allow(dead_code)]
+mod search_html_lexer;
 // Private provider display classifier pinned to Python Unicode categories.
 #[allow(dead_code)]
 mod search_provider_link;
