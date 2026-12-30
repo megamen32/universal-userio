@@ -9,6 +9,7 @@ from threading import Condition
 
 from .contracts import UserPrincipal
 from .mcp_surface import TOOL_SPECS, UserIOMcpSurface
+from .mcp_compact import compact_mcp_answer
 from .mcp_annotations import tool_annotations
 from .error_formatting import format_tool_error, validate_tool_arguments
 
@@ -141,6 +142,7 @@ def json_rpc_response(
             if method == "tools/call":
                 result = dict(result)
                 media_blocks = result.pop("_mcp_content_blocks", [])
+                result = compact_mcp_answer(tool_name, result, tool_specs=TOOL_SPECS)
                 content = [{
                     "type": "text",
                     "text": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
