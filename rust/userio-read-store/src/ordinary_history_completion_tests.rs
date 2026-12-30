@@ -152,7 +152,7 @@ fn missing_or_foreign_expiry_and_exact_request_mismatch_refuse_before_read() {
 }
 
 #[test]
-fn unsupported_fractional_fingerprint_never_claims_stale_or_complete() {
+fn fractional_legacy_fingerprint_is_current_and_only_provider_facts_missing() {
     let store = super::super::tests::fixture_with_extra(concat!(
         include_str!("../tests/fixtures/ordinary_history_completion.sql"),
         include_str!("../tests/fixtures/ordinary_history_fractional_context.sql")
@@ -166,11 +166,87 @@ fn unsupported_fractional_fingerprint_never_claims_stale_or_complete() {
     let result = store
         .complete_ordinary_history(&admitted, Some(observed_expiry(&admitted, &store)))
         .unwrap();
-    assert!(matches!(result, OrdinaryCompletion::Partial {
-        drafts: None, missing, ..
-    } if missing == vec![
-        MissingEnrichment::AllDraftDetails,
-        MissingEnrichment::TelegramEditCapability,
-        MissingEnrichment::CallAudio,
-    ]));
+    match result {
+        OrdinaryCompletion::Partial {
+            drafts: Some(drafts),
+            missing,
+            ..
+        } => {
+            assert_eq!(drafts[0]["context_status"], "current");
+            assert_eq!(drafts[1]["context_status"], "stale");
+            assert_eq!(
+                missing,
+                vec![
+                    MissingEnrichment::TelegramEditCapability,
+                    MissingEnrichment::CallAudio,
+                ]
+            );
+        }
+        other => panic!("unexpected completion {other:?}"),
+    }
+}
+
+#[test]
+fn verified_python_fingerprint_vectors_match_same_scope_and_snapshot() {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/ordinary_history_float_vectors.json"
+    ))
+    .unwrap();
+    for case in cases.as_array().unwrap() {
+        // Only fictional constants produced by the actual Python oracle.
+        let token = case["python_repr"].as_str().unwrap();
+        let fingerprint = case["fingerprint"].as_str().unwrap();
+        let saved = json!({
+            "source": "telegram", "message_id": "a", "body": "First",
+            "received_at": 10.0, "fingerprint": fingerprint,
+        })
+        .to_string();
+        let bits = u64::from_str_radix(case["bits"].as_str().unwrap(), 16).unwrap();
+        let value = f64::from_bits(bits);
+        let store = fixture();
+        // Seed the isolated in-memory test store using the same SQLite bound
+        // REAL values as Python, then restore read-only before admission.
+        store
+            .connection
+            .execute_batch("PRAGMA query_only=OFF;")
+            .unwrap();
+        store.connection.execute(
+            "UPDATE messages SET received_at=?1,edited_at=?1 WHERE user_id='owner-a' AND source='telegram' AND message_id='a'",
+            rusqlite::params![value],
+        ).unwrap();
+        store.connection.execute(
+            "UPDATE draft_context_snapshots SET context_json=?1 WHERE user_id='owner-a' AND draft_id='fixture-tg-draft'",
+            rusqlite::params![saved],
+        ).unwrap();
+        store
+            .connection
+            .execute_batch("PRAGMA query_only=ON;")
+            .unwrap();
+        let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+        let admitted = AdmittedOrdinaryHistory {
+            owner: &owner,
+            read: ReadCapabilityFact::Enabled,
+            raw_conversation_id: "history-alias",
+        };
+        let observed = store
+            .complete_ordinary_history(&admitted, Some(observed_expiry(&admitted, &store)))
+            .unwrap();
+        match observed {
+            OrdinaryCompletion::Partial {
+                drafts: Some(drafts),
+                missing,
+                ..
+            } => {
+                assert_eq!(drafts[0]["context_status"], "current", "{token}");
+                assert_eq!(
+                    missing,
+                    vec![
+                        MissingEnrichment::TelegramEditCapability,
+                        MissingEnrichment::CallAudio,
+                    ]
+                );
+            }
+            other => panic!("unexpected {token}: {other:?}"),
+        }
+    }
 }

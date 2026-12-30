@@ -58,42 +58,108 @@ fn reconciliation(db: &Connection, user: &str, draft: &str) -> Result<Vec<Value>
     Ok(events)
 }
 
-// Python uses its float repr in the SHA256 input. Restrict this proof to
-// exactly representable quarter-second values in the ordinary fixed-point
-// range; never claim stale solely because Rust may serialize another float
-// differently. Unsupported fingerprint frames leave completion unavailable.
-fn fingerprint_time(value: Option<f64>) -> Result<Option<Value>, Error> {
-    match value {
-        None => Ok(Some(Value::Null)),
-        Some(v) if v.is_finite() && v.abs() < 1e12 && (v * 4.0).fract() == 0.0 => {
-            Ok(Some(json!(v)))
+// serde_json 1.0.157 already pins zmij 1.0.23, whose formatter emits
+// the shortest correctly rounded decimal representation of an f64.
+// CPython's float repr uses the same shortest-roundtrip digits, but a
+// different presentation: exponent outside [-4, 16), explicit exponent
+// sign and at least two digits, and .0 for fixed-point integral floats.
+// Move only the decimal point and trailing zeros, never round the value.
+// Refuse an unexpected formatter shape or a non-bit-exact roundtrip.
+fn python_float(value: f64) -> Option<String> {
+    if !value.is_finite() {
+        return None;
+    }
+    let encoded = serde_json::to_string(&value).ok()?;
+    let (negative, unsigned) = match encoded.strip_prefix('-') {
+        Some(v) => (true, v),
+        None => (false, encoded.as_str()),
+    };
+    if negative != value.is_sign_negative() || unsigned.len() > 64 {
+        return None;
+    }
+    let (mantissa, exponent) = match unsigned.split_once('e') {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (unsigned, 0),
+    };
+    if !(-324..=308).contains(&exponent) {
+        return None;
+    }
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let all = format!("{whole}{fraction}");
+    let sign = if negative { "-" } else { "" };
+    let output = match all.bytes().position(|b| b != b'0') {
+        None => format!("{sign}0.0"),
+        Some(first) => {
+            let adjusted = exponent + whole.len() as i32 - first as i32 - 1;
+            if !(-324..=308).contains(&adjusted) {
+                return None;
+            }
+            let digits = all[first..].trim_end_matches('0');
+            if digits.is_empty() || digits.len() > 17 {
+                return None;
+            }
+            let mut out = sign.to_owned();
+            if !(-4..16).contains(&adjusted) {
+                out.push_str(&digits[..1]);
+                if digits.len() > 1 {
+                    out.push('.');
+                    out.push_str(&digits[1..]);
+                }
+                let exponent_sign = if adjusted < 0 { '-' } else { '+' };
+                out.push_str(&format!("e{exponent_sign}{:02}", adjusted.unsigned_abs()));
+            } else if adjusted < 0 {
+                out.push_str("0.");
+                out.push_str(&"0".repeat((-adjusted - 1) as usize));
+                out.push_str(digits);
+            } else {
+                let point = adjusted as usize + 1;
+                if point >= digits.len() {
+                    out.push_str(digits);
+                    out.push_str(&"0".repeat(point - digits.len()));
+                    out.push_str(".0");
+                } else {
+                    out.push_str(&digits[..point]);
+                    out.push('.');
+                    out.push_str(&digits[point..]);
+                }
+            }
+            out
         }
-        Some(v) if !v.is_finite() => Err(INVALID),
-        Some(_) => Ok(None),
+    };
+    (output.parse::<f64>().ok()?.to_bits() == value.to_bits()).then_some(output)
+}
+
+fn fingerprint_time(value: Option<f64>) -> Option<String> {
+    match value {
+        None => Some("null".to_owned()),
+        Some(v) => python_float(v),
     }
 }
 
-fn fingerprint_message(r: &Row<'_>, anchor: bool) -> Result<Option<Value>, Error> {
-    let Some(received) = fingerprint_time(r.get(4)?)? else {
+fn fingerprint_message(r: &Row<'_>, anchor: bool) -> Result<Option<String>, Error> {
+    let Some(received) = fingerprint_time(r.get(4)?) else {
         return Ok(None);
     };
-    let Some(edited) = fingerprint_time(r.get(5)?)? else {
+    let Some(edited) = fingerprint_time(r.get(5)?) else {
         return Ok(None);
     };
-    // These are Python sort_keys=True keys; serde_json's default map ordering
-    // also sorts keys. Explicit order here protects the contract if the
-    // preserve_order feature is ever enabled by another dependency.
-    let mut value = serde_json::Map::new();
-    value.insert("body".into(), json!(r.get::<_, String>(2)?));
-    if anchor {
-        value.insert("deleted_at".into(), Value::Null);
-    }
-    value.insert("direction".into(), json!(r.get::<_, String>(3)?));
-    value.insert("edited_at".into(), edited);
-    value.insert("message_id".into(), json!(r.get::<_, String>(1)?));
-    value.insert("received_at".into(), received);
-    value.insert("source".into(), json!(r.get::<_, String>(0)?));
-    Ok(Some(Value::Object(value)))
+    // These are the exact Python sort_keys=True keys. Serialize strings
+    // using the existing UTF-8 JSON writer; insert only validated canonical
+    // numeric tokens so serde_json cannot reformat their exponents.
+    let text = |index: usize| -> Result<String, Error> {
+        serde_json::to_string(&r.get::<_, String>(index)?).map_err(|_| INVALID)
+    };
+    let deleted = if anchor { ",\"deleted_at\":null" } else { "" };
+    Ok(Some(format!(
+        "{{\"body\":{}{deleted},\"direction\":{},\"edited_at\":{edited},\"message_id\":{},\"received_at\":{received},\"source\":{}}}",
+        text(2)?, text(3)?, text(1)?, text(0)?,
+    )))
 }
 
 fn context_status(
@@ -133,7 +199,7 @@ fn context_status(
     )?;
     let mut rows = statement.query(params![user, conversation])?;
     let latest = match rows.next()? {
-        None => Value::Null,
+        None => "null".to_owned(),
         Some(r) => {
             let Some(v) = fingerprint_message(r, false)? else {
                 return Ok(None);
@@ -141,7 +207,7 @@ fn context_status(
             v
         }
     };
-    let canonical_json = serde_json::to_string(&json!([anchor, latest])).map_err(|_| INVALID)?;
+    let canonical_json = format!("[{anchor},{latest}]");
     let fingerprint: String = Sha256::digest(canonical_json.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -223,4 +289,29 @@ pub(super) fn read_all(
         }));
     }
     Ok(Some(drafts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_cpython_float_tokens_and_explicit_nonfinite_refusal() {
+        let cases: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/ordinary_history_float_vectors.json"
+        ))
+        .unwrap();
+        for case in cases.as_array().unwrap() {
+            let bits = u64::from_str_radix(case["bits"].as_str().unwrap(), 16).unwrap();
+            assert_eq!(
+                python_float(f64::from_bits(bits)).as_deref(),
+                case["python_repr"].as_str(),
+                "bits {:016x}",
+                bits
+            );
+        }
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(python_float(value).is_none());
+        }
+    }
 }

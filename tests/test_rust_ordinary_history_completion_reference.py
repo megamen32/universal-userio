@@ -5,7 +5,9 @@ envelope is compared only where legacy has no required dynamic enrichment.
 """
 import ast
 import json
+import math
 import os
+import struct
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "rust/userio-read-store/tests/fixtures"
 CASES = FIXTURES / "ordinary_history_completion.json"
 DRAFTS = FIXTURES / "ordinary_history_draft_details.json"
+FLOATS = FIXTURES / "ordinary_history_float_vectors.json"
 
 
 def reference():
@@ -110,7 +113,54 @@ def test_fractional_context_is_current_in_legacy_not_assumed_stale():
             store.close()
 
 
+def float_reference():
+    # Fixed binary64 fixtures spanning common timestamps, both presentation
+    # thresholds and adjacent values, shortest decimal tie/boundary cases,
+    # extremes, subnormals and signed zero. No real data or model calls.
+    values = [
+        0.0, -0.0, 10.1, -10.1, 0.1, 0.3, 0.9999999999999999,
+        1700000000.123456, 1700000000.0000002, 1.2345678901234567,
+        1e-4, math.nextafter(1e-4, 0.0), math.nextafter(1e-4, math.inf),
+        1e-5, -1.2e-6, 9.999999999999999e-5, 1e-12, 1e-100,
+        1e15, 999999999999999.9, math.nextafter(1e16, 0.0), 1e16,
+        math.nextafter(1e16, math.inf), -1e16, 1.234567890123456e20,
+        2.2250738585072014e-308, math.nextafter(2.2250738585072014e-308, 0.0),
+        5e-324, 1e-323, -5e-324, 1.7976931348623157e308,
+        -1.7976931348623157e308, 9007199254740991.0, 9007199254740992.0,
+        1.0000000000000002, 2.675, 1.2345678901234568e-25,
+        1.25, 1.5, 2.5, 1.0000000000000001e23,
+    ]
+    with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "python"}, clear=True):
+        store = SQLiteUserIOStore(":memory:")
+        try:
+            with store._connection:
+                for file in ("ordinary_history_enrichment.sql", "ordinary_history_completion.sql"):
+                    store._connection.executescript((FIXTURES / file).read_text())
+            result = []
+            for value in values:
+                token = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                with store._connection:
+                    store._connection.execute(
+                        "UPDATE messages SET received_at=?,edited_at=? WHERE user_id='owner-a' AND source='telegram' AND message_id='a'",
+                        (value, value),
+                    )
+                snapshot = store.reply_context_snapshot("history-alias", source="telegram",
+                                                        message_id="a", user_id="owner-a")
+                # Exact fingerprint from the actual legacy source function,
+                # not a reimplementation of its hashing/projection rules.
+                result.append({"bits": struct.pack(">d", value).hex(), "python_repr": token,
+                               "fingerprint": snapshot["fingerprint"]})
+            return result
+        finally:
+            store.close()
+
+
+def test_actual_legacy_fingerprint_float_vectors():
+    assert float_reference() == json.loads(FLOATS.read_text())
+
+
 if __name__ == "__main__":
     cases, details = reference()
     CASES.write_text(json.dumps(cases, ensure_ascii=False, indent=2) + "\n")
     DRAFTS.write_text(json.dumps(details, ensure_ascii=False, indent=2) + "\n")
+    FLOATS.write_text(json.dumps(float_reference(), indent=2) + "\n")
