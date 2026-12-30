@@ -97,6 +97,9 @@ mod principal_resolution;
 // Private configured credential comparison in the authority-owned crate.
 #[allow(dead_code)]
 mod configured_auth_match;
+// Private configured-match identity observation, no owner admission.
+#[allow(dead_code)]
+mod configured_owner_principal;
 // Startup policy selection only; no authority or listener activation.
 #[allow(dead_code)]
 mod auth_startup_config;

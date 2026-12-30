@@ -587,7 +587,19 @@ fn actual_private_http_dispatch_preserves_existing_facts_and_denials() {
 
     let matched = resolve(&[("authorization",&service),("cookie","userio_web_session=invalid")], denied).unwrap().unwrap();
     assert_eq!(matched.origin(), PrincipalOrigin::ConfiguredService);
-    assert!(matches!(matched.principal(), ObservedHttpCredential::Configured(_)));
+    let ObservedHttpCredential::Configured(receipt) = matched.principal() else { panic!("wrong observed origin") };
+    let identity = receipt.current_identity(&store).unwrap();
+    assert_eq!(identity.user_id(), "fictional-service-owner");
+    assert_eq!(identity.username(), "fixture-service");
+    assert_eq!(identity.role(), "owner");
+
+    // The existing fixture contains a stored bearer that also matches the
+    // configured credential, plus a valid cookie. Missing owner state must
+    // stop this exact stage rather than exposing either lower observation.
+    let missing_owner = ReadStore { connection: database(Scenario::MissingConfiguredOwner).connection };
+    assert!(matches!(missing_owner.observe_http_credentials(&policy, &[("authorization",&service),("cookie",&cookie)], 10.0, denied), Err(HttpCredentialError::ConfiguredOwner(crate::configured_owner_principal::ConfiguredOwnerError::MissingConfiguredOwner))));
+    let nonmatching_configured = missing_owner.observe_http_credentials(&policy, &[("authorization",&stored),("cookie",&cookie)], 10.0, denied).unwrap().unwrap();
+    assert_eq!(nonmatching_configured.origin(), PrincipalOrigin::StoredBearer);
 
     let matched = resolve(&[("authorization",&stored),("cookie","userio_web_session=invalid")], denied).unwrap().unwrap();
     assert_eq!(matched.origin(), PrincipalOrigin::StoredBearer);

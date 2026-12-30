@@ -1,0 +1,144 @@
+//! Private configured-service owner observation, after the existing verified
+//! match. No principal admission, capability decision or resource routing.
+
+use crate::{configured_auth_match::ConfiguredServiceMatch, ReadStore};
+use rusqlite::Connection;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ConfiguredOwnerError {
+    ReadOnlyRequired,
+    MissingConfiguredOwner,
+    AmbiguousConfiguredOwner,
+    InvalidOwnerIdentity,
+    StoreUnavailable,
+    StoreMismatch,
+    OwnerChanged,
+}
+
+/// Exact validated metadata from the configured owner row. No public
+/// constructor, privilege flags, serialization or Debug implementation.
+#[derive(Eq, PartialEq)]
+pub(crate) struct ConfiguredOwnerFacts {
+    user_id: String,
+    username: String,
+    role: String,
+}
+
+impl ConfiguredOwnerFacts {
+    pub(crate) fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    pub(crate) fn username(&self) -> &str {
+        &self.username
+    }
+
+    pub(crate) fn role(&self) -> &str {
+        &self.role
+    }
+}
+
+/// Keep the verified comparison and exact read-store identity together.
+/// Only the actual verified stage can construct this receipt. It is not
+/// an admitted owner, service capability or route permission.
+pub(crate) struct VerifiedConfiguredOwner<'s> {
+    store: &'s ReadStore,
+    _matched: ConfiguredServiceMatch,
+    facts: ConfiguredOwnerFacts,
+}
+
+impl VerifiedConfiguredOwner<'_> {
+    /// A later internal consumer must use the same store and reobserve the
+    /// configured row before consuming these identity facts. No resource
+    /// authorization decision is made here.
+    pub(crate) fn current_identity(
+        &self,
+        store: &ReadStore,
+    ) -> Result<&ConfiguredOwnerFacts, ConfiguredOwnerError> {
+        if !std::ptr::eq(self.store, store) {
+            return Err(ConfiguredOwnerError::StoreMismatch);
+        }
+        let current = lookup_owner(&store.connection)?;
+        if current != self.facts {
+            return Err(ConfiguredOwnerError::OwnerChanged);
+        }
+        Ok(&self.facts)
+    }
+}
+
+fn lookup_owner(connection: &Connection) -> Result<ConfiguredOwnerFacts, ConfiguredOwnerError> {
+    use ConfiguredOwnerError::*;
+    let query_only: bool = connection
+        .query_row("PRAGMA query_only", [], |row| row.get(0))
+        .map_err(|_| StoreUnavailable)?;
+    if !query_only
+        && !connection
+            .is_readonly("main")
+            .map_err(|_| StoreUnavailable)?
+    {
+        return Err(ReadOnlyRequired);
+    }
+
+    // The existing store.owner() selects this one setting and its exact user
+    // row. Keep that identity, but refuse an ambiguous or malformed state
+    // instead of choosing a row or inventing a default. A LEFT JOIN also
+    // lets the uniqueness check see an orphaned duplicate setting.
+    let mut statement = connection
+        .prepare(
+            "SELECT s.value,u.id,u.username,u.role FROM main.settings s
+             LEFT JOIN main.users u ON u.id=s.value
+             WHERE s.key='service_owner_user_id' COLLATE BINARY LIMIT 2",
+        )
+        .map_err(|_| StoreUnavailable)?;
+    let mut rows = statement.query([]).map_err(|_| StoreUnavailable)?;
+    let Some(row) = rows.next().map_err(|_| StoreUnavailable)? else {
+        return Err(MissingConfiguredOwner);
+    };
+    let setting: Option<String> = row.get(0).map_err(|_| InvalidOwnerIdentity)?;
+    let user_id: Option<String> = row.get(1).map_err(|_| InvalidOwnerIdentity)?;
+    let username: Option<String> = row.get(2).map_err(|_| InvalidOwnerIdentity)?;
+    let role: Option<String> = row.get(3).map_err(|_| InvalidOwnerIdentity)?;
+    if rows.next().map_err(|_| StoreUnavailable)?.is_some() {
+        return Err(AmbiguousConfiguredOwner);
+    }
+    let (Some(setting), Some(user_id), Some(username), Some(role)) =
+        (setting, user_id, username, role)
+    else {
+        return Err(MissingConfiguredOwner);
+    };
+
+    // The durable bootstrap requires an exact owner-role row. A corrupt
+    // setting or identity is a refusal, not an ordinary verifier no-match.
+    // Keep lexical identity unchanged; never normalize it into another user.
+    if setting != user_id
+        || user_id.trim().is_empty()
+        || username.trim().is_empty()
+        || user_id.chars().any(char::is_control)
+        || username.chars().any(char::is_control)
+        || role != "owner"
+    {
+        return Err(InvalidOwnerIdentity);
+    }
+    Ok(ConfiguredOwnerFacts {
+        user_id,
+        username,
+        role,
+    })
+}
+
+impl ReadStore {
+    pub(crate) fn observe_configured_owner(
+        &self,
+        matched: ConfiguredServiceMatch,
+    ) -> Result<VerifiedConfiguredOwner<'_>, ConfiguredOwnerError> {
+        Ok(VerifiedConfiguredOwner {
+            store: self,
+            _matched: matched,
+            facts: lookup_owner(&self.connection)?,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "configured_owner_principal_tests.rs"]
+mod tests;

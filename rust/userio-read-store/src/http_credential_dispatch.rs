@@ -4,9 +4,8 @@
 
 use crate::{
     auth_startup_config::SelectedAuthStartup,
-    configured_auth_match::{
-        ConfiguredAuthMatchError, ConfiguredServiceMatch, ProxyRouteEligibility, TrustedProxyMatch,
-    },
+    configured_auth_match::{ConfiguredAuthMatchError, ProxyRouteEligibility, TrustedProxyMatch},
+    configured_owner_principal::{ConfiguredOwnerError, VerifiedConfiguredOwner},
     principal_resolution::{resolve, ResolvedPrincipal, StageResult, VerifiedPrincipalStages},
     private_stored_token::{match_stored_bearer, StoredTokenError, VerifiedStoredToken},
     request_credential_selection::{HeaderSelectionError, RequestCredentialSelection},
@@ -14,10 +13,10 @@ use crate::{
     ReadStore,
 };
 
-/// Keep the original verified observations. A configured match still requires
-/// the actual owner lookup and later resource policy. No variant admits a user.
+/// Keep the original verified observations. A configured match includes its
+/// checked same-store identity; later resource policy remains mandatory.
 pub(crate) enum ObservedHttpCredential<'s> {
-    Configured(ConfiguredServiceMatch),
+    Configured(VerifiedConfiguredOwner<'s>),
     Stored(VerifiedStoredToken<'s>),
     Web(ObservedWebSession),
     Proxy(TrustedProxyMatch),
@@ -27,6 +26,7 @@ pub(crate) enum ObservedHttpCredential<'s> {
 pub(crate) enum HttpCredentialError {
     Header(HeaderSelectionError),
     Configured(ConfiguredAuthMatchError),
+    ConfiguredOwner(ConfiguredOwnerError),
     Stored(StoredTokenError),
     Web(WebSessionStageError),
     VisitorUnavailable,
@@ -55,10 +55,19 @@ impl<'s> VerifiedPrincipalStages for CredentialStages<'s, '_> {
             .credentials
             .configured_authorization()
             .map_err(HttpCredentialError::Header)?;
-        self.policy
+        let Some(matched) = self
+            .policy
             .match_service(presented)
-            .map(|matched| matched.map(ObservedHttpCredential::Configured))
-            .map_err(HttpCredentialError::Configured)
+            .map_err(HttpCredentialError::Configured)?
+        else {
+            return Ok(None);
+        };
+        // Missing or malformed configured owner state is a stage error, not
+        // a reason to continue into another credential verifier.
+        self.store
+            .observe_configured_owner(matched)
+            .map(|identity| Some(ObservedHttpCredential::Configured(identity)))
+            .map_err(HttpCredentialError::ConfiguredOwner)
     }
 
     fn stored_bearer(&mut self) -> StageResult<Self::Principal, Self::Error> {
