@@ -1,7 +1,8 @@
 //! Owned, private, test-only in-memory fixture for the existing plain draft
 //! prerequisite. Never accepts an externally opened connection.
 use super::{response, ObservedDraft, Plan, Refusal};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use crate::draft_prepare_store::{prepare_text_draft, PrepareTextError};
+use rusqlite::{params, Connection};
 use serde_json::Value;
 
 struct Fixture {
@@ -27,62 +28,38 @@ impl Fixture {
         {
             return Err(Refusal::Unavailable);
         }
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Refusal::Unavailable)?;
-        let binding: Option<(String, String)> = tx
-            .query_row(
-                "SELECT account_ref,source FROM conversations WHERE user_id=? AND id=?",
-                params![owner, plan.conversation],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| Refusal::Unavailable)?;
-        if binding.as_ref().map(|(a, s)| (a.as_str(), s.as_str()))
-            != Some((plan.account, plan.channel))
-        {
-            return Err(Refusal::Unavailable);
-        }
-        let read = || {
-            tx.query_row(
-            "SELECT conversation_id,body,status,outbox_receipt,media_ids FROM drafts WHERE user_id=? AND id=?",
-            params![owner,plan.id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,
-                r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?)))
-            .optional().map_err(|_| Refusal::Unavailable)
-        };
-        if read()?.is_none() {
-            if tx.execute("INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,media_ids) VALUES (?,?,?,?,'proposed',123.0,'[]')",
-                params![owner,plan.id,plan.conversation,plan.body]).map_err(|_| Refusal::Unavailable)? != 1 {
-                return Err(Refusal::Unavailable);
+        let prepared = prepare_text_draft(
+            &mut self.db,
+            plan.request.owner,
+            &plan.id,
+            plan.conversation,
+            plan.account,
+            plan.channel,
+            &plan.body,
+            123.0,
+        )
+        .map_err(|error| match error {
+            PrepareTextError::MediaConflict => Refusal::Invalid("draft_media_conflict"),
+            PrepareTextError::RequestConflict => {
+                Refusal::Invalid("Этот запрос уже относится к другому сообщению")
             }
-        }
-        let (conversation, body, status, receipt, media) = read()?.ok_or(Refusal::Unavailable)?;
-        if serde_json::from_str::<Value>(&media).map_err(|_| Refusal::Unavailable)?
-            != serde_json::json!([])
-        {
-            return Err(Refusal::Invalid("draft_media_conflict"));
-        }
-        if conversation != plan.conversation || body != plan.body {
-            return Err(Refusal::Invalid(
-                "Этот запрос уже относится к другому сообщению",
-            ));
-        }
-        // Legacy may return non-sending existing statuses. The outer
-        // contract only supports proposed/no receipt; never mutate those.
-        if status != "proposed" || receipt.as_deref().is_some_and(|s| !s.is_empty()) {
+            _ => Refusal::Unavailable,
+        })?;
+        // Keep the existing narrowed HTTP fixture response policy separate
+        // from the store: non-proposed legacy statuses are observed but
+        // never converted to an approval-capable prepare response here.
+        if prepared.status != "proposed" || !prepared.receipt.is_empty() {
             return Err(Refusal::Unavailable);
         }
-        tx.commit().map_err(|_| Refusal::Unavailable)?;
         response(
             plan,
             &ObservedDraft {
                 plan,
                 owner,
                 id: &plan.id,
-                conversation: &conversation,
-                body: &body,
-                status: &status,
+                conversation: plan.conversation,
+                body: &plan.body,
+                status: &prepared.status,
                 committed: true,
                 empty_attachments_entities_receipt: true,
             },

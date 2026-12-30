@@ -231,6 +231,9 @@ mod draft_context_bind;
 // Existing ordinary text-only proposed draft INSERT.
 #[allow(dead_code)]
 mod draft_add_text;
+// Store-only ordinary text idempotency, no active public route.
+#[allow(dead_code)]
+mod draft_prepare_store;
 // Private pending list projection after separate verified owner-wide expiry.
 #[allow(dead_code)]
 mod pending_draft_list;
