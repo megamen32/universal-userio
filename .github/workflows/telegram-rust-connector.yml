@@ -69,7 +69,7 @@ jobs:
           cargo build --locked --example native-fixture
           cargo build --locked --example verified-fixture
           cargo build --locked --example ownership-fixture
-          cargo build --locked --example ownership_process --example handover_fixture --example incoming-fixture
+          cargo build --locked --example ownership_process --example handover_fixture
           cargo test --locked
       - name: Verify real MCP read against disposable store
         working-directory: connectors/telegram-grammers
@@ -99,7 +99,9 @@ jobs:
         working-directory: connectors/telegram-grammers
         env:
           USERIO_INCOMING_FIXTURE_BINARY: ${{ github.workspace }}/connectors/telegram-grammers/target/debug/examples/incoming-fixture
-        run: python -m pytest -q ../../tests/test_inbound_connector_startup.py::test_inbound_credential_is_account_and_room_bound
+        run: |
+          cargo build --locked --example incoming-fixture --features offline-fixture
+          python -m pytest -q ../../tests/test_inbound_connector_startup.py::test_inbound_credential_is_account_and_room_bound
 
   # The release binary for a layer over the running image, built where the
   # tests ran, so that nobody compiles it on a cluster node.
