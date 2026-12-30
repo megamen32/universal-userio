@@ -47,6 +47,8 @@ mod web_ticket_redemption_plan;
 // Unactivated pure authorization-code exchange eligibility/consume plan.
 #[allow(dead_code)]
 mod oauth_code_exchange_plan;
+#[cfg(test)]
+mod oauth_client_read_fixture_tests;
 // Private verified direct owner facts; no credential boundary or listener.
 #[allow(dead_code)]
 mod verified_read_admission;
@@ -75,9 +77,6 @@ mod private_stored_token;
 // Private password comparison only; no verified authority or login effects.
 #[allow(dead_code)]
 mod password_verification;
-// Actual lookup on disposable fictional SQLite only; never runtime auth.
-#[cfg(test)]
-mod password_lookup;
 // Private consent-binding checks only, no action/route activation.
 #[allow(dead_code)]
 mod question_consent_binding;
@@ -241,9 +240,9 @@ mod tests {
     }
 }
 
-// Disposable read-only fictional identity lookup; no production access.
-#[cfg(test)]
-mod login_identity_lookup;
+// Private login challenge plan; no verification effect or route activation.
+#[allow(dead_code)]
+mod login_challenge_plan;
 
 // Private synthetic prepare contract only.
 #[cfg(test)]
