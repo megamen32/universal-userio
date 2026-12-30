@@ -165,3 +165,6 @@ pub(crate) fn stage_search_relational_base_schema(
 #[cfg(test)]
 #[path = "search_relational_base_schema_tests.rs"]
 mod tests;
+
+#[path = "attachment_fts_base_schema.rs"]
+pub(crate) mod attachment_fts_base_schema;
