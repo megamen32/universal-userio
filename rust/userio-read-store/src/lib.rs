@@ -64,6 +64,9 @@ mod private_revocation_plan_contract;
 // Unactivated pure OAuth refresh lifecycle plan.
 #[allow(dead_code)]
 mod oauth_refresh_plan;
+// Private lexical normalization only; no verified authority or listener.
+#[allow(dead_code)]
+mod bearer_header_text;
 // Private stage ordering only; actual trusted adapters remain mandatory.
 #[allow(dead_code)]
 mod principal_resolution;

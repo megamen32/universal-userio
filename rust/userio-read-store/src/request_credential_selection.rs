@@ -46,8 +46,7 @@ impl<'a> RequestCredentialSelection<'a> {
     // stage resolver. Preserve exact case/prefix and Python str.strip.
     pub(super) fn stored_bearer(&self) -> Result<Option<&'a str>,HeaderSelectionError> {
         let raw=self.configured_authorization()?;
-        Ok(raw.strip_prefix("Bearer ").map(|value|value.trim_matches(|c:char|
-            c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))))
+        Ok(crate::bearer_header_text::stored_bearer_text(raw))
     }
 
     // Retain every cookie field in original order. Only the existing
