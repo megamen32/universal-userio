@@ -1,0 +1,360 @@
+[
+  {
+    "id": "phone-complete",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "phone",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "phone",
+      "direction": "system",
+      "body": "Звонок завершён — fixture",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": {
+      "complete": true,
+      "rate": 8000,
+      "caller_frames": 12345,
+      "assistant_frames": 12345,
+      "caller_transcript": "пример 😀",
+      "assistant_transcript": "fixture reply"
+    },
+    "expected": {
+      "complete": true,
+      "duration": 1.543125,
+      "tracks": [
+        {
+          "name": "caller",
+          "label": "Собеседник",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/fixture%2Fmessage%20%C3%BC/caller",
+          "duration": 1.543125,
+          "transcript": "пример 😀"
+        },
+        {
+          "name": "assistant",
+          "label": "Телефон",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/fixture%2Fmessage%20%C3%BC/assistant",
+          "duration": 1.543125,
+          "transcript": "fixture reply"
+        }
+      ]
+    }
+  },
+  {
+    "id": "phone-unequal",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "phone",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "phone",
+      "direction": "system",
+      "body": "Звонок завершён",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": {
+      "complete": true,
+      "rate": 8000,
+      "caller_frames": 12345,
+      "assistant_frames": 5000,
+      "caller_transcript": "пример 😀",
+      "assistant_transcript": ""
+    },
+    "expected": {
+      "complete": false,
+      "duration": 1.543125,
+      "tracks": [
+        {
+          "name": "caller",
+          "label": "Собеседник",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/fixture%2Fmessage%20%C3%BC/caller",
+          "duration": 1.543125,
+          "transcript": "пример 😀"
+        },
+        {
+          "name": "assistant",
+          "label": "Телефон",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/fixture%2Fmessage%20%C3%BC/assistant",
+          "duration": 0.625,
+          "transcript": ""
+        }
+      ]
+    }
+  },
+  {
+    "id": "phone-manifest-incomplete",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "phone",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "phone",
+      "direction": "system",
+      "body": "Звонок завершён",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": {
+      "complete": false,
+      "rate": 8000,
+      "caller_frames": 12345,
+      "assistant_frames": 12345,
+      "caller_transcript": "пример 😀",
+      "assistant_transcript": "fixture reply"
+    },
+    "expected": {
+      "complete": false,
+      "duration": 1.543125,
+      "tracks": [
+        {
+          "name": "caller",
+          "label": "Собеседник",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/fixture%2Fmessage%20%C3%BC/caller",
+          "duration": 1.543125,
+          "transcript": "пример 😀"
+        },
+        {
+          "name": "assistant",
+          "label": "Телефон",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/fixture%2Fmessage%20%C3%BC/assistant",
+          "duration": 1.543125,
+          "transcript": "fixture reply"
+        }
+      ]
+    }
+  },
+  {
+    "id": "phone-no-verified-recording",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "phone",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "phone",
+      "direction": "system",
+      "body": "Звонок завершён",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": null,
+    "expected": null
+  },
+  {
+    "id": "ordinary-incoming",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "phone",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "phone",
+      "direction": "incoming",
+      "body": "Звонок завершён",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": null,
+    "expected": null
+  },
+  {
+    "id": "ordinary-body",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "phone",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "phone",
+      "direction": "system",
+      "body": "fixture ordinary message",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": null,
+    "expected": null
+  },
+  {
+    "id": "source-mismatch",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "phone",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "sms",
+      "direction": "system",
+      "body": "Звонок завершён",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": null,
+    "expected": null
+  },
+  {
+    "id": "telegram-label",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "telegram",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "telegram",
+      "direction": "system",
+      "body": "Звонок завершён",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": {
+      "complete": true,
+      "rate": 8000,
+      "caller_frames": 12345,
+      "assistant_frames": 12345,
+      "caller_transcript": "пример 😀",
+      "assistant_transcript": "fixture reply"
+    },
+    "expected": {
+      "complete": true,
+      "duration": 1.543125,
+      "tracks": [
+        {
+          "name": "caller",
+          "label": "Собеседник",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/fixture%2Fmessage%20%C3%BC/caller",
+          "duration": 1.543125,
+          "transcript": "пример 😀"
+        },
+        {
+          "name": "assistant",
+          "label": "ИИ",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/fixture%2Fmessage%20%C3%BC/assistant",
+          "duration": 1.543125,
+          "transcript": "fixture reply"
+        }
+      ]
+    }
+  },
+  {
+    "id": "matrix-exact-event",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "matrix:fixture",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "matrixcall-archive-fixture",
+      "source": "matrix:fixture",
+      "direction": "system",
+      "body": "Запись входящего звонка Matrix",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": {
+      "complete": true,
+      "rate": 8000,
+      "caller_frames": 12345,
+      "assistant_frames": 5000,
+      "caller_transcript": "пример 😀",
+      "assistant_transcript": ""
+    },
+    "expected": {
+      "complete": false,
+      "duration": 1.543125,
+      "tracks": [
+        {
+          "name": "caller",
+          "label": "Собеседник",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/matrixcall-archive-fixture/caller",
+          "duration": 1.543125,
+          "transcript": "пример 😀"
+        },
+        {
+          "name": "assistant",
+          "label": "ИИ",
+          "url": "/v1/conversations/fixture%2Fcaf%C3%A9%20%2B/call-audio/matrixcall-archive-fixture/assistant",
+          "duration": 0.625,
+          "transcript": ""
+        }
+      ]
+    }
+  },
+  {
+    "id": "matrix-wrong-body",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "matrix:fixture",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "matrixcall-archive-fixture",
+      "source": "matrix:fixture",
+      "direction": "system",
+      "body": "fixture",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": null,
+    "expected": null
+  },
+  {
+    "id": "matrix-without-prefix",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "matrix:fixture",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "matrix:fixture",
+      "direction": "system",
+      "body": "Запись входящего звонка Matrix",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": null,
+    "expected": null
+  },
+  {
+    "id": "other-source",
+    "conversation": {
+      "id": "fixture/café +",
+      "source": "sms",
+      "account_ref": "fixture-a",
+      "peer_id": "fixture-p"
+    },
+    "message": {
+      "message_id": "fixture/message ü",
+      "source": "sms",
+      "direction": "system",
+      "body": "Звонок завершён",
+      "sender": "fixture-sender",
+      "other_field": "immutable"
+    },
+    "metadata": null,
+    "expected": null
+  }
+]
