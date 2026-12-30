@@ -170,6 +170,20 @@ fn revalidation_refuses_other_fact_before_sql_and_removed_current_attachment() {
     let no_schema = ReadStore {
         connection: Connection::open_in_memory().unwrap(),
     };
+    let other_store = fixture();
+    // Same exact fact and identical fictional rows in another store still
+    // cannot revalidate a candidate from the original opened store.
+    assert!(matches!(
+        other_store.revalidate_indexed_exact_attachment(&fact, &candidate),
+        Err(ExactAttachmentError::NotAuthorized)
+    ));
+    assert!(matches!(
+        no_schema.revalidate_indexed_exact_attachment(&fact, &candidate),
+        Err(ExactAttachmentError::NotAuthorized)
+    ));
+    assert!(store
+        .revalidate_indexed_exact_attachment(&fact, &candidate)
+        .unwrap());
     // These are rejected before attempting even a missing-table query. The
     // locator cannot be paired with another owner's mask, wider scope, changed
     // query or a merely equal-looking independently assembled admission.

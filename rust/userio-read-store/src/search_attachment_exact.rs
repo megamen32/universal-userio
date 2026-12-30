@@ -45,14 +45,15 @@ pub(crate) struct VerifiedAttachmentRead<'a, 'r> {
     offset: i64,
 }
 
-/// Preserve the exact admitted fact together with the metadata locator.
-/// A separately assembled fact cannot be substituted even when fields match.
-pub(crate) struct ScopedExactAttachmentCandidate<'f, 'a, 'r> {
+/// Preserve the exact admitted fact and opened store with the locator.
+/// Neither a separately assembled fact nor another store may substitute it.
+pub(crate) struct ScopedExactAttachmentCandidate<'s, 'f, 'a, 'r> {
+    store: &'s ReadStore,
     fact: &'f VerifiedAttachmentRead<'a, 'r>,
     locator: ExactTextCandidate,
 }
 
-impl ScopedExactAttachmentCandidate<'_, '_, '_> {
+impl ScopedExactAttachmentCandidate<'_, '_, '_, '_> {
     pub(crate) fn locator(&self) -> &ExactTextCandidate {
         &self.locator
     }
@@ -95,26 +96,30 @@ fn valid(value: &str, max_chars: usize) -> bool {
 }
 
 impl ReadStore {
-    pub(crate) fn indexed_exact_attachment_page<'f, 'a, 'r>(
-        &self,
+    pub(crate) fn indexed_exact_attachment_page<'s, 'f, 'a, 'r>(
+        &'s self,
         fact: &'f VerifiedAttachmentRead<'a, 'r>,
-    ) -> Result<Vec<ScopedExactAttachmentCandidate<'f, 'a, 'r>>, ExactAttachmentError> {
+    ) -> Result<Vec<ScopedExactAttachmentCandidate<'s, 'f, 'a, 'r>>, ExactAttachmentError> {
         Ok(self
             .attachment_matches(fact, None)?
             .into_iter()
-            .map(|locator| ScopedExactAttachmentCandidate { fact, locator })
+            .map(|locator| ScopedExactAttachmentCandidate {
+                store: self,
+                fact,
+                locator,
+            })
             .collect())
     }
 
-    /// Revalidation must consume the very same immutable admitted fact.
+    /// Revalidation must consume the same opened store and immutable fact.
     /// A changed identity or removed indexed attachment is omitted; no
     /// separate capability/scope/query assertion, file fetch or backfill.
     pub(crate) fn revalidate_indexed_exact_attachment<'a, 'r>(
         &self,
         fact: &VerifiedAttachmentRead<'a, 'r>,
-        candidate: &ScopedExactAttachmentCandidate<'_, 'a, 'r>,
+        candidate: &ScopedExactAttachmentCandidate<'_, '_, 'a, 'r>,
     ) -> Result<bool, ExactAttachmentError> {
-        if !std::ptr::eq(fact, candidate.fact) {
+        if !std::ptr::eq(self, candidate.store) || !std::ptr::eq(fact, candidate.fact) {
             return Err(ExactAttachmentError::NotAuthorized);
         }
         Ok(!self
