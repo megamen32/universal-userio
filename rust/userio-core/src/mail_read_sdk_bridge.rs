@@ -50,7 +50,7 @@ pub(crate) fn read_email_sdk<E: EmailReadEffects<Date = String>>(
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum GmailSdkPollError<E> {
+pub enum GmailSdkPollError<E> {
     Unbound,
     Poll(GmailPollError<E>),
 }
