@@ -6,18 +6,18 @@
 use crate::{search_distance::fts_terms, search_provider_link::python312_alnum};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct PreparedSearchTerms<'a> {
-    pub(crate) text: &'a str,
-    pub(crate) tokens: Vec<&'a str>,
-    pub(crate) exact_match: String,
-    pub(crate) fuzzy_match: String,
+pub struct PreparedSearchTerms<'a> {
+    pub text: &'a str,
+    pub tokens: Vec<&'a str>,
+    pub exact_match: String,
+    pub fuzzy_match: String,
 }
 
 impl PreparedSearchTerms<'_> {
     /// Valid all-short legacy queries still need a separately verified bounded
     /// unindexed read. The current indexed-only consumer must refuse that
     /// unsupported path, not convert it to no results.
-    pub(crate) fn requires_unindexed(&self) -> bool {
+    pub fn requires_unindexed(&self) -> bool {
         self.exact_match.is_empty()
     }
 }
@@ -26,7 +26,7 @@ impl PreparedSearchTerms<'_> {
 /// normalized lexical string (word tokens separated by a single ASCII space).
 /// Only validate the relevant prefix: the old route discards everything past
 /// its 256 Unicode scalar limit, possibly leaving a trailing separator.
-pub(crate) fn prepare_normalized_query(
+pub fn prepare_normalized_query(
     normalized: &str,
 ) -> Result<Option<PreparedSearchTerms<'_>>, &'static str> {
     let end = normalized.char_indices().nth(256).map(|(index, _)| index);

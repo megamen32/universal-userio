@@ -12,32 +12,32 @@ use crate::{
 };
 use serde_json::Value;
 
-pub(crate) struct SearchHitRow<'a> {
-    pub(crate) source: &'a str,
-    pub(crate) account_ref: &'a str,
-    pub(crate) conversation_id: &'a str,
-    pub(crate) message_id: &'a str,
-    pub(crate) peer_id: &'a str,
-    pub(crate) conversation_kind: &'a str,
-    pub(crate) direction: &'a str,
-    pub(crate) sender: &'a str,
-    pub(crate) sender_name: &'a str,
-    pub(crate) display_name: &'a str,
-    pub(crate) received_at: f64,
-    pub(crate) provider_thread_id: &'a str,
-    pub(crate) provider_reply_to: &'a str,
-    pub(crate) routing: Routing<'a>,
-    pub(crate) body: &'a str,
-    pub(crate) match_type: &'a str,
-    pub(crate) score: f64,
-    pub(crate) trusted_base_url: &'a str,
-    pub(crate) peer_username: &'a str,
+pub struct SearchHitRow<'a> {
+    pub source: &'a str,
+    pub account_ref: &'a str,
+    pub conversation_id: &'a str,
+    pub message_id: &'a str,
+    pub peer_id: &'a str,
+    pub conversation_kind: &'a str,
+    pub direction: &'a str,
+    pub sender: &'a str,
+    pub sender_name: &'a str,
+    pub display_name: &'a str,
+    pub received_at: f64,
+    pub provider_thread_id: &'a str,
+    pub provider_reply_to: &'a str,
+    pub routing: Routing<'a>,
+    pub body: &'a str,
+    pub match_type: &'a str,
+    pub score: f64,
+    pub trusted_base_url: &'a str,
+    pub peer_username: &'a str,
 }
 
 /// Display-only projection. Refuse unsupported HTML instead of showing the
 /// raw markup or trying another implementation; non-finite numeric values
 /// likewise cannot produce partial public JSON.
-pub(crate) fn prepare_and_project_search_hit(row: SearchHitRow<'_>) -> Result<Value, &'static str> {
+pub fn prepare_and_project_search_hit(row: SearchHitRow<'_>) -> Result<Value, &'static str> {
     let snippet = prepare_native_search_snippet(channel(row.source), row.body)
         .map_err(|_| "unsupported_search_html")?;
     let score = prepare_search_score(row.score)?;
