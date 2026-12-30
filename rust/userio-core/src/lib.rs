@@ -56,6 +56,9 @@ mod connector_capabilities;
 // Private comparison stage; trusted integration remains unbound.
 #[allow(dead_code)]
 mod configured_auth_match;
+// Unactivated inbound configured-credential match and route contract.
+#[allow(dead_code)]
+mod inbound_auth_contract;
 pub mod contact_projection;
 mod context_budget;
 mod draft_formatting;

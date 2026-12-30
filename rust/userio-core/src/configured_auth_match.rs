@@ -27,7 +27,7 @@ pub(crate) enum ProxyRouteEligibility {
     Denied,
 }
 
-fn compare_ascii(presented: &str, expected: &str) -> Result<bool, ConfiguredAuthMatchError> {
+pub(super) fn compare_ascii(presented: &str, expected: &str) -> Result<bool, ConfiguredAuthMatchError> {
     if !presented.is_ascii() || !expected.is_ascii() {
         return Err(ConfiguredAuthMatchError::NonAsciiComparison);
     }
