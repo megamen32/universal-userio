@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -260,6 +261,61 @@ def test_inbound_credential_is_account_and_room_bound(tmp_path):
                 assert 'stop_drained=true' in stdout
                 state=run_fixture('sequence-inspect',guarded_root).stdout
                 assert 'stream_pts=12' in state and 'stream_qts=1' in state
+                # Ownership handover under the same receipt barrier: the coordinator may only
+                # release the guarded consumer after its receipt, then prove candidate and
+                # rollback readback through the connector admission read.
+                handover_binary = os.environ['USERIO_HANDOVER_FIXTURE']
+                handover_root = tmp_path / 'handover-state'
+                handover_root.mkdir(mode=0o700)
+                assert run_fixture('sequence-seed', handover_root).returncode == 0
+                (handover_root / 'token').write_text('synthetic')
+                for name in ('old', 'candidate', 'bad'):
+                    with sqlite3.connect(handover_root / f'{name}.sqlite') as handover_db:
+                        handover_db.executescript("""
+                            CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,enabled INTEGER);
+                            CREATE TABLE conversations(user_id TEXT,id TEXT,account_ref TEXT,source TEXT);
+                            CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at TEXT,seen_at TEXT,edited_at TEXT,provider_read INTEGER,provider_reply_to TEXT,provider_thread_id TEXT,deleted_at TEXT);
+                            CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER,kind TEXT,content_type TEXT,filename TEXT,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,transcript TEXT,transcription_status TEXT,transcription_model TEXT);
+                            INSERT INTO provider_accounts VALUES('synthetic','telegram:123','telegram',1,1);
+                            INSERT INTO conversations VALUES('synthetic','room','telegram:123','telegram');
+                        """)
+                        handover_db.execute('INSERT INTO messages(user_id,source,message_id,conversation_id,body) VALUES(?,?,?,?,?)', ('synthetic','telegram','fixture','room',name))
+                        if name == 'bad': handover_db.execute('UPDATE provider_accounts SET can_read=0')
+                receipt_entered.clear()
+                release_receipt.clear()
+                handover = subprocess.Popen([handover_binary, str(handover_root), 'receipt-barrier', binary,
+                                             str(observer.server_port), str(secret), rust_chat],
+                                            cwd=Path(__file__).parents[1] / 'connectors' / 'telegram-grammers',
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                handover_requested = threading.Event()
+                handover_completed = threading.Event()
+                transition_started = threading.Event()
+                handover_output = []
+                def read_handover():
+                    for line in handover.stdout:
+                        handover_output.append(line)
+                        if 'stop_requested=true' in line: handover_requested.set()
+                        if 'stop_completed=true' in line: handover_completed.set()
+                        if 'transition_started=true' in line: transition_started.set()
+                handover_reader = threading.Thread(target=read_handover)
+                handover_reader.start()
+                try:
+                    assert receipt_entered.wait(5), 'guarded consumer did not reach receipt'
+                    assert handover_requested.wait(5), 'actual stop not requested'
+                    assert transition_started.wait(5), 'coordinator did not start transition'
+                    assert not handover_completed.wait(1), 'actual stop acknowledged before receipt'
+                    assert handover.poll() is None, 'stop completed before receipt'
+                    contender = run_fixture('sequence', handover_root)
+                    assert contender.returncode != 0, 'owner released before receipt'
+                finally:
+                    release_receipt.set()
+                handover.wait(timeout=10)
+                handover_reader.join(timeout=5)
+                handover_stdout = ''.join(handover_output)
+                assert handover.returncode == 0, (handover_stdout, handover.stderr.read())
+                assert 'stop_drained=true' in handover_stdout
+                assert 'candidate_read=true' in handover_stdout, handover_stdout
+                assert 'rollback_read=true' in handover_stdout, handover_stdout
                 substitute[0]=None
                 cancel_root=tmp_path / 'guarded-cancel-state'
                 cancel_root.mkdir(mode=0o700)
