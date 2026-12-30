@@ -105,6 +105,7 @@ mod matrix_yandex_adapter_commands;
 mod mail_read_sdk_bridge;
 pub mod native_email_read;
 pub mod native_himalaya_read;
+pub mod native_himalaya_sender;
 pub mod draft_edit_transition;
 pub mod draft_rejection_transition;
 mod delivery_command;

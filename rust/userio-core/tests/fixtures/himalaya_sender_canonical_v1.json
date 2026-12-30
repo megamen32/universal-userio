@@ -1,0 +1,83 @@
+{
+  "accepted": [
+    {
+      "input": "",
+      "expected": null
+    },
+    {
+      "input": " \t\r\n ",
+      "expected": null
+    },
+    {
+      "input": "fixture@example.invalid",
+      "expected": "fixture@example.invalid"
+    },
+    {
+      "input": " fixture@example.invalid\t",
+      "expected": "fixture@example.invalid"
+    },
+    {
+      "input": "почта@пример.рф",
+      "expected": "почта@пример.рф"
+    },
+    {
+      "input": "é@example.invalid",
+      "expected": "é@example.invalid"
+    },
+    {
+      "input": "Фикстура 🚀 <почта@пример.рф>",
+      "expected": "почта@пример.рф"
+    },
+    {
+      "input": "李雷 <用户@例子.测试>",
+      "expected": "用户@例子.测试"
+    },
+    {
+      "input": "\tФикстура 🚀\t<почта@пример.рф>\t",
+      "expected": "почта@пример.рф"
+    },
+    {
+      "input": " < fixture@example.invalid > ",
+      "expected": "fixture@example.invalid"
+    },
+    {
+      "input": "A<fixture@example.invalid>",
+      "expected": "fixture@example.invalid"
+    },
+    {
+      "input": "Fixture <fixture+one@example.invalid>",
+      "expected": "fixture+one@example.invalid"
+    },
+    {
+      "input": "Dr. O'Neil <a.b-c_d@example.invalid>",
+      "expected": "a.b-c_d@example.invalid"
+    },
+    {
+      "input": "a!#$%&'*+-/=?^_`{|}~@example.invalid",
+      "expected": "a!#$%&'*+-/=?^_`{|}~@example.invalid"
+    },
+    {
+      "input": "Fixture@LOCALHOST",
+      "expected": "Fixture@LOCALHOST"
+    }
+  ],
+  "unsupported": [
+    "first@example.invalid, second@example.invalid",
+    "Group: first@example.invalid;",
+    "\"Last, First\" <fixture@example.invalid>",
+    "A(comment) <fixture@example.invalid>",
+    "\"a b\"@example.invalid",
+    "bad..local@example.invalid",
+    "fixture@[127.0.0.1]",
+    "nonsense",
+    "@example.invalid",
+    "fixture@",
+    "fixture@example.invalid\n",
+    "fixture@-example.invalid",
+    "fixture@example..invalid",
+    "fixture@ example.invalid",
+    " ",
+    "Label‮ <fixture@example.invalid>",
+    "fixture@example.invalid <other@example.invalid>"
+  ]
+}
