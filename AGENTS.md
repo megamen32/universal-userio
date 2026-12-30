@@ -75,6 +75,8 @@ regenerate the documentation site with the existing builder after guide edits.
 6. Руководитель передаёт это правило каждому уже назначенному голосовому/уведомительному исполнителю и включает его в существующий TEST_ACCESS/план приёмки. Доказательство приёмки: тестовые Matrix-участники и квитанция; реальных телефонных наборов/уведомлений владельцу ноль.
 <!-- owner-rule:no-personal-phone-tests:2026-10-23:end -->
 
-## Owner requirements go to WISHES.md
+## Owner requirements go to the herder tree
 
-When you hear an owner requirement about this project, add it to [WISHES.md](WISHES.md) in the same turn and get the commit onto the default branch. Put your own proposals in the separate section of that file, with the author name. The repository is public: no secrets, addresses or personal details. The roadmap is built from this file.
+When you hear an owner requirement about this project, file it in the shared list of herder (agent-herder) in the same turn: \`goal_set\` with \`topic: "universal-userio"\`, \`parent\` if the topic has a goal, and \`gain: "owner"\`; the first line of \`text\` is their own words with the date and link. Work that is put off always gets a \`due\` date. File your own proposals the same way, without \`gain\`. There is no separate file of wishes any more. The repository is public: no secrets, addresses or personal details.
+
+If UserIO is inconvenient or broken for agents, repair it yourself instead of asking the owner or working around it.
