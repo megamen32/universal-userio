@@ -16,7 +16,8 @@ import pytest
 from universal_userio.rust_core_binding import (
     CoreBindingError, configured_read_evaluator, evaluate_batch, native_batch_evaluator_for,
 )
-from universal_userio.search import FUZZY_PAGE, _distance, _fuzzy_score, normalize
+from universal_userio.search import (FUZZY_PAGE, _distance, _fuzzy_score,
+                                     _query_native_fuzzy_score, normalize)
 
 
 N = 1000
@@ -53,19 +54,28 @@ def make_pages():
     return [rows[i:i + FUZZY_PAGE] for i in range(0, len(rows), FUZZY_PAGE)]
 
 
+def make_unique_pages():
+    # Same row eligibility and query, but a unique candidate of a relevant
+    # lexical length in every row. No repeated-result fixture advantage.
+    return [[(row_id, conversation, normalize(f"маек архипелаг café з{row_id:04d}"))
+             for row_id, conversation, _ in page] for page in make_pages()]
+
+
 def eligible(page):
     return [(row_id, text) for row_id, conversation, text in page
             if row_id not in SEEN and conversation not in EXACT_CONVERSATIONS]
 
 
-def row_scores(pages, evaluator=None):
+def row_scores(pages, evaluator=None, *, use_query_cache=False):
     # One fresh Python cache per query, shared across all four pages, as in
     # search_conversations. No warming persists between timed queries.
     near = lru_cache(maxsize=32768)(_distance)
+    native_score = _query_native_fuzzy_score(evaluator) if use_query_cache else None
     scores = []
     for page in pages:
         for row_id, text in eligible(page):
-            score = _fuzzy_score(TOKENS, text, text.split(), evaluator=evaluator, near=near)
+            score = _fuzzy_score(TOKENS, text, text.split(), evaluator=evaluator,
+                                 near=near, native_score=native_score)
             scores.append((row_id, score))
     return scores, near.cache_info()
 
@@ -176,14 +186,25 @@ def test_page_search_parity_and_diagnostic_medians(monkeypatch, capsys):
     pages = make_pages()
     expected, cache = row_scores(pages)
     assert row_scores(pages, selected)[0] == expected
+    assert row_scores(pages, selected, use_query_cache=True)[0] == expected
     assert diagnostic_batch_scores(pages, companion) == expected
 
+    unique = make_unique_pages()
+    unique_expected, _ = row_scores(unique)
+    assert row_scores(unique, selected)[0] == unique_expected
+    assert row_scores(unique, selected, use_query_cache=True)[0] == unique_expected
     cases = (
         ("PythonCachedRow", lambda: row_scores(pages)),
-        ("RustSelectedRow", lambda: row_scores(pages, selected)),
+        ("RustSelectedRow", lambda: row_scores(pages, selected, use_query_cache=True)),
+        ("RustUncachedRowDiagnostic", lambda: row_scores(pages, selected)),
         ("RustUnselectedPageBatchDiagnostic", lambda: diagnostic_batch_scores(pages, companion)),
     )
     results = rotated_medians(cases)
+    unique_results = rotated_medians((
+        ("PythonCachedRow", lambda: row_scores(unique)),
+        ("RustSelectedRow", lambda: row_scores(unique, selected, use_query_cache=True)),
+        ("RustUncachedRowDiagnostic", lambda: row_scores(unique, selected)),
+    ))
     with capsys.disabled():
         print(f"fuzzy page diagnostic: {N} candidates, {len(expected)} eligible, "
               f"{len(pages)} pages; Python cache hits={cache.hits}, misses={cache.misses}; "
@@ -191,3 +212,111 @@ def test_page_search_parity_and_diagnostic_medians(monkeypatch, capsys):
         print("fuzzy page timings " + " ".join(
             f"{name}={middle:.3f}ms[{low:.3f},{high:.3f}]"
             for name, (middle, low, high) in results.items()))
+        print("fuzzy unique timings " + " ".join(
+            f"{name}={middle:.3f}ms[{low:.3f},{high:.3f}]"
+            for name, (middle, low, high) in unique_results.items()))
+
+
+def test_query_memo_reuses_only_complete_validated_payloads_and_fixed_evaluator():
+    from universal_userio.search import _query_native_fuzzy_score
+    calls = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        calls.append(request["input"])
+        # Deterministic output fixture; compiled scorer parity is tested separately.
+        return json.dumps({"version": 1, "request_id": request["request_id"],
+                           "ok": True, "result": {"score": 1}}).encode()
+
+    memo = _query_native_fuzzy_score(evaluate)
+    assert memo(evaluate, ("alpha", "beta"), (False, True), ("alpah",)) == 1
+    assert memo(evaluate, ("alpha", "beta"), (False, True), ("alpah",)) == 1
+    assert len(calls) == 1
+    # Include token order, exact flags, and candidate payload in the key.
+    assert memo(evaluate, ("beta", "alpha"), (True, False), ("alpah",)) == 1
+    assert memo(evaluate, ("alpha", "beta"), (False, False), ("alpah",)) == 1
+    assert memo(evaluate, ("alpha", "beta"), (False, True), ("alpaa",)) == 1
+    assert len(calls) == 4
+    with pytest.raises(CoreBindingError):
+        memo(lambda _: b"", ("alpha", "beta"), (False, True), ("alpah",))
+    # A new query receives a fresh memo, even for the same selected evaluator.
+    second = _query_native_fuzzy_score(evaluate)
+    assert second(evaluate, ("alpha", "beta"), (False, True), ("alpah",)) == 1
+    assert len(calls) == 5
+
+
+def test_query_memo_never_caches_failed_response_and_bypasses_large_keys():
+    from universal_userio.search import _query_native_fuzzy_score
+    calls = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        calls.append(request)
+        return json.dumps({"version": 1, "request_id": request["request_id"],
+                           "ok": True, "result": {"score": 0 if len(calls) == 1 else 1}}).encode()
+
+    memo = _query_native_fuzzy_score(evaluate)
+    args = (("alpha",), (False,), ("alpah",))
+    with pytest.raises(CoreBindingError):
+        memo(evaluate, *args)
+    assert memo(evaluate, *args) == 1
+    assert memo(evaluate, *args) == 1
+    assert len(calls) == 2
+    large = tuple(f"a{i:04d}" for i in range(65))
+    assert memo(evaluate, ("alpha",), (False,), large) == 1
+    assert memo(evaluate, ("alpha",), (False,), large) == 1
+    assert len(calls) == 4
+
+def test_query_memo_reuses_repeated_rows_but_not_unique_prepared_payloads():
+    calls = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        calls.append(request["input"])
+        return json.dumps({"version": 1, "request_id": request["request_id"],
+                           "ok": True, "result": {"score": None}}).encode()
+
+    pages = make_pages()
+    uncached, _ = row_scores(pages, evaluate)
+    eligible_count = len(uncached)
+    assert eligible_count == len(calls) == 934
+    calls.clear()
+    cached, _ = row_scores(pages, evaluate, use_query_cache=True)
+    assert cached == uncached
+    expected_keys = {json.dumps(prepared_input(text), sort_keys=True)
+                     for page in pages for _, text in eligible(page)}
+    assert len(calls) == len(expected_keys) == 13
+
+    unique = make_unique_pages()
+    calls.clear()
+    unique_uncached, _ = row_scores(unique, evaluate)
+    assert len(calls) == eligible_count
+    calls.clear()
+    unique_cached, _ = row_scores(unique, evaluate, use_query_cache=True)
+    assert unique_cached == unique_uncached
+    assert len(calls) == eligible_count  # distinct payloads must not alias
+
+
+def test_query_memo_is_bounded_and_native_exceptions_remain_fail_closed():
+    calls = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        calls.append(request["input"])
+        if len(calls) == 1:
+            raise RuntimeError("synthetic native failure")
+        return json.dumps({"version": 1, "request_id": request["request_id"],
+                           "ok": True, "result": {"score": None}}).encode()
+
+    memo = _query_native_fuzzy_score(evaluate)
+    first = (("alpha",), (False,), ("a0000",))
+    with pytest.raises(CoreBindingError):
+        memo(evaluate, *first)
+    assert memo(evaluate, *first) is None
+    assert memo(evaluate, *first) is None
+    assert len(calls) == 2  # success, including None, is reusable; failure is not
+    for i in range(1, 257):
+        assert memo(evaluate, ("alpha",), (False,), (f"a{i:04d}",)) is None
+    assert len(calls) == 258
+    assert memo(evaluate, *first) is None
+    assert len(calls) == 259  # oldest of 257 entries evicted from the 256-entry bound

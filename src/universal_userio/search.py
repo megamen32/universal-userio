@@ -292,8 +292,47 @@ def _distance(a: str, b: str, maximum: int, *, evaluator=None) -> int:
     return previous[-1]
 
 
+def _validated_native_fuzzy_score(evaluator, tokens, exact, candidates) -> int | None:
+    result = evaluate_result(evaluator, "search.fuzzy_score",
+                             {"tokens": list(tokens), "exact": list(exact),
+                              "words": list(candidates)})
+    if type(result) is not dict or set(result) != {"score"}:
+        raise CoreBindingError()
+    score = result["score"]
+    if score is not None and (type(score) is not int or score <= 0
+                              or score == 99 or score > 2 * len(tokens)):
+        raise CoreBindingError()
+    return score
+
+
+def _query_native_fuzzy_score(evaluator):
+    """Reuse only strictly validated pure Rust results in one search query.
+
+    The cache is bound to the selected evaluator and complete prepared command
+    payload, after the normal scoped row selection. It never interprets scores
+    in Python, caches exceptions, or shares values between queries. Large keys
+    bypass the cache, preserving the original native validation and execution.
+    """
+    if evaluator is None:
+        return None
+
+    @lru_cache(maxsize=256)
+    def cached(tokens, exact, candidates):
+        return _validated_native_fuzzy_score(evaluator, tokens, exact, candidates)
+
+    def evaluate(current, tokens, exact, candidates):
+        if current is not evaluator:
+            raise CoreBindingError()
+        if (len(tokens) <= 128 and sum(map(len, tokens)) <= 256
+                and len(candidates) <= 64 and sum(map(len, candidates)) <= 2048):
+            return cached(tokens, exact, candidates)
+        return _validated_native_fuzzy_score(evaluator, tokens, exact, candidates)
+
+    return evaluate
+
+
 def _fuzzy_score(tokens: Sequence[str], text: str, words: Sequence[str], *,
-                 evaluator=None, near=None) -> int | None:
+                 evaluator=None, near=None, native_score=None) -> int | None:
     """Shared candidate score; Python owns the existing lexical preparation.
 
     The caller prepares normalized indexed text and its words. Only already-
@@ -306,15 +345,9 @@ def _fuzzy_score(tokens: Sequence[str], text: str, words: Sequence[str], *,
         lengths = {length for token, matched in zip(tokens, exact) if not matched
                    for length in range(max(0, len(token) - 2), len(token) + 3)}
         candidates = sorted({word for word in words if len(word) in lengths})
-        result = evaluate_result(evaluator, "search.fuzzy_score",
-                                 {"tokens": list(tokens), "exact": exact, "words": candidates})
-        if type(result) is not dict or set(result) != {"score"}:
-            raise CoreBindingError()
-        score = result["score"]
-        if score is not None and (type(score) is not int or score <= 0
-                                  or score == 99 or score > 2 * len(tokens)):
-            raise CoreBindingError()
-        return score
+        if native_score is not None:
+            return native_score(evaluator, tuple(tokens), tuple(exact), tuple(candidates))
+        return _validated_native_fuzzy_score(evaluator, tokens, exact, candidates)
 
     # REMOVE_AFTER 2027-03-31: remove the duplicate Python candidate score
     # after compiled search-ranking parity and selected core cutover.
@@ -949,12 +982,13 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                 fuzzy_args.append(fuzzy_match)
             rows=store._connection.execute(base+' WHERE '+' AND '.join(where)+' AND '+fuzzy_clause+" ORDER BY (d.kind='contact') DESC,m.received_at DESC LIMIT 5000",fuzzy_args).fetchall()
             near = lru_cache(maxsize=32768)(_distance)
+            native_score = _query_native_fuzzy_score(evaluator)
             found={}; exact_ids={str(r['conversation_id']) for r in exact}
             for r in rows:
                 cid=str(r['conversation_id'])
                 if cid in exact_ids: continue
                 score = _fuzzy_score(tokens, r['text'], r['text'].split(),
-                                     evaluator=evaluator, near=near)
+                                     evaluator=evaluator, near=near, native_score=native_score)
                 if score is None: continue
                 rank=(score,0 if r['kind']=='contact' else 1,-float(r['received_at'] or r['updated_at']))
                 if cid not in found or rank<found[cid][0]: found[cid]=(rank,dict(r))
