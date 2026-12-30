@@ -7,7 +7,7 @@
 
 use unicode_general_category::{get_general_category, GeneralCategory};
 
-fn python312_alnum(ch: char) -> bool {
+pub(crate) fn python312_alnum(ch: char) -> bool {
     use GeneralCategory::*;
     matches!(
         get_general_category(ch),
