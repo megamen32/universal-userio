@@ -265,6 +265,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/read_startup_config.rs',
     'rust/userio-read-store/src/read_startup_dependencies.rs',
     'rust/userio-read-store/src/read_state_effect.rs',
+    'rust/userio-read-store/src/draft_context_base_schema.rs',
+    'rust/userio-read-store/src/draft_context_base_schema_tests.rs',
     'rust/userio-read-store/src/reconciliation_events_base_schema.rs',
     'rust/userio-read-store/src/reconciliation_events_base_schema_tests.rs',
     'rust/userio-read-store/src/read_trusted_startup_composition.rs',
