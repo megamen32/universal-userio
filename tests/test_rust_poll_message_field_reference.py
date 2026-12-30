@@ -22,8 +22,8 @@ class FictionalTelegram(StoredChannelAdapter):
     channel = CHANNEL
 
 
-def actual_envelope(aggregate, *, ignored=()):
-    record = dict(source=CHANNEL,message_id=MESSAGE,conversation_id=CONVERSATION,
+def actual_envelope(aggregate, *, ignored=(), stored_record=None):
+    record = dict(stored_record) if stored_record is not None else dict(source=CHANNEL,message_id=MESSAGE,conversation_id=CONVERSATION,
                   received_at=1700000077,body="fixture")
     if aggregate is not None:
         record["poll"] = aggregate

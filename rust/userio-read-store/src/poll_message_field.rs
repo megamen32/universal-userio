@@ -1,8 +1,9 @@
 //! Test-only adjacent stored aggregate field for existing message-read
 //! response. No new tool/route, owner/permission construction, refresh,
 //! acknowledgement or modification. No claim that Python has a poll table.
-use super::{CanonicalProviderBinding, PollObservationEffect, PollStoreError};
+use super::{read_poll_record, CanonicalProviderBinding, PollObservationEffect, PollStoreError};
 use crate::AdmittedOwner;
+use rusqlite::Connection;
 use serde_json::{json, Value};
 
 pub(super) struct VerifiedMessageRead<'a> {
@@ -39,6 +40,10 @@ pub(super) fn read_field(
     effect: &PollObservationEffect<'_>,
     fact: &VerifiedMessageRead<'_>,
 ) -> Result<PollField, FieldError> {
+    read_field_from_snapshot(effect.connection, fact)
+}
+
+pub(super) fn check_fact(fact: &VerifiedMessageRead<'_>) -> Result<(), FieldError> {
     let scope = fact.binding.scope;
     if fact.tool != "userio.channels.read"
         || !fact.read_allowed
@@ -53,8 +58,15 @@ pub(super) fn read_field(
     {
         return Err(FieldError::Refused);
     }
-    let Some(record) = effect
-        .read(fact.owner, Some(fact.binding))
+    Ok(())
+}
+
+pub(super) fn read_field_from_snapshot(
+    connection: &Connection,
+    fact: &VerifiedMessageRead<'_>,
+) -> Result<PollField, FieldError> {
+    check_fact(fact)?;
+    let Some(record) = read_poll_record(connection, fact.owner, Some(fact.binding))
         .map_err(FieldError::Storage)?
     else {
         return Ok(PollField::NoCurrentObservation);
