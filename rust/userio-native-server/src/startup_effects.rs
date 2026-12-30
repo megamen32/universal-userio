@@ -8,7 +8,7 @@ use crate::{
     owned_child::{ChildAttachError, OwnedChild},
     worker_lifecycle::{
         OwnedWorkerHandle, RegistrationError, RejectedWorker, ReplacementTicket, StopClock,
-        WorkerGeneration, WorkerSupervisor,
+        StopOutcome, WorkerGeneration, WorkerStatus, WorkerSupervisor,
     },
 };
 use serde_json::Value;
@@ -216,12 +216,65 @@ fn start_configured_with<H: OwnedWorkerHandle, C: StopClock, U>(
     Ok(Some(spec))
 }
 
-pub(crate) fn restart_telegram<C: StopClock>(
+/// Outcomes of one poll in the existing post-start supervisor loop.
+/// These indicate process ownership only, never service or store readiness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TickState {
+    NotConfigured,
+    Waiting,
+    Backoff,
+    Restarted,
+    Stopping,
+}
+
+pub(crate) enum TickError<H, U> {
+    Poll(io::Error),
+    Unowned,
+    Unresolved,
+    Start(StartError<H, U>),
+}
+
+/// The caller retains the original admitted startup spec. Reconcile and
+/// select the exact owned generation here rather than accepting a generation
+/// from a caller. No initial launch can occur through this path.
+pub(crate) fn poll_configured_telegram<C: StopClock>(
     supervisor: &mut WorkerSupervisor<OwnedChild, C>,
-    spec: &TelegramProcessSpec,
-    generation: &WorkerGeneration,
-) -> Result<(), StartError<OwnedChild, ChildAttachError>> {
-    start_with(supervisor, spec, Some(generation), launch_telegram)
+    spec: Option<&TelegramProcessSpec>,
+) -> Result<TickState, TickError<OwnedChild, ChildAttachError>> {
+    poll_configured_with(supervisor, spec, launch_telegram)
+}
+
+fn poll_configured_with<H: OwnedWorkerHandle, C: StopClock, U>(
+    supervisor: &mut WorkerSupervisor<H, C>,
+    spec: Option<&TelegramProcessSpec>,
+    launch: impl FnOnce(&TelegramProcessSpec) -> Result<H, LaunchError<U>>,
+) -> Result<TickState, TickError<H, U>> {
+    let Some(spec) = spec else {
+        return Ok(TickState::NotConfigured);
+    };
+    let report = supervisor.reconcile().map_err(TickError::Poll)?;
+    let row = report
+        .workers
+        .into_iter()
+        .find(|row| row.id == ID)
+        .ok_or(TickError::Unowned)?;
+    if row.initial_start_pending || row.replacement_pending {
+        return Err(TickError::Unresolved);
+    }
+    let generation = row.generation.ok_or(TickError::Unowned)?;
+    match row.status {
+        WorkerStatus::NotStarted => return Err(TickError::Unowned),
+        WorkerStatus::Owned(StopOutcome::Pending { .. }) => return Ok(TickState::Waiting),
+        WorkerStatus::Owned(StopOutcome::Exited { .. }) => {}
+    }
+    // Reserve again inside start_with. The supervisor owns the backoff,
+    // start budget, stopping state, generation token and launch reservation.
+    match start_with(supervisor, spec, Some(&generation), launch) {
+        Ok(()) => Ok(TickState::Restarted),
+        Err(StartError::Registration(RegistrationError::Backoff { .. })) => Ok(TickState::Backoff),
+        Err(StartError::Registration(RegistrationError::Stopping)) => Ok(TickState::Stopping),
+        Err(error) => Err(TickError::Start(error)),
+    }
 }
 
 /// Shared real effect path, with a private fake launcher for deterministic
@@ -291,12 +344,17 @@ mod tests {
     struct State {
         exit: Cell<Option<bool>>,
         dropped: Cell<usize>,
+        reap_error: Cell<bool>,
     }
 
     struct Fake(Rc<State>);
     impl OwnedWorkerHandle for Fake {
         fn try_reap(&mut self) -> io::Result<Option<bool>> {
-            Ok(self.0.exit.get())
+            if self.0.reap_error.get() {
+                Err(io::Error::other("fictional status unavailable"))
+            } else {
+                Ok(self.0.exit.get())
+            }
         }
         fn request_graceful_stop(&mut self) -> io::Result<()> {
             panic!("no actual stop expected")
@@ -420,6 +478,105 @@ mod tests {
         assert!(matches!(chosen, Ok(Some(_))));
         assert_eq!(launch_count.get(), 1);
         assert_eq!(generation(&supervisor).number(), 1);
+    }
+
+    #[test]
+    fn acquired_worker_tick_waits_restarts_once_and_never_launches_after_stop() {
+        let (mut supervisor, clock) = supervisor();
+        let spec = spec();
+        let first = Rc::new(State::default());
+        let next = Rc::new(State::default());
+        let launches = Cell::new(0);
+        let mut launch = |_: &TelegramProcessSpec| {
+            launches.set(launches.get() + 1);
+            Ok::<_, LaunchError<()>>(Fake(next.clone()))
+        };
+        assert!(start_with(&mut supervisor, &spec, None, |_| {
+            Ok::<_, LaunchError<()>>(Fake(first.clone()))
+        })
+        .is_ok());
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, None, &mut launch),
+            Ok(TickState::NotConfigured)
+        ));
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, Some(&spec), &mut launch),
+            Ok(TickState::Waiting)
+        ));
+        first.exit.set(Some(false));
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, Some(&spec), &mut launch),
+            Ok(TickState::Backoff)
+        ));
+        clock.set(Duration::from_secs(2));
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, Some(&spec), &mut launch),
+            Ok(TickState::Backoff)
+        ));
+        assert_eq!(launches.get(), 0);
+        clock.set(Duration::from_secs(3));
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, Some(&spec), &mut launch),
+            Ok(TickState::Restarted)
+        ));
+        assert_eq!(generation(&supervisor).number(), 2);
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, Some(&spec), &mut launch),
+            Ok(TickState::Waiting)
+        ));
+        assert_eq!(launches.get(), 1);
+        next.exit.set(Some(false));
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, Some(&spec), &mut launch),
+            Ok(TickState::Backoff)
+        ));
+        clock.set(Duration::from_secs(6));
+        supervisor.request_shutdown();
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, Some(&spec), &mut launch),
+            Ok(TickState::Stopping)
+        ));
+        assert_eq!(launches.get(), 1);
+    }
+
+    #[test]
+    fn configured_but_not_acquired_worker_does_not_infer_initial_launch() {
+        let (mut supervisor, _) = supervisor();
+        let result = poll_configured_with(
+            &mut supervisor,
+            Some(&spec()),
+            |_| -> Result<Fake, LaunchError<()>> { panic!("no registration proof") },
+        );
+        assert!(matches!(result, Err(TickError::Unowned)));
+    }
+
+    #[test]
+    fn uncertain_worker_reconciliation_cannot_launch_a_new_generation() {
+        let (mut supervisor, clock) = supervisor();
+        let spec = spec();
+        let first = Rc::new(State::default());
+        let forbidden = |_: &TelegramProcessSpec| -> Result<Fake, LaunchError<()>> {
+            panic!("uncertain ownership must not launch")
+        };
+        assert!(supervisor.reserve_initial(ID).is_ok());
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, Some(&spec), forbidden),
+            Err(TickError::Unresolved)
+        ));
+        assert!(supervisor.resolve_initial_failure(ID).is_ok());
+        assert!(start_with(&mut supervisor, &spec, None, |_| {
+            Ok::<_, LaunchError<()>>(Fake(first.clone()))
+        })
+        .is_ok());
+        first.exit.set(Some(false));
+        first.reap_error.set(true);
+        clock.set(Duration::from_secs(30));
+        assert!(matches!(
+            poll_configured_with(&mut supervisor, Some(&spec), forbidden),
+            Err(TickError::Poll(_))
+        ));
+        assert_eq!(generation(&supervisor).number(), 1);
+        assert_eq!(first.dropped.get(), 0);
     }
 
     #[test]
