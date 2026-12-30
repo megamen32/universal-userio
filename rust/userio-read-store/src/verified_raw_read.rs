@@ -1,0 +1,369 @@
+//! Private composition of already-authorized raw GET target, exact typed
+//! owner admission, canonical parser and existing internal read adapter.
+//! No public listener, credential inspection, principal validation or new
+//! grant. Actual authority and service effects remain mandatory.
+
+use crate::{
+    owner_read_router::{ConversationListEffects, OwnerGetReply},
+    phone_history_handler::PhoneHistoryEffects,
+    private_read_http::{serve_private_read, CanonicalReadRequest, OwnerRouteDependencies},
+    private_read_target::{parse_read_target, ReadTargetError},
+    runtime_identity::RuntimeIdentity,
+    verified_read_admission::{VerifiedReadAdmission, VerifiedReadDecision},
+};
+use serde_json::json;
+
+/// One immutable raw request binding from the existing authority. The caller
+/// must supply the actual existing verified decision for these exact received
+/// strings, not manufacture it from request text. This wrapper cannot
+/// construct an owner or capability; it only binds the existing typed fact.
+pub(crate) struct VerifiedRawReadFact<'a, 'r> {
+    method: &'r str,
+    raw_target: &'r str,
+    decision: VerifiedReadDecision<'a, 'r>,
+}
+
+impl<'a, 'r> VerifiedRawReadFact<'a, 'r> {
+    pub(crate) fn from_existing_authority(
+        method: &'r str,
+        raw_target: &'r str,
+        decision: VerifiedReadDecision<'a, 'r>,
+    ) -> Self {
+        Self {
+            method,
+            raw_target,
+            decision,
+        }
+    }
+}
+
+fn error(status: u16, reason: &str) -> OwnerGetReply {
+    OwnerGetReply::Handled {
+        status,
+        body: json!({"error":reason}),
+    }
+}
+
+/// Execute one internal request, using the existing stores/effects without
+/// introducing a second admission mechanism. Missing/unsupported authority
+/// never triggers parsing or a store read. An exact raw binding is consumed
+/// once, then the existing adapter performs its exact decoded route checks.
+/// Runtime metadata still has no query-dependent selection. Existing per-store
+/// snapshots/effects are untouched; no cross-effect atomicity claim is made.
+pub(crate) fn serve_verified_raw_read<'a, 'r, L, P>(
+    method: &str,
+    raw_target: &str,
+    fact: Option<VerifiedRawReadFact<'a, 'r>>,
+    owner_dependencies: Option<OwnerRouteDependencies<'_, L, P>>,
+    identity: Option<&RuntimeIdentity>,
+) -> OwnerGetReply
+where
+    L: ConversationListEffects,
+    P: PhoneHistoryEffects,
+{
+    // Same private adapter method restriction; this is only a GET composition.
+    if method != "GET" {
+        return error(405, "method not allowed");
+    }
+    let Some(fact) = fact else {
+        return error(503, "read service unavailable");
+    };
+    if fact.method != method || fact.raw_target != raw_target {
+        return error(403, "forbidden");
+    }
+    let admission = match VerifiedReadAdmission::from_verified(fact.decision) {
+        Ok(admission) => admission,
+        Err(refusal) => return refusal,
+    };
+    let parsed = match parse_read_target(raw_target) {
+        Ok(parsed) => parsed,
+        Err(ReadTargetError::InvalidTarget) => return error(400, "invalid request target"),
+        Err(ReadTargetError::TooLong) => return error(414, "request target too long"),
+    };
+    let pairs = parsed.query_pairs();
+    let request = match CanonicalReadRequest::from_parts(method, parsed.path, &pairs) {
+        Ok(request) => request,
+        Err(_) => return error(400, "invalid request target"),
+    };
+    serve_private_read(request, Some(&admission), owner_dependencies, identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        conversations::ConversationListRow,
+        owner_read_router::{ListEffectError, ListRowEnrichment},
+        phone_history_handler::{PhoneAudioOutput, PhoneHistoryEffectError},
+        verified_read_admission::{
+            VerifiedCapabilityMask, VerifiedOuterRefusal, VerifiedOwnerTarget,
+        },
+        AdmittedOwner, ReadStore,
+    };
+    use rusqlite::Connection;
+    use serde_json::Value;
+    use std::cell::Cell;
+
+    struct Effects {
+        list_calls: Cell<u32>,
+        policy: Value,
+    }
+
+    impl ConversationListEffects for Effects {
+        fn complete_list(
+            &self,
+            owner: &AdmittedOwner<'_>,
+            rows: &[ConversationListRow],
+        ) -> Result<Vec<ListRowEnrichment>, ListEffectError> {
+            // External policy work is deliberately a synthetic effect only;
+            // the actual scoped store rows and admission are exercised.
+            assert_eq!(owner.user_id(), "fixture-a");
+            self.list_calls.set(self.list_calls.get() + 1);
+            Ok(rows
+                .iter()
+                .map(|row| {
+                    assert_eq!(row.id, "same");
+                    ListRowEnrichment {
+                        conversation_id: row.id.clone(),
+                        placeholder_replacement: Some("actual fixture text 😀".into()),
+                        analysis_policy: self.policy.clone(),
+                    }
+                })
+                .collect())
+        }
+    }
+
+    impl PhoneHistoryEffects for Effects {
+        fn complete_conversation_and_audio(
+            &self,
+            _: &AdmittedOwner<'_>,
+            _: &str,
+            _: &[Value],
+        ) -> Result<Vec<PhoneAudioOutput>, PhoneHistoryEffectError> {
+            panic!("list route must not touch the phone effect")
+        }
+    }
+
+    fn mask(read: bool) -> VerifiedCapabilityMask {
+        VerifiedCapabilityMask {
+            read,
+            send: false,
+            download: false,
+        }
+    }
+
+    fn no_dependencies() -> Option<OwnerRouteDependencies<'static, Effects, Effects>> {
+        None
+    }
+
+    #[test]
+    fn exact_old_list_body_through_verified_raw_fact_and_real_store() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/private_read_http_list.json"
+        ))
+        .unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../tests/fixtures/private_read_http_list.sql"))
+            .unwrap();
+        let store = ReadStore { connection: db };
+        let case = &fixture["cases"][0];
+        let raw = format!(
+            "{}?{}",
+            fixture["route"].as_str().unwrap(),
+            case["raw_query"].as_str().unwrap()
+        );
+        // The authority's expected selection comes independently from the
+        // old Python fixture, never from our parser output.
+        let pairs: Vec<_> = case["decoded_pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p[0].as_str().unwrap(), p[1].as_str().unwrap()))
+            .collect();
+        let owner = AdmittedOwner::from_admission(case["owner"].as_str().unwrap()).unwrap();
+        let decision = VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: mask(true),
+            target: VerifiedOwnerTarget::Conversations { query: &pairs },
+        };
+        let effects = Effects {
+            list_calls: Cell::new(0),
+            policy: case["python_response"]["body"]["conversations"][0]["analysis_policy"].clone(),
+        };
+        let reply = serve_verified_raw_read(
+            "GET",
+            &raw,
+            Some(VerifiedRawReadFact::from_existing_authority(
+                "GET", &raw, decision,
+            )),
+            Some(OwnerRouteDependencies {
+                store: &store,
+                list: &effects,
+                phone: &effects,
+            }),
+            None,
+        );
+        assert_eq!(
+            reply,
+            OwnerGetReply::Handled {
+                status: 200,
+                body: case["python_response"]["body"].clone()
+            }
+        );
+        assert_eq!(effects.list_calls.get(), 1);
+    }
+
+    #[test]
+    fn missing_refused_legacy_and_raw_mismatch_precede_parsing() {
+        let malformed = "//invalid.example";
+        assert_eq!(
+            serve_verified_raw_read("GET", malformed, None, no_dependencies(), None),
+            error(503, "read service unavailable")
+        );
+        for (decision, expected) in [
+            (
+                VerifiedReadDecision::Refused(VerifiedOuterRefusal::ReadOnlyToken),
+                error(403, "read_only_token"),
+            ),
+            (
+                VerifiedReadDecision::UnsupportedLegacy,
+                error(403, "forbidden"),
+            ),
+            (
+                VerifiedReadDecision::Unavailable,
+                error(503, "read service unavailable"),
+            ),
+        ] {
+            let fact = VerifiedRawReadFact::from_existing_authority("GET", malformed, decision);
+            assert_eq!(
+                serve_verified_raw_read("GET", malformed, Some(fact), no_dependencies(), None),
+                expected
+            );
+        }
+        let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+        let pairs = [("source", "telegram")];
+        let direct = || VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: mask(true),
+            target: VerifiedOwnerTarget::Conversations { query: &pairs },
+        };
+        // Same decoded semantics, different raw target: do not reuse authority.
+        let fact = VerifiedRawReadFact::from_existing_authority(
+            "GET",
+            "/v1/conversations?source=telegram",
+            direct(),
+        );
+        assert_eq!(
+            serve_verified_raw_read(
+                "GET",
+                "/v1/conversations?%73ource=telegram",
+                Some(fact),
+                no_dependencies(),
+                None
+            ),
+            error(403, "forbidden")
+        );
+        let fact = VerifiedRawReadFact::from_existing_authority("GET", malformed, direct());
+        assert_eq!(
+            serve_verified_raw_read("GET", malformed, Some(fact), no_dependencies(), None),
+            error(400, "invalid request target")
+        );
+        let target = "/v1/conversations?source=telegram";
+        let fact = VerifiedRawReadFact::from_existing_authority("GET", target, direct());
+        assert_eq!(
+            serve_verified_raw_read("GET", target, Some(fact), no_dependencies(), None),
+            error(503, "read service unavailable")
+        );
+    }
+
+    #[test]
+    fn exact_decoded_binding_and_capability_still_precede_store() {
+        let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+        let store = ReadStore {
+            connection: Connection::open_in_memory().unwrap(),
+        };
+        let effects = Effects {
+            list_calls: Cell::new(0),
+            policy: json!({}),
+        };
+        let deps = || {
+            Some(OwnerRouteDependencies {
+                store: &store,
+                list: &effects,
+                phone: &effects,
+            })
+        };
+        let raw = "/v1/conversations?source=mail";
+        let expected_pairs = [("source", "telegram")];
+        let decision = VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: mask(true),
+            target: VerifiedOwnerTarget::Conversations {
+                query: &expected_pairs,
+            },
+        };
+        let fact = VerifiedRawReadFact::from_existing_authority("GET", raw, decision);
+        // No schema: if a mismatched decoded binding attempted SQL, error
+        // would be 500 instead of the existing admission refusal.
+        assert_eq!(
+            serve_verified_raw_read("GET", raw, Some(fact), deps(), None),
+            error(403, "forbidden")
+        );
+        let raw = "/v1/conversations?conversation_ids=";
+        let pairs = [("conversation_ids", "")];
+        let decision = VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: mask(false),
+            target: VerifiedOwnerTarget::Conversations { query: &pairs },
+        };
+        let fact = VerifiedRawReadFact::from_existing_authority("GET", raw, decision);
+        assert_eq!(
+            serve_verified_raw_read("GET", raw, Some(fact), deps(), None),
+            error(403, "read_capability_disabled")
+        );
+        assert_eq!(effects.list_calls.get(), 0);
+    }
+
+    #[test]
+    fn runtime_metadata_keeps_its_existing_query_independent_gate() {
+        let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+        let target = "/v1/runtime?ignored=1";
+        let direct = || VerifiedReadDecision::DirectOwner {
+            owner: &owner,
+            capabilities: mask(false),
+            target: VerifiedOwnerTarget::Runtime,
+        };
+        let identity = RuntimeIdentity::default();
+        let fact = VerifiedRawReadFact::from_existing_authority("GET", target, direct());
+        assert_eq!(
+            serve_verified_raw_read(
+                "GET",
+                target,
+                Some(fact),
+                no_dependencies(),
+                Some(&identity)
+            ),
+            OwnerGetReply::Handled {
+                status: 200,
+                body: identity.public_fields()
+            }
+        );
+        let fact = VerifiedRawReadFact::from_existing_authority("GET", target, direct());
+        assert_eq!(
+            serve_verified_raw_read("GET", target, Some(fact), no_dependencies(), None),
+            error(503, "read service unavailable")
+        );
+        // Outer raw request binding remains exact despite query-independent metadata.
+        let fact = VerifiedRawReadFact::from_existing_authority("GET", target, direct());
+        assert_eq!(
+            serve_verified_raw_read(
+                "GET",
+                "/v1/runtime?ignored=2",
+                Some(fact),
+                no_dependencies(),
+                Some(&identity)
+            ),
+            error(403, "forbidden")
+        );
+    }
+}
