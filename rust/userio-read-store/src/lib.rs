@@ -29,6 +29,9 @@ mod private_read_http;
 // Private target parser; no listener or request admission wiring.
 #[allow(dead_code)]
 mod private_read_target;
+// Private non-authority OAuth discovery and response bytes; no route.
+#[allow(dead_code)]
+mod oauth_public_response;
 // Pure post-verification web-session projection; no parser, hash or admission.
 #[allow(dead_code)]
 mod web_session_projection;
