@@ -511,3 +511,7 @@ mod semantic_chunk_resume_plan;
 // Private pure semantic state candidates, not state writes or readiness.
 #[allow(dead_code)]
 mod semantic_state_transition_candidate;
+
+// Private nonphone key metadata lookup; native ingress caller missing.
+#[allow(dead_code)]
+mod conversation_key_read;
