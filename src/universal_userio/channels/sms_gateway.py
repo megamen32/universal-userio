@@ -55,11 +55,12 @@ def _native_inbound_rows(messages, evaluator):
 
 class AndroidSmsGatewayClient:
     def __init__(self, url: str, token: str, *, runner: Any = urllib.request.urlopen,
-                 projection_evaluator=_CONFIGURED_INBOUND_PROJECTION, original_status_reader=None) -> None:
+                 projection_evaluator=_CONFIGURED_INBOUND_PROJECTION, original_status_reader=None, native_sender=None) -> None:
         self._url, self._token, self._runner = url.rstrip('/'), token, runner
         self._projection_evaluator = projection_evaluator
         self._configured_inbound_transport = runner is urllib.request.urlopen
         self._original_status_reader = original_status_reader
+        self._native_sender = native_sender
     def inbound(self, *, device_id: str = '') -> list[SmsInboundMessage]:
         from universal_userio.rust_core_binding import (
             configured_read_evaluator, native_sms_inbound_reader_for,
@@ -150,9 +151,22 @@ class AndroidSmsGatewayClient:
         result['messages']=messages
         return result
     def send(self, *, to: str, body: str, device_id: str = '', idempotency_key: str = '') -> str:
-        payload={'to':to,'body':body}
-        if device_id: payload['device_id']=device_id
-        result=self._request('POST','/v1/messages',payload,idempotency_key=idempotency_key); receipt=result.get('id')
+        if self._native_sender is not None:
+            if not all(isinstance(v,str) for v in (to,body,device_id,idempotency_key)) or not to or not idempotency_key:
+                raise RuntimeError('Exact original SMS send scope required')
+            try:
+                result=self._native_sender(self._url,self._token,to,body,idempotency_key,device_id)
+            except Exception:
+                raise RuntimeError('native SMS send outcome unknown') from None
+            if (type(result) is not dict or set(result)!={'id','status','idempotency_key','device_id'}
+                    or result['idempotency_key']!=idempotency_key or result['device_id']!=device_id):
+                raise RuntimeError('native SMS send receipt invalid')
+        else:
+            # REMOVE_AFTER 2027-03-31: explicit Python runtime rollback.
+            payload={'to':to,'body':body}
+            if device_id: payload['device_id']=device_id
+            result=self._request('POST','/v1/messages',payload,idempotency_key=idempotency_key)
+        receipt=result.get('id')
         if not isinstance(receipt,str) or not receipt: raise RuntimeError('Android SMS Gateway returned no accepted-message receipt')
         if result.get('status') not in {'accepted_by_android','queued_for_device'}: raise RuntimeError('Android SMS Gateway did not accept the message')
         return receipt

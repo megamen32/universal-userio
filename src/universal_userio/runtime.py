@@ -267,10 +267,11 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
         raise ValueError("USERIO_SMS_GATEWAY_URL and USERIO_SMS_GATEWAY_TOKEN must be set together")
     from .rust_core_binding import (
         native_sms_original_status_reader_for, native_whatsapp_original_status_reader_for,
-        store_read_evaluator,
+        native_sms_text_sender_for, store_read_evaluator,
     )
     gateway = (AndroidSmsGatewayClient(sms_url, sms_token,
-        original_status_reader=native_sms_original_status_reader_for(store_read_evaluator(store)))
+        original_status_reader=native_sms_original_status_reader_for(store_read_evaluator(store)),
+        native_sender=native_sms_text_sender_for(store_read_evaluator(store)))
         if sms_url else None)
     enroll_configured_legacy_accounts(store, environment, sms_gateway=gateway)
     sms_user_id = environment.get("USERIO_SMS_USER_ID", store.default_user_id).strip()

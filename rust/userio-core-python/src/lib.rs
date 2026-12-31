@@ -689,6 +689,24 @@ fn matrix_text_send<'py>(
     to_python(py, value)
 }
 
+/// Existing approved SMS draft's fixed gateway POST. All actual send
+/// authority and the original stable key are retained by its caller.
+#[pyfunction]
+fn sms_text_send<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    recipient: &str,
+    body: &str,
+    idempotency_key: &str,
+    device_id: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let value = py.detach(|| userio_provider_http::sms_text_send::send_sms_text(
+        base, token, recipient, body, idempotency_key, device_id,
+    )).map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_sms_send_unknown"))?;
+    to_python(py, value)
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -706,6 +724,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(matrix_sync, module)?)?;
     module.add_function(wrap_pyfunction!(matrix_gap, module)?)?;
     module.add_function(wrap_pyfunction!(matrix_text_send, module)?)?;
+    module.add_function(wrap_pyfunction!(sms_text_send, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;
