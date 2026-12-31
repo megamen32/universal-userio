@@ -3550,3 +3550,52 @@ fn raw_primary_literal_contact_resolution_uses_exact_owned_enabled_account() {
     drop(db);
     assert_eq!(resolve("sms:fixture","+79990000000",full).body["result"]["structuredContent"]["error"],"read_capability_disabled");
 }
+
+#[test]
+fn actual_spa_exact_conversation_search_prioritizes_contact_and_keeps_scope(){
+    let f=Fixture::new();
+    let (transport,path)=fixture(&f);
+    add_primary_fixture(&path);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE IF NOT EXISTS contact_names(user_id TEXT COLLATE NOCASE NOT NULL,source TEXT NOT NULL,sender TEXT NOT NULL,name TEXT NOT NULL,is_explicit INTEGER NOT NULL,PRIMARY KEY(user_id,source,sender));
+      CREATE TABLE IF NOT EXISTS search_profiles(user_id TEXT NOT NULL,conversation_id TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',first_name TEXT NOT NULL DEFAULT '',last_name TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',PRIMARY KEY(user_id,conversation_id));
+      CREATE TABLE search_documents(id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,conversation_id TEXT NOT NULL,kind TEXT NOT NULL,message_rowid INTEGER UNIQUE,text TEXT NOT NULL);
+      CREATE VIRTUAL TABLE search_fts USING fts5(text,content='search_documents',content_rowid='id',tokenize='trigram');
+      CREATE TABLE attachment_search_text(user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,idx INTEGER NOT NULL,text TEXT NOT NULL,PRIMARY KEY(user_id,source,message_id,idx));
+      CREATE VIRTUAL TABLE attachment_search_fts USING fts5(text,content='attachment_search_text',content_rowid='rowid',tokenize='trigram');
+      INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES('fictional-other-owner','capability:read','1',0),('fictional-other-owner','capability:download','1',0) ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
+      INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id,conversation_kind) VALUES
+        ('fictional-other-owner','contact-chat','contact-k','route','telegram','sender alpha',5,'telegram:fixture','42','direct'),('fictional-other-owner','message-chat','message-k','route','telegram','sender beta',100,'telegram:fixture','43','direct'),('fictional-configured-owner','foreign-search','f','route','telegram','foreign sender',999,'telegram:foreign','44','direct');
+      INSERT INTO messages(rowid,user_id,source,message_id,conversation_id,body,sender,received_at,seen_at) VALUES
+        (10,'fictional-other-owner','telegram','contact-old','contact-chat','alpha test','sender alpha',1,NULL),
+        (11,'fictional-other-owner','telegram','contact-latest','contact-chat','latest body','sender alpha',5,5),
+        (12,'fictional-other-owner','telegram','message-hit','message-chat','alpha test','sender beta',100,NULL),
+        (13,'fictional-configured-owner','telegram','foreign-hit','foreign-search','alpha test','foreign sender',999,NULL);
+      INSERT INTO contact_names VALUES('fictional-other-owner','telegram','sender alpha','Explicit Alpha',1);
+      INSERT INTO search_documents VALUES(100,'fictional-other-owner','contact-chat','contact',NULL,'alpha test'),(101,'fictional-other-owner','contact-chat','message',10,'alpha test'),(102,'fictional-other-owner','contact-chat','message',11,'latest body'),(103,'fictional-other-owner','message-chat','message',12,'alpha test'),(104,'fictional-configured-owner','foreign-search','message',13,'alpha test');
+      INSERT INTO search_fts(rowid,text) SELECT id,text FROM search_documents;").unwrap();
+    drop(db);
+    let before=fs::read(&path).unwrap();
+    let TransportRuntime::Read(runtime)=&transport.runtime else{panic!("fixture reader")};
+    let (runtime,policy)=runtime.retained_pair();
+    let headers=[("Authorization","Bearer fixture-primary-full"),("Host","127.0.0.1:8123")];
+    let search=|path:&str|runtime.serve_stage_raw_request(policy,"GET",path,&headers);
+    let exact=search("/v1/search?q=alpha+test&match_type=exact&limit=1&source=telegram&account_ref=telegram%3Afixture");
+    assert_eq!(exact.status,200);assert_eq!(exact.body["scope"],"conversation");
+    let hit=&exact.body["results"][0];
+    assert_eq!(hit["id"],"contact-chat");assert_eq!(hit["display_name"],"Explicit Alpha");
+    assert_eq!(hit["preview"],"latest body");assert_eq!(hit["match_message_id"],"contact-latest");
+    assert_eq!(hit["match_field"],"contact");assert_eq!(hit["match_type"],"exact");assert_eq!(hit["unread_count"],1);
+    assert_eq!(hit["analysis_policy"]["conversation_id"],"contact-chat");
+    let next=search("/v1/search?q=alpha+test&match_type=exact&limit=1&offset=1");
+    assert_eq!(next.status,200);assert_eq!(next.body["results"][0]["id"],"message-chat");
+    assert_eq!(next.body["results"][0]["match_message_id"],"message-hit");
+    let filtered=search("/v1/search?q=alpha+test&match_type=exact&limit=1&conversation_ids=message-chat");
+    assert_eq!(filtered.body,json!({"results":[],"scope":"conversation"}));
+    assert_eq!(search("/v1/search?q=alpha+test&match_type=fuzzy").status,503);
+    assert_eq!(search("/v1/search?q=alpha+test&match_type=all&limit=10").status,503);
+    assert_eq!(search("/v1/search?q=alpha+test&match_type=all&limit=1").status,200);
+    assert_eq!(search("/v1/search?q=alpha+test&match_type=bad").status,400);
+    assert_eq!(runtime.serve_stage_raw_request(policy,"GET","/v1/search?q=alpha&match_type=exact",&[("Authorization",AUTH),("Host","127.0.0.1:8123")]).status,403);
+    assert_eq!(fs::read(&path).unwrap(),before);
+}
