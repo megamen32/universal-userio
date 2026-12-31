@@ -118,12 +118,7 @@ impl MatrixGapHttpClient {
     ) -> Result<Self, MatrixHttpError> {
         let origin =
             url::Url::parse(&config.homeserver).map_err(|_| MatrixHttpError::InvalidConfig)?;
-        if !matches!(origin.scheme(), "http" | "https")
-            || !origin.has_host()
-            || !origin.username().is_empty()
-            || origin.password().is_some()
-            || origin.query().is_some()
-            || origin.fragment().is_some()
+        if !crate::http_endpoint_shape::valid_read_endpoint(&origin)
             || config.token.is_empty()
             || config.token.bytes().any(|b| matches!(b, b'\r' | b'\n'))
             || admitted.account_ref.is_empty()
@@ -439,12 +434,7 @@ impl MatrixSyncHttpClient {
     ) -> Result<Self, MatrixHttpError> {
         let origin =
             url::Url::parse(&config.homeserver).map_err(|_| MatrixHttpError::InvalidConfig)?;
-        if !matches!(origin.scheme(), "http" | "https")
-            || !origin.has_host()
-            || !origin.username().is_empty()
-            || origin.password().is_some()
-            || origin.query().is_some()
-            || origin.fragment().is_some()
+        if !crate::http_endpoint_shape::valid_read_endpoint(&origin)
             || config.token.is_empty()
             || config.token.bytes().any(|b| matches!(b, b'\r' | b'\n'))
             || scope.room_ids.is_empty()

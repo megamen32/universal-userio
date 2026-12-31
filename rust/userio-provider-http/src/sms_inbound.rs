@@ -36,12 +36,7 @@ impl ExistingSmsReadConfig {
     /// client. This never selects a scope or opens a transport.
     pub fn checked(self) -> Result<Self, SmsHttpError> {
         let origin = url::Url::parse(&self.url).map_err(|_| SmsHttpError::InvalidConfig)?;
-        if !matches!(origin.scheme(), "http" | "https")
-            || !origin.has_host()
-            || !origin.username().is_empty()
-            || origin.password().is_some()
-            || origin.query().is_some()
-            || origin.fragment().is_some()
+        if !crate::http_endpoint_shape::valid_read_endpoint(&origin)
             || self.token.is_empty()
             || self.token.bytes().any(|b| matches!(b, b'\r' | b'\n'))
         {

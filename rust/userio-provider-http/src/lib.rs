@@ -13,3 +13,5 @@ pub mod semantic_tls_contract;
 
 #[cfg(feature = "semantic-custom-ca")]
 pub mod semantic_http_agent;
+mod http_endpoint_shape;
+mod registry_http_config;

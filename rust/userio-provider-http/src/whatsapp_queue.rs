@@ -35,12 +35,7 @@ impl<'a> WhatsAppQueueHttp<'a> {
     ) -> Result<Self, QueueHttpError> {
         // Only ordinary configured HTTP base URLs are supported. Ambiguous
         // URL components must not transform the fixed queue path.
-        if !matches!(base_url.scheme(), "http" | "https")
-            || base_url.host().is_none()
-            || !base_url.username().is_empty()
-            || base_url.password().is_some()
-            || base_url.query().is_some()
-            || base_url.fragment().is_some()
+        if !crate::http_endpoint_shape::valid_read_endpoint(base_url)
             || timeout.is_zero()
         {
             return Err(QueueHttpError::UnsupportedConfiguration);
