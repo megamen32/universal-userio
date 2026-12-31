@@ -126,6 +126,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("matrix.call_lifecycle") => match crate::matrix_call_lifecycle::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("matrix.plan_inbound_checkpoint") => {
             if !keys(input, &["all_processed", "stopping"]) {
                 return error(id, "invalid_request");

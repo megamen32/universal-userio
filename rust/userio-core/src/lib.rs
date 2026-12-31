@@ -90,6 +90,7 @@ mod telegram_replay_prior;
 pub mod contact_projection;
 mod context_budget;
 mod question_phone_dialogue;
+mod matrix_call_lifecycle;
 // Existing pure token-prefix calculation for private repository planning.
 pub use context_budget::{allocate_tokens, estimated_tokens, prefix_for_tokens, select_suffix};
 mod draft_formatting;
