@@ -2279,7 +2279,7 @@ fn actual_primary_unread_resource_is_plain_owner_read_not_tool_association() {
     assert!(disabled.body.get("result").is_none());
     for uri in [
         "userio://accounts",
-        "userio://conversations",
+        "userio://conversations/",
         "userio://inbox/unread/",
         "USERIO://inbox/unread",
     ] {
@@ -2298,4 +2298,74 @@ fn actual_primary_unread_resource_is_plain_owner_read_not_tool_association() {
     }
     assert_eq!(fs::read(&path).unwrap(), before);
     drop(transport);
+}
+
+#[test]
+fn actual_primary_recent_conversations_resource_keeps_owner_and_plain_row_shape() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+        ('fictional-other-owner','same','own','route','telegram','Own chat',2,'telegram:10','p1'),
+        ('fictional-configured-owner','same','foreign','route','telegram','Foreign chat',999,'telegram:10','p2'),
+        ('fictional-configured-owner','foreign-only','other','route','telegram','Foreign only',999,'telegram:10','p3');
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,provider_read) VALUES
+        ('fictional-other-owner','telegram','one','same','sender','Own preview',1,0),
+        ('fictional-configured-owner','telegram','one','same','foreign','Foreign content',999,0);").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |uri: &str| json!({"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":uri,"user_id":"fictional-configured-owner","limit":1}});
+    let reply = primary_request(&transport, good, &call("userio://conversations"), true);
+    assert_eq!(reply.status, 200);
+    let content = &reply.body["result"]["contents"][0];
+    assert_eq!(content["uri"], "userio://conversations");
+    assert_eq!(content["mimeType"], "application/json");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(content["text"].as_str().unwrap()).unwrap(),
+        json!({"conversations":[{"id":"same","source":"telegram","sender":"Own chat",
+            "identity_id":null,"updated_at":2.0,"account_ref":"telegram:10","peer_id":"p1",
+            "preview":"Own preview","last_at":1.0,"unread_count":1,"unread_source":"local_mirror",
+            "unread_observed_at":null,"display_name":"Own chat","account_last_at":1.0}]})
+    );
+    let modern=primary_request(&transport,&format!("{good}MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: resources/read\r\nMcp-Name: userio://conversations\r\nContent-Type: application/json\r\n"),&call("userio://conversations"),true);
+    assert_eq!(modern.status, 200);
+    assert_eq!(modern.body["result"]["resultType"], "complete");
+    assert_eq!(
+        modern.body["result"]["contents"],
+        reply.body["result"]["contents"]
+    );
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &call("userio://conversations"),
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["error"],
+        json!({"code":-32003,"message":"read capability disabled"})
+    );
+    assert!(disabled.body.get("result").is_none());
+    for uri in [
+        "userio://conversations/",
+        "userio://conversations/same",
+        "USERIO://conversations",
+    ] {
+        let reply = primary_request(&transport, good, &call(uri), true);
+        assert_eq!(reply.status, 403);
+        assert!(reply.body.get("result").is_none());
+    }
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &call("userio://conversations"), false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
 }

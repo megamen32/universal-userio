@@ -50,16 +50,18 @@ enum PrimaryReadTool {
     StoredInbox,
     WorkspacePoll,
     UnreadResource,
+    RecentConversationsResource,
 }
 
 impl PrimaryReadTool {
     fn select(request: &Value) -> Result<Self, NativeReadReply> {
         match request.get("method").and_then(Value::as_str) {
-            Some("resources/read")
-                if request.pointer("/params/uri").and_then(Value::as_str)
-                    == Some("userio://inbox/unread") =>
-            {
-                return Ok(Self::UnreadResource)
+            Some("resources/read") => {
+                return match request.pointer("/params/uri").and_then(Value::as_str) {
+                    Some("userio://inbox/unread") => Ok(Self::UnreadResource),
+                    Some("userio://conversations") => Ok(Self::RecentConversationsResource),
+                    _ => Err(forbidden()),
+                };
             }
             Some("tools/call") => (),
             _ => return Err(forbidden()),
@@ -89,7 +91,15 @@ impl PrimaryReadTool {
             Self::WorkspacePolicyChatsList => "userio.workspace.policy.chats.list",
             Self::StoredInbox => "userio.inbox.list_new",
             Self::WorkspacePoll => "userio.workspace.poll",
-            Self::UnreadResource => "resources/read",
+            Self::UnreadResource | Self::RecentConversationsResource => "resources/read",
+        }
+    }
+
+    fn resource_uri(self) -> Option<&'static str> {
+        match self {
+            Self::UnreadResource => Some("userio://inbox/unread"),
+            Self::RecentConversationsResource => Some("userio://conversations"),
+            _ => None,
         }
     }
 
@@ -104,7 +114,7 @@ impl PrimaryReadTool {
             Self::WorkspacePolicyChatsList => "source, account_ref, peer_id, conversation_kind, action, query, limit, offset",
             Self::StoredInbox => "limit, channel, ignored_chats",
             Self::WorkspacePoll => "after, limit",
-            Self::UnreadResource => "",
+            Self::UnreadResource | Self::RecentConversationsResource => "",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -222,7 +232,7 @@ fn current_receipts(
     // Resource operations do not run the legacy tool-tail restriction at
     // all, but still must retain the exact primary direct-personal POST
     // identities. The actual resource read gate follows in the snapshot.
-    if matches!(tool, PrimaryReadTool::UnreadResource) {
+    if tool.resource_uri().is_some() {
         return current_post_receipts(store, outer, inner, now);
     }
     if outer.metadata() != inner.metadata() {
@@ -297,6 +307,44 @@ fn read_primary_body(
                         &snapshot,
                     )
                     .map_err(|_| unavailable())?,
+                PrimaryReadTool::RecentConversationsResource => {
+                    // Legacy read_resource returns Store.conversations(limit=100)
+                    // directly, without channel list compaction, provider effects,
+                    // request filters or richer HTTP route enrichment.
+                    if !snapshot
+                        .query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))
+                        .map_err(|_| unavailable())?
+                        || !store
+                            .inspect_core_read_schema()
+                            .map_err(|_| unavailable())?
+                            .issues()
+                            .is_empty()
+                    {
+                        return Err(unavailable());
+                    }
+                    let rows = store
+                        .conversations(&owner, None, false, 100, None, None)
+                        .map_err(|_| unavailable())?;
+                    let mut conversations = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        if !row.updated_at.is_finite()
+                            || row.last_at.is_some_and(|v| !v.is_finite())
+                            || row.unread_observed_at.is_some_and(|v| !v.is_finite())
+                            || row.account_last_at.is_some_and(|v| !v.is_finite())
+                        {
+                            return Err(unavailable());
+                        }
+                        conversations.push(json!({
+                            "id":row.id,"source":row.source,"sender":row.sender,
+                            "identity_id":row.identity_id,"updated_at":row.updated_at,
+                            "account_ref":row.account_ref,"peer_id":row.peer_id,
+                            "preview":row.preview,"last_at":row.last_at,"unread_count":row.unread_count,
+                            "unread_source":row.unread_source,"unread_observed_at":row.unread_observed_at,
+                            "display_name":row.display_name,"account_last_at":row.account_last_at,
+                        }));
+                    }
+                    json!({"conversations":conversations})
+                }
                 PrimaryReadTool::WorkspacePoll => {
                     let bound = |name, default| match arguments.get(name) {
                         None => Some(default),
@@ -554,14 +602,15 @@ fn response(
     })
 }
 
-fn unread_resource_response(request: &Value, body: Value) -> NativeReadReply {
+fn resource_response(request: &Value, uri: &str, body: Value) -> NativeReadReply {
     if body.get("ok").and_then(Value::as_bool) == Some(false) {
         return NativeReadReply {
             status: 200,
             body: json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32003,"message":"read capability disabled"}}),
         };
     }
-    let mut result = json!({"contents":[{"uri":"userio://inbox/unread","mimeType":"application/json","text":body.to_string()}]});
+    let mut result =
+        json!({"contents":[{"uri":uri,"mimeType":"application/json","text":body.to_string()}]});
     if request
         .pointer("/params/_meta/io.modelcontextprotocol~1protocolVersion")
         .and_then(Value::as_str)
@@ -660,12 +709,12 @@ impl NativeReadRuntimeHandle {
         )
         .map_err(|_| invalid_frame())?;
         let tool = PrimaryReadTool::select(&request)?;
-        if matches!(tool, PrimaryReadTool::UnreadResource) {
+        if let Some(uri) = tool.resource_uri() {
             if !inbound.proves_no_inbound_match_for(policy) {
                 return Err(unavailable());
             }
             let body = read_primary_body(store, outer, inner, tool, &json!({}))?;
-            return Ok(unread_resource_response(&request, body));
+            return Ok(resource_response(&request, uri, body));
         }
 
         // Immutable exact framed request and actual verified PersonalFull
