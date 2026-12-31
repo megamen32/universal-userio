@@ -466,3 +466,18 @@ def test_optional_keyed_qdrant_linux_only_pinned_default_off():
         lock=(ROOT/f"rust/{package}/Cargo.lock").read_text()
         assert 'name = "reqwest"\nversion = "0.13.5"' in lock
     assert not any(re.search(r'^default\s*=',manifest,re.M) for manifest in (provider,store,native))
+
+
+def test_selected_native_provider_and_recording_callers_have_revision_provenance():
+    pairs = {
+        'src/universal_userio/channels/vk_personal.py': 'rust/userio-provider-http/src/vk_history.rs',
+        'src/universal_userio/voice/agentcall_recording.py': 'rust/userio-core-python/src/archive_track_writer.rs',
+    }
+    for path, introduced in pairs.items():
+        assert path in container_release.BACKEND_SOURCE_HASH_PATHS
+        assert container_release.BACKEND_EXISTING_HASH_GATES[path] == introduced
+        with patch.object(container_release, 'output', return_value=CORE_MARKER):
+            assert path not in container_release.backend_recovery_hash_paths('old', {})
+        with patch.object(container_release, 'output', return_value='\n'.join((CORE_MARKER, introduced))):
+            assert path in container_release.backend_recovery_hash_paths('new', {})
+        assert container_release.backend_source_target(path) == '/opt/universal-userio/' + path
