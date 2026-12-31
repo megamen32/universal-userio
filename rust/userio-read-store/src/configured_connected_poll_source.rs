@@ -157,6 +157,11 @@ fn observe_rows(
         {
             return Err(Incompatible);
         }
+        // A global worker receipt is bound to one exact persisted slot.
+        // The ordinary configured HTTP observer still sees its full owner-local snapshot.
+        if owner.selected_poll_account().is_some_and(|(selected, category)| selected != account_id || category != provider) {
+            continue;
+        }
         // Keep read-disabled and unsupported roles in their actual legacy
         // position; another category must not consume their scheduling slot.
         result.push(ConnectedPollRow {
