@@ -336,6 +336,7 @@ fn attachment_failure_retains_owned_handle_and_initial_pending() {
     assert!(!report.complete());
     assert!(!report.clean());
     assert!(report.workers[0].initial_start_pending);
+    assert!(report.workers[0].unattached_exit.is_none());
     assert_eq!(state.dropped.get(), 0);
     assert_eq!(
         pending
@@ -349,6 +350,7 @@ fn attachment_failure_retains_owned_handle_and_initial_pending() {
         Err(CleanupError::Reap(_))
     ));
     assert!(supervisor.report().workers[0].initial_start_pending);
+    assert!(supervisor.report().workers[0].unattached_exit.is_none());
     state.reap_error.set(false);
     state.exit.set(Some(false));
     assert_eq!(
@@ -363,7 +365,16 @@ fn attachment_failure_retains_owned_handle_and_initial_pending() {
             .unwrap(),
         CleanupState::AlreadyResolved { success: false }
     );
-    assert!(supervisor.stop().unwrap().complete());
+    let report = supervisor.stop().unwrap();
+    assert!(report.complete());
+    assert!(
+        !report.clean(),
+        "a nonzero reaped child was not a clean stop"
+    );
+    assert!(report.workers[0].generation.is_none());
+    let exit = report.workers[0].unattached_exit.as_ref().unwrap();
+    assert!(!exit.success);
+    assert!(exit.prior_generation.is_none());
     assert_eq!(state.dropped.get(), 1);
 }
 
@@ -377,7 +388,7 @@ fn attachment_failure_during_restart_retains_exact_reservation() {
     })
     .is_ok());
     let prior = generation(&supervisor);
-    first.exit.set(Some(false));
+    first.exit.set(Some(true));
     supervisor.reconcile().unwrap();
     clock.set(Duration::from_secs(3));
     let state = Rc::new(State::default());
@@ -396,7 +407,23 @@ fn attachment_failure_during_restart_retains_exact_reservation() {
             .unwrap(),
         CleanupState::Reaped { success: false }
     );
-    assert!(supervisor.stop().unwrap().complete());
+    let report = supervisor.stop().unwrap();
+    assert!(report.complete());
+    assert!(
+        !report.clean(),
+        "the successful prior exit cannot hide the failed unattached replacement"
+    );
+    assert_eq!(report.workers[0].generation.as_ref(), Some(&prior));
+    assert_eq!(
+        report.workers[0].status,
+        WorkerStatus::Owned(StopOutcome::Exited {
+            success: true,
+            forced: false
+        })
+    );
+    let exit = report.workers[0].unattached_exit.as_ref().unwrap();
+    assert!(!exit.success);
+    assert_eq!(exit.prior_generation.as_ref(), Some(&prior));
     assert_eq!(state.dropped.get(), 1);
 }
 
@@ -419,6 +446,8 @@ fn reaped_initial_child_cannot_resolve_another_supervisors_same_named_reservatio
     ));
     assert!(foreign.report().workers[0].initial_start_pending);
     assert!(owner.report().workers[0].initial_start_pending);
+    assert!(foreign.report().workers[0].unattached_exit.is_none());
+    assert!(owner.report().workers[0].unattached_exit.is_none());
     assert_eq!(state.dropped.get(), 0);
     assert_eq!(
         pending
@@ -428,7 +457,15 @@ fn reaped_initial_child_cannot_resolve_another_supervisors_same_named_reservatio
     );
     assert_eq!(state.dropped.get(), 1);
     assert!(!owner.report().workers[0].initial_start_pending);
+    assert!(
+        !owner.report().workers[0]
+            .unattached_exit
+            .as_ref()
+            .unwrap()
+            .success
+    );
     assert!(foreign.report().workers[0].initial_start_pending);
+    assert!(foreign.report().workers[0].unattached_exit.is_none());
     assert_eq!(
         pending
             .reconcile_with(&mut foreign, |_| panic!("already resolved"))
@@ -437,4 +474,31 @@ fn reaped_initial_child_cannot_resolve_another_supervisors_same_named_reservatio
     );
     assert!(foreign.report().workers[0].initial_start_pending);
     foreign.resolve_initial_failure(&foreign_ticket).unwrap();
+    assert!(foreign.report().workers[0].unattached_exit.is_none());
+}
+
+#[test]
+fn successful_unattached_terminal_is_reported_without_installing_a_generation() {
+    let (mut owner, _) = supervisor();
+    let state = Rc::new(State::default());
+    let failure = start_with(&mut owner, &spec(), None, |_| {
+        Err::<Fake, _>(LaunchError::Unattached(Fake(state.clone())))
+    });
+    let Err(StartError::Unattached(mut pending)) = failure else {
+        panic!("attachment failure");
+    };
+    state.exit.set(Some(true));
+    assert_eq!(
+        pending.reconcile_with(&mut owner, Fake::try_reap).unwrap(),
+        CleanupState::Reaped { success: true }
+    );
+    let report = owner.stop().unwrap();
+    assert!(report.complete());
+    // Clean shutdown outcome only, not success of the original startup.
+    assert!(report.clean());
+    assert!(report.workers[0].generation.is_none());
+    assert_eq!(report.workers[0].status, WorkerStatus::NotStarted);
+    let exit = report.workers[0].unattached_exit.as_ref().unwrap();
+    assert!(exit.success);
+    assert!(exit.prior_generation.is_none());
 }

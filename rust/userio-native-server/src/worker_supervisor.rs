@@ -40,12 +40,22 @@ impl PartialEq for WorkerGeneration {
 }
 impl Eq for WorkerGeneration {}
 
+/// Terminal observation of a child that was launched but could not attach.
+/// The installed generation remains a separate observation; a failed
+/// replacement never acquires the prior generation's identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct UnattachedExit {
+    pub(crate) success: bool,
+    pub(crate) prior_generation: Option<WorkerGeneration>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkerReport {
     pub id: String,
     pub generation: Option<WorkerGeneration>,
     pub replacement_pending: bool,
     pub initial_start_pending: bool,
+    pub(crate) unattached_exit: Option<UnattachedExit>,
     pub status: WorkerStatus,
 }
 
@@ -66,10 +76,17 @@ impl SupervisorReport {
         })
     }
 
+    /// Clean shutdown only: every owned terminal child, including a launch
+    /// that never attached, exited successfully without force. This does
+    /// not clear the original startup error or imply runtime readiness.
     pub fn clean(&self) -> bool {
         self.workers.iter().all(|row| {
             !row.replacement_pending
                 && !row.initial_start_pending
+                && row
+                    .unattached_exit
+                    .as_ref()
+                    .map_or(true, |exit| exit.success)
                 && match row.status {
                     WorkerStatus::NotStarted => true,
                     WorkerStatus::Owned(outcome) => outcome.clean(),
@@ -127,6 +144,7 @@ struct WorkerSlot<H> {
     starts: VecDeque<Duration>,
     pending_attempt: Option<u64>,
     initial_pending: Option<Arc<()>>,
+    unattached_exit: Option<UnattachedExit>,
 }
 
 impl<H: OwnedWorkerHandle> WorkerSlot<H> {
@@ -210,6 +228,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                     starts: VecDeque::new(),
                     pending_attempt: None,
                     initial_pending: None,
+                    unattached_exit: None,
                 })
                 .collect(),
             primary,
@@ -301,6 +320,30 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
         &mut self,
         ticket: &InitialTicket,
     ) -> Result<(), RegistrationError> {
+        self.resolve_initial(ticket, None)
+    }
+
+    /// The caller's exact owned wait has confirmed terminal, not merely
+    /// failed attachment or an unavailable status.
+    pub(crate) fn resolve_initial_reaped(
+        &mut self,
+        ticket: &InitialTicket,
+        success: bool,
+    ) -> Result<(), RegistrationError> {
+        self.resolve_initial(
+            ticket,
+            Some(UnattachedExit {
+                success,
+                prior_generation: None,
+            }),
+        )
+    }
+
+    fn resolve_initial(
+        &mut self,
+        ticket: &InitialTicket,
+        exit: Option<UnattachedExit>,
+    ) -> Result<(), RegistrationError> {
         let slot = self
             .slots
             .iter_mut()
@@ -314,6 +357,9 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
             return Err(RegistrationError::InvalidTicket);
         }
         slot.initial_pending = None;
+        if let Some(exit) = exit {
+            slot.unattached_exit = Some(exit);
+        }
         Ok(())
     }
 
@@ -422,6 +468,30 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
         &mut self,
         ticket: &ReplacementTicket,
     ) -> Result<(), RegistrationError> {
+        self.resolve_replacement(ticket, None)
+    }
+
+    /// Retain the actual reaped-but-unattached replacement outcome without
+    /// changing the prior installed generation or claiming a new one.
+    pub(crate) fn resolve_replacement_reaped(
+        &mut self,
+        ticket: &ReplacementTicket,
+        success: bool,
+    ) -> Result<(), RegistrationError> {
+        self.resolve_replacement(
+            ticket,
+            Some(UnattachedExit {
+                success,
+                prior_generation: Some(ticket.prior.clone()),
+            }),
+        )
+    }
+
+    fn resolve_replacement(
+        &mut self,
+        ticket: &ReplacementTicket,
+        exit: Option<UnattachedExit>,
+    ) -> Result<(), RegistrationError> {
         let slot = self
             .slots
             .iter_mut()
@@ -429,6 +499,9 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
             .ok_or(RegistrationError::UnknownWorker)?;
         slot.validate_ticket(ticket)?;
         slot.pending_attempt = None;
+        if let Some(exit) = exit {
+            slot.unattached_exit = Some(exit);
+        }
         Ok(())
     }
 
@@ -442,6 +515,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                     generation: slot.generation.clone(),
                     replacement_pending: slot.pending_attempt.is_some(),
                     initial_start_pending: slot.initial_pending.is_some(),
+                    unattached_exit: slot.unattached_exit.clone(),
                     status: slot
                         .lifecycle
                         .as_ref()

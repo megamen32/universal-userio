@@ -186,6 +186,19 @@ impl StartReservation {
             Self::Replacement(ticket) => supervisor.cancel_replacement(ticket),
         }
     }
+
+    /// Only PendingUnattached's cached terminal observation calls this.
+    /// Spawn failures without a child continue to use ordinary resolve.
+    fn resolve_reaped<H: OwnedWorkerHandle, C: StopClock>(
+        &self,
+        supervisor: &mut WorkerSupervisor<H, C>,
+        success: bool,
+    ) -> Result<(), RegistrationError> {
+        match self {
+            Self::Initial(ticket) => supervisor.resolve_initial_reaped(ticket, success),
+            Self::Replacement(ticket) => supervisor.resolve_replacement_reaped(ticket, success),
+        }
+    }
 }
 
 /// A failed pidfd attachment leaves the exact original child with the
@@ -233,7 +246,7 @@ impl<U> PendingUnattached<U> {
         // Terminal observation is cached, but ownership/reservation are
         // held if the caller supplied the wrong supervisor or slot.
         self.reservation
-            .resolve(supervisor)
+            .resolve_reaped(supervisor, success)
             .map_err(CleanupError::Reservation)?;
         self.resolved = true;
         drop(self.child.take());
