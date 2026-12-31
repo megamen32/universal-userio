@@ -7,7 +7,8 @@ use super::{
     canonical_dimensions, effective_coverage_field, effective_identity, read_saved_fields,
     select_defaults,
     semantic_namespace_observation::{observe_snapshot, NamespaceObservationError, ObservedOrigin},
-    ConfiguredCoverageIdentity, PrivateCombinedReadRuntime, SelectedCoverageDefaults,
+    unavailable, ConfiguredCoverageIdentity, NativeReadReply, PrivateCombinedReadRuntime,
+    SelectedCoverageDefaults,
 };
 use crate::{
     search_request_params::{python_strip, SemanticMessageParameters},
@@ -56,6 +57,24 @@ fn truthy(value: &str) -> bool {
 // The saved row exists even if enabled is NULL (legacy str(None) becomes
 // empty). Only an absent row inherits deployment opt-in. No token, key,
 // limits, model, vector or body column selected here.
+/// Exact-ID legacy availability exposes disabled metadata only when the
+/// actual saved opt-in or absent-row process default proves it disabled.
+pub(super) fn literal_lookup_semantic_disabled(
+    store: &ReadStore,
+    owner: &str,
+) -> Result<bool, NativeReadReply> {
+    let enabled = saved_enabled(store, owner).map_err(|_| unavailable())?;
+    let enabled = match enabled {
+        Some(value) => value,
+        None => std::env::var_os(ENABLED)
+            .map(OsString::into_string)
+            .transpose()
+            .map_err(|_| unavailable())?
+            .unwrap_or_default(),
+    };
+    Ok(!truthy(&enabled))
+}
+
 fn saved_enabled(
     store: &ReadStore,
     owner: &str,

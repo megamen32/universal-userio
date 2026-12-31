@@ -112,6 +112,7 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
         store: &ReadStore,
         owner: &str,
         snapshot: &rusqlite::Transaction<'_>,
+        require_download: bool,
     ) -> Result<crate::verified_read_admission::VerifiedCapabilityMask, NativeReadReply> {
         if !std::ptr::eq(&store.connection, &**snapshot)
             || snapshot.is_autocommit()
@@ -137,7 +138,10 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
                 (a.read() && b.read(), a.download() && b.download())
             }
         };
-        if !read || !download || self.current_exact_search_owner(store)? != owner {
+        if !read
+            || (require_download && !download)
+            || self.current_exact_search_owner(store)? != owner
+        {
             return Err(unavailable());
         }
         Ok(crate::verified_read_admission::VerifiedCapabilityMask {

@@ -258,31 +258,52 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
     pair: &super::super::primary_mcp_admission::PrimaryPrincipalPair<'_, '_>,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, NativeReadReply> {
+    use crate::search_attachment_exact::combined_final::mcp_request::{
+        primary_exact_page, primary_is_literal_id, primary_literal_id_page, LiteralIdError,
+    };
     use crate::search_coverage_projection::{project_search_coverage, TextCoverageFacts};
+    let literal = primary_is_literal_id(arguments).map_err(|_| unavailable())?;
+    let require_download = !literal;
     let identity = pair.current_exact_search_owner(store)?;
     let owner = crate::AdmittedOwner::from_admission(&identity).ok_or_else(unavailable)?;
     let snapshot = store
         .connection
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
-    let capabilities = pair.exact_search_capabilities(store, owner.user_id(), &snapshot)?;
+    let capabilities =
+        pair.exact_search_capabilities(store, owner.user_id(), &snapshot, require_download)?;
     let saved = read_saved_owner_fields(store, owner.user_id())?;
-    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some() {
+    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some()
+        || literal
+            && !semantic_query_request::literal_lookup_semantic_disabled(store, owner.user_id())?
+    {
         return Err(unavailable());
     }
     snapshot.commit().map_err(|_| unavailable())?;
-    let page = crate::search_attachment_exact::combined_final::mcp_request::primary_exact_page(
-        store,
-        &owner,
-        capabilities,
-        arguments,
-    )
-    .map_err(|_| unavailable())?;
+    let page = if literal {
+        match primary_literal_id_page(store, &owner, arguments) {
+            Ok(page) => page,
+            Err(LiteralIdError::Ambiguous) => {
+                let recheck = store
+                    .connection
+                    .unchecked_transaction()
+                    .map_err(|_| unavailable())?;
+                pair.exact_search_capabilities(store, owner.user_id(), &recheck, false)?;
+                recheck.commit().map_err(|_| unavailable())?;
+                return Ok(
+                    serde_json::json!({"ok":false,"error":"message_id is ambiguous; provide channel"}),
+                );
+            }
+            Err(LiteralIdError::Unavailable) => return Err(unavailable()),
+        }
+    } else {
+        primary_exact_page(store, &owner, capabilities, arguments).map_err(|_| unavailable())?
+    };
     let snapshot = store
         .connection
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
-    pair.exact_search_capabilities(store, owner.user_id(), &snapshot)?;
+    pair.exact_search_capabilities(store, owner.user_id(), &snapshot, require_download)?;
     let mut cache = cache.try_borrow_mut().map_err(|_| unavailable())?;
     let mut pending = cache.observe_admitted_text_in_snapshot(
         store,
@@ -292,7 +313,10 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
         std::time::Instant::now(),
     )?;
     let saved = read_saved_owner_fields(store, owner.user_id())?;
-    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some() {
+    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some()
+        || literal
+            && !semantic_query_request::literal_lookup_semantic_disabled(store, owner.user_id())?
+    {
         return Err(unavailable());
     }
     let scope = page.scope.iter().map(String::as_str).collect::<Vec<_>>();
@@ -321,9 +345,12 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
         .connection
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
-    pair.exact_search_capabilities(store, owner.user_id(), &snapshot)?;
+    pair.exact_search_capabilities(store, owner.user_id(), &snapshot, require_download)?;
     let saved = read_saved_owner_fields(store, owner.user_id())?;
-    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some() {
+    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some()
+        || literal
+            && !semantic_query_request::literal_lookup_semantic_disabled(store, owner.user_id())?
+    {
         return Err(unavailable());
     }
     snapshot.commit().map_err(|_| unavailable())?;
@@ -332,9 +359,14 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
         .offset
         .checked_add(page.results.len() as i64)
         .ok_or_else(unavailable)?;
+    let semantic = if literal {
+        serde_json::json!({"available":false,"enabled":false,"model":"","collection":"","dimensions":0})
+    } else {
+        serde_json::json!({"available":false,"reason":page.semantic_reason})
+    };
     Ok(
-        serde_json::json!({"ok":true,"results":page.results,"offset":page.offset,"limit":page.limit,
-        "next_offset":next,"mode_used":"text","semantic":{"available":false,"reason":page.semantic_reason},"coverage":coverage}),
+        serde_json::json!({"ok":true,"scope":page.scope_name,"results":page.results,"offset":page.offset,"limit":page.limit,
+        "next_offset":next,"mode_used":page.mode_used,"semantic":semantic,"coverage":coverage}),
     )
 }
 
