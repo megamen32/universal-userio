@@ -228,6 +228,21 @@ pub(super) struct BackendRoleSpecs {
 
 #[cfg(target_os = "linux")]
 impl BackendRoleSpecs {
+    pub(super) fn select_dormant_gmail_role(
+        &self,
+    ) -> Result<Option<super::gmail_role_selection::SelectedGmailRole>, ()> {
+        let Some(environment) = self.specs.iter().find_map(|spec| match spec {
+            PrivateRoleSpec::Unported {
+                role: Role::Gmail,
+                environment,
+                ..
+            } => Some(&environment.0),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        super::gmail_role_selection::SelectedGmailRole::from_protected_role(environment).map(Some)
+    }
     #[cfg(feature = "sms-native-history-provider")]
     pub(super) fn select_dormant_sms_role(
         &self,

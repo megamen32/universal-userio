@@ -150,3 +150,7 @@ pub(crate) mod earliest_owner_bootstrap_observation;
 #[path = "configured_sms_enrollment_observation.rs"]
 #[allow(dead_code)]
 pub(crate) mod configured_sms_enrollment_observation;
+
+#[path = "configured_gmail_registration_observation.rs"]
+#[allow(dead_code)]
+pub(crate) mod configured_gmail_registration_observation;

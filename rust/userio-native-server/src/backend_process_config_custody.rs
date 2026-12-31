@@ -13,6 +13,10 @@ use std::{
 
 #[path = "backend_process_topology.rs"]
 mod backend_process_topology;
+#[path = "gmail_account_list_custody.rs"]
+mod gmail_account_list_custody;
+#[path = "gmail_role_selection.rs"]
+mod gmail_role_selection;
 #[cfg(feature = "sms-native-history-provider")]
 #[path = "sms_native_provider_selection.rs"]
 mod sms_native_provider_selection;
@@ -205,6 +209,44 @@ struct ProtectedBackendRoleSpecs {
     metadata: BackendManifestMetadata,
     specs: backend_process_topology::BackendRoleSpecs,
 }
+struct ProtectedGmailAliasSelection<'a> {
+    role: gmail_role_selection::SelectedGmailRole,
+    list: gmail_account_list_custody::GmailAccountListCustody,
+    protected: &'a ProtectedBackendRoleSpecs,
+}
+impl ProtectedBackendRoleSpecs {
+    fn select_dormant_gmail_aliases(
+        &self,
+    ) -> Result<Option<ProtectedGmailAliasSelection<'_>>, CustodyError> {
+        let Some(role) = self.select_dormant_gmail_role()? else {
+            return Ok(None);
+        };
+        let list = gmail_account_list_custody::GmailAccountListCustody::select_fixed()?;
+        self.metadata.recheck()?;
+        list.recheck()?;
+        Ok(Some(ProtectedGmailAliasSelection {
+            role,
+            list,
+            protected: self,
+        }))
+    }
+    fn select_dormant_gmail_role(
+        &self,
+    ) -> Result<Option<gmail_role_selection::SelectedGmailRole>, CustodyError> {
+        self.metadata.recheck()?;
+        let identity = current_process_identity()?;
+        let role = self
+            .specs
+            .select_dormant_gmail_role()
+            .map_err(|_| CustodyError::InvalidManifest)?;
+        self.metadata.recheck()?;
+        if current_process_identity()? != identity {
+            return Err(CustodyError::Changed);
+        }
+        Ok(role)
+    }
+}
+
 #[cfg(feature = "sms-native-history-provider")]
 impl ProtectedBackendRoleSpecs {
     fn select_dormant_sms_role(

@@ -104,6 +104,7 @@ pub mod sms_gateway_timestamp;
 pub use adapter_read_sdk::{project_sms_sender_summaries, SmsChatSummary};
 #[allow(dead_code)]
 mod gmail_poll_adapter;
+pub mod gmail_role_aliases;
 #[allow(dead_code)]
 mod yandex_messenger_adapter_core;
 #[allow(dead_code)]
