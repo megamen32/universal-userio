@@ -494,3 +494,6 @@ mod semantic_status_projection;
 // Private pure semantic checkpoint candidate; never advances storage.
 #[allow(dead_code)]
 mod semantic_checkpoint_frontier;
+// Private pure legacy semantic index counter projection; no effects.
+#[allow(dead_code)]
+mod semantic_index_result_reduction;
