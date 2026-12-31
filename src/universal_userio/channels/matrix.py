@@ -59,9 +59,10 @@ class MatrixMessage:
     direction: str = "incoming"
 
 class MatrixReader:
-    def __init__(self, homeserver:str, token:str, room_ids:tuple[str,...], own_user_id:str, runner:Any=_matrix_open, *, include_own:bool=False, projection_evaluator=None)->None:
+    def __init__(self, homeserver:str, token:str, room_ids:tuple[str,...], own_user_id:str, runner:Any=_matrix_open, *, include_own:bool=False, projection_evaluator=None, account_ref=None)->None:
         self.homeserver=homeserver.rstrip('/'); self.token=token; self.room_ids=frozenset(room_ids); self.own_user_id=own_user_id; self.runner=runner; self.include_own=include_own
         self.projection_evaluator=projection_evaluator
+        self.account_ref=account_ref
         self._configured_sync_transport = runner is _matrix_open
         if not self.homeserver or not self.token or not self.room_ids or not self.own_user_id: raise ValueError('matrix config incomplete')
     def _gap(self, room_id, start, stop, limit, budget):
@@ -98,15 +99,34 @@ class MatrixReader:
             # at the provider's end, preserving the exact previous sync bound.
             start=end
         return list(reversed(events))
+    def _native_gap(self, reader, room_id, start, stop, limit, budget):
+        remaining=budget['deadline']-time.monotonic()
+        prior=budget['calls']
+        if not self.account_ref or not isinstance(start,str) or not start or limit<0 or remaining<=0 or prior>=64:
+            raise RuntimeError('invalid Matrix history gap scope or budget')
+        try:
+            receipt=reader(self.homeserver,self.token,self.account_ref,sorted(self.room_ids),
+                self.own_user_id,self.include_own,room_id,start,stop,limit,prior,remaining)
+        except Exception:
+            raise RuntimeError('native Matrix history gap unavailable') from None
+        if (type(receipt) is not dict or set(receipt)!={'room_id','stop','events','calls'}
+                or receipt['room_id']!=room_id or receipt['stop']!=stop
+                or type(receipt['events']) is not list or len(receipt['events'])>limit
+                or type(receipt['calls']) is not int or not prior<receipt['calls']<=64):
+            raise RuntimeError('invalid Matrix history gap receipt')
+        budget['calls']=receipt['calls']
+        return receipt['events']
     def poll(self,cursor:str|None,*,limit:int=100,data=None)->tuple[list[MatrixMessage],str]:
         q={'timeout':'0'}
         if cursor: q['since']=cursor
         req=urllib.request.Request(self.homeserver+'/_matrix/client/v3/sync?'+urllib.parse.urlencode(q),headers={'Authorization':'Bearer '+self.token})
+        native_sync_selected=False
         if data is None:
-            from ..rust_core_binding import native_matrix_sync_reader_for
+            from ..rust_core_binding import native_matrix_sync_reader_for, native_matrix_gap_reader_for
             reader = (native_matrix_sync_reader_for(self.projection_evaluator)
                       if self._configured_sync_transport else None)
             if reader is not None:
+                native_sync_selected=True
                 try:
                     receipt=reader(self.homeserver,self.token,sorted(self.room_ids),cursor)
                 except Exception:
@@ -145,7 +165,15 @@ class MatrixReader:
             events=timeline.get('events',[])
             if timeline.get('limited') is True and cursor:
                 used=native_consumed if self.projection_evaluator is not None else len(out)
-                events=self._gap(room_id,timeline.get('prev_batch'),cursor,limit-used,budget)+events
+                if native_sync_selected:
+                    gap_reader=native_matrix_gap_reader_for(self.projection_evaluator)
+                    if gap_reader is None:
+                        raise RuntimeError('native Matrix gap companion unavailable')
+                    gap=self._native_gap(gap_reader,room_id,timeline.get('prev_batch'),cursor,limit-used,budget)
+                else:
+                    # REMOVE_AFTER 2027-03-31: explicit Python / crypto data rollback.
+                    gap=self._gap(room_id,timeline.get('prev_batch'),cursor,limit-used,budget)
+                events=gap+events
             if self.projection_evaluator is not None:
                 from ..matrix_yandex_projection import matrix_project_room
                 rows,consumed=matrix_project_room(self.projection_evaluator,room_id=room_id,events=events,

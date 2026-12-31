@@ -278,3 +278,60 @@
             assert_eq!(trace.borrow().len(), 1);
         }
     }
+
+    #[test]
+    fn host_gap_receipt_retains_raw_slots_and_shared_call_count() {
+        let config = || ExistingMatrixReadConfig {
+            homeserver: "https://fixture.invalid/base/".into(),
+            token: "fictional".into(),
+        };
+        let mut scope = admission();
+        scope.peer_id = scope.room_id.clone();
+        scope.timeline_slots.clear();
+        let rooms = vec![scope.room_id.clone()];
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let older = event("$1", "one");
+        let later = event("$2", "two");
+        let runner = Box::new(FakeRunner {
+            responses: vec![
+                response(200, json!({"chunk":[later.clone()],"end":"middle"})),
+                response(
+                    200,
+                    json!({"chunk":[Value::Null,older.clone()],"end":"previous"}),
+                ),
+            ]
+            .into(),
+            trace: trace.clone(),
+        });
+        let receipt =
+            read_host_gap_with_runner(config(), rooms.clone(), scope.clone(), 7, 45., runner).unwrap();
+        assert_eq!(
+            receipt,
+            json!({"room_id":scope.room_id,"stop":"previous","events":[older,Value::Null,later],"calls":9})
+        );
+        assert_eq!(trace.borrow().len(), 2);
+        let refused = Box::new(FakeRunner {
+            responses: VecDeque::new(),
+            trace: trace.clone(),
+        });
+        assert_eq!(
+            read_host_gap_with_runner(
+                config(),
+                vec!["foreign".into()],
+                scope.clone(),
+                9,
+                45.,
+                refused
+            ),
+            Err(MatrixHttpError::ScopeMismatch)
+        );
+        let limited = Box::new(FakeRunner {
+            responses: VecDeque::new(),
+            trace: trace.clone(),
+        });
+        assert_eq!(
+            read_host_gap_with_runner(config(), rooms, scope, 64, 45., limited),
+            Err(MatrixHttpError::ScopeMismatch)
+        );
+        assert_eq!(trace.borrow().len(), 2);
+    }

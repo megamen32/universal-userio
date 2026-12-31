@@ -3,8 +3,11 @@
 //! message gap request only; no sync/login/ACK/write or arbitrary request API.
 use serde_json::{json, Value};
 use std::io::Read;
-use std::time::Duration;
-use userio_core::matrix_bound_gap::{ExistingMatrixRoomGapClient, ExistingRoomGap, FixedGapRead};
+use std::time::{Duration, Instant};
+use userio_core::matrix_bound_gap::{
+    read_bound_room_gap_events, ExistingGapClock, ExistingMatrixRoomGapClient, ExistingRoomGap,
+    FixedGapRead,
+};
 
 const MAX_MATRIX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MATRIX_CURSOR_BYTES: usize = 64 * 1024;
@@ -107,6 +110,7 @@ pub struct MatrixGapHttpClient {
     homeserver: String,
     token: String,
     admitted: ExistingRoomGap,
+    raw_host_pages: bool,
     runner: Box<dyn MatrixGapRunner>,
 }
 impl MatrixGapHttpClient {
@@ -140,6 +144,7 @@ impl MatrixGapHttpClient {
             homeserver: config.homeserver.trim_end_matches('/').to_owned(),
             token: config.token,
             admitted,
+            raw_host_pages: false,
             runner,
         })
     }
@@ -180,7 +185,11 @@ impl ExistingMatrixRoomGapClient for MatrixGapHttpClient {
         }
         let page: Value =
             serde_json::from_slice(&response.body).map_err(|_| MatrixHttpError::InvalidJson)?;
-        decode_page(page)
+        if self.raw_host_pages {
+            validate_raw_page(page)
+        } else {
+            decode_page(page)
+        }
     }
 }
 
@@ -272,6 +281,85 @@ fn decode_event(event: &Value) -> Result<Value, MatrixHttpError> {
         row["kind"] = json!("other_message");
     }
     Ok(row)
+}
+
+fn validate_raw_page(page: Value) -> Result<Value, MatrixHttpError> {
+    let chunk = page
+        .get("chunk")
+        .and_then(Value::as_array)
+        .ok_or(MatrixHttpError::InvalidPage)?;
+    let end = match page.get("end") {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(end)) if end.len() <= MAX_MATRIX_CURSOR_BYTES => json!(end),
+        _ => return Err(MatrixHttpError::InvalidPage),
+    };
+    Ok(json!({"chunk":chunk,"end":end}))
+}
+
+struct HostGapClock(Instant);
+impl ExistingGapClock for HostGapClock {
+    fn remaining_seconds(&mut self) -> Option<f64> {
+        Some(
+            self.0
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64(),
+        )
+    }
+}
+
+/// Existing selected MatrixReader sync receipt's limited room traversal.
+/// Retain raw event slots for its existing complete-room projection and
+/// cursor custody. No arbitrary room outside the selected configured set.
+pub fn read_host_gap(
+    config: ExistingMatrixReadConfig,
+    room_ids: Vec<String>,
+    admitted: ExistingRoomGap,
+    prior_calls: usize,
+    remaining_seconds: f64,
+) -> Result<Value, MatrixHttpError> {
+    read_host_gap_with_runner(
+        config,
+        room_ids,
+        admitted,
+        prior_calls,
+        remaining_seconds,
+        Box::new(UreqGapRunner),
+    )
+}
+
+fn read_host_gap_with_runner(
+    config: ExistingMatrixReadConfig,
+    room_ids: Vec<String>,
+    admitted: ExistingRoomGap,
+    prior_calls: usize,
+    remaining_seconds: f64,
+    runner: Box<dyn MatrixGapRunner>,
+) -> Result<Value, MatrixHttpError> {
+    if !room_ids
+        .iter()
+        .any(|id| id == "*" || id == &admitted.room_id)
+        || admitted.peer_id != admitted.room_id
+        || !admitted.timeline_slots.is_empty()
+        || admitted
+            .start
+            .as_ref()
+            .map_or(true, |s| s.is_empty() || s.len() > MAX_MATRIX_CURSOR_BYTES)
+        || admitted.prior_sync_bound.len() > MAX_MATRIX_CURSOR_BYTES
+        || prior_calls >= 64
+        || !(0.0 < remaining_seconds && remaining_seconds <= 45.0)
+    {
+        return Err(MatrixHttpError::ScopeMismatch);
+    }
+    let room_id = admitted.room_id.clone();
+    let stop = admitted.prior_sync_bound.clone();
+    let deadline = Instant::now() + Duration::from_secs_f64(remaining_seconds);
+    let mut clock = HostGapClock(deadline);
+    let mut client = MatrixGapHttpClient::with_runner(config, admitted, runner)?;
+    client.raw_host_pages = true;
+    let mut calls = prior_calls;
+    let events = read_bound_room_gap_events(Some(&mut client), Some(&mut clock), &mut calls)
+        .map_err(|_| MatrixHttpError::InvalidPage)?;
+    Ok(json!({"room_id":room_id,"stop":stop,"events":events,"calls":calls}))
 }
 
 fn decode_page(page: Value) -> Result<Value, MatrixHttpError> {

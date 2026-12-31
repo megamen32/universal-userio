@@ -573,7 +573,7 @@ class UserAccountPoller:
         cursor = self.service._store.user_preference(cursor_key, user_id=uid)
         reader = MatrixReader(
             account["homeserver"], account["access_token"], ("*",), account["matrix_user_id"],
-            include_own=True, **self._projection_options(),
+            include_own=True, account_ref=source, **self._projection_options(),
         )
         # Initial snapshot imports recent messages as history, without triggering
         # live workspace events. Subsequent polls only deliver new events.

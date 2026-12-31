@@ -502,6 +502,54 @@ fn matrix_sync<'py>(
     to_python(py, serde_json::json!({"next_batch":receipt.next_batch,"timelines":timelines}))
 }
 
+/// Fixed selected Matrix sync receipt gap read; only the existing configured
+/// account and room selection, no cursor commit or provider writes.
+#[pyfunction]
+#[pyo3(signature = (base, token, account_ref, room_ids, own_sender, include_own, room_id, start, stop, limit, prior_calls, remaining_seconds))]
+fn matrix_gap<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    account_ref: &str,
+    room_ids: Vec<String>,
+    own_sender: &str,
+    include_own: bool,
+    room_id: &str,
+    start: Option<String>,
+    stop: &str,
+    limit: usize,
+    prior_calls: usize,
+    remaining_seconds: f64,
+) -> PyResult<Bound<'py, PyAny>> {
+    use userio_core::matrix_bound_gap::ExistingRoomGap;
+    use userio_provider_http::matrix_gap::{read_host_gap, ExistingMatrixReadConfig};
+    let value = py
+        .detach(|| {
+            read_host_gap(
+                ExistingMatrixReadConfig {
+                    homeserver: base.to_owned(),
+                    token: token.to_owned(),
+                },
+                room_ids,
+                ExistingRoomGap {
+                    account_ref: account_ref.to_owned(),
+                    room_id: room_id.to_owned(),
+                    peer_id: room_id.to_owned(),
+                    own_sender: own_sender.to_owned(),
+                    include_own,
+                    start,
+                    prior_sync_bound: stop.to_owned(),
+                    remaining_limit: limit,
+                    timeline_slots: vec![],
+                },
+                prior_calls,
+                remaining_seconds,
+            )
+        })
+        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_matrix_gap_unavailable"))?;
+    to_python(py, value)
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -511,6 +559,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(sms_history, module)?)?;
     module.add_function(wrap_pyfunction!(matrix_original_timeline, module)?)?;
     module.add_function(wrap_pyfunction!(matrix_sync, module)?)?;
+    module.add_function(wrap_pyfunction!(matrix_gap, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;

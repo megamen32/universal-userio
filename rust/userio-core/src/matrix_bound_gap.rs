@@ -110,20 +110,29 @@ fn remaining<E>(clock: &mut dyn ExistingGapClock) -> Result<f64, BoundGapReadErr
         .ok_or(BoundGapReadError::ClockUnavailable)
 }
 
-/// Execute the existing limited-timeline history catch-up and ordinary room
-/// projection. Whole gap must terminate before projecting; no partial output
-/// or new cursor is returned on errors. The shared per-poll call counter is
-/// the existing caller's budget, not an internally reset allowance.
-pub fn read_bound_room_gap<C: ExistingMatrixRoomGapClient>(
+/// Traverse the existing limited-timeline gap, retaining one slot per
+/// event in oldest-first order. The selected client owns decoding; this is
+/// also used by the existing host poll reader with its raw provider slots.
+/// No partial output, projection or cursor commit occurs on error.
+pub fn read_bound_room_gap_events<C: ExistingMatrixRoomGapClient>(
     client: Option<&mut C>,
     clock: Option<&mut dyn ExistingGapClock>,
     shared_calls: &mut usize,
-) -> Result<Value, BoundGapReadError<C::Error>> {
+) -> Result<Vec<Value>, BoundGapReadError<C::Error>> {
     let client = client.ok_or(BoundGapReadError::Unbound)?;
     let admitted = client
         .admitted_gap()
         .cloned()
         .ok_or(BoundGapReadError::Unbound)?;
+    read_bound_room_gap_events_for(client, &admitted, clock, shared_calls)
+}
+
+fn read_bound_room_gap_events_for<C: ExistingMatrixRoomGapClient>(
+    client: &mut C,
+    admitted: &ExistingRoomGap,
+    clock: Option<&mut dyn ExistingGapClock>,
+    shared_calls: &mut usize,
+) -> Result<Vec<Value>, BoundGapReadError<C::Error>> {
     if admitted.account_ref.is_empty()
         || admitted.room_id.is_empty()
         || admitted.peer_id.is_empty()
@@ -140,7 +149,7 @@ pub fn read_bound_room_gap<C: ExistingMatrixRoomGapClient>(
     )
     .map_err(gap_error)?;
     while !gap.is_complete() {
-        check_scope(client, &admitted)?;
+        check_scope(client, admitted)?;
         let before_deadline = remaining(clock)? > 0.;
         let request = gap
             .request(shared_calls, before_deadline)
@@ -153,7 +162,7 @@ pub fn read_bound_room_gap<C: ExistingMatrixRoomGapClient>(
             limit: request.limit,
             timeout_seconds: remaining(clock)?.clamp(0.1, 10.),
         };
-        check_scope(client, &admitted)?;
+        check_scope(client, admitted)?;
         let page = client
             .ordinary_gap_page(&fixed)
             .map_err(BoundGapReadError::Transport)?;
@@ -173,8 +182,23 @@ pub fn read_bound_room_gap<C: ExistingMatrixRoomGapClient>(
         })
         .map_err(gap_error)?;
     }
+    check_scope(client, admitted)?;
+    gap.finish().map_err(gap_error)
+}
+
+/// Gap plus ordinary room projection for clients supplying decoded DTOs.
+pub fn read_bound_room_gap<C: ExistingMatrixRoomGapClient>(
+    client: Option<&mut C>,
+    clock: Option<&mut dyn ExistingGapClock>,
+    shared_calls: &mut usize,
+) -> Result<Value, BoundGapReadError<C::Error>> {
+    let client = client.ok_or(BoundGapReadError::Unbound)?;
+    let admitted = client
+        .admitted_gap()
+        .cloned()
+        .ok_or(BoundGapReadError::Unbound)?;
+    let mut events = read_bound_room_gap_events_for(client, &admitted, clock, shared_calls)?;
     check_scope(client, &admitted)?;
-    let mut events = gap.finish().map_err(gap_error)?;
     events.extend(admitted.timeline_slots.clone());
     events.retain(|row| !row.is_null());
     let result = crate::matrix_yandex_adapter_commands::matrix_project_room(&json!({
