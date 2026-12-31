@@ -1,5 +1,6 @@
-//! Candidate-only legacy single local mark_seen source.
-//! No route admission, provider ACK, read marks, writer or SQL execution.
+//! Pure retained-row plan for legacy single local mark_seen.
+//! The separate store effect executes it only with an admitted operation and
+//! selected writable connection, never as provider ACK or transport admission.
 use crate::AdmittedOwner;
 
 const MARK_SEEN: &str = "UPDATE messages SET seen_at=?
@@ -89,6 +90,9 @@ pub(crate) fn propose_mark_seen(
         }
     }
 }
+
+#[path = "local_mark_seen_store.rs"]
+pub(crate) mod store;
 
 #[cfg(test)]
 #[path = "local_mark_seen_candidate_tests.rs"]
