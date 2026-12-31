@@ -148,3 +148,7 @@ pub(crate) fn stale_candidates<'a>(
 #[cfg(test)]
 #[path = "summary_retention_private_plan_tests.rs"]
 mod tests;
+
+// Separate composed trim/stale proposal; no maintenance executor.
+#[path = "summary_maintenance_proposal_compose.rs"]
+pub(crate) mod summary_maintenance_proposal_compose;
