@@ -501,3 +501,8 @@ mod configured_search_admission;
 #[cfg(test)]
 #[path = "read_trusted_startup_composition_tests.rs"]
 pub(super) mod tests;
+
+// Exact private ordinary primary MCP receive/dispatch. No listener activation.
+#[cfg(feature = "raw-http-transport")]
+#[path = "primary_mcp_admission.rs"]
+mod primary_mcp_admission;

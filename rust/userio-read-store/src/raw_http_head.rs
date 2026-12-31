@@ -36,7 +36,7 @@ enum BodyPolicy {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(super) enum RawHeadError {
+pub(in super::super) enum RawHeadError {
     NotLocal,
     TooLarge,
     Malformed,
@@ -52,7 +52,7 @@ pub(super) enum RawHeadError {
 /// Original ASCII bytes retained once. Private spans contain no decoded or
 /// copied credential values; no Debug/serialization. Only actual transport
 /// or private synthetic parser fixtures can construct this observation.
-pub(super) struct RawRequestHead {
+pub(in super::super) struct RawRequestHead {
     raw: String,
     method: Range<usize>,
     target: Range<usize>,
@@ -60,15 +60,15 @@ pub(super) struct RawRequestHead {
 }
 
 impl RawRequestHead {
-    pub(super) fn method(&self) -> &str {
+    pub(in super::super) fn method(&self) -> &str {
         &self.raw[self.method.clone()]
     }
 
-    pub(super) fn raw_target(&self) -> &str {
+    pub(in super::super) fn raw_target(&self) -> &str {
         &self.raw[self.target.clone()]
     }
 
-    pub(super) fn header_pairs(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+    pub(in super::super) fn header_pairs(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.headers
             .iter()
             .map(|(name, value)| (&self.raw[name.clone()], &self.raw[value.clone()]))
@@ -368,17 +368,17 @@ fn read_primary_mcp_head(
 
 /// No principal or route proof; this observation preserves only the exact
 /// raw head and body from the same bounded TCP request.
-pub(super) struct RawPrimaryMcpRequest {
+pub(in super::super) struct RawPrimaryMcpRequest {
     head: RawRequestHead,
     body: Vec<u8>,
 }
 
 impl RawPrimaryMcpRequest {
-    pub(super) fn head(&self) -> &RawRequestHead {
+    pub(in super::super) fn head(&self) -> &RawRequestHead {
         &self.head
     }
 
-    pub(super) fn body(&self) -> &[u8] {
+    pub(in super::super) fn body(&self) -> &[u8] {
         &self.body
     }
 }
@@ -411,20 +411,20 @@ fn read_primary_mcp_body(
 /// can inspect the exact head before requesting the remainder of its body
 /// (legacy POST checks inbound, origin, then principal before body parsing).
 /// It is not a trusted external origin or authenticated caller receipt.
-pub(super) struct PendingPrimaryMcp<'s> {
+pub(in super::super) struct PendingPrimaryMcp<'s> {
     stream: &'s mut TcpStream,
     deadline: Instant,
     pending: PrimaryMcpHeadAndPrefix,
 }
 
 impl PendingPrimaryMcp<'_> {
-    pub(super) fn head(&self) -> &RawRequestHead {
+    pub(in super::super) fn head(&self) -> &RawRequestHead {
         &self.pending.head
     }
 
     /// The caller must complete its independent authority gates first. No
     /// request activation, dispatch, or authorization follows from framing.
-    pub(super) fn read_body(self) -> Result<RawPrimaryMcpRequest, RawHeadError> {
+    pub(in super::super) fn read_body(self) -> Result<RawPrimaryMcpRequest, RawHeadError> {
         let Self {
             stream,
             deadline,
@@ -445,7 +445,7 @@ impl PendingPrimaryMcp<'_> {
 /// Separate real socket entry for the future primary MCP receiver. Existing
 /// configured metadata routing never calls this and remains bodyless. The
 /// caller must close the stream after refusal/one response; no pipelining.
-pub(super) fn receive_primary_mcp_head(
+pub(in super::super) fn receive_primary_mcp_head(
     stream: &mut TcpStream,
 ) -> Result<PendingPrimaryMcp<'_>, RawHeadError> {
     let host = local_socket_host(stream)?;

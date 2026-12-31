@@ -10,7 +10,7 @@ use serde_json::json;
 use std::net::TcpStream;
 
 #[path = "raw_http_head.rs"]
-mod raw_http_head;
+pub(super) mod raw_http_head;
 use raw_http_head::{receive_configured_raw_request, RawHeadError, RawRequestHead};
 
 /// Opaque deployment-selected readonly/auth owner. Construct only through
@@ -36,7 +36,7 @@ impl NativeConfiguredRequest<'_> {
     }
 }
 
-fn receive_refusal(error: RawHeadError) -> NativeReadReply {
+pub(super) fn receive_refusal(error: RawHeadError) -> NativeReadReply {
     match error {
         RawHeadError::NotLocal => NativeReadReply {
             status: 400,
@@ -85,6 +85,15 @@ impl NativeConfiguredMetadataTransport {
             transport: self,
             head,
         })
+    }
+
+    /// Source-only ordinary no-Origin primary MCP receiver. This is separate
+    /// from configured metadata GET and is not registered by the listener.
+    /// No public origin, proxy admission, service-account conversion or
+    /// handler advertisement follows from this finite private subset.
+    pub(super) fn serve_primary_mcp_stream(&self, stream: &mut TcpStream) -> NativeReadReply {
+        let (runtime, policy) = self.runtime.retained_pair();
+        runtime.serve_private_primary_mcp_stream(policy, stream)
     }
 
     /// Consume that exact observation once. Only the explicit finite closed

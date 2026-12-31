@@ -251,3 +251,152 @@ fn raw_context_route_owns_legacy_context_and_retained_model_labels() {
     drop(unavailable);
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+fn add_primary_fixture(path: &std::path::Path) -> String {
+    use crate::private_token_digest::credential_digest;
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("CREATE TABLE workspace_triage_settings(user_id TEXT PRIMARY KEY,enabled INTEGER,threshold REAL,min_confidence REAL,revision INTEGER,updated_at REAL);
+        INSERT INTO workspace_triage_settings VALUES('fictional-other-owner',0,0.2,0.9,7,11.25),('fictional-configured-owner',1,1.0,0.0,99,88.5);").unwrap();
+    let linked_candidate = format!("{}.{}", "a".repeat(32), "b".repeat(64));
+    for (id, owner, token, scope) in [
+        (
+            "direct",
+            "fictional-other-owner",
+            "fixture-primary-full",
+            "full_access",
+        ),
+        (
+            "denied",
+            "fictional-configured-owner",
+            "fixture-primary-read-disabled",
+            "full_access",
+        ),
+        (
+            "readonly",
+            "fictional-other-owner",
+            "fixture-primary-readonly",
+            "read_only",
+        ),
+        (
+            "linked",
+            "fictional-other-owner",
+            linked_candidate.as_str(),
+            "full_access",
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope) VALUES(?1,?2,?3,'personal','access',?4)",
+            rusqlite::params![id, owner, credential_digest(token).as_slice(), scope],
+        ).unwrap();
+    }
+    linked_candidate
+}
+
+fn primary_request(
+    transport: &NativeConfiguredMetadataTransport,
+    headers: &str,
+    body: &serde_json::Value,
+    send_body: bool,
+) -> NativeReadReply {
+    use std::{io::Write, net::TcpListener};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut client = TcpStream::connect(address).unwrap();
+    let bytes = body.to_string();
+    write!(
+        client,
+        "POST /mcp HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n{headers}\r\n",
+        bytes.len()
+    )
+    .unwrap();
+    if send_body {
+        client.write_all(bytes.as_bytes()).unwrap();
+    }
+    let (mut stream, _) = listener.accept().unwrap();
+    let reply = transport.serve_primary_mcp_stream(&mut stream);
+    drop(client);
+    reply
+}
+
+#[test]
+fn actual_primary_mcp_socket_stored_owner_read_and_scope_refusals() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let before = fs::read(&path).unwrap();
+    let body = json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.workspace.triage.get","arguments":{"user_id":"fictional-configured-owner"}}});
+    let good = "Authorization: Bearer fixture-primary-full\r\n";
+    for headers in [good.to_owned(), format!("{good}Origin:\r\n")] {
+        let reply = primary_request(&transport, &headers, &body, true);
+        assert_eq!(reply.status, 200);
+        let structured = &reply.body["result"]["structuredContent"];
+        assert_eq!(reply.body["id"], 9);
+        assert_eq!(structured["ok"], true);
+        assert_eq!(structured["settings"]["revision"], 7);
+        assert_eq!(structured["settings"]["threshold"], 0.2);
+        assert_eq!(
+            structured["warnings"],
+            json!(["field user_id is unknown and was ignored; known: "])
+        );
+        assert_eq!(reply.body["result"]["isError"], false);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(
+                reply.body["result"]["content"][0]["text"].as_str().unwrap()
+            )
+            .unwrap(),
+            *structured
+        );
+    }
+    let modern = primary_request(
+        &transport,
+        &format!("{good}MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: userio.workspace.triage.get\r\nContent-Type: application/json\r\n"),
+        &body,
+        true,
+    );
+    assert_eq!(modern.status, 200);
+    assert_eq!(modern.body["result"]["resultType"], "complete");
+    assert_eq!(
+        modern.body["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "universal-userio"
+    );
+    assert_eq!(
+        modern.body["result"]["structuredContent"]["settings"]["revision"],
+        7
+    );
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &body,
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"]["error"],
+        "read_capability_disabled"
+    );
+    assert_eq!(disabled.body["result"]["isError"], true);
+    assert!(disabled.body["result"]["structuredContent"]
+        .get("settings")
+        .is_none());
+    // Each refusal must occur before waiting for a body.
+    for headers in [
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Authorization: Bearer fixture-primary-read-disabled\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+        "Authorization: Bearer fictional-native-raw\r\n".to_owned(),
+        "Authorization: Bearer wrong\r\n".to_owned(),
+        "X-UserIO-Authenticated: 1\r\nX-UserIO-Proxy-Token: fictional\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &body, false);
+        assert!(matches!(reply.status, 403 | 503), "ordinary refusal");
+        assert!(reply.body.get("result").is_none());
+    }
+    let wrong = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.workspace.triage.set","arguments":{"enabled":false}}});
+    let reply = primary_request(&transport, good, &wrong, true);
+    assert!(matches!(reply.status, 403 | 503));
+    assert!(reply.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}

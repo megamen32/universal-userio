@@ -293,3 +293,43 @@ fn feedback_candidate_denies_missing_foreign_gate_request_status_and_actor() {
         assert_eq!(propose(&owner, &o, &patch, 1.0, 2.0).unwrap_err(), error);
     }
 }
+
+#[test]
+fn same_snapshot_required_and_case_sensitive_owner_no_fallback() {
+    let store = fixture();
+    let foreign = fixture();
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let other_snapshot = foreign.connection.unchecked_transaction().unwrap();
+    assert!(matches!(
+        store.owner_workspace_triage_settings_in_snapshot(
+            &owner,
+            ReadCapabilityFact::Enabled,
+            &other_snapshot,
+        ),
+        Err(WorkspacePolicyReadError::InvalidStoredFacts)
+    ));
+    other_snapshot.rollback().unwrap();
+    let case = ReadStore {
+        connection: rusqlite::Connection::open_in_memory().unwrap(),
+    };
+    case.connection.execute_batch("CREATE TABLE workspace_triage_settings(user_id TEXT COLLATE NOCASE,enabled INTEGER,threshold REAL,min_confidence REAL,revision INTEGER,updated_at REAL);
+        INSERT INTO workspace_triage_settings VALUES('A',1,0.9,0.9,9,10),('a',0,0.1,0.1,7,10);").unwrap();
+    let snapshot = case.connection.unchecked_transaction().unwrap();
+    assert_eq!(
+        case.owner_workspace_triage_settings_in_snapshot(
+            &owner,
+            ReadCapabilityFact::Enabled,
+            &snapshot
+        )
+        .unwrap()["revision"],
+        7
+    );
+    snapshot.rollback().unwrap();
+    case.connection
+        .execute_batch("INSERT INTO workspace_triage_settings VALUES('a',1,0.9,0.9,99,10);")
+        .unwrap();
+    assert!(matches!(
+        case.owner_workspace_triage_settings(&owner, ReadCapabilityFact::Enabled),
+        Err(WorkspacePolicyReadError::InvalidStoredFacts)
+    ));
+}

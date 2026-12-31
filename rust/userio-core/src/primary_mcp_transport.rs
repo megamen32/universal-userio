@@ -110,6 +110,29 @@ pub fn observe_frame(
     if !origin_matches(expected_base, headers.origin) {
         return Err(Origin);
     }
+    observe_origin_checked_frame(headers, declared_len, body)
+}
+
+/// Exact existing _mcp_origin_allowed early return for an absent/empty
+/// Origin. No base inference, present-origin acceptance, credential or
+/// authority. The actual raw header receiver must prove uniqueness.
+pub fn observe_frame_without_origin(
+    headers: FrameHeaders<'_>,
+    declared_len: u64,
+    body: &[u8],
+) -> Result<Value, FrameError> {
+    if headers.origin.is_some_and(|origin| !origin.is_empty()) {
+        return Err(FrameError::Origin);
+    }
+    observe_origin_checked_frame(headers, declared_len, body)
+}
+
+fn observe_origin_checked_frame(
+    headers: FrameHeaders<'_>,
+    declared_len: u64,
+    body: &[u8],
+) -> Result<Value, FrameError> {
+    use FrameError::*;
     if headers.proxy_allowed {
         return Err(Proxy);
     }
