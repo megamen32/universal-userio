@@ -21,14 +21,28 @@ initial/reset import, at most 100 later UIDs, UIDVALIDITY-sensitive cursor.
 This returns observations and a candidate cursor only; no MIME/ingress
 receipt, storage, mark-read or cursor update occurs.
 
-The exact selected ConnectorSecrets record and same-store owner/slot
-custody, protected explicit CA publisher equivalent to the legacy
-OpenSSL SSL_CERT_FILE and SSL_CERT_DIR trust set, message decoding/
-durable ingress receipt and actual worker activation remain separate
-requirements. The TLS connector accepts only certificate-only selected
-PEM bytes, no default/extra roots, and refuses nonpublic DNS endpoints;
-the bytes alone do not prove approved path custody. Do not select or
-activate this prototype without those producers.
+The selected private source now retains the exact configured owner,
+same-store email slot, account/reference/display and current
+`source_cursor:<account>` preference. It reuses the same protected default
+ConnectorSecrets root and same-open no-follow leaf custody as native MAX,
+validates the complete modern Gmail record, and rechecks it before/after
+each IMAP command. The explicit legacy OpenSSL CA contract uses
+`SSL_CERT_FILE` for a protected certificate-only file beneath `/etc/ssl`
+and `SSL_CERT_DIR` for a protected proved-empty directory. Both paths and
+descriptors remain retained and rechecked, no default roots or unproved
+alternate trust sources are added. Deployment must explicitly select an
+equivalent intended trust bundle; defaults/custom unsupported layouts
+remain unbound, not a bypass.
+
+The protected read source uses the existing pinned mailparse decoder to
+parse ordinary plain, HTML and supported multipart text, the existing
+visible-HTML and IMAP-body pure normalization, and exact modern message
+IDs/subject/sender/date/reconciliation. Unsupported or ambiguous MIME
+fails the observation instead of advancing its cursor. It retains the
+exact prior cursor, parsed rows and proposed cursor in a private selected
+observation, rechecking the cursor and source again. This is not a
+durable ingress receipt: actual worker activation, same-transaction
+ingress/readback and cursor advancement remain separate requirements.
 
 Independent Python fixtures exercise the actual legacy poll worker and
 stdlib IMAP parser using a synthetic byte stream only. Rust tests use

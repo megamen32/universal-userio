@@ -1,0 +1,23 @@
+{
+  "plain": {
+    "raw": "From: Alice <alice@example.invalid>\r\nSubject: fixture one\r\nDate: Tue, 02 Jan 2024 12:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n  hello  \r\n",
+    "sender": "alice@example.invalid",
+    "body": "Тема: fixture one\n\nhello",
+    "received_at": 1704196800.0,
+    "reconciliation": true
+  },
+  "html": {
+    "raw": "From: Bob <bob@example.invalid>\r\nSubject: fixture two\r\nDate: invalid\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body><p>First</p><p>second</p></body></html>\r\n",
+    "sender": "bob@example.invalid",
+    "body": "Тема: fixture two\n\nFirst\nsecond",
+    "received_at": 1730000000.0,
+    "reconciliation": true
+  },
+  "alternative": {
+    "raw": "From: Carol <carol@example.invalid>\r\nSubject: =?UTF-8?B?0KLQtdC80LA=?=\r\nDate: Tue, 02 Jan 2024 12:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=fixture\r\n\r\n--fixture\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>html ignored</p>\r\n--fixture\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nplain chosen\r\n--fixture--\r\n",
+    "sender": "carol@example.invalid",
+    "body": "Тема: Тема\n\nplain chosen",
+    "received_at": 1704196800.0,
+    "reconciliation": true
+  }
+}

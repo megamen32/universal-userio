@@ -169,6 +169,9 @@ pub mod email_imap_read;
 #[cfg(feature = "gmail-native-imap")]
 #[allow(dead_code)]
 pub(crate) mod gmail_imap_wire;
+#[cfg(feature = "gmail-native-imap")]
+#[allow(dead_code)]
+pub(crate) mod gmail_connected_mime;
 pub mod email_rfc822_decode;
 #[allow(dead_code)]
 mod sms_read_sdk_bridge;

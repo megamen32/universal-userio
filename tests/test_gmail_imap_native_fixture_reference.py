@@ -42,7 +42,7 @@ class Mailbox(imaplib.IMAP4):
     def open(self,host="",port=143,timeout=None):
         self.host=host;self.port=port;self.sock=MockSocket();self.file=self.sock
 
-def reference(monkeypatch,prior):
+def reference(monkeypatch,prior,capture=None):
     sockets=[]; received=[]; written=[]
     def factory(host,port,**kw):
         assert (host,port,kw["timeout"])==("imap.gmail.com",993,12)
@@ -56,6 +56,8 @@ def reference(monkeypatch,prior):
     def receive(message,*,route_id,user_id,account_ref):
         assert (route_id,user_id,account_ref)==("email-read-only","fixture-owner","email:fixture")
         received.append(message.message_id)
+        if capture is not None:
+            capture.append({k:getattr(message,k) for k in ("sender","body","received_at","reconciliation")})
     monkeypatch.setattr(ac.ssl,"create_default_context",lambda:SimpleNamespace(check_hostname=True,verify_mode=2))
     monkeypatch.setattr(ac.imaplib,"IMAP4_SSL",factory)
     ac.UserAccountPoller(SimpleNamespace(_store=Store(),receive=receive),vault=object()).poll_imap({

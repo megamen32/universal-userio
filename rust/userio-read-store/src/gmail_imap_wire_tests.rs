@@ -166,3 +166,14 @@ fn unselected_literal_and_uid_epoch_change_never_form_successful_search() {
         assert_eq!(session.io.get_ref().count, 4);
     }
 }
+
+#[test]
+fn selected_scope_refusal_prevents_actual_uid_search() {
+    let account = expected_account();
+    let identity = selected(&account, "fixture-password").unwrap();
+    let mut session = GmailImapSession::open(MockStream::case(case("initial")), &identity).unwrap();
+    assert!(session
+        .observe_checked(None, &mut || Err(ImapError::Changed))
+        .is_err());
+    assert_eq!(session.io.get_ref().count, 3);
+}

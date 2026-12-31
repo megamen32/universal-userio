@@ -127,6 +127,14 @@ pub(crate) struct GmailImapSession<S: Read + Write> {
 }
 impl<S: Read + Write> GmailImapSession<S> {
     pub(crate) fn open(stream: S, identity: &SelectedGmailIdentity<'_>) -> Result<Self, ImapError> {
+        Self::open_checked(stream, identity, &mut || Ok(()))
+    }
+    pub(super) fn open_checked(
+        stream: S,
+        identity: &SelectedGmailIdentity<'_>,
+        verify: &mut impl FnMut() -> Result<(), ImapError>,
+    ) -> Result<Self, ImapError> {
+        verify()?;
         let mut session = Self {
             io: BufReader::new(stream),
             tag: 0,
@@ -140,7 +148,7 @@ impl<S: Read + Write> GmailImapSession<S> {
             return Err(ImapError::Protocol);
         }
         let mut capability = false;
-        session.command("CAPABILITY", false, |_, line| {
+        session.command("CAPABILITY", false, verify, |_, line| {
             if let Some(items) = line.strip_prefix("* CAPABILITY ") {
                 if capability {
                     return Err(ImapError::Protocol);
@@ -157,10 +165,11 @@ impl<S: Read + Write> GmailImapSession<S> {
         session.command(
             &format!("LOGIN {} {}", identity.username, quoted(identity.password)),
             false,
+            verify,
             |_, _| Ok(()),
         )?;
         let mut validity = None;
-        let done = session.command("EXAMINE INBOX", false, |_, line| {
+        let done = session.command("EXAMINE INBOX", false, verify, |_, line| {
             if let Some(raw) = response_code(line, "UIDVALIDITY") {
                 if validity.replace(checked_uid(raw)?).is_some() {
                     return Err(ImapError::Protocol);
@@ -177,6 +186,7 @@ impl<S: Read + Write> GmailImapSession<S> {
             return Err(ImapError::Protocol);
         }
         session.validity = validity.ok_or(ImapError::Protocol)?;
+        verify()?;
         Ok(session)
     }
     fn line(&mut self) -> Result<String, ImapError> {
@@ -207,8 +217,10 @@ impl<S: Read + Write> GmailImapSession<S> {
         &mut self,
         command: &str,
         logout: bool,
+        verify: &mut impl FnMut() -> Result<(), ImapError>,
         mut handle: impl FnMut(&mut Self, &str) -> Result<(), ImapError>,
     ) -> Result<String, ImapError> {
+        verify()?;
         self.tag = self.tag.checked_add(1).ok_or(ImapError::TooLarge)?;
         let tag = format!("A{:04}", self.tag);
         self.io
@@ -237,6 +249,7 @@ impl<S: Read + Write> GmailImapSession<S> {
                     .split_ascii_whitespace()
                     .next()
                     .ok_or(ImapError::Protocol)?;
+                verify()?;
                 return if code == "OK" {
                     Ok(done.to_owned())
                 } else if matches!(code, "NO" | "BAD") {
@@ -260,9 +273,12 @@ impl<S: Read + Write> GmailImapSession<S> {
         }
         Err(ImapError::TooLarge)
     }
-    fn search(&mut self) -> Result<Vec<u32>, ImapError> {
+    fn search(
+        &mut self,
+        verify: &mut impl FnMut() -> Result<(), ImapError>,
+    ) -> Result<Vec<u32>, ImapError> {
         let mut selected = None;
-        self.command("UID SEARCH ALL", false, |_, line| {
+        self.command("UID SEARCH ALL", false, verify, |_, line| {
             if line == "* SEARCH" || line.starts_with("* SEARCH ") {
                 if selected.is_some() {
                     return Err(ImapError::Protocol);
@@ -286,11 +302,16 @@ impl<S: Read + Write> GmailImapSession<S> {
         })?;
         selected.ok_or(ImapError::Protocol)
     }
-    fn fetch(&mut self, uid: u32) -> Result<Vec<u8>, ImapError> {
+    fn fetch(
+        &mut self,
+        uid: u32,
+        verify: &mut impl FnMut() -> Result<(), ImapError>,
+    ) -> Result<Vec<u8>, ImapError> {
         let mut message = None;
         self.command(
             &format!("UID FETCH {uid} (BODY.PEEK[])"),
             false,
+            verify,
             |session, line| {
                 let Some(rest) = line.strip_prefix("* ") else {
                     return Err(ImapError::Protocol);
@@ -355,18 +376,29 @@ impl<S: Read + Write> GmailImapSession<S> {
         &mut self,
         prior: Option<&str>,
     ) -> Result<GmailImapObservation, ImapError> {
+        self.observe_checked(prior, &mut || Ok(()))
+    }
+    pub(crate) fn observe_checked(
+        &mut self,
+        prior: Option<&str>,
+        verify: &mut impl FnMut() -> Result<(), ImapError>,
+    ) -> Result<GmailImapObservation, ImapError> {
         if self.used || self.failed || self.logged_out {
             return Err(ImapError::Changed);
         }
         self.used = true;
-        let result = self.observe_once(prior);
+        let result = self.observe_once(prior, verify);
         if result.is_err() {
             self.failed = true;
         }
         result
     }
-    fn observe_once(&mut self, prior: Option<&str>) -> Result<GmailImapObservation, ImapError> {
-        let ids = self.search()?;
+    fn observe_once(
+        &mut self,
+        prior: Option<&str>,
+        verify: &mut impl FnMut() -> Result<(), ImapError>,
+    ) -> Result<GmailImapObservation, ImapError> {
+        let ids = self.search(verify)?;
         let (stored_validity, stored_uid) = match prior {
             None => ("", ""),
             Some(value) => value.split_once(':').unwrap_or(("", value)),
@@ -397,7 +429,7 @@ impl<S: Read + Write> GmailImapSession<S> {
         // messages; this explicit prototype refuses rather than truncates).
         let mut total = 0usize;
         for uid in pending {
-            let rfc822 = self.fetch(uid)?;
+            let rfc822 = self.fetch(uid, verify)?;
             total = total.checked_add(rfc822.len()).ok_or(ImapError::TooLarge)?;
             if total > 64 * 1024 * 1024 {
                 return Err(ImapError::TooLarge);
@@ -416,11 +448,17 @@ impl<S: Read + Write> GmailImapSession<S> {
         })
     }
     pub(crate) fn logout(&mut self) -> Result<(), ImapError> {
+        self.logout_checked(&mut || Ok(()))
+    }
+    pub(crate) fn logout_checked(
+        &mut self,
+        verify: &mut impl FnMut() -> Result<(), ImapError>,
+    ) -> Result<(), ImapError> {
         if self.failed || self.logged_out {
             return Err(ImapError::Changed);
         }
         self.logged_out = true;
-        self.command("LOGOUT", true, |_, _| Ok(()))?;
+        self.command("LOGOUT", true, verify, |_, _| Ok(()))?;
         Ok(())
     }
 }

@@ -124,7 +124,9 @@ fn public_address(ip: IpAddr) -> bool {
 pub(crate) fn open_selected_gmail_tls(
     identity: &SelectedGmailIdentity<'_>,
     ca_pem: &[u8],
+    verify: &mut impl FnMut() -> Result<(), ImapError>,
 ) -> Result<GmailImapSession<StreamOwned<ClientConnection, TcpStream>>, ImapError> {
+    verify()?;
     let config = selected_tls_config(ca_pem)?;
     let server = ServerName::try_from(GMAIL_HOST).map_err(|_| ImapError::Configuration)?;
     let addresses = (GMAIL_HOST, GMAIL_PORT)
@@ -139,6 +141,7 @@ pub(crate) fn open_selected_gmail_tls(
     }
     let deadline = Instant::now() + TIMEOUT;
     for address in addresses {
+        verify()?;
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             break;
         };
@@ -156,7 +159,12 @@ pub(crate) fn open_selected_gmail_tls(
                 .map_err(|_| ImapError::Configuration)?;
             // No fallback after opening a selected connection and attempting
             // authentication. TLS standard peer and hostname verification.
-            return GmailImapSession::open(StreamOwned::new(connection, stream), identity);
+            verify()?;
+            return GmailImapSession::open_checked(
+                StreamOwned::new(connection, stream),
+                identity,
+                verify,
+            );
         }
     }
     Err(ImapError::Transport)

@@ -215,6 +215,26 @@ impl<'a, 'owner, 'store> SelectedConnectedPollBatch<'a, 'owner, 'store> {
             }),
         )
     }
+    pub(crate) fn email_slot(
+        &self,
+        index: usize,
+    ) -> Result<Option<SelectedEmailSlot<'a, 'owner, 'store>>, ConnectedOwnerPollError> {
+        self.source.recheck()?;
+        let row = self
+            .batch
+            .selected
+            .get(index)
+            .copied()
+            .ok_or(ConnectedOwnerPollError::SlotUnavailable)?;
+        Ok(
+            (row.category == ProviderCategory::Email && row.can_read).then_some(
+                SelectedEmailSlot {
+                    source: self.source,
+                    row,
+                },
+            ),
+        )
+    }
 }
 
 /// Exact selected row and its retained current owner snapshot. The Matrix
@@ -245,6 +265,27 @@ pub(crate) struct SelectedMaxSlot<'a, 'owner, 'store> {
     row: &'a ConnectedPollRow,
 }
 impl SelectedMaxSlot<'_, '_, '_> {
+    pub(super) fn recheck_scope(
+        &self,
+        store: &ReadStore,
+        owner: &VerifiedConfiguredOwner<'_>,
+    ) -> Result<(), ConnectedOwnerPollError> {
+        if !std::ptr::eq(self.source.store, store) || !std::ptr::eq(self.source.owner, owner) {
+            return Err(ConnectedOwnerPollError::ScopeMismatch);
+        }
+        self.source.recheck()
+    }
+    pub(super) fn account_id(&self) -> &str {
+        &self.row.account_id
+    }
+}
+
+/// The same retained email slot, not an arbitrary account ID or grant.
+pub(crate) struct SelectedEmailSlot<'a, 'owner, 'store> {
+    source: &'a ConfiguredConnectedPollSource<'owner, 'store>,
+    row: &'a ConnectedPollRow,
+}
+impl SelectedEmailSlot<'_, '_, '_> {
     pub(super) fn recheck_scope(
         &self,
         store: &ReadStore,

@@ -167,3 +167,58 @@ fn max_personal_cursor_is_exact_selected_owner_account_and_peer() {
     store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE provider_accounts SET can_read=0 WHERE user_id='fictional-owner' AND id='max:77'; PRAGMA query_only=ON;").unwrap();
     assert!(retained.read_personal_cursor(9).is_err());
 }
+
+#[test]
+fn modern_gmail_slot_retains_exact_owner_mailbox_and_cursor() {
+    use super::super::configured_gmail_connected_source::retain_selected_gmail;
+    use sha2::{Digest, Sha256};
+    let store = fixture();
+    let foreign_store = fixture();
+    let account = format!(
+        "email:{}",
+        &format!(
+            "{:x}",
+            Sha256::digest(b"fictional-owner\0imap.gmail.com\0fixture@gmail.invalid")
+        )[..28]
+    );
+    for s in [&store, &foreign_store] {
+        s.connection
+            .execute_batch("PRAGMA query_only=OFF;")
+            .unwrap();
+        s.connection.execute("INSERT INTO provider_accounts VALUES('fictional-owner',?1,'email','fixture@gmail.invalid',1,1,'connector:aaaaaaaabbbbbbbbcccccccc')",rusqlite::params![account]).unwrap();
+        s.connection.execute("INSERT INTO provider_accounts VALUES('other',?1,'email','foreign@gmail.invalid',1,1,'connector:ddddddddeeeeeeeeffffffff')",rusqlite::params![account]).unwrap();
+        s.connection
+            .execute(
+                "INSERT INTO user_preferences VALUES('fictional-owner',?1,'42:21',0)",
+                rusqlite::params![format!("source_cursor:{account}")],
+            )
+            .unwrap();
+        s.connection
+            .execute(
+                "INSERT INTO user_preferences VALUES('other',?1,'99:999',0)",
+                rusqlite::params![format!("source_cursor:{account}")],
+            )
+            .unwrap();
+        s.connection.execute_batch("PRAGMA query_only=ON;").unwrap();
+    }
+    let one = owner(&store);
+    let other = owner(&foreign_store);
+    let source = one
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut cursor = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut cursor).unwrap();
+    assert!(batch.email_slot(0).unwrap().is_none());
+    assert!(retain_selected_gmail(&store, &one, batch.email_slot(1).unwrap().unwrap()).is_err());
+    assert!(retain_selected_gmail(
+        &foreign_store,
+        &other,
+        batch.email_slot(12).unwrap().unwrap()
+    )
+    .is_err());
+    let retained =
+        retain_selected_gmail(&store, &one, batch.email_slot(12).unwrap().unwrap()).unwrap();
+    assert_eq!(retained.read_cursor().unwrap().as_deref(), Some("42:21"));
+    store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE provider_accounts SET credential_ref='connector:ddddddddeeeeeeeeffffffff' WHERE user_id='fictional-owner' AND provider='email' AND id LIKE 'email:%'; PRAGMA query_only=ON;").unwrap();
+    assert!(retained.read_cursor().is_err());
+}

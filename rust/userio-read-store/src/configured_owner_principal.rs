@@ -205,3 +205,19 @@ pub(crate) mod configured_connected_poll_source;
 #[path = "configured_max_poll_source.rs"]
 #[allow(dead_code)]
 pub(crate) mod configured_max_poll_source;
+
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "max-native-provider-config", feature = "gmail-native-imap")
+))]
+#[path = "configured_connected_vault.rs"]
+mod configured_connected_vault;
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "max-native-provider-config", feature = "gmail-native-imap")
+))]
+#[path = "configured_explicit_ca_source.rs"]
+mod configured_explicit_ca_source;
+#[path = "configured_gmail_connected_source.rs"]
+#[allow(dead_code)]
+pub(crate) mod configured_gmail_connected_source;
