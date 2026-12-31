@@ -68,6 +68,7 @@ pub mod ascii_compare;
 #[allow(dead_code)]
 mod inbound_auth_contract;
 mod inbox_envelope_metadata;
+mod inbox_attachment_descriptors;
 mod telegram_replay_version;
 mod telegram_replay_readback;
 mod telegram_replay_prior;
