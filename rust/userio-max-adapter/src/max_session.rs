@@ -3,6 +3,9 @@
 //! The caller must supply its already-selected personal identity, socket
 //! route/TLS trust and original pinned CID; no new authority or replay.
 use crate::max_wire::{decode, encode, Frame, WireValue as V};
+#[path = "max_original_readback.rs"]
+mod original_readback;
+pub use original_readback::original_cid_for_draft;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -357,10 +360,17 @@ impl<'a, C: ConnectSocket> MaxSession<'a, C> {
             ]),
         )?;
         match field(&payload, "messages") {
-            Some(V::Array(items)) => Ok(items
-                .iter()
-                .find(|row| field(row, "id").and_then(number) == Some(message_id))
-                .cloned()),
+            Some(V::Array(items)) => {
+                let mut matches = items
+                    .iter()
+                    .filter(|row| field(row, "id").and_then(number) == Some(message_id));
+                let first = matches.next().cloned();
+                if matches.next().is_some() {
+                    Err(SessionError::Protocol)
+                } else {
+                    Ok(first)
+                }
+            }
             _ => Err(SessionError::Protocol),
         }
     }

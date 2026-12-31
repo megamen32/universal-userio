@@ -69,6 +69,14 @@ store receipt, complete message readback and active ingress. No production
 factory or QR/legacy JSON/file-send selection is added. Direct tests use
 synthetic mock sockets and exact legacy outgoing frame fixtures only.
 
+The native `readback_original_draft` operation checks the exact pinned
+52-bit draft CID derivation, then at most two scoped history pages and eight
+candidate GET_MESSAGE reads. Only one exact own plain-text message with the
+original native CID can produce an observed positive result. Missing CID,
+edits, attachments, links, duplicate/foreign candidates and text-only
+matches do not prove delivery. This is still a provider observation, not a
+durable settled store receipt or operation grant.
+
 Focused synthetic Rust tests:
 
 ```sh
