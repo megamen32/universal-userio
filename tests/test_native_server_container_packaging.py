@@ -447,3 +447,19 @@ def test_optional_mailbox_toml_pinned_and_default_off():
     assert 'gmail-mailbox-config = ["dep:toml"]' in store
     assert 'toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }' in manifest
     assert 'name = "toml"\nversion = "1.2.3+spec-1.1.0"' in lock
+
+
+def test_optional_keyed_qdrant_linux_only_pinned_default_off():
+    import re
+    provider=(ROOT/"rust/userio-provider-http/Cargo.toml").read_text()
+    store=(ROOT/"rust/userio-read-store/Cargo.toml").read_text()
+    native=(ROOT/"rust/userio-native-server/Cargo.toml").read_text()
+    for manifest in (provider,store):
+        assert "[target.'cfg(target_os = \"linux\")'.dependencies]" in manifest
+        assert 'reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls-no-provider"], optional = true }' in manifest
+    assert 'webpki-roots = { version = "=0.26.11", optional = true }' in provider
+    assert 'semantic-qdrant-keyed-reqwest = ["userio-read-store/semantic-qdrant-keyed-reqwest"]' in native
+    for package in ("userio-provider-http","userio-read-store","userio-native-server"):
+        lock=(ROOT/f"rust/{package}/Cargo.lock").read_text()
+        assert 'name = "reqwest"\nversion = "0.13.5"' in lock
+    assert not any(re.search(r'^default\s*=',manifest,re.M) for manifest in (provider,store,native))
