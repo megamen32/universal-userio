@@ -29,6 +29,8 @@ enum ConfiguredMetadataTarget {
     IncomingWebhookStatus,
     Conversations,
     ConversationSearch,
+    SearchSettings,
+    SearchIndex,
     AnalysisPolicy,
     ConversationSecretary,
     WorkspaceEvents,
@@ -55,6 +57,8 @@ impl ConfiguredMetadataTarget {
             "/v1/webhooks/incoming" => Some(Self::IncomingWebhookStatus),
             "/v1/conversations" => Some(Self::Conversations),
             "/v1/search" => Some(Self::ConversationSearch),
+            "/v1/search/settings" => Some(Self::SearchSettings),
+            "/v1/search/index" => Some(Self::SearchIndex),
             "/v1/workspace/events" => Some(Self::WorkspaceEvents),
             "/v1/inbox" => Some(Self::Inbox),
             "/v1/auto-replies" => Some(Self::AutoReplyRules),
@@ -96,6 +100,8 @@ impl ConfiguredMetadataTarget {
             Self::IncomingWebhookStatus => "/v1/webhooks/incoming",
             Self::Conversations => "/v1/conversations",
             Self::ConversationSearch => "/v1/search",
+            Self::SearchSettings => "/v1/search/settings",
+            Self::SearchIndex => "/v1/search/index",
             Self::WorkspaceEvents => "/v1/workspace/events",
             Self::WorkspaceClaimLog => "/v1/workspace/claims/",
             Self::WorkspacePreflight => "/v1/workspace/preflight/",
@@ -161,6 +167,8 @@ impl ConfiguredMetadataTarget {
             Self::Runtime => Some(VerifiedOwnerTarget::Runtime),
             Self::ConnectionPrincipal
             | Self::ConversationSearch
+            | Self::SearchSettings
+            | Self::SearchIndex
             | Self::IncomingWebhookStatus
             | Self::AnalysisPolicy
             | Self::ConversationSecretary
@@ -192,6 +200,8 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::IncomingWebhookStatus
             | ConfiguredMetadataTarget::Conversations
             | ConfiguredMetadataTarget::ConversationSearch
+            | ConfiguredMetadataTarget::SearchSettings
+            | ConfiguredMetadataTarget::SearchIndex
             | ConfiguredMetadataTarget::AnalysisPolicy
             | ConfiguredMetadataTarget::ConversationSecretary
             | ConfiguredMetadataTarget::WorkspaceEvents
@@ -767,6 +777,11 @@ impl NativeReadRuntimeHandle {
         raw_target:&str,parsed:&ParsedReadTarget<'_>,selected_target:ConfiguredMetadataTarget,
         wire_context:bool,
     )->Result<ConfiguredMetadataResult,NativeReadReply> {
+        if matches!(selected_target,ConfiguredMetadataTarget::SearchSettings|ConfiguredMetadataTarget::SearchIndex){
+            if !capabilities.read{return Ok(NativeReadReply{status:403,body:json!({"error":"read_capability_disabled"})}.into());}
+            let body=super::configured_search_admission::direct_search_public_metadata(self.service.store(),owner,selected_target==ConfiguredMetadataTarget::SearchIndex)?;
+            return Ok(NativeReadReply{status:200,body}.into());
+        }
         if selected_target==ConfiguredMetadataTarget::ConversationSearch {
             if !capabilities.read {
                 return Ok(NativeReadReply{status:403,body:json!({"error":"read_capability_disabled"})}.into());

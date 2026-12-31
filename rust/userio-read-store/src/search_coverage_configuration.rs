@@ -447,3 +447,50 @@ mod tests;
 
 #[path = "search_direct_message_fuzzy.rs"]
 mod message_fuzzy;
+
+// Ordinary personal or configured direct owner metadata, no provider probe or
+// raw key access. Configured semantic readiness requires its actual receipt;
+// the unconfigured branch returns exactly the legacy local read projection.
+pub(in crate::read_process_startup::trusted_composition) fn direct_search_public_metadata(store:&ReadStore,owner:&crate::AdmittedOwner<'_>,index:bool)->Result<serde_json::Value,NativeReadReply>{
+    use serde_json::{json,Value};
+    let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+    if !crate::owner_read_router::observed_direct_capabilities(&snapshot,owner.user_id()).map_err(|_|unavailable())?.read(){return Err(unavailable());}
+    let service_owner:String=snapshot.query_row("SELECT u.id FROM settings s JOIN users u ON u.id=s.value WHERE s.key='service_owner_user_id'",[],|r|r.get(0)).map_err(|_|unavailable())?;
+    let defaults=if service_owner==owner.user_id(){select_current_process_defaults()?}else{select_defaults(|_|None)?};
+    let saved=read_saved_owner_fields(store,owner.user_id())?;
+    if effective_identity(&saved,&defaults)?.is_some(){return Err(unavailable());}
+    let mut statement=snapshot.prepare("SELECT CAST(enabled AS TEXT),COALESCE(qdrant_url,''),COALESCE(qdrant_collection,''),COALESCE(embedding_url,''),COALESCE(embedding_model,''),COALESCE(dimensions,0),COALESCE(priority_conversations,''),COALESCE(length(qdrant_token)>0,0),COALESCE(length(embedding_token)>0,0),COALESCE(limits_json,'') FROM user_search_settings WHERE user_id=?1 COLLATE BINARY LIMIT 2").map_err(|_|unavailable())?;
+    let mut rows=statement.query([owner.user_id()]).map_err(|_|unavailable())?;
+    let mut public=json!({"enabled":false,"qdrant_url":"","qdrant_collection":"","embedding_url":"","embedding_model":"","dimensions":0,"priority_conversations":[],"has_qdrant_key":false,"has_embedding_key":false,"limits":{}});
+    if let Some(row)=rows.next().map_err(|_|unavailable())?{
+        let enabled:String=row.get(0).map_err(|_|unavailable())?;
+        let priority:String=row.get(6).map_err(|_|unavailable())?;
+        let limits:String=row.get(9).map_err(|_|unavailable())?;
+        if priority.len()>128*1024||limits.len()>128*1024{return Err(unavailable());}
+        let mut decoded=Value::String(limits);
+        for _ in 0..32{
+            let Value::String(raw)=&decoded else{break;};
+            decoded=serde_json::from_str(raw).unwrap_or(Value::Null);
+        }
+        let limits=if decoded.is_object(){decoded}else{json!({})};
+        public=json!({"enabled":matches!(enabled.as_str(),"1"|"true"|"True"),"qdrant_url":row.get::<_,String>(1).map_err(|_|unavailable())?,
+            "qdrant_collection":row.get::<_,String>(2).map_err(|_|unavailable())?,"embedding_url":row.get::<_,String>(3).map_err(|_|unavailable())?,
+            "embedding_model":row.get::<_,String>(4).map_err(|_|unavailable())?,"dimensions":row.get::<_,i64>(5).map_err(|_|unavailable())?,
+            "priority_conversations":priority.split(',').filter(|s|!s.is_empty()).collect::<Vec<_>>(),
+            "has_qdrant_key":row.get::<_,bool>(7).map_err(|_|unavailable())?,"has_embedding_key":row.get::<_,bool>(8).map_err(|_|unavailable())?,"limits":limits});
+    }
+    if rows.next().map_err(|_|unavailable())?.is_some(){return Err(unavailable());}
+    drop(rows);drop(statement);
+    let response=if index{
+        // Nonempty scope also reads the exact vector namespace even when
+        // disabled in legacy. Do not fabricate that scoped receipt.
+        if public["priority_conversations"]!=json!([]){return Err(unavailable());}
+        let messages:i64=snapshot.query_row("SELECT COUNT(*) FROM messages WHERE user_id=?1 AND deleted_at IS NULL AND length(trim(coalesce(body,'')))>0",[owner.user_id()],|r|r.get(0)).map_err(|_|unavailable())?;
+        let conversations:i64=snapshot.query_row("SELECT COUNT(*) FROM conversations WHERE user_id=?1",[owner.user_id()],|r|r.get(0)).map_err(|_|unavailable())?;
+        json!({"text":{"messages":messages,"conversations":conversations,"exact":true},
+            "semantic":{"available":false,"reason":"not_configured","enabled":false,"collection":effective_coverage_field(&saved,&defaults,1),"model":effective_coverage_field(&saved,&defaults,3)},
+            "scope":{"conversation_ids":[]},"text_only":true})
+    }else{public};
+    snapshot.commit().map_err(|_|unavailable())?;
+    Ok(response)
+}
