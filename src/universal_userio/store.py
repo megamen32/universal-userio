@@ -939,8 +939,10 @@ class SQLiteUserIOStore:
                 arguments_json TEXT NOT NULL,
                 endpoint TEXT NOT NULL,
                 secret_ref TEXT NOT NULL,
+                generation TEXT NOT NULL,
                 cursor INTEGER NOT NULL DEFAULT 0,
                 attempt_count INTEGER NOT NULL DEFAULT 0,
+                retry_seq INTEGER,
                 next_attempt_at REAL NOT NULL DEFAULT 0,
                 expires_at REAL NOT NULL,
                 last_error TEXT NOT NULL DEFAULT '',
@@ -4788,33 +4790,41 @@ class SQLiteUserIOStore:
             ).fetchone()
         return None if row is None else dict(row)
 
-    def event_subscriptions_count(self, *, user_id: str) -> int:
+    def event_subscriptions_count(self, *, user_id: str, now: float | None = None) -> int:
         with self._lock:
             return int(self._connection.execute(
                 "SELECT COUNT(*) FROM mcp_event_subscriptions WHERE user_id=? AND expires_at>?",
-                (self._user(user_id), time.time()),
+                (self._user(user_id), time.time() if now is None else now),
             ).fetchone()[0])
 
     def save_event_subscription(self, *, subscription_id: str, user_id: str, arguments_json: str,
                                 endpoint: str, secret_ref: str, cursor: int, expires_at: float,
-                                fresh: bool) -> None:
-        """Upsert one webhook subscription; a live one keeps its delivery position, a lapsed one restarts."""
+                                now: float, limit: int) -> tuple[int, bool, str | None] | None:
+        """Atomically renew or admit under the active limit; return cursor, renewed, replaced secret."""
         user = self._user(user_id)
-        now = time.time()
         with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            stored = self.event_subscription(subscription_id, user_id=user)
+            live = stored is not None and float(stored["expires_at"]) > now
+            if live:
+                self._connection.execute(
+                    "UPDATE mcp_event_subscriptions SET secret_ref=?,expires_at=?,updated_at=? WHERE id=? AND user_id=?",
+                    (secret_ref, expires_at, now, subscription_id, user),
+                )
+                return int(stored["cursor"]), True, str(stored["secret_ref"])
+            if self.event_subscriptions_count(user_id=user, now=now) >= limit:
+                return None
             self._connection.execute(
                 """INSERT INTO mcp_event_subscriptions
-                   (id,user_id,arguments_json,endpoint,secret_ref,cursor,expires_at,updated_at)
-                   VALUES (?,?,?,?,?,?,?,?)
+                   (id,user_id,arguments_json,endpoint,secret_ref,generation,cursor,expires_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET arguments_json=excluded.arguments_json,
-                     endpoint=excluded.endpoint,secret_ref=excluded.secret_ref,
-                     cursor=CASE WHEN ? THEN excluded.cursor ELSE mcp_event_subscriptions.cursor END,
-                     attempt_count=CASE WHEN ? THEN 0 ELSE mcp_event_subscriptions.attempt_count END,
-                     next_attempt_at=CASE WHEN ? THEN 0 ELSE mcp_event_subscriptions.next_attempt_at END,
-                     expires_at=excluded.expires_at,updated_at=excluded.updated_at""",
-                (subscription_id, user, arguments_json, endpoint, secret_ref, int(cursor),
-                 float(expires_at), now, int(fresh), int(fresh), int(fresh)),
+                     endpoint=excluded.endpoint,secret_ref=excluded.secret_ref,generation=excluded.generation,
+                     cursor=excluded.cursor,attempt_count=0,retry_seq=NULL,next_attempt_at=0,
+                     last_error='',last_success_at=NULL,expires_at=excluded.expires_at,updated_at=excluded.updated_at""",
+                (subscription_id, user, arguments_json, endpoint, secret_ref, secret_ref, cursor, expires_at, now),
             )
+            return cursor, False, str(stored["secret_ref"]) if stored is not None else None
 
     def lapsed_event_subscriptions(self, *, now: float) -> list[dict[str, object]]:
         with self._lock:
@@ -4829,31 +4839,31 @@ class SQLiteUserIOStore:
                 (float(now), float(now)),
             ).fetchall()]
 
-    def record_event_subscription_delivery(self, subscription_id: str, *, cursor: int, attempts: int,
+    def record_event_subscription_delivery(self, subscription_id: str, *, user_id: str, generation: str,
+                                           cursor: int, attempts: int, retry_seq: int | None,
                                            error: str, now: float, delivered: bool = False) -> None:
-        """Save the delivery position; a pending event is retried after a bounded backoff."""
+        """Save the outcome only to the same lifetime, including across live renewals."""
         delay = min(5 * (2 ** (attempts - 1)), 300) if attempts else 0
         with self._lock, self._connection:
             self._connection.execute(
-                """UPDATE mcp_event_subscriptions SET cursor=?,attempt_count=?,next_attempt_at=?,
+                """UPDATE mcp_event_subscriptions SET cursor=?,attempt_count=?,retry_seq=?,next_attempt_at=?,
                    last_error=?,last_success_at=COALESCE(?,last_success_at),updated_at=?
-                   WHERE id=?""",
-                (int(cursor), int(attempts), float(now) + delay, str(error)[:200],
-                 float(now) if delivered else None, float(now), subscription_id),
+                   WHERE id=? AND user_id=? AND generation=?""",
+                (cursor, attempts, retry_seq, now + delay, str(error)[:200], now if delivered else None,
+                 now, subscription_id, self._user(user_id), generation),
             )
 
-    def delete_event_subscription(self, subscription_id: str, *, user_id: str | None = None) -> str | None:
-        """Remove one of the user's subscriptions and return its secret reference, or None if absent."""
+    def delete_event_subscription(self, subscription_id: str, *, user_id: str | None = None,
+                                  expected_secret: str | None = None) -> str | None:
+        """Remove one subscription, optionally only if it still references the observed secret."""
         user = self._user(user_id)
         with self._lock, self._connection:
-            row = self._connection.execute(
-                "SELECT secret_ref FROM mcp_event_subscriptions WHERE id=? AND user_id=?",
-                (subscription_id, user),
-            ).fetchone()
-            if row is None:
+            self._connection.execute("BEGIN IMMEDIATE")
+            stored = self.event_subscription(subscription_id, user_id=user)
+            if stored is None or (expected_secret is not None and stored["secret_ref"] != expected_secret):
                 return None
-            self._connection.execute("DELETE FROM mcp_event_subscriptions WHERE id=?", (subscription_id,))
-        return str(row["secret_ref"])
+            self._connection.execute("DELETE FROM mcp_event_subscriptions WHERE id=? AND user_id=?", (subscription_id, user))
+            return str(stored["secret_ref"])
 
     def context_settings(self, *, user_id: str | None = None) -> dict[str, object]:
         user = self._user(user_id)

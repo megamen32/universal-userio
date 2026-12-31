@@ -149,7 +149,8 @@ def test_webhook_and_poll_deliver_only_the_own_users_messages_and_stop_after_rev
         for number in (1, 2):
             receive(bob, f"b-{number}", "ben", f"bob {number}")
         receive(alice, "a-2", "anna", "alice again")
-        worker.run_once()
+        assert worker.run_once() == 2  # one POST per subscription in each pass
+        assert worker.run_once() == 1
         status, reply = mcp(base, bob_token, "events/poll", {"name": EVENT_NAME, "cursor": cursor})
         assert [item["eventId"] for item in reply["result"]["events"]] == ["telegram:b-1", "telegram:b-2"]
         status, again = mcp(base, bob_token, "events/poll", {"name": EVENT_NAME, "cursor": reply["result"]["cursor"]})
@@ -247,6 +248,7 @@ def test_subscribe_rejects_bad_input_and_reports_callback_failures_by_category(t
     hooks = {
         "https://down.example/hook": lambda url, body, headers: Reply(500, b""),  # fails the verification itself
         "https://silent.example/hook": Receiver(echo=False),
+        "https://nonobject.example/hook": lambda url, body, headers: Reply(200, b"[]"),
     }
 
     def sender(url, body, headers):
@@ -278,7 +280,7 @@ def test_subscribe_rejects_bad_input_and_reports_callback_failures_by_category(t
         reasons = {
             "https://refused.example/hook": "connection_refused", "https://timeout.example/hook": "timeout",
             "https://tls.example/hook": "tls_error", "https://down.example/hook": "http_5xx",
-            "https://silent.example/hook": "challenge_failed",
+            "https://silent.example/hook": "challenge_failed", "https://nonobject.example/hook": "challenge_failed",
         }
         for url, reason in reasons.items():
             status, failure = subscribe(delivery={"url": url})
@@ -349,6 +351,34 @@ def test_refresh_keeps_the_cursor_skips_verification_and_replaces_the_secret(tmp
     assert [json.loads(body)["eventId"] for body in hook.bodies[1:]] == ["telegram:m-1", "telegram:m-2"]
 
 
+def test_in_flight_delivery_cannot_advance_recreated_subscription(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    owner = UserPrincipal(store.owner().user_id, "owner", "owner")
+    now = [1000.0]
+    hook = Receiver()
+    params = subscription(ALICE_URL, hook.secret, cursor="0", ttlMs=60_000)
+
+    def sender(url, body, headers):
+        if "eventId" in json.loads(body):
+            now[0] += 61  # the old subscription lapses while the receiver handles the POST
+            events.dispatch("events/subscribe", params, owner)
+        return hook(url, body, headers)
+
+    vault = ConnectorSecrets(tmp_path / "secrets")
+    events = EventSubscriptions(store, sender=sender, clock=lambda: now[0], vault=vault)
+    created = events.dispatch("events/subscribe", params, owner)
+    assert created["refreshBefore"] == "1970-01-01T00:17:40Z"
+    stale = store.event_subscription(created["id"])
+    service.receive(InboxMessage("telegram", "m-1", "anna", "one", 1001.0, conversation_kind="direct"), route_id="telegram")
+    assert events.deliver_due() == 1
+    events._forget(stale)  # another pass may have selected the old row for cleanup
+    current = store.event_subscription(created["id"])
+    assert current["cursor"] == 0 and current["secret_ref"] != stale["secret_ref"]
+    assert len(list(vault.root.iterdir())) == 1
+    store.close()
+
+
 def test_pure_event_helpers():
     assert endpoint_failure(ssl.SSLError("x")).reason == "tls_error"
     assert endpoint_failure(TimeoutError("x")).reason == "timeout"
@@ -372,6 +402,6 @@ def test_pure_event_helpers():
     assert parse_cursor(None) == (None, False) and parse_cursor("42") == (42, False)
     assert parse_cursor("not-a-cursor") == (None, True)
     assert grant_ttl_ms(None) == grant_ttl_ms(10**12) == 86_400_000
-    assert grant_ttl_ms(1000) == 300_000 < grant_ttl_ms(60_000) == 60_000
+    assert grant_ttl_ms(1000) == grant_ttl_ms(60_000) == 60_000
     row = {"account_ref": "telegram:1", "conversation_id": "c1"}
     assert matches(row, {}) and matches(row, {"conversation_id": "c1"}) and not matches(row, {"account_ref": "x"})

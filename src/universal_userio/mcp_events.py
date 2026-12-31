@@ -26,7 +26,7 @@ EVENTS_METHODS = frozenset({"events/list", "events/poll", "events/stream", "even
 NAMED_METHODS = EVENTS_METHODS - {"events/list"}
 MAX_EVENTS = 100
 NEXT_POLL_MS = 30_000
-MIN_TTL_MS, MAX_TTL_MS = 300_000, 86_400_000
+MIN_TTL_MS, MAX_TTL_MS = 60_000, 86_400_000
 MAX_SUBSCRIPTIONS = 20
 MAX_ATTEMPTS = 6
 VERIFIED_FOR = 3600.0
@@ -100,6 +100,13 @@ def matches(row: Mapping[str, Any], arguments: Mapping[str, str]) -> bool:
     return all(row.get(key) == value for key, value in arguments.items())
 
 
+def next_delivery(rows: list[Mapping[str, Any]], arguments: Mapping[str, str],
+                  retry_seq: int | None, attempts: int) -> Mapping[str, Any] | None:
+    """Pick at most one POST per pass; a spent budget skips only its own event."""
+    return next((row for row in rows if matches(row, arguments)
+                 and not (row["seq"] == retry_seq and attempts >= MAX_ATTEMPTS)), None)
+
+
 def occurrence(row: Mapping[str, Any]) -> dict[str, Any]:
     """The delivered event: ids, sender and time only, never message text."""
     received_at = _iso(row["received_at"], ms=True)
@@ -134,7 +141,7 @@ def _milliseconds(value: Any, field: str, default: int) -> int:
 
 
 def grant_ttl_ms(value: Any) -> int:
-    """The server's grant is always finite: never under 5 minutes, never over a day."""
+    """The server's grant is always finite: never under one minute, never over a day."""
     return max(MIN_TTL_MS, min(MAX_TTL_MS, _milliseconds(value, "ttlMs", MAX_TTL_MS)))
 
 
@@ -176,7 +183,7 @@ def _url(value: Any) -> str:
 
 
 class EventSubscriptions:
-    """events/list, poll, subscribe and unsubscribe for one store; delivery rechecks access every pass."""
+    """events/list, poll, subscribe and unsubscribe for one store; delivery rechecks access before each POST."""
 
     def __init__(self, store: Any, *, sender: Callable[[str, bytes, Mapping[str, str]], int] | None = None,
                  clock: Callable[[], float] = time.time, vault: ConnectorSecrets | None = None) -> None:
@@ -238,32 +245,36 @@ class EventSubscriptions:
         if delivery.get("mode") != "webhook":
             raise EventsError(UNSUPPORTED, "Delivery mode is not supported", {"feature": "deliveryMode", "value": str(delivery.get("mode"))})
         url, secret = _url(delivery.get("url")), validate_secret(delivery.get("secret"))
-        now = self.clock()
         sub_id = subscription_id(principal.user_id, url, arguments)
-        stored = self.store.event_subscription(sub_id, user_id=principal.user_id)
-        live = stored is not None and float(stored["expires_at"]) > now
-        if not live and self.store.event_subscriptions_count(user_id=principal.user_id) >= MAX_SUBSCRIPTIONS:
-            raise EventsError(EXHAUSTED, "Too many event subscriptions", {"limit": "subscriptions", "max": MAX_SUBSCRIPTIONS})
-        if live:
-            cursor, truncated = int(stored["cursor"]), False  # a refresh never rewinds or replays
-        else:
-            cursor, truncated = parse_cursor(params.get("cursor"))
-            if cursor is None:
-                cursor = int(self.store.webhook_event_head(user_id=principal.user_id))
-        # shortcut: maxAgeMs is ignored here and in poll, add a time floor when a client relies on it.
-        self._verify(principal.user_id, url, secret, sub_id)
+        cursor, truncated = parse_cursor(params.get("cursor"))
+        if cursor is None:
+            cursor = int(self.store.webhook_event_head(user_id=principal.user_id))
         ttl = grant_ttl_ms(params.get("ttlMs"))
+        self._verify(principal.user_id, url, secret, sub_id)
+        if not allowed(self.store, principal):
+            raise EventsError(FORBIDDEN, "Webhook subscriptions are not allowed for this credential")
+        now = self.clock()
+        expires_at = (int(now * 1000) + ttl) / 1000
         secret_ref = self.vault.save({
             "provider": _PROVIDER, "user_id": principal.user_id, "kind": "mcp-events-subscription", "signing_secret": secret,
         })
-        self.store.save_event_subscription(
-            subscription_id=sub_id, user_id=principal.user_id, arguments_json=json.dumps(arguments, sort_keys=True),
-            endpoint=url, secret_ref=secret_ref, cursor=cursor, expires_at=now + ttl / 1000, fresh=not live,
-        )
-        if live:
-            self._erase(str(stored["secret_ref"]), principal.user_id)
-        return {"resultType": "complete", "id": sub_id, "refreshBefore": _iso(now + ttl / 1000),
-                "cursor": str(cursor), "truncated": truncated}
+        try:
+            saved = self.store.save_event_subscription(
+                subscription_id=sub_id, user_id=principal.user_id, arguments_json=json.dumps(arguments, sort_keys=True),
+                endpoint=url, secret_ref=secret_ref, cursor=cursor, expires_at=expires_at,
+                now=now, limit=MAX_SUBSCRIPTIONS,
+            )
+        except Exception:
+            self._erase(secret_ref, principal.user_id)
+            raise
+        if saved is None:
+            self._erase(secret_ref, principal.user_id)
+            raise EventsError(EXHAUSTED, "Too many event subscriptions", {"limit": "subscriptions", "max": MAX_SUBSCRIPTIONS})
+        cursor, renewed, replaced_secret = saved
+        if replaced_secret is not None:
+            self._erase(replaced_secret, principal.user_id)
+        return {"resultType": "complete", "id": sub_id, "refreshBefore": _iso(expires_at, ms=not expires_at.is_integer()),
+                "cursor": str(cursor), "truncated": truncated and not renewed}
 
     def _unsubscribe(self, principal: UserPrincipal, params: Mapping[str, Any], arguments: Mapping[str, str]) -> dict[str, Any]:
         delivery = params.get("delivery")
@@ -292,9 +303,10 @@ class EventSubscriptions:
         if not 200 <= int(reply) < 300:
             raise http_failure(int(reply))
         try:
-            echoed = json.loads(bytes(getattr(reply, "body", b""))).get("challenge")
+            payload = json.loads(bytes(getattr(reply, "body", b"")))
         except ValueError:
-            echoed = None
+            payload = None
+        echoed = payload.get("challenge") if isinstance(payload, dict) else None
         if not isinstance(echoed, str) or not hmac.compare_digest(echoed.encode(), nonce.encode()):
             raise EndpointError("challenge_failed")
         self._verified[key] = self.clock() + VERIFIED_FOR
@@ -306,45 +318,55 @@ class EventSubscriptions:
             self._forget(row)
         delivered = 0
         for row in self.store.due_event_subscriptions(now=now):
-            if not all(self.store.capability_enabled(name, user_id=row["user_id"]) for name in ("read", "subscribe")):
-                self._forget(row)  # access revoked: stop at once and release the secret
-                continue
+            if self._active(row):
+                delivered += self._pump(row)
+        return delivered
+
+    def _active(self, row: Mapping[str, Any]) -> bool:
+        current = self.store.event_subscription(row["id"], user_id=row["user_id"])
+        if current is None or current["secret_ref"] != row["secret_ref"]:
+            return False
+        if float(current["expires_at"]) <= self.clock() or not all(
+            self.store.capability_enabled(name, user_id=row["user_id"]) for name in ("read", "subscribe")
+        ):
+            self._forget(row)
+            return False
+        return True
+
+    def _pump(self, row: Mapping[str, Any]) -> int:
+        arguments = json.loads(str(row["arguments_json"]))
+        cursor = int(row["cursor"])
+        page = self.store.workspace_events(after=cursor, limit=MAX_EVENTS, user_id=row["user_id"])
+        event = next_delivery(page["events"], arguments, row["retry_seq"], int(row["attempt_count"]))
+        retry_seq, attempts, error, delivered = None, 0, "", False
+        if event is None:
+            rows = page["events"]
+            cursor = max(cursor, int(rows[-1]["seq"]) if len(rows) == MAX_EVENTS else int(page["head"]))
+            if cursor == int(row["cursor"]) and not row["attempt_count"]:
+                return 0
+        else:
             secret = self._secret(row)
             if secret is None:
                 self._forget(row)
-                continue
-            delivered += self._pump(row, secret, now)
-        return delivered
-
-    def _pump(self, row: Mapping[str, Any], secret: str, now: float) -> int:
-        arguments = json.loads(str(row["arguments_json"]))
-        page = self.store.workspace_events(after=int(row["cursor"]), limit=MAX_EVENTS, user_id=row["user_id"])
-        rows = page["events"]
-        matched = [event for event in rows if matches(event, arguments)]
-        if not matched:
-            if int(page["head"]) > int(row["cursor"]):  # nothing of interest was appended: skip it for good
-                self.store.record_event_subscription_delivery(
-                    row["id"], cursor=int(rows[-1]["seq"]) if len(rows) == MAX_EVENTS else int(page["head"]),
-                    attempts=0, error="", now=now)
-            return 0
-        cursor, attempts, error, delivered = int(row["cursor"]), int(row["attempt_count"]), str(row["last_error"]), 0
-        for event in matched:
+                return 0
+            if not self._active(row):
+                return 0
             seq = int(event["seq"])
-            if attempts >= MAX_ATTEMPTS:  # spent its retry budget: abandon it and move on
-                cursor, attempts, error = seq, 0, ""
-                continue
+            cursor = seq
             try:
                 self._deliver(row, event, secret)
+                delivered = True
             except EndpointError as failure:
+                error = failure.reason
                 if failure.retryable:
-                    attempts, error = attempts + 1, failure.reason
-                    break
-                cursor, attempts, error = seq, 0, failure.reason  # 410/413: the receiver will never take it
-                continue
-            cursor, attempts, error, delivered = seq, 0, "", delivered + 1
+                    retry_seq = seq
+                    attempts = (int(row["attempt_count"]) if row["retry_seq"] == seq else 0) + 1
+                    cursor = seq - 1
         self.store.record_event_subscription_delivery(
-            row["id"], cursor=cursor, attempts=attempts, error=error, now=now, delivered=delivered > 0)
-        return delivered
+            row["id"], user_id=row["user_id"], generation=row["generation"], cursor=cursor,
+            attempts=attempts, retry_seq=retry_seq, error=error, now=self.clock(), delivered=delivered,
+        )
+        return int(delivered)
 
     def _deliver(self, row: Mapping[str, Any], event: Mapping[str, Any], secret: str) -> None:
         data = occurrence(event)
@@ -369,8 +391,11 @@ class EventSubscriptions:
             return None
 
     def _forget(self, row: Mapping[str, Any]) -> None:
-        self.store.delete_event_subscription(str(row["id"]), user_id=str(row["user_id"]))
-        self._erase(str(row["secret_ref"]), str(row["user_id"]))
+        secret_ref = self.store.delete_event_subscription(
+            row["id"], user_id=row["user_id"], expected_secret=row["secret_ref"],
+        )
+        if secret_ref is not None:
+            self._erase(secret_ref, row["user_id"])
 
     def _erase(self, secret_ref: str, user_id: str) -> None:
         try:

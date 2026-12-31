@@ -227,7 +227,7 @@ UserIO поддерживает официальное расширение MCP 
   `{"type":"verification","challenge":…}` и ждёт эхо `challenge`; каждая доставка подписана
   по Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature` с секретом
   `whsec_…`) и несёт `X-MCP-Subscription-Id`. Подписка живёт до `refreshBefore`
-  (от 5 минут до суток) и продлевается повторным `events/subscribe`.
+  (от 1 минуты до суток) и продлевается повторным `events/subscribe`.
 - `events/unsubscribe {name, delivery: {url}}` — удалить подписку.
 
 Режим push (`events/stream`) не поддерживается и отвечает `Unsupported -32026`. При отзыве
@@ -237,7 +237,7 @@ UserIO поддерживает официальное расширение MCP 
 `challenge_failed`).
 
 Вебхук из настроек («Действие при новом сообщении») — отдельный механизм для своих
-получателей; [его описание](../incoming-webhooks.md).
+получателей; [его описание](https://github.com/megamen32/universal-userio/blob/main/docs/incoming-webhooks.md).
 
 ## Ошибки
 
