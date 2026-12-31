@@ -1,6 +1,11 @@
 //! Connected polling on the actual activated retained stage. The stage
 //! publisher never starts a provider worker while legacy roles are active.
 //! This worker is an internal owned iteration, not deployment activation.
+#[cfg(feature = "matrix-native-provider-config")]
+use super::{
+    configured_connected_poll_source::SelectedMatrixSlot,
+    configured_matrix_poll_source::run_selected_matrix_slot,
+};
 use super::{
     configured_connected_poll_source::{
         ConnectedOwnerPollError, ConnectedPollCursor, ConnectedSlotRunReceipt, SelectedEmailSlot,
@@ -9,11 +14,12 @@ use super::{
     configured_global_connected_poll_source::GlobalConnectedPollSource,
     configured_gmail_connected_source::run_selected_gmail_slot,
     configured_max_poll_source::run_selected_max_slot,
+    configured_post_ingress_consumer::consume_selected_listener_queue,
     ConfiguredOwnerError, VerifiedConfiguredOwner,
 };
 use crate::{read_process_startup::trusted_composition::ActivatedPrimaryStage, ReadStore};
 use rusqlite::Connection;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "../../userio-core/src/connected_poll_retry.rs"]
 mod retry;
@@ -22,18 +28,24 @@ use retry::{ConnectedPollRetry, DueObservation, PollObservation, PollSnapshotKey
 pub(crate) enum SelectedSlot<'a, 'owner, 'store> {
     Max(SelectedMaxSlot<'a, 'owner, 'store>),
     Gmail(SelectedEmailSlot<'a, 'owner, 'store>),
+    #[cfg(feature = "matrix-native-provider-config")]
+    Matrix(SelectedMatrixSlot<'a, 'owner, 'store>),
 }
 impl SelectedSlot<'_, '_, '_> {
     pub(crate) fn account_id(&self) -> &str {
         match self {
             Self::Max(slot) => slot.account_id(),
             Self::Gmail(slot) => slot.account_id(),
+            #[cfg(feature = "matrix-native-provider-config")]
+            Self::Matrix(slot) => slot.account_id(),
         }
     }
     fn provider(&self) -> &'static str {
         match self {
             Self::Max(_) => "max",
             Self::Gmail(_) => "email",
+            #[cfg(feature = "matrix-native-provider-config")]
+            Self::Matrix(_) => "matrix",
         }
     }
 }
@@ -54,6 +66,8 @@ pub(crate) struct ConnectedIteration {
     pub(crate) skipped: usize,
     pub(crate) deferred: usize,
     pub(crate) wait: Duration,
+    pub(crate) listener_retired: usize,
+    pub(crate) listener_pending: usize,
 }
 
 #[derive(Debug)]
@@ -89,28 +103,59 @@ impl ConnectedPollWorker {
         clock: impl FnMut() -> f64,
     ) -> Result<(ConnectedIteration, ConnectedSlotRunReceipt), ConnectedIterationFailure> {
         let mut verified = ConnectedSlotRunReceipt::default();
+        let (mut listener_retired, mut listener_pending) = (0, 0);
         let result = self.iteration_with(primary, clock, |store, owner, slot, writer| {
             let effect = match slot {
                 SelectedSlot::Max(slot) => run_selected_max_slot(store, owner, slot, writer),
                 SelectedSlot::Gmail(slot) => run_selected_gmail_slot(store, owner, slot, writer),
+                #[cfg(feature = "matrix-native-provider-config")]
+                SelectedSlot::Matrix(slot) => run_selected_matrix_slot(store, owner, slot, writer),
             };
-            match effect {
+            let (outcome, verified_pages) = match effect {
                 Ok(receipt) => {
+                    let pages = receipt.durable_pages;
                     combine_verified(&mut verified, receipt);
-                    SlotOutcome::Completed
+                    (SlotOutcome::Completed, pages)
                 }
                 Err(failure) => {
+                    let pages = failure.verified.durable_pages;
                     combine_verified(&mut verified, failure.verified);
-                    if failure.reason.fatal() {
-                        SlotOutcome::Fatal
-                    } else {
-                        SlotOutcome::Failed
+                    (
+                        if failure.reason.fatal() {
+                            SlotOutcome::Fatal
+                        } else {
+                            SlotOutcome::Failed
+                        },
+                        pages,
+                    )
+                }
+            };
+            // Only after the real selected provider has returned its verified
+            // durable page(s), or an authoritative empty observation, retire
+            // exact existing terminal no-send listener events. No reply is
+            // sent and no delivery claim is created by this reader worker.
+            if matches!(outcome, SlotOutcome::Completed)
+                || (matches!(outcome, SlotOutcome::Failed) && verified_pages > 0)
+            {
+                let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+                    return SlotOutcome::Fatal;
+                };
+                match consume_selected_listener_queue(store, owner, writer, now.as_secs_f64()) {
+                    Ok(receipt) => {
+                        listener_retired += receipt.retired;
+                        listener_pending += receipt.pending;
                     }
+                    Err(_) => return SlotOutcome::Fatal,
                 }
             }
+            outcome
         });
         result
-            .map(|summary| (summary, verified))
+            .map(|mut summary| {
+                summary.listener_retired = listener_retired;
+                summary.listener_pending = listener_pending;
+                (summary, verified)
+            })
             .map_err(|reason| ConnectedIterationFailure { reason, verified })
     }
 
@@ -140,10 +185,16 @@ impl ConnectedPollWorker {
                 skipped: 0,
                 deferred: 0,
                 wait: batch.wait(),
+                listener_retired: 0,
+                listener_pending: 0,
             };
             for index in 0..receipt.selected {
                 let selected = batch.slot(index)?;
-                if !selected.can_read() || !matches!(selected.provider(), "max" | "email") {
+                if !selected.can_read()
+                    || !(matches!(selected.provider(), "max" | "email")
+                        || (cfg!(feature = "matrix-native-provider-config")
+                            && selected.provider() == "matrix"))
+                {
                     receipt.skipped += 1;
                     continue;
                 }
@@ -176,14 +227,23 @@ impl ConnectedPollWorker {
                 if one.selected_count() != 1 {
                     return Err("global selection did not bind one account");
                 }
-                let slot = match (
-                    one.max_slot(0)
-                        .map_err(|_| "global selected account changed")?,
-                    one.email_slot(0)
-                        .map_err(|_| "global selected account changed")?,
-                ) {
-                    (Some(slot), None) => SelectedSlot::Max(slot),
-                    (None, Some(slot)) => SelectedSlot::Gmail(slot),
+                let slot = match selected.provider() {
+                    "max" => SelectedSlot::Max(
+                        one.max_slot(0)
+                            .map_err(|_| "global selected account changed")?
+                            .ok_or("global MAX slot unavailable")?,
+                    ),
+                    "email" => SelectedSlot::Gmail(
+                        one.email_slot(0)
+                            .map_err(|_| "global selected account changed")?
+                            .ok_or("global Gmail slot unavailable")?,
+                    ),
+                    #[cfg(feature = "matrix-native-provider-config")]
+                    "matrix" => SelectedSlot::Matrix(
+                        one.matrix_slot(0)
+                            .map_err(|_| "global selected account changed")?
+                            .ok_or("global Matrix slot unavailable")?,
+                    ),
                     _ => return Err("global category ambiguous"),
                 };
                 let account = slot.account_id().to_owned();

@@ -317,6 +317,8 @@ impl SelectedMatrixSlot<'_, '_, '_> {
     pub(super) fn matches_account(&self, account_id: &str) -> bool {
         self.row.account_id == account_id
     }
+    pub(super) fn account_id(&self) -> &str { &self.row.account_id }
+
 }
 
 /// The same retained MAX slot, not an arbitrary account ID or grant.

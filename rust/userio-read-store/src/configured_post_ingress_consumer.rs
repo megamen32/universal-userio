@@ -2,7 +2,7 @@
 //! unsupported possible sends remain pending until an admitted native sender
 //! owns the provider/manual-approval boundary. This never claims a delivery.
 use super::{lookup_owner_rows, VerifiedConfiguredOwner};
-use crate::{owner_send_preference::project_capability_status, ReadStore};
+use crate::{owner_read_router::project_capability_status, ReadStore};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 #[derive(Debug)]
