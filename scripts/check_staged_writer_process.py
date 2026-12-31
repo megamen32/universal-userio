@@ -228,6 +228,33 @@ def check_activated_primary(binary: Path) -> None:
             assert principal("fictional-readonly",403)=={"error":"read_only_token"}
             principal("fictional-wrong",503)
 
+            from urllib.parse import urlencode
+            def web_login(phrase,next_path,expected,origin=None):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    headers={"Content-Type":"application/x-www-form-urlencoded","Sec-Fetch-Site":"same-origin"}
+                    if origin is not None: headers["Origin"]=origin
+                    connection.request("POST","/auth/session",urlencode({"username":"fixture","password":phrase,"next":next_path}),headers)
+                    response=connection.getresponse(); body=response.read()
+                    assert response.status==expected and response.getheader("Cache-Control")=="no-store"
+                    return response.getheader("Set-Cookie"),response.getheader("Location"),body
+                finally: connection.close()
+            cookie,location,body=web_login("wrong-fictional-phrase","/dashboard",401)
+            assert cookie is None and location is None and "Неверный логин или пароль.".encode() in body
+            assert web_login("fictional-phrase","/dashboard",403,"https://fictional.invalid")[0] is None
+            cookie,location,body=web_login("fictional-phrase","//fictional.invalid",302,f"http://127.0.0.1:{port}")
+            assert location=="/" and body==b""
+            value,attributes=cookie.split(";",1)
+            assert attributes==" Max-Age=43200; Path=/; HttpOnly; SameSite=Lax"
+            session=value.removeprefix("userio_web_session=")
+            assert len(session)==43
+            connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+            connection.request("GET","/v1/connection-principal",headers={"Cookie":value})
+            reply=connection.getresponse()
+            assert reply.status==200 and json.loads(reply.read())=={"user_id":"fictional-owner","username":"fixture","can_manage":True}
+            connection.close()
+            session_digest=hashlib.sha256(session.encode()).digest()
+
             issued_digest=hashlib.sha256(issued["token"].encode()).digest()
             health=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
             health.request("GET","/readyz")
@@ -245,6 +272,8 @@ def check_activated_primary(binary: Path) -> None:
             assert db.execute("PRAGMA user_version").fetchone()==(1,)
             assert db.execute("SELECT user_id,kind,token_type,scope,revoked_at,expires_at FROM api_tokens WHERE token_hash=?",(issued_digest,)).fetchall()==[("fictional-owner","personal","access",None,None,None)]
             assert db.execute("SELECT COUNT(*) FROM api_tokens").fetchone()==(3,)
+            assert db.execute("SELECT user_id FROM oauth_sessions WHERE session_hash=?",(session_digest,)).fetchall()==[("fictional-owner",)]
+            assert db.execute("SELECT COUNT(*) FROM oauth_sessions").fetchone()==(1,)
         db.close()
         assert hashlib.sha256(backup.read_bytes()).hexdigest()==digest
         assert not (root/"must-not-open.sqlite3").exists()
