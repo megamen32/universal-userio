@@ -1,0 +1,131 @@
+import pytest
+
+from universal_userio.inbound_connector import enrich_voice_message
+
+
+def test_voice_event_is_enriched_once_and_keeps_voice_attachment():
+    message = {
+        "message": "",
+        "media": {"kind": "voice", "media_handle": "voice-7", "mime_type": "audio/ogg"},
+    }
+    calls = []
+
+    def download(handle):
+        calls.append(handle)
+        return {"dataBase64": "YXVkaW8=", "mimeType": "audio/ogg", "filename": "voice.ogg"}
+
+    received = []
+    result = enrich_voice_message(message, download=download,
+                                  transcribe=lambda data, mime: received.append((data, mime)) or "hello")
+
+    assert received == [(b"audio", "audio/ogg")]
+    assert result["body"] == "[Voice message]\nhello"
+    assert result["attachments"] == [{
+        "kind": "voice", "content_type": "audio/ogg", "filename": "voice.ogg",
+        "provider_ref": "voice-7", "transcript": "hello", "transcription_status": "completed",
+    }]
+    assert calls == ["voice-7"]
+
+
+def test_voice_failure_keeps_message_visible_and_is_retryable_without_duplication():
+    message = {"message": "", "media": {"kind": "voice", "media_handle": "voice-8"}}
+    first = enrich_voice_message(message, download=lambda _: (_ for _ in ()).throw(TimeoutError()),
+                                 transcribe=lambda *_: "never")
+    assert first["body"] == "[Voice message]"
+    assert first["attachments"][0]["transcription_status"] == "retryable"
+
+    second = enrich_voice_message(message, download=lambda _: {"dataBase64": "YQ==", "mimeType": "audio/ogg"},
+                                  transcribe=lambda *_: "retried")
+    assert second["body"] == "[Voice message]\nretried"
+    assert second["attachments"][0]["transcription_status"] == "completed"
+
+
+def test_text_event_is_unchanged():
+    message = {"message": "ordinary text"}
+    assert enrich_voice_message(message, download=lambda _: pytest.fail("downloaded"),
+                                transcribe=lambda *_: pytest.fail("transcribed")) == message
+
+
+def test_voice_retry_queue_deduplicates_and_retries_the_same_event():
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    queue = VoiceRetryQueue()
+    attempts = []
+    task = "telegram:123|42:9"
+
+    queue.add(task, lambda: attempts.append(task) or True)
+    queue.add(task, lambda: attempts.append("duplicate") or True)
+
+    assert queue.pending == 1
+    assert queue.retry_once() is True
+    assert attempts == [task]
+    assert queue.pending == 0
+
+
+def test_voice_retry_queue_keeps_failed_work_retryable():
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    queue = VoiceRetryQueue()
+    attempts = []
+    queue.add("voice-9", lambda: attempts.append(1) or False)
+
+    assert queue.retry_once() is False
+    assert queue.pending == 1
+    assert attempts == [1]
+
+
+def test_durable_voice_retry_survives_queue_recreation(tmp_path):
+    import sqlite3
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    class Store:
+        def __init__(self):
+            import threading
+            self._lock = threading.RLock()
+            self._connection = sqlite3.connect(tmp_path / "retries.db")
+
+    store = Store()
+    calls = []
+    record = {"entry": {"user_id": "u", "account_ref": "a"},
+              "payload": {"route_id": "telegram", "account_id": "a", "event": {}}}
+    first = VoiceRetryQueue(store, lambda item: calls.append(item) or False, retry_delay=0)
+    assert first.add("voice-9", lambda: False, record=record)
+    restarted = VoiceRetryQueue(store, lambda item: calls.append(item) or True, retry_delay=0)
+    assert restarted.pending == 1
+    assert restarted.retry_once() is True
+    assert restarted.pending == 0
+    assert calls == [record]
+
+
+def test_durable_voice_retry_uses_backoff_and_stops_at_attempt_limit(tmp_path):
+    import sqlite3
+    import threading
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    class Store:
+        def __init__(self):
+            self._connection = sqlite3.connect(tmp_path / "backoff.db",
+                                               check_same_thread=False)
+            self._lock = threading.RLock()
+
+    store = Store()
+    record = {"entry": {"user_id": "u", "account_ref": "a"},
+              "payload": {"route_id": "telegram", "account_id": "a", "event": {}}}
+    queue = VoiceRetryQueue(store, lambda item: False, retry_delay=5, max_attempts=2)
+    assert queue.add("voice-limit", lambda: False, record=record)
+    with store._lock:
+        store._connection.execute(
+            "UPDATE voice_transcription_retries SET next_attempt=0")
+        store._connection.commit()
+    assert queue.retry_once() is False
+    with store._lock:
+        row = store._connection.execute(
+            "SELECT attempts, next_attempt FROM voice_transcription_retries").fetchone()
+    assert row[0] == 1
+    assert row[1] >= 5
+    with store._lock:
+        store._connection.execute(
+            "UPDATE voice_transcription_retries SET next_attempt=0")
+        store._connection.commit()
+    assert queue.retry_once() is False
+    assert queue.pending == 0

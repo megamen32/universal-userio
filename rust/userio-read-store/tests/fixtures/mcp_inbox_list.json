@@ -14,5 +14,5 @@
   {"arguments":{"channel":"telegram","ignored_chats":"t-new"},"legacy":{"normalized":{"channel":"telegram","ignored_chats":["t-new"]},"body":{"ok":true,"messages":[{"source":"telegram","message_id":"t5","sender":"fixture sender","body":"saved","received_at":20.0,"conversation_id":"saved","identity_id":null},{"source":"telegram","message_id":"t1","sender":"fixture sender","body":"old preview","received_at":10.0,"conversation_id":"t-old","identity_id":null}]}},"selection":{"source":"telegram","limit":50,"ignored":["t-new"]}},
   {"arguments":{"channel":"telegram","ignored_chats":[" "]},"legacy":{"normalized":{"channel":"telegram","ignored_chats":[" "]},"body":{"ok":false,"error":"ignored_chats must contain non-empty chat ids"}}},
   {"arguments":{"limit":true},"legacy":{"normalized":null,"body":{"ok":false,"error":"field limit: expected integer, got boolean"}}},
-  {"arguments":{"channel":"unknown"},"legacy":{"normalized":null,"body":{"ok":false,"error":"field channel: expected a known value, got unknown; allowed: mail, telegram, whatsapp, matrix, vk, sms, chatgpt, max, dion"}}}
+  {"arguments":{"channel":"unknown"},"legacy":{"normalized":null,"body":{"ok":false,"error":"field channel: expected a known value, got unknown; allowed: mail, telegram, whatsapp, matrix, vk, sms, chatgpt, max, yandex, dion"}}}
 ]

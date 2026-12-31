@@ -339,7 +339,31 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     # Telegram accounts always resolve through their telegram-qr credential_ref
     # and the shared GramJS session owner. A second provider must not silently
     # replace an account's direct session with an HTTP relay.
+    service.telegram_call_relays = telegram_call_relays_from_env(environment, store.default_user_id)
     return service
+
+
+def telegram_call_relays_from_env(environment, owner):
+    # Do not revive the messaging relay or take ownership of a Telegram session.
+    from .telegram_call_relay import DEFAULT_CONTROL_SOCKET, TelegramCallRelay
+    from .telegram_calls import _valid_destination
+
+    base_url = environment.get('USERIO_TELEGRAM_CALL_RELAY_URL', '').strip()
+    token_file = environment.get('USERIO_TELEGRAM_CALL_RELAY_TOKEN_FILE', '').strip()
+    if not base_url and not token_file:
+        return {}
+    account_ref = environment.get('USERIO_TELEGRAM_NOTICE_ACCOUNT')
+    target = environment.get('USERIO_TELEGRAM_NOTICE_TARGET')
+    try:
+        if not _valid_destination(account_ref, target) or not base_url or not token_file:
+            raise ValueError('incomplete call relay binding')
+        relay = TelegramCallRelay(account_ref=account_ref, target=target, authorized_user=owner,
+                                  base_url=base_url, token_file=token_file, control_socket=environment.get(
+                                      'USERIO_TELEGRAM_CALL_CONTROL_SOCKET', DEFAULT_CONTROL_SOCKET))
+    except ValueError:
+        logging.getLogger(__name__).warning('Telegram call relay disabled: invalid call route configuration')
+        return {}
+    return {account_ref: relay}
 
 
 def main() -> None:
@@ -410,7 +434,7 @@ def main() -> None:
     )
     telegram_delivery_reconciliation.start()
     # Owner question calls: off unless enabled; drains waiting attempts once.
-    if voice_plan.question_phone:
+    if voice_plan.question_phone_drain:
         from .question_phone_gateway import install as install_question_phone
         install_question_phone(service, environment)
     from .webhooks import WebhookDeliveryWorker
