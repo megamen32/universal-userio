@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from .channels.matrix import MatrixReader
 from .contracts import InboxMessage
+from .rust_core_binding import configured_read_evaluator, evaluate_result, CoreBindingError
 
 if TYPE_CHECKING:
     from .service import UserIOService
@@ -285,6 +286,13 @@ class UserAccountPoller:
         self._account_cursor = 0
         self._max_retry_after: dict[tuple[str, str], float] = {}
 
+    def _projection_options(self):
+        # The service registry already chose one evaluator at startup. Reuse
+        # it without reading configuration or selecting a second backend.
+        from .rust_core_binding import store_read_evaluator
+        selected = store_read_evaluator(self.service._store)
+        return {} if selected is None else {"projection_evaluator": selected}
+
     def start(self) -> None:
         self.thread = threading.Thread(target=self.run, name="userio-connected-accounts", daemon=True)
         self.thread.start()
@@ -341,7 +349,7 @@ class UserAccountPoller:
                 self.poll_imap(secret)
             elif account["provider"] == "yandex":
                 from .yandex.sync import poll
-                poll(self.service, secret)
+                poll(self.service, secret, **self._projection_options())
             elif account["provider"] == "dion":
                 from .dion_chat import poll_dion
                 poll_dion(self.service, secret)
@@ -545,7 +553,7 @@ class UserAccountPoller:
         cursor = self.service._store.user_preference(cursor_key, user_id=uid)
         reader = MatrixReader(
             account["homeserver"], account["access_token"], ("*",), account["matrix_user_id"],
-            include_own=True,
+            include_own=True, **self._projection_options(),
         )
         # Initial snapshot imports recent messages as history, without triggering
         # live workspace events. Subsequent polls only deliver new events.
@@ -700,6 +708,26 @@ def connect_vk_community(
             "mode": "vk_community_messages_readonly"}
 
 
+def _vk_message_text(text: str, has_attachments: bool) -> str | None:
+    """Project only ordinary text; identity, read state and effects stay at the caller."""
+    evaluate = configured_read_evaluator()
+    if evaluate is None:
+        body = text or ("[Вложение VK]" if has_attachments else "")
+        return body[:50_000] if body else None
+    result = evaluate_result(evaluate, "vk.project_message_text", {
+        "text": text, "has_attachments": has_attachments,
+    })
+    if type(result) is not dict or set(result) != {"body"}:
+        raise CoreBindingError()
+    body = result["body"]
+    if not text and not has_attachments:
+        if body is not None:
+            raise CoreBindingError()
+    elif type(body) is not str or not body or len(body) > 50_000:
+        raise CoreBindingError()
+    return body
+
+
 def vk_community_message(
     *, account_id: str, group_id: int, peer_id: int,
     row: Mapping[str, Any], title: str = "", peer_type: str = "",
@@ -710,11 +738,10 @@ def vk_community_message(
     when = row.get("date")
     if type(ident) is not int or ident <= 0 or type(when) is not int or when <= 0:
         return None
-    body = str(row.get("text") or "")
     attachments = row.get("attachments") or []
-    if not body and isinstance(attachments, list) and attachments:
-        body = "[Вложение VK]"
-    if not body:
+    body = _vk_message_text(str(row.get("text") or ""),
+                            isinstance(attachments, list) and bool(attachments))
+    if body is None:
         return None
     author = row.get("from_id")
     outgoing = (row.get("out") == 1 or row.get("out") is True or
@@ -729,7 +756,7 @@ def vk_community_message(
     return InboxMessage(
         source="vk", message_id=f"{account_id}|{peer_id}:{ident}",
         sender=str(author) if type(author) is int else str(peer_id),
-        body=body[:50_000], received_at=float(when), peer_id=str(peer_id),
+        body=body, received_at=float(when), peer_id=str(peer_id),
         direction="outgoing" if outgoing else "incoming",
         conversation_kind=kind, conversation_title=title,
         reconciliation=reconciled, provider_read=read,
@@ -842,10 +869,8 @@ def vk_personal_message(
         return None
     if type(received) is not int or received <= 0:
         return None
-    body = str(row.get("text") or "")
-    if not body and row.get("attachments"):
-        body = "[Вложение VK]"
-    if not body:
+    body = _vk_message_text(str(row.get("text") or ""), bool(row.get("attachments")))
+    if body is None:
         return None
     outgoing = row.get("out") is True or row.get("out") == 1
     peer = str(peer_id)
@@ -853,7 +878,7 @@ def vk_personal_message(
     return InboxMessage(
         source="vk", message_id=f"{account_id}|{peer}:{message_id}",
         sender=str(row.get("from_id")) if type(row.get("from_id")) is int else peer,
-        sender_name=title if str(row.get('from_id'))==peer else '', body=body[:50_000],
+        sender_name=title if str(row.get('from_id'))==peer else '', body=body,
         attachments=tuple(vk_native_attachments(row)),
         received_at=float(received), direction="outgoing" if outgoing else "incoming",
         peer_id=peer, conversation_kind=("group" if peer_type == "chat" else "direct"

@@ -16,6 +16,7 @@ import websocket
 
 from .channels.max_client import MaxClient, dispatch_to_message
 from .gmail_ingress import UserIOIngressClient
+from .rust_core_binding import configured_read_evaluator, evaluate_result, CoreBindingError
 
 log = logging.getLogger("userio.max_ingress")
 
@@ -104,6 +105,26 @@ def chat_catalog(client: MaxClient) -> tuple[list[dict], dict[str, str]]:
     ids = sorted({int(peer) for chat in chats for peer in (chat.get("participants") or {})
                   if str(peer) != own})
     users = client.contacts(ids) if hasattr(client, "contacts") else []
+    evaluate = configured_read_evaluator()
+    if evaluate is not None:
+        # Only the already fetched presentation fields cross the local pure ABI.
+        # Match Python's first truthy name and string conversion before the ABI.
+        payload = {"own": own, "users": [
+            {"id": str(user.get("id")), "name": next((str(x.get("name"))
+                for x in user.get("names") or [] if x.get("name")), "")}
+            for user in users
+        ], "chats": [
+            {"id": str(chat.get("id")), "title": str(chat.get("title") or ""),
+             "participants": [str(k) for k in chat.get("participants") or {}]}
+            for chat in chats
+        ]}
+        result = evaluate_result(evaluate, "max.project_catalog_titles", payload)
+        if (type(result) is not dict or set(result) != {"titles"}
+                or type(result["titles"]) is not dict
+                or set(result["titles"]) != {chat["id"] for chat in payload["chats"]}
+                or any(type(value) is not str for value in result["titles"].values())):
+            raise CoreBindingError()
+        return chats, {chat["id"]: result["titles"][chat["id"]] for chat in payload["chats"]}
     names = {}
     for user in users:
         options = user.get("names") or []

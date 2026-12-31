@@ -173,6 +173,25 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertEqual(actual, listed)
 
 
+    def test_next_adapter_sources_are_revision_added_provenance(self):
+        names = (
+            'adapter_read_sdk', 'dion_history_adapter', 'dion_history_connector_v1',
+            'email_read_adapter', 'gmail_poll_adapter', 'mail_read_sdk_bridge',
+            'matrix_adapter_core', 'matrix_yandex_adapter_commands', 'max_catalog_projection',
+            'telegram_sdk_read', 'telegram_whatsapp_projection_commands', 'telegram_whatsapp_sdk',
+            'telemost_metadata_adapter', 'telemost_metadata_http_bridge', 'telemost_metadata_projection',
+            'vk_message_text', 'whatsapp_read_adapter', 'yandex_messenger_adapter_core',
+        )
+        sources = {'rust/userio-core/src/' + name + '.rs' for name in names}
+        self.assertTrue(sources <= set(container_release.BACKEND_NATIVE_CORE_HASH_PATHS))
+        self.assertTrue(sources <= set(container_release.BACKEND_REVISION_ADDED_SOURCES))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertFalse(sources & set(container_release.backend_recovery_hash_paths('earlier-native', {})))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, *sorted(sources)])):
+            self.assertTrue(sources <= set(container_release.backend_recovery_hash_paths('next-native', {})))
+        for path in sources:
+            self.assertEqual(container_release.backend_source_target(path), '/opt/universal-userio/native-core-source/' + path)
+
     def test_capability_source_hashes_are_bound_to_revision_presence(self):
         sources = {'rust/userio-core/src/connector_capabilities.rs',
                    'src/universal_userio/connector_capabilities.py'}

@@ -60,7 +60,7 @@ pub(super) fn intent(input: &V) -> String {
     without_bytes(input, false).to_string()
 }
 
-impl App {
+impl AccountApp {
     /// The arguments of `send_file` made of those of the same text.
     pub(super) fn with_file(&self, mut args: V, file: &File) -> Result<V> {
         args["upload_handle"] = json!(self.stage(&file.bytes, &file.digest)?);
