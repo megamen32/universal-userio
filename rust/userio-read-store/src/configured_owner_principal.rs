@@ -1,12 +1,17 @@
 //! Private configured-service owner observation, after the existing verified
 //! match. No principal admission, capability decision or resource routing.
 
-use crate::{configured_auth_match::ConfiguredServiceMatch, ReadStore};
-use rusqlite::Connection;
+use crate::{
+    auth_startup_config::SelectedAuthStartup, configured_auth_match::ConfiguredServiceMatch,
+    ReadStore,
+};
+use rusqlite::{Connection, Transaction};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ConfiguredOwnerError {
     ReadOnlyRequired,
+    WriteTransactionRequired,
+    ConfiguredServiceMismatch,
     MissingConfiguredOwner,
     AmbiguousConfiguredOwner,
     InvalidOwnerIdentity,
@@ -48,6 +53,10 @@ pub(crate) struct VerifiedConfiguredOwner<'s> {
 }
 
 impl VerifiedConfiguredOwner<'_> {
+    pub(crate) fn matches_presented_authorization(&self, authorization: &str) -> bool {
+        self._matched.matches_presented_authorization(authorization)
+    }
+
     /// A later internal consumer must use the same store and reobserve the
     /// configured row before consuming these identity facts. No resource
     /// authorization decision is made here.
@@ -79,6 +88,36 @@ fn lookup_owner(connection: &Connection) -> Result<ConfiguredOwnerFacts, Configu
         return Err(ReadOnlyRequired);
     }
 
+    lookup_owner_rows(connection)
+}
+
+/// Fresh configured credential verification and exact owner observation on
+/// the caller's held writable transaction. This is operation metadata, not
+/// an activated writer or independent permission. Keep the read-only
+/// observer's original guard on every other path.
+pub(crate) fn observe_configured_triage_owner(
+    tx: &Transaction<'_>,
+    policy: &SelectedAuthStartup,
+    authorization: &str,
+) -> Result<ConfiguredOwnerFacts, ConfiguredOwnerError> {
+    use ConfiguredOwnerError::*;
+    let _matched = policy
+        .match_service(authorization)
+        .map_err(|_| ConfiguredServiceMismatch)?
+        .ok_or(ConfiguredServiceMismatch)?;
+    let query_only: bool = tx
+        .query_row("PRAGMA query_only", [], |row| row.get(0))
+        .map_err(|_| StoreUnavailable)?;
+    if query_only || tx.is_readonly("main").map_err(|_| StoreUnavailable)? || tx.is_autocommit() {
+        return Err(WriteTransactionRequired);
+    }
+    lookup_owner_rows(tx)
+}
+
+fn lookup_owner_rows(
+    connection: &Connection,
+) -> Result<ConfiguredOwnerFacts, ConfiguredOwnerError> {
+    use ConfiguredOwnerError::*;
     // The existing store.owner() selects this one setting and its exact user
     // row. Keep that identity, but refuse an ambiguous or malformed state
     // instead of choosing a row or inventing a default. A LEFT JOIN also

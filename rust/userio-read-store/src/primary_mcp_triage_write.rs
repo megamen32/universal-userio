@@ -84,14 +84,23 @@ pub(super) fn serve_triage_set_without_writer(
     // convert configured service identity into a stored-token write grant.
     // Once an independently activated writer exists, these same receipts,
     // bearer and normalized patch are the operation effect inputs.
-    if let PrimaryPrincipalPair::Stored(outer, inner) = pair {
-        let bearer =
-            crate::bearer_header_text::stored_bearer_text(authorization).ok_or_else(unavailable)?;
-        if outer.metadata() != inner.metadata()
-            || !outer.matches_presented_bearer(bearer)
-            || !inner.matches_presented_bearer(bearer)
-        {
-            return Err(unavailable());
+    match pair {
+        PrimaryPrincipalPair::Stored(outer, inner) => {
+            let bearer = crate::bearer_header_text::stored_bearer_text(authorization)
+                .ok_or_else(unavailable)?;
+            if outer.metadata() != inner.metadata()
+                || !outer.matches_presented_bearer(bearer)
+                || !inner.matches_presented_bearer(bearer)
+            {
+                return Err(unavailable());
+            }
+        }
+        PrimaryPrincipalPair::Configured(outer, inner) => {
+            if !outer.matches_presented_authorization(authorization)
+                || !inner.matches_presented_authorization(authorization)
+            {
+                return Err(unavailable());
+            }
         }
     }
     if !store

@@ -5,11 +5,13 @@ use super::{
     propose, ObservedTriage, ProposalError, TriageSettingProposal, TRIAGE_SETTINGS_UPSERT,
 };
 use crate::{
+    auth_startup_config::SelectedAuthStartup,
+    configured_owner_principal::{observe_configured_triage_owner, VerifiedConfiguredOwner},
     owner_read_router::{project_capability_status, validate_preference_schema},
     private_stored_token::{
         match_stored_bearer, Scope, StoredGateObservation, VerifiedStoredToken,
     },
-    AdmittedOwner,
+    AdmittedOwner, ReadStore,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -20,6 +22,7 @@ pub(crate) enum TriageEffectError {
     Proposal(ProposalError),
     SendDisabled,
     StoredAdmission,
+    ConfiguredAdmission,
     InvalidPatch,
     PreferenceUnavailable,
     RecordChanged,
@@ -191,6 +194,17 @@ fn checked_send(db: &Connection, owner: &str) -> Result<(), TriageEffectError> {
     Ok(())
 }
 
+fn validate_patch(patch: &Value) -> Result<(), TriageEffectError> {
+    if !patch.as_object().is_some_and(|fields| {
+        fields
+            .keys()
+            .all(|key| matches!(key.as_str(), "enabled" | "threshold" | "min_confidence"))
+    }) {
+        return Err(TriageEffectError::InvalidPatch);
+    }
+    Ok(())
+}
+
 /// Operation-specific effect on an already-owned writable connection. The
 /// eventual primary dispatcher must supply the actual framed POST /mcp
 /// bearer, both exact matched read-side receipts and its normalized
@@ -207,13 +221,7 @@ pub(crate) fn apply_primary_stored_triage_request(
     mut clock: impl FnMut() -> f64,
 ) -> Result<Value, TriageEffectError> {
     use TriageEffectError::*;
-    if !patch.as_object().is_some_and(|fields| {
-        fields
-            .keys()
-            .all(|key| matches!(key.as_str(), "enabled" | "threshold" | "min_confidence"))
-    }) {
-        return Err(InvalidPatch);
-    }
+    validate_patch(patch)?;
     if read_outer.metadata() != read_inner.metadata()
         || !read_outer.matches_presented_bearer(bearer)
         || !read_inner.matches_presented_bearer(bearer)
@@ -245,6 +253,73 @@ pub(crate) fn apply_primary_stored_triage_request(
         }
         check_stored_triage_token(&tx, &outer, finished)?;
         check_stored_triage_token(&tx, &inner, finished)?;
+        checked_send(&tx, owner.user_id())?;
+        result
+    };
+    tx.commit()?;
+    Ok(result)
+}
+
+/// The configured service is a separate legacy authentication arm. The
+/// retained raw configured Authorization must match both real read receipts
+/// and the current selected policy. Fresh owner setting, exact owner-role
+/// row, operation send permission and write/readback are all obtained on
+/// the same held writable transaction. Never open or activate that writer.
+pub(crate) fn apply_primary_configured_triage_request(
+    connection: &mut Connection,
+    policy: &SelectedAuthStartup,
+    authorization: &str,
+    read_store: &ReadStore,
+    read_outer: &VerifiedConfiguredOwner<'_>,
+    read_inner: &VerifiedConfiguredOwner<'_>,
+    patch: &Value,
+    mut clock: impl FnMut() -> f64,
+) -> Result<Value, TriageEffectError> {
+    use TriageEffectError::*;
+    validate_patch(patch)?;
+    if !read_outer.matches_presented_authorization(authorization)
+        || !read_inner.matches_presented_authorization(authorization)
+    {
+        return Err(ConfiguredAdmission);
+    }
+    let expected_outer = read_outer
+        .current_identity(read_store)
+        .map_err(|_| ConfiguredAdmission)?;
+    let expected_inner = read_inner
+        .current_identity(read_store)
+        .map_err(|_| ConfiguredAdmission)?;
+    if expected_outer != expected_inner {
+        return Err(ConfiguredAdmission);
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let started = clock();
+    let result = {
+        let outer = observe_configured_triage_owner(&tx, policy, authorization)
+            .map_err(|_| ConfiguredAdmission)?;
+        let inner = observe_configured_triage_owner(&tx, policy, authorization)
+            .map_err(|_| ConfiguredAdmission)?;
+        if outer != inner || &outer != expected_outer {
+            return Err(ConfiguredAdmission);
+        }
+        let owner = AdmittedOwner::from_admission(inner.user_id()).ok_or(ConfiguredAdmission)?;
+        checked_send(&tx, owner.user_id())?;
+        let current = super::super::observe_triage_row(&tx, &owner).map_err(Projection)?;
+        let observed = ObservedTriage {
+            owner_id: owner.user_id(),
+            send_gate: Some(true),
+            current: current.as_ref(),
+        };
+        let plan = propose(&owner, &observed, patch, started)?;
+        let result = apply_triage_settings_in_transaction(&tx, &owner, &observed, &plan, started)?;
+        let finished = clock();
+        if !finished.is_finite() || finished < started {
+            return Err(ConfiguredAdmission);
+        }
+        let rechecked = observe_configured_triage_owner(&tx, policy, authorization)
+            .map_err(|_| ConfiguredAdmission)?;
+        if rechecked != outer || rechecked != inner {
+            return Err(ConfiguredAdmission);
+        }
         checked_send(&tx, owner.user_id())?;
         result
     };
@@ -349,6 +424,172 @@ mod tests {
         assert_eq!(reply["settings"]["revision"], 2);
         assert_eq!(revision(&writer, "a"), Some(2));
         assert_eq!(revision(&writer, "b"), Some(9));
+    }
+    fn configured_fixture() -> Connection {
+        let db = auth_fixture();
+        db.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+          INSERT INTO settings VALUES('service_owner_user_id','a');
+          UPDATE users SET role='owner' WHERE id IN ('a','b');",
+        )
+        .unwrap();
+        db
+    }
+    #[test]
+    fn configured_service_actual_pair_commits_and_refuses_remap() {
+        let read_db = configured_fixture();
+        read_db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let read = crate::ReadStore {
+            connection: read_db,
+        };
+        let policy =
+            crate::auth_startup_config::fictional_auth_startup("synthetic-service", "").unwrap();
+        let other_policy =
+            crate::auth_startup_config::fictional_auth_startup("synthetic-other-service", "")
+                .unwrap();
+        let raw = "Bearer synthetic-service";
+        let outer = read
+            .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+            .unwrap();
+        let inner = read
+            .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+            .unwrap();
+        let other = read
+            .observe_configured_owner(
+                other_policy
+                    .match_service("Bearer synthetic-other-service")
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        let patch = json!({"enabled":false});
+        let mut writer = configured_fixture();
+        for (p, header, r) in [
+            (&policy, "Bearer wrong", &inner),
+            (&other_policy, "Bearer synthetic-other-service", &inner),
+            (&policy, raw, &other),
+            (&policy, "bearer synthetic-service", &inner),
+        ] {
+            assert!(apply_primary_configured_triage_request(
+                &mut writer,
+                p,
+                header,
+                &read,
+                &outer,
+                r,
+                &patch,
+                || 10.
+            )
+            .is_err());
+            assert_eq!(revision(&writer, "a"), None);
+            assert_eq!(revision(&writer, "b"), Some(9));
+        }
+        writer
+            .execute_batch("UPDATE settings SET value='b' WHERE key='service_owner_user_id'")
+            .unwrap();
+        assert!(apply_primary_configured_triage_request(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &patch,
+            || 10.
+        )
+        .is_err());
+        assert_eq!(revision(&writer, "a"), None);
+        assert_eq!(revision(&writer, "b"), Some(9));
+        writer.execute_batch("UPDATE settings SET value='a' WHERE key='service_owner_user_id'; UPDATE users SET role='user' WHERE id='a'").unwrap();
+        assert!(apply_primary_configured_triage_request(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &patch,
+            || 10.
+        )
+        .is_err());
+        writer
+            .execute_batch("UPDATE users SET role='owner' WHERE id='a'")
+            .unwrap();
+        let reply = apply_primary_configured_triage_request(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &patch,
+            || 10.,
+        )
+        .unwrap();
+        assert_eq!(
+            reply,
+            json!({"ok":true,"settings":{"enabled":false,"threshold":0.75,"min_confidence":0.65,"revision":2,"updated_at":10.,"policy_version":"workspace-triage-v1:r2"}})
+        );
+        assert_eq!(revision(&writer, "a"), Some(2));
+        assert_eq!(revision(&writer, "b"), Some(9));
+    }
+    #[test]
+    fn configured_service_gate_and_owner_remap_during_write_roll_back() {
+        let read_db = configured_fixture();
+        read_db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let read = crate::ReadStore {
+            connection: read_db,
+        };
+        let policy =
+            crate::auth_startup_config::fictional_auth_startup("synthetic-service", "").unwrap();
+        let raw = "Bearer synthetic-service";
+        let outer = read
+            .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+            .unwrap();
+        let inner = read
+            .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+            .unwrap();
+        let patch = json!({"enabled":false});
+        let mut writer = configured_fixture();
+        writer
+            .execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='a'")
+            .unwrap();
+        assert!(matches!(
+            apply_primary_configured_triage_request(
+                &mut writer,
+                &policy,
+                raw,
+                &read,
+                &outer,
+                &inner,
+                &patch,
+                || 10.
+            ),
+            Err(TriageEffectError::SendDisabled)
+        ));
+        assert_eq!(revision(&writer, "a"), None);
+        writer.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='a'; CREATE TRIGGER remap_on_write AFTER INSERT ON workspace_triage_settings WHEN NEW.user_id='a' BEGIN UPDATE settings SET value='b' WHERE key='service_owner_user_id'; END").unwrap();
+        assert!(apply_primary_configured_triage_request(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &patch,
+            || 10.
+        )
+        .is_err());
+        assert_eq!(revision(&writer, "a"), None);
+        assert_eq!(revision(&writer, "b"), Some(9));
+        let owner: String = writer
+            .query_row(
+                "SELECT value FROM settings WHERE key='service_owner_user_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(owner, "a");
     }
     fn revision(db: &Connection, user: &str) -> Option<i64> {
         db.query_row(
