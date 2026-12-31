@@ -60,6 +60,7 @@ fn direct_target(target: ConfiguredMetadataTarget) -> bool {
             | ConfiguredMetadataTarget::Send
             | ConfiguredMetadataTarget::Context
             | ConfiguredMetadataTarget::Conversations
+            | ConfiguredMetadataTarget::ConversationSearch
             | ConfiguredMetadataTarget::AnalysisPolicy
             | ConfiguredMetadataTarget::ConversationSecretary
             | ConfiguredMetadataTarget::WorkspaceEvents

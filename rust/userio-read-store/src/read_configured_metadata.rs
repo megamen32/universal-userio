@@ -28,6 +28,7 @@ enum ConfiguredMetadataTarget {
     ConnectionPrincipal,
     IncomingWebhookStatus,
     Conversations,
+    ConversationSearch,
     AnalysisPolicy,
     ConversationSecretary,
     WorkspaceEvents,
@@ -53,6 +54,7 @@ impl ConfiguredMetadataTarget {
             "/v1/connection-principal" => Some(Self::ConnectionPrincipal),
             "/v1/webhooks/incoming" => Some(Self::IncomingWebhookStatus),
             "/v1/conversations" => Some(Self::Conversations),
+            "/v1/search" => Some(Self::ConversationSearch),
             "/v1/workspace/events" => Some(Self::WorkspaceEvents),
             "/v1/inbox" => Some(Self::Inbox),
             "/v1/auto-replies" => Some(Self::AutoReplyRules),
@@ -60,6 +62,7 @@ impl ConfiguredMetadataTarget {
             "/v1/runtime" => Some(Self::Runtime),
             "/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs),
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
+            _ if raw_target.starts_with("/v1/search?") => Some(Self::ConversationSearch),
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
             _ if raw_target.starts_with("/v1/workspace/claims/") => Some(Self::WorkspaceClaimLog),
             _ if raw_target.starts_with("/v1/workspace/preflight/") => Some(Self::WorkspacePreflight),
@@ -92,6 +95,7 @@ impl ConfiguredMetadataTarget {
             Self::ConnectionPrincipal => "/v1/connection-principal",
             Self::IncomingWebhookStatus => "/v1/webhooks/incoming",
             Self::Conversations => "/v1/conversations",
+            Self::ConversationSearch => "/v1/search",
             Self::WorkspaceEvents => "/v1/workspace/events",
             Self::WorkspaceClaimLog => "/v1/workspace/claims/",
             Self::WorkspacePreflight => "/v1/workspace/preflight/",
@@ -127,6 +131,7 @@ impl ConfiguredMetadataTarget {
         matches!(
             self,
             Self::Conversations
+                | Self::ConversationSearch
                 | Self::WorkspaceEvents
                 | Self::Inbox
                 | Self::AutoReplyRules
@@ -155,6 +160,7 @@ impl ConfiguredMetadataTarget {
             // request; no query field can select or modify release identity.
             Self::Runtime => Some(VerifiedOwnerTarget::Runtime),
             Self::ConnectionPrincipal
+            | Self::ConversationSearch
             | Self::IncomingWebhookStatus
             | Self::AnalysisPolicy
             | Self::ConversationSecretary
@@ -185,6 +191,7 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::ConnectionPrincipal
             | ConfiguredMetadataTarget::IncomingWebhookStatus
             | ConfiguredMetadataTarget::Conversations
+            | ConfiguredMetadataTarget::ConversationSearch
             | ConfiguredMetadataTarget::AnalysisPolicy
             | ConfiguredMetadataTarget::ConversationSecretary
             | ConfiguredMetadataTarget::WorkspaceEvents
@@ -760,6 +767,26 @@ impl NativeReadRuntimeHandle {
         raw_target:&str,parsed:&ParsedReadTarget<'_>,selected_target:ConfiguredMetadataTarget,
         wire_context:bool,
     )->Result<ConfiguredMetadataResult,NativeReadReply> {
+        if selected_target==ConfiguredMetadataTarget::ConversationSearch {
+            if !capabilities.read {
+                return Ok(NativeReadReply{status:403,body:json!({"error":"read_capability_disabled"})}.into());
+            }
+            let query=parsed.query_pairs();
+            let opts=match crate::conversation_search_exact::parse_options(&query){
+                Ok(opts)=>opts,
+                Err(error)=>{let (status,error)=error.reply();return Ok(NativeReadReply{status,body:json!({"error":error})}.into());}
+            };
+            let store=self.service.store();
+            let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+            let current=crate::owner_read_router::observed_direct_capabilities(&snapshot,owner.user_id()).map_err(|_|unavailable())?;
+            if !current.read()||current.download()!=capabilities.download{return Err(unavailable());}
+            let body=match crate::conversation_search_exact::search_in_snapshot(&snapshot,owner,&opts,capabilities.download){
+                Ok(body)=>body,
+                Err(error)=>{let (status,error)=error.reply();return Ok(NativeReadReply{status,body:json!({"error":error})}.into());}
+            };
+            snapshot.commit().map_err(|_|unavailable())?;
+            return Ok(NativeReadReply{status:200,body}.into());
+        }
         if selected_target==ConfiguredMetadataTarget::ConversationSecretary {
             let store=self.service.store();
             let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;

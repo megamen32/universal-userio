@@ -384,6 +384,7 @@ mod search_coverage_projection;
 // Private search request parameters; unsupported match modes remain refused.
 #[allow(dead_code)]
 mod search_request_params;
+mod conversation_search_exact;
 // Private exact text-only search composition, no public route or fallback.
 #[allow(dead_code)]
 mod search_exact_composition;
