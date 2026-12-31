@@ -282,6 +282,106 @@ def test_restart_history_pending_refuses_symlink(scenario,monkeypatch):
     assert pending[0].is_symlink()
 
 
+def test_restart_pending_does_not_follow_rotated_credential(scenario,monkeypatch):
+    from types import SimpleNamespace
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw):
+        raise RuntimeError("synthetic history database failure")
+    monkeypatch.setattr(service,"receive",fail)
+    assert worker().poll_once()==1 and rows()==[]
+    monkeypatch.setattr(service,"receive",original)
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    def restarted():
+        w=worker()
+        w.reader_factory=lambda *_:QuietReader()
+        w.vault=SimpleNamespace(load=lambda *args,**kw: {
+            "homeserver":"https://fixture.invalid","access_token":"synthetic",
+            "matrix_user_id":QA_CALLEE,"device_id":"synthetic"})
+        return w
+
+    with store._connection:
+        store._connection.execute("UPDATE provider_accounts SET credential_ref='connector:rotated' WHERE id=?",
+                                  (account,))
+    assert restarted().poll_once()==0 and len(calls)==1 and rows()==[]
+    with store._connection:
+        store._connection.execute("UPDATE provider_accounts SET credential_ref='connector:synthetic' WHERE id=?",
+                                  (account,))
+    assert restarted().poll_once()==0 and len(calls)==1 and len(rows())==1
+
+
+@pytest.mark.parametrize("malformed",["version","identity","receipt","credential"])
+def test_restart_refuses_tampered_pending_binding(scenario,monkeypatch,malformed):
+    import json
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw):
+        raise RuntimeError("synthetic history database failure")
+    monkeypatch.setattr(service,"receive",fail)
+    assert worker().poll_once()==1 and rows()==[]
+    pending=list(root.glob(".matrix-incoming-history-v1/*/*.json"))
+    assert len(pending)==1
+    exact=pending[0].read_bytes()
+    record=json.loads(exact)
+    if malformed=="version":
+        record["version"]=2
+    elif malformed=="identity":
+        record["identity"]["membership_id"]="unrelated-fixture"
+    elif malformed=="receipt":
+        record["receipt"]["result"]["local_speech_acknowledged"]=False
+    else:
+        record["credential_ref"]="connector:foreign"
+    changed=json.dumps(record).encode()
+    pending[0].write_bytes(changed)
+    monkeypatch.setattr(service,"receive",original)
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    w=worker()
+    w.reader_factory=lambda *_:QuietReader()
+    assert w.poll_once()==0 and len(calls)==1 and rows()==[]
+    assert pending[0].read_bytes()==changed
+    pending[0].write_bytes(exact)
+    w=worker()
+    w.reader_factory=lambda *_:QuietReader()
+    assert w.poll_once()==0 and len(calls)==1 and len(rows())==1
+    assert not pending[0].exists()
+
+
+def test_restart_pending_history_work_is_bounded_per_poll(scenario,monkeypatch):
+    from dataclasses import replace
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw):
+        raise RuntimeError("synthetic history database failure")
+
+    class FixtureCalls:
+        def poll(self,cursor):
+            return [replace(call_,event_id=f"$fixture{i}",membership_id=f"fixture-{i}")
+                    for i in range(18)],"next"
+
+    w=worker()
+    w.reader_factory=lambda *_:FixtureCalls()
+    monkeypatch.setattr(service,"receive",fail)
+    assert w.poll_once()==18 and len(calls)==18 and rows()==[]
+    monkeypatch.setattr(service,"receive",original)
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    restarted=worker()
+    restarted.reader_factory=lambda *_:QuietReader()
+    assert restarted.poll_once()==0 and len(calls)==18
+    assert 0<len(rows())<=16
+    for _ in range(3):
+        assert restarted.poll_once()==0 and len(calls)==18
+    assert len(rows())==18
+
+
 def test_unverified_receipt_never_projects_or_reanswers(scenario):
     mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
     valid[0]=False

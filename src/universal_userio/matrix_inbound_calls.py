@@ -29,6 +29,10 @@ import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass
+from .matrix_inbound_history_pending import (
+    HistoryCallIdentity, PendingHistoryReceipts, canonical_history_record,
+    read_compatibility, scope_name, write_compatibility,
+)
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -71,21 +75,11 @@ class InboundMatrixCall:
     @property
     def key(self) -> str:
         """Stable engine identity, using the session for device-scoped memberships."""
-        digest = hashlib.sha256(
-            json.dumps([self.room_id, self.device_session or self.event_id, self.call_id],
-                       sort_keys=True).encode()
-        ).hexdigest()
-        return digest
+        return HistoryCallIdentity.from_call(self).key
 
     def receipt_id(self, account_ref: str) -> str:
-        """Durable receipt identity of this call for one account.
-
-        The identity is the call itself, not the notification: the same call may
-        be announced again, and a restart must still find the same receipt.
-        """
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, "\0".join(
-            [account_ref, self.room_id, self.caller,
-             self.device_session or self.membership_id or self.call_id or self.event_id])))
+        """Stable receipt identity of the original session for one account."""
+        return HistoryCallIdentity.from_call(self).receipt_id(account_ref)
 
 
 class MatrixCallReader:
@@ -440,18 +434,8 @@ def load_receipt(root: str | Path, receipt_id: str) -> dict[str, Any] | None:
 
 
 def write_receipt(root: str | Path, receipt_id: str, record: Mapping[str, Any]) -> Path:
-    """Store the durable receipt of one handled call in the existing call store."""
-    folder = Path(root) / receipt_id
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = folder / "call.json"
-    temporary = folder / (".call-" + uuid.uuid4().hex)
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump(dict(record), handle, ensure_ascii=False)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
-    return path
+    """Store the ordinary compatibility receipt at its original path."""
+    return write_compatibility(root, receipt_id, record)
 
 
 def _history_identity(record, *, account, own_user_id, call, receipt_id):
@@ -508,6 +492,7 @@ class MatrixInboundCallWorker:
         # History-only recovery while this worker is alive, never an answer guard.
         # Each entry carries the exact previously admitted call and durable outcome.
         self._pending_history: dict[tuple[str, str], dict[str, tuple]] = {}
+        self._durable_history = PendingHistoryReceipts()
 
     def start(self) -> None:
         self.thread = threading.Thread(target=self.run, name="userio-matrix-inbound-calls", daemon=True)
@@ -538,12 +523,15 @@ class MatrixInboundCallWorker:
     # REMOVE_AFTER 2027-03-07: replace the Python inbound poll/answer dispatcher with the registered Matrix call-event consumer;
     # retain reader cursor, live membership admission, authorized owner pair and strict terminal receipt.
     def run(self) -> None:
-        while not self.stop.is_set():
-            try:
-                self.poll_once()
-            except Exception as error:
-                log.warning("matrix inbound call poll failed: %s", type(error).__name__)
-            self.stop.wait(self.poll_seconds)
+        try:
+            while not self.stop.is_set():
+                try:
+                    self.poll_once()
+                except Exception as error:
+                    log.warning("matrix inbound call poll failed: %s", type(error).__name__)
+                self.stop.wait(self.poll_seconds)
+        finally:
+            self._durable_history.close_inactive(set())
 
     def _project_verified_history(self, record, *, account, own_user_id, call, receipt_id):
         """Return whether projection is settled (complete or permanent collision)."""
@@ -694,9 +682,55 @@ class MatrixInboundCallWorker:
         if not pending:
             self._pending_history.pop(key, None)
 
+    def _project_durable_history(self, item, account, own_user_id, *, preferred=None):
+        """Reconcile the canonical receipt independently of any current call."""
+        if _history_identity(item.record, account=account, own_user_id=own_user_id,
+                             call=item.identity, receipt_id=item.receipt_id) is None:
+            return
+        state, current = read_compatibility(self.call_root, item.receipt_id)
+        if state == "invalid":
+            return
+        matches = False
+        if current is not None:
+            try:
+                matches = canonical_history_record(current) == item.record
+            except ValueError:
+                pass
+            if not matches and not (
+                    current.get("status") in {"unknown", "accepted"}
+                    and all(current.get(field) == item.record[field] for field in
+                            ("call_id", "user_id", "account_ref", "matrix_user_id",
+                             "room_id", "target", "direction"))):
+                # Never replace a different verified or foreign outcome.
+                return
+        if not matches:
+            current = item.record
+            if preferred is not None and canonical_history_record(preferred) == item.record:
+                current = preferred
+            # The canonical pending receipt already exists. This older path
+            # is a compatibility copy, not part of a cross-file transaction.
+            write_receipt(self.call_root, item.receipt_id, current)
+        self._project_verified_history(current, account=account, own_user_id=own_user_id,
+                                      call=item.identity, receipt_id=item.receipt_id)
+        state, marked = read_compatibility(self.call_root, item.receipt_id)
+        if (state == "present" and marked.get("history_event_written") is True
+                and canonical_history_record(marked) == item.record):
+            # The local history event was inserted or exactly reconciled and
+            # its compatibility marker committed; clear only this exact receipt.
+            self._durable_history.settle(self.call_root, account, own_user_id, item)
+
+    def _retry_durable_history(self, account, own_user_id):
+        """A bounded protected account enumeration; never invokes answers."""
+        for item in self._durable_history.batch(self.call_root, account, own_user_id):
+            try:
+                self._project_durable_history(item, account, own_user_id)
+            except Exception as error:
+                log.warning("matrix durable history retry pending: %s", type(error).__name__)
+
     def poll_once(self) -> int:
         vault = self.vault or self._default_vault()
         answered = 0
+        active_history_scopes = set()
         for account in self._accounts():
             if self.stop.is_set():
                 break
@@ -705,6 +739,8 @@ class MatrixInboundCallWorker:
                 own_user_id = str(secret.get("matrix_user_id") or "")
                 if own_user_id not in self.allowed_accounts:
                     continue
+                active_history_scopes.add((self.call_root, scope_name(account, own_user_id)))
+                self._retry_durable_history(account, own_user_id)
                 self._retry_verified_history(account, own_user_id)
                 reader = self.reader_factory(account, secret)
                 calls, nxt = reader.poll(self._cursors.get(account["id"]))
@@ -761,13 +797,19 @@ class MatrixInboundCallWorker:
                     if verified:
                         record.update(history_event_key=call.key, history_event_at=time.time())
                     if not preserve_history:
-                        write_receipt(self.call_root, receipt_id, record)
                         if verified:
-                            self._attempt_verified_history(record, account=account,
-                                own_user_id=own_user_id, call=call, receipt_id=receipt_id)
+                            # Preserve the actual verified result and original
+                            # identity atomically before creating the legacy copy.
+                            pending = self._durable_history.publish(
+                                self.call_root, account, own_user_id, call, record)
+                            self._project_durable_history(pending, account, own_user_id,
+                                                          preferred=record)
+                        else:
+                            write_receipt(self.call_root, receipt_id, record)
                     answered += int(verified)
                     log.info("matrix inbound call handled room=%s caller=%s verified_transport=%s",
                              call.room_id, call.caller, verified)
             except Exception as error:
                 log.warning("matrix inbound call account %s failed: %s", account.get("id"), type(error).__name__)
+        self._durable_history.close_inactive(active_history_scopes)
         return answered
