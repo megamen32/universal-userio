@@ -187,6 +187,9 @@ impl ReadStore {
     }
 }
 
+#[path = "configured_telegram_registry_entry.rs"]
+pub(super) mod registry_entry;
+
 #[cfg(test)]
 #[path = "configured_telegram_account_read_tests.rs"]
 mod tests;
