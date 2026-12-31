@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -79,19 +80,46 @@ def _superseded_native_delivery(prior, message, original_at):
 
 
 class VoiceRetryQueue:
-    """Deduplicated, caller-driven retries for voice enrichment."""
+    """Durable, deduplicated retries for voice enrichment."""
 
-    def __init__(self):
+    def __init__(self, store=None, work_factory=None, *, retry_delay=5.0):
+        self._store = store
+        self._work_factory = work_factory
+        self._retry_delay = retry_delay
         self._items = deque()
         self._keys = set()
         self._lock = threading.Lock()
+        if store is not None:
+            with store._connection:
+                store._connection.execute("""
+                    CREATE TABLE IF NOT EXISTS voice_transcription_retries(
+                        retry_key TEXT PRIMARY KEY,
+                        entry_json TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        next_attempt REAL NOT NULL
+                    )
+                """)
 
     @property
     def pending(self):
+        if self._store is not None:
+            row = self._store._connection.execute(
+                "SELECT COUNT(*) FROM voice_transcription_retries").fetchone()
+            return row[0]
         with self._lock:
             return len(self._items)
 
-    def add(self, key, work):
+    def add(self, key, work, record=None):
+        if self._store is not None:
+            if record is None:
+                raise ValueError("durable voice retry requires a record")
+            with self._store._connection:
+                inserted = self._store._connection.execute(
+                    """INSERT OR IGNORE INTO voice_transcription_retries
+                       VALUES(?,?,?,?)""",
+                    (key, json.dumps(record["entry"]), json.dumps(record["payload"]),
+                     time.time())).rowcount
+            return bool(inserted)
         with self._lock:
             if key in self._keys:
                 return False
@@ -100,27 +128,60 @@ class VoiceRetryQueue:
             return True
 
     def retry_once(self):
-        with self._lock:
-            if not self._items:
+        if self._store is None:
+            with self._lock:
+                if not self._items:
+                    return False
+                key, work = self._items.popleft()
+            try:
+                succeeded = bool(work())
+            except Exception:
+                succeeded = False
+            if not succeeded:
+                with self._lock:
+                    self._items.append((key, work))
                 return False
-            key, work = self._items.popleft()
+            with self._lock:
+                self._keys.discard(key)
+            return True
+
+        row = self._store._connection.execute(
+            """SELECT retry_key,entry_json,payload_json FROM voice_transcription_retries
+               WHERE next_attempt <= ? ORDER BY next_attempt LIMIT 1""",
+            (time.time(),)).fetchone()
+        if row is None:
+            return False
+        key, entry_json, payload_json = row
+        record = {"entry": json.loads(entry_json), "payload": json.loads(payload_json)}
         try:
-            succeeded = bool(work())
+            succeeded = bool(self._work_factory(record))
         except Exception:
             succeeded = False
-        if not succeeded:
-            with self._lock:
-                self._items.append((key, work))
-            return False
-        with self._lock:
-            self._keys.discard(key)
-        return True
+        with self._store._connection:
+            if succeeded:
+                self._store._connection.execute(
+                    "DELETE FROM voice_transcription_retries WHERE retry_key=?", (key,))
+            else:
+                self._store._connection.execute(
+                    "UPDATE voice_transcription_retries SET next_attempt=? WHERE retry_key=?",
+                    (time.time() + self._retry_delay, key))
+        return succeeded
+
+
+def _retry_voice_record(service, record):
+    entry, original = record["entry"], record["payload"]
+    refreshed, failed = _prepare_voice_event(service, entry, original)
+    if failed is not None:
+        return False
+    with service._store._lock:
+        _event(service, entry, refreshed, time.time())
+    return True
 
 
 def _voice_retry_queue(service):
     queue = getattr(service, 'voice_retry_queue', None)
     if queue is None:
-        queue = VoiceRetryQueue()
+        queue = VoiceRetryQueue(service._store, lambda record: _retry_voice_record(service, record))
         service.voice_retry_queue = queue
     return queue
 
@@ -176,7 +237,8 @@ def ingest(service, entry, payload, now):
                 _event(service, entry, refreshed, now)
             return True
 
-        _voice_retry_queue(service).add(key, retry)
+        _voice_retry_queue(service).add(
+            key, retry, record={"entry": entry, "payload": original})
     return result
 
 

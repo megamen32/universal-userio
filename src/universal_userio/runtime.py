@@ -358,6 +358,8 @@ def main() -> None:
     )
 
     inflight = InFlight()
+    from .inbound_connector import _voice_retry_queue
+    voice_retries = _voice_retry_queue(service)
 
     class UserIOHTTPServer(ThreadingHTTPServer):
         # The socketserver default listen backlog is 5. Under a burst of
@@ -372,6 +374,7 @@ def main() -> None:
 
         def service_actions(self) -> None:
             maintenance.run_if_due()
+            voice_retries.retry_once()
             self.RequestHandlerClass.max_connections.expire()
 
     server = UserIOHTTPServer(
