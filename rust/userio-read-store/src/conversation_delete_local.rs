@@ -158,6 +158,190 @@ mod tests {
         db.query_row(sql, [], |r| r.get(0)).unwrap()
     }
     #[test]
+    fn actual_primary_local_delete_exact_confirmation_owner_and_read_capability() {
+        let setup = || {
+            let db = fixture();
+            db.execute_batch("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+                INSERT INTO users VALUES('owner-a','fixture','owner'),('owner-b','foreign','user');
+                CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
+                INSERT INTO user_preferences VALUES('owner-a','capability:send','0',1),('owner-a','capability:read','1',1);
+                CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+                INSERT INTO conversations VALUES('owner-b','foreign-only','phone','account','peer');").unwrap();
+            for (id, bearer, owner, scope) in [
+                ("full", "synthetic-full", "owner-a", "full_access"),
+                ("ro", "synthetic-ro", "owner-a", "read_only"),
+                ("foreign", "synthetic-foreign", "owner-b", "full_access"),
+            ] {
+                db.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,expires_at) VALUES(?1,?2,?3,'personal','access',?4,50)",
+                params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice(),scope]).unwrap();
+            }
+            db
+        };
+        let read = setup();
+        let outer = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+            .unwrap()
+            .unwrap();
+        let inner = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+            .unwrap()
+            .unwrap();
+        let ro = crate::private_stored_token::match_stored_bearer(&read, "synthetic-ro", 10.)
+            .unwrap()
+            .unwrap();
+        let mut writer = setup();
+        let args = json!({"conversation_id":"alias","confirm":true});
+        assert!(apply_primary_stored_delete_local(
+            &mut writer,
+            "synthetic-ro",
+            &ro,
+            &ro,
+            &args,
+            || 10.
+        )
+        .is_err());
+        assert!(apply_primary_stored_delete_local(
+            &mut writer,
+            "synthetic-foreign",
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .is_err());
+        assert_eq!(
+            apply_primary_stored_delete_local(
+                &mut writer,
+                "synthetic-full",
+                &outer,
+                &inner,
+                &json!({"conversation_id":"target","confirm":false}),
+                || 10.
+            )
+            .unwrap(),
+            json!({"ok":false,"error":"exact_confirmation_required"})
+        );
+        assert_eq!(
+            apply_primary_stored_delete_local(
+                &mut writer,
+                "synthetic-full",
+                &outer,
+                &inner,
+                &json!({"conversation_id":"target","confirm":1}),
+                || 10.
+            )
+            .unwrap(),
+            json!({"ok":false,"error":"exact_confirmation_required"})
+        );
+        assert!(apply_primary_stored_delete_local(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &json!({"conversation_id":"target","confirm":true,"user_id":"owner-b"}),
+            || 10.
+        )
+        .is_err());
+        writer.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='owner-a' AND key='capability:read'").unwrap();
+        assert!(apply_primary_stored_delete_local(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .is_err());
+        writer.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='owner-a' AND key='capability:read'").unwrap();
+        for chat in ["protected", "unknown", "orphan"] {
+            assert!(matches!(
+                apply_primary_stored_delete_local(
+                    &mut writer,
+                    "synthetic-full",
+                    &outer,
+                    &inner,
+                    &json!({"conversation_id":chat,"confirm":true}),
+                    || 10.
+                ),
+                Err(DeleteLocalError::DeliveryInProgress)
+            ));
+        }
+        assert_eq!(
+            apply_primary_stored_delete_local(
+                &mut writer,
+                "synthetic-full",
+                &outer,
+                &inner,
+                &json!({"conversation_id":"foreign-only","confirm":true}),
+                || 10.
+            )
+            .unwrap(),
+            result(false)
+        );
+        writer.execute_batch("CREATE TRIGGER sabotage AFTER DELETE ON conversations WHEN OLD.user_id='owner-a' BEGIN INSERT INTO messages VALUES(OLD.user_id,OLD.id); END;").unwrap();
+        assert!(apply_primary_stored_delete_local(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .is_err());
+        assert_eq!(
+            count(
+                &writer,
+                "SELECT count(*) FROM conversations WHERE user_id='owner-a' AND id='target'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &writer,
+                "SELECT count(*) FROM drafts WHERE user_id='owner-a' AND conversation_id='target'"
+            ),
+            1
+        );
+        writer.execute_batch("DROP TRIGGER sabotage").unwrap();
+        assert_eq!(
+            apply_primary_stored_delete_local(
+                &mut writer,
+                "synthetic-full",
+                &outer,
+                &inner,
+                &args,
+                || 10.
+            )
+            .unwrap(),
+            result(true)
+        );
+        assert_eq!(
+            apply_primary_stored_delete_local(
+                &mut writer,
+                "synthetic-full",
+                &outer,
+                &inner,
+                &args,
+                || 11.
+            )
+            .unwrap(),
+            result(false)
+        );
+        assert_eq!(
+            count(
+                &writer,
+                "SELECT count(*) FROM conversations WHERE user_id='owner-b'"
+            ),
+            5
+        );
+        assert_eq!(count(&writer,"SELECT count(*) FROM messages WHERE user_id='owner-a' AND conversation_id='target'"),0);
+        assert_eq!(
+            count(
+                &writer,
+                "SELECT count(*) FROM workspace_claims WHERE user_id='owner-a' AND event_seq=10"
+            ),
+            0
+        );
+    }
+    #[test]
     fn exact_confirmation_alias_and_other_owner_preservation() {
         let mut db = fixture();
         let owner = AdmittedOwner::from_admission("owner-a").unwrap();
