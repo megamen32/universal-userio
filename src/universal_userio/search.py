@@ -51,7 +51,10 @@ _SEARCH_INIT_OBJECTS = frozenset(
         "search_profiles", "search_index_state", "search_documents", "search_fts",
         "attachment_search_text", "attachment_search_revision", "attachment_search_fts",
     )}
-    | {("index", name) for name in ("search_documents_chat", "search_documents_contact")}
+    | {("index", name) for name in (
+        "search_documents_chat", "search_documents_contact",
+        "search_documents_message_rowid",
+    )}
     | {("trigger", f"search_{family}_{event}")
        for family in ("doc", "chat", "contact_names", "search_profiles", "message")
        for event in ("insert", "update", "delete")}
@@ -157,6 +160,7 @@ def _initialize_search(store: Any) -> None:
             kind TEXT NOT NULL,message_rowid INTEGER UNIQUE,text TEXT NOT NULL);
         CREATE INDEX search_documents_chat ON search_documents(user_id,conversation_id,kind);
         CREATE UNIQUE INDEX search_documents_contact ON search_documents(user_id,conversation_id) WHERE kind='contact';
+        CREATE INDEX search_documents_message_rowid ON search_documents(message_rowid);
         CREATE VIRTUAL TABLE search_fts USING fts5(text,content='search_documents',content_rowid='id',tokenize='trigram');
         CREATE TRIGGER search_doc_insert AFTER INSERT ON search_documents BEGIN
           INSERT INTO search_fts(rowid,text) VALUES(new.id,new.text); END;
@@ -666,7 +670,7 @@ def _typo_score(text: str, tokens: Sequence[str], near: Any) -> int:
 def text_coverage(store: Any, *, user_id: str) -> dict[str, Any]:
     with store._read_connection() as db:
         messages = db.execute(
-            "SELECT COUNT(*) FROM messages WHERE user_id=? AND deleted_at IS NULL"
+            "SELECT COUNT(*) FROM messages INDEXED BY messages_text_coverage_idx WHERE user_id=? AND deleted_at IS NULL"
             " AND length(trim(coalesce(body,'')))>0", (user_id,)).fetchone()[0]
         conversations = db.execute(
             "SELECT COUNT(*) FROM conversations WHERE user_id=?", (user_id,)).fetchone()[0]
