@@ -1,7 +1,7 @@
 //! Fixed direct warm and qwen-site TTS selected by the existing voice provider.
 //! The existing host owns endpoint/engine/text/timeout and WAV validation.
 use std::{io::Read,time::Duration};
-use crate::voice_stt_http::{direct_http,failure,send_direct,FixedRequest,SttHttpError,SttResponse,VoiceMethod};
+use crate::voice_stt_http::{voice_trust,failure,send_direct,FixedRequest,SttHttpError,SttResponse,VoiceMethod};
 
 const MAX_WAV_RESPONSE:usize=64*1024*1024+64*1024;
 const MAX_SITE_JSON:usize=1024*1024;
@@ -32,16 +32,14 @@ trait TtsRunner {
     fn request(&mut self,req:FixedRequest<'_>,limit:usize)->Result<SttResponse,SttHttpError>;
 }
 
-fn post_with(url:&str,text:&str,engine:&str,timeout:f64,runner:&mut impl TtsRunner)
+fn post_with(url:&str,text:&str,engine:&str,timeout:f64,ca:Option<&[u8]>,runner:&mut impl TtsRunner)
     ->Result<SttResponse,SttHttpError> {
-    if !direct_http(url) {
-        return Err(SttHttpError::InvalidRoute);
-    }
+    let trust=voice_trust(url,ca)?;
     let duration=Duration::try_from_secs_f64(timeout).map_err(|_|SttHttpError::InvalidRequest)?;
     if duration.is_zero() {
         return Err(SttHttpError::InvalidRequest);
     }
-    runner.request(FixedRequest { method:VoiceMethod::Post,url,key:"",uid:None,
+    runner.request(FixedRequest { method:VoiceMethod::Post,trust:&trust,url,key:"",uid:None,
         content_type:"application/x-www-form-urlencoded".into(),body:form(text,engine),timeout:duration },
         MAX_WAV_RESPONSE)
 }
@@ -66,13 +64,14 @@ impl TtsRunner for TtsHttpRunner {
 }
 
 /// Existing qwen-warm and Silero form synthesis, with no auth header.
-pub fn post_warm_tts_http(url:&str,text:&str,engine:&str,timeout:f64)->Result<SttResponse,SttHttpError> {
-    post_with(url,text,engine,timeout,&mut TtsHttpRunner)
+pub fn post_warm_tts_http(url:&str,text:&str,engine:&str,timeout:f64,ca:Option<&[u8]>)->Result<SttResponse,SttHttpError> {
+    post_with(url,text,engine,timeout,ca,&mut TtsHttpRunner)
 }
 
-fn site_with(base:&str,text:&str,engine:&str,uid:&str,timeout:f64,runner:&mut impl TtsRunner)
+fn site_with(base:&str,text:&str,engine:&str,uid:&str,timeout:f64,ca:Option<&[u8]>,runner:&mut impl TtsRunner)
     ->Result<SttResponse,SttHttpError> {
-    if !direct_http(base) || base.contains('?') {
+    let trust=voice_trust(base,ca)?;
+    if base.contains('?') {
         return Err(SttHttpError::InvalidRoute);
     }
     let duration=Duration::try_from_secs_f64(timeout).map_err(|_|SttHttpError::InvalidRequest)?;
@@ -82,11 +81,11 @@ fn site_with(base:&str,text:&str,engine:&str,uid:&str,timeout:f64,runner:&mut im
     let base=base.trim_end_matches('/');
     let origin=url::Url::parse(base).map_err(|_|SttHttpError::InvalidRoute)?.origin();
     let speak=format!("{base}/api/speak");
-    if !direct_http(&speak) {
+    if !trust.accepts(&speak) {
         return Err(SttHttpError::InvalidRoute);
     }
     let first=runner.request(FixedRequest {
-        method:VoiceMethod::Post,url:&speak,key:"",uid:Some(uid),
+        method:VoiceMethod::Post,trust:&trust,url:&speak,key:"",uid:Some(uid),
         content_type:"application/x-www-form-urlencoded".into(),
         body:form(text,engine),timeout:duration,
     },MAX_SITE_JSON)?;
@@ -102,20 +101,20 @@ fn site_with(base:&str,text:&str,engine:&str,uid:&str,timeout:f64,runner:&mut im
         return Err(SttHttpError::InvalidAssetResponse);
     }
     let target=format!("{base}{suffix}");
-    if !direct_http(&target)
+    if !trust.accepts(&target)
         || url::Url::parse(&target).map_err(|_|SttHttpError::InvalidAssetResponse)?.origin()!=origin {
         return Err(SttHttpError::InvalidAssetResponse);
     }
     runner.request(FixedRequest {
-        method:VoiceMethod::Get,url:&target,key:"",uid:Some(uid),content_type:String::new(),
+        method:VoiceMethod::Get,trust:&trust,url:&target,key:"",uid:Some(uid),content_type:String::new(),
         body:Vec::new(),timeout:duration,
     },MAX_WAV_RESPONSE)
 }
 
 /// Existing qwen-site POST then same-origin asset GET with the same UID.
-pub fn post_qwen_site_http(base:&str,text:&str,engine:&str,uid:&str,timeout:f64)
+pub fn post_qwen_site_http(base:&str,text:&str,engine:&str,uid:&str,timeout:f64,ca:Option<&[u8]>)
     ->Result<SttResponse,SttHttpError> {
-    site_with(base,text,engine,uid,timeout,&mut TtsHttpRunner)
+    site_with(base,text,engine,uid,timeout,ca,&mut TtsHttpRunner)
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 use super::*;
-struct FixtureRunner { requests:Vec<(String,String,String,Vec<u8>,Duration)>,status:u16 }
+struct FixtureRunner { requests:Vec<(String,String,String,Vec<u8>,Duration,bool)>,status:u16 }
 impl TtsRunner for FixtureRunner {
     fn request(&mut self,req:FixedRequest<'_>,_limit:usize)->Result<SttResponse,SttHttpError> {
-        self.requests.push((req.url.into(),req.key.into(),req.content_type,req.body,req.timeout));
+        self.requests.push((req.url.into(),req.key.into(),req.content_type,req.body,req.timeout,req.trust.is_https()));
         Ok(SttResponse { status:self.status,body:b"RIFFfixtureWAVE".to_vec() })
     }
 }
@@ -10,7 +10,7 @@ impl TtsRunner for FixtureRunner {
 fn exact_qwen_warm_form_route_no_auth_and_timeout() {
     let mut runner=FixtureRunner { requests:vec![],status:200 };
     let url="http://fixture.invalid:30802/synthesize?fixture=1";
-    let result=post_with(url,"Fixture + ~ * & Я","qwen ~ * +",9.25,&mut runner).unwrap();
+    let result=post_with(url,"Fixture + ~ * & Я","qwen ~ * +",9.25,None,&mut runner).unwrap();
     assert_eq!(result.status,200);
     assert_eq!(result.body,b"RIFFfixtureWAVE");
     assert_eq!(runner.requests.len(),1);
@@ -24,11 +24,11 @@ fn unproven_route_and_timeout_never_dispatch_status_once() {
     let mut runner=FixtureRunner { requests:vec![],status:503 };
     for url in ["https://fixture.invalid/synthesize","http://user@fixture.invalid/synthesize",
                 "http://fixture.invalid/../synthesize","http://fixture.invalid/synthesize#fragment"] {
-        assert!(post_with(url,"x","engine",1.,&mut runner).is_err());
+        assert!(post_with(url,"x","engine",1.,None,&mut runner).is_err());
     }
-    assert!(post_with("http://fixture.invalid/synthesize","x","engine",0.,&mut runner).is_err());
+    assert!(post_with("http://fixture.invalid/synthesize","x","engine",0.,None,&mut runner).is_err());
     assert!(runner.requests.is_empty());
-    assert_eq!(post_with("http://fixture.invalid/synthesize","x","engine",1.,&mut runner).unwrap().status,503);
+    assert_eq!(post_with("http://fixture.invalid/synthesize","x","engine",1.,None,&mut runner).unwrap().status,503);
     assert_eq!(runner.requests.len(),1);
 }
 
@@ -37,7 +37,7 @@ fn unproven_route_and_timeout_never_dispatch_status_once() {
 fn same_fixed_form_handles_existing_silero_engine() {
     let mut runner=FixtureRunner { requests:vec![],status:200 };
     let url="http://fixture.invalid:30802/synthesize?silero=1";
-    assert_eq!(post_with(url,"fixture","silero",10.,&mut runner).unwrap().status,200);
+    assert_eq!(post_with(url,"fixture","silero",10.,None,&mut runner).unwrap().status,200);
     assert_eq!(runner.requests.len(),1);
     let req=&runner.requests[0];
     assert_eq!((&req.0[..],&req.1[..],req.4),(url,"",Duration::from_secs(10)));
@@ -46,13 +46,13 @@ fn same_fixed_form_handles_existing_silero_engine() {
 
 
 struct SiteRunner {
-    requests:Vec<(VoiceMethod,String,String,Option<String>,String,Vec<u8>,Duration,usize)>,
+    requests:Vec<(VoiceMethod,String,String,Option<String>,String,Vec<u8>,Duration,usize,bool)>,
     responses:std::collections::VecDeque<SttResponse>,
 }
 impl TtsRunner for SiteRunner {
     fn request(&mut self,req:FixedRequest<'_>,limit:usize)->Result<SttResponse,SttHttpError> {
         self.requests.push((req.method,req.url.into(),req.key.into(),req.uid.map(str::to_owned),
-            req.content_type,req.body,req.timeout,limit));
+            req.content_type,req.body,req.timeout,limit,req.trust.is_https()));
         self.responses.pop_front().ok_or(SttHttpError::Transport)
     }
 }
@@ -65,7 +65,7 @@ fn site_runner(status:u16,body:&[u8])->SiteRunner {
 #[test]
 fn qwen_site_exact_post_and_same_origin_get_uid_and_timeout() {
     let mut runner=site_runner(200,br#"{"audio_url":"/assets/fixture.wav?token=fixture"}"#);
-    let response=site_with("http://fixture.invalid:30802/site/","Fixture + Я","qwen","fixture-uid",9.25,&mut runner).unwrap();
+    let response=site_with("http://fixture.invalid:30802/site/","Fixture + Я","qwen","fixture-uid",9.25,None,&mut runner).unwrap();
     assert_eq!(response.body,b"RIFFfixtureWAVE");
     assert_eq!(runner.requests.len(),2);
     let first=&runner.requests[0];let second=&runner.requests[1];
@@ -88,23 +88,40 @@ fn qwen_site_invalid_asset_and_status_never_issue_second_request() {
                    "/../a","/%2e%2e/a","/a#fragment","/a\\foreign","asset.wav"] {
         let body=serde_json::json!({"audio_url":suffix}).to_string();
         let mut runner=site_runner(200,body.as_bytes());
-        assert!(site_with("http://fixture.invalid/site","x","qwen","uid",1.,&mut runner).is_err());
+        assert!(site_with("http://fixture.invalid/site","x","qwen","uid",1.,None,&mut runner).is_err());
         assert_eq!(runner.requests.len(),1);
     }
     for body in [br#"{"audio_url":null}"#.as_slice(),b"malformed".as_slice()] {
         let mut runner=site_runner(200,body);
-        assert!(site_with("http://fixture.invalid/site","x","qwen","uid",1.,&mut runner).is_err());
+        assert!(site_with("http://fixture.invalid/site","x","qwen","uid",1.,None,&mut runner).is_err());
         assert_eq!(runner.requests.len(),1);
     }
     let mut runner=site_runner(503,b"");
-    assert_eq!(site_with("http://fixture.invalid/site","x","qwen","uid",1.,&mut runner).unwrap().status,503);
+    assert_eq!(site_with("http://fixture.invalid/site","x","qwen","uid",1.,None,&mut runner).unwrap().status,503);
     assert_eq!(runner.requests.len(),1);
     let mut runner=site_runner(200,br#"{"audio_url":"/asset.wav"}"#);
     runner.responses.back_mut().unwrap().status=503;
-    assert_eq!(site_with("http://fixture.invalid/site","x","qwen","uid",1.,&mut runner).unwrap().status,503);
+    assert_eq!(site_with("http://fixture.invalid/site","x","qwen","uid",1.,None,&mut runner).unwrap().status,503);
     assert_eq!(runner.requests.len(),2);
     let mut runner=site_runner(200,br#"{"audio_url":"/asset.wav"}"#);
-    assert!(site_with("https://fixture.invalid/site","x","qwen","uid",1.,&mut runner).is_err());
-    assert!(site_with("http://fixture.invalid/site","x","qwen","uid\r\n",1.,&mut runner).is_err());
+    assert!(site_with("https://fixture.invalid/site","x","qwen","uid",1.,None,&mut runner).is_err());
+    assert!(site_with("http://fixture.invalid/site","x","qwen","uid\r\n",1.,None,&mut runner).is_err());
     assert!(runner.requests.is_empty());
+}
+
+
+#[cfg(feature="semantic-custom-ca")]
+#[test]
+fn configured_https_warm_and_qwen_site_share_exact_selected_trust() {
+    const CA:&[u8]=include_bytes!("../tests/fixtures/semantic_fictional_ca.pem");
+    let mut warm=FixtureRunner { requests:vec![],status:200 };
+    assert_eq!(post_with("https://fixture.invalid/synthesize","fixture","silero",10.,Some(CA),&mut warm).unwrap().status,200);
+    assert_eq!(warm.requests.len(),1);
+    assert!(warm.requests[0].5);
+    let mut site=site_runner(200,br#"{"audio_url":"/asset.wav"}"#);
+    assert_eq!(site_with("https://fixture.invalid/site","fixture","qwen","fixture-uid",1.,Some(CA),&mut site).unwrap().status,200);
+    assert_eq!(site.requests.len(),2);
+    assert_eq!(site.requests[0].1,"https://fixture.invalid/site/api/speak");
+    assert_eq!(site.requests[1].1,"https://fixture.invalid/site/asset.wav");
+    assert!(site.requests.iter().all(|request|request.8));
 }

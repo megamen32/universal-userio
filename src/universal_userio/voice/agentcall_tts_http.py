@@ -5,7 +5,7 @@ from universal_userio.rust_core_binding import (
     native_speech_qwen_site_http_for,
 )
 from universal_userio.voice.agentcall_voice_http import (
-    require_direct_voice_http, checked_voice_http_response, check_voice_http_status,
+    selected_voice_http_ca, bind_voice_http_ca, checked_voice_http_response, check_voice_http_status,
 )
 
 
@@ -13,11 +13,11 @@ def _selected_tts_http(url,companion):
     evaluate=configured_read_evaluator()
     if evaluate is None:  # explicit Python rollback supports original HTTPS/proxy
         return None
-    require_direct_voice_http(url,"native TTS")
+    ca=selected_voice_http_ca(url,"native TTS")
     post=companion(evaluate)
     if post is None:
         raise CoreBindingError()
-    return post
+    return bind_voice_http_ca(post,ca)
 
 
 def selected_warm_tts_http(url):

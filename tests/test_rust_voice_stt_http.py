@@ -20,6 +20,7 @@ PCM=struct.pack("<160h",*range(160))
 
 @pytest.fixture
 def config(monkeypatch):
+    monkeypatch.delenv("SSL_CERT_FILE",raising=False)
     monkeypatch.setattr(urllib.request,"getproxies",lambda:{})
     bridge=fixtures.bridge
     return replace(bridge.BackendConfig.from_environment(),stt_url="http://fixture.invalid:7653/v1/audio/transcriptions?fixture=1",

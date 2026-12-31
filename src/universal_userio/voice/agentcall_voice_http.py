@@ -5,14 +5,27 @@ import urllib.request
 from universal_userio.rust_core_binding import CoreBindingError
 
 
-def require_direct_voice_http(raw_url,label):
+def selected_voice_http_ca(raw_url,label):
     url=urllib.parse.urlsplit(raw_url)
-    # urllib's existing environment proxy decision is the route authority.
-    # A configured non-bypassed proxy or HTTPS trust is not ported yet.
+    # Preserve the existing urllib proxy routing decision for each scheme.
     proxies=urllib.request.getproxies()
-    if (url.scheme!="http" or not url.hostname or url.username is not None
-            or url.fragment or (proxies.get("http") and not urllib.request.proxy_bypass(url.netloc))):
-        raise ValueError(f"{label} route unavailable: direct HTTP required")
+    if (url.scheme not in ("http","https") or not url.hostname or url.username is not None
+            or url.fragment or (proxies.get(url.scheme) and not urllib.request.proxy_bypass(url.netloc))):
+        raise ValueError(f"{label} route unavailable: direct HTTP or proven HTTPS required")
+    if url.scheme=="http":
+        return None
+    from universal_userio.voice.agentcall_voice_tls import existing_https_ca
+    try:
+        return existing_https_ca()
+    except Exception:
+        # Never leak CA paths, contents or OpenSSL errors in provider logs.
+        raise ValueError(f"{label} route unavailable: protected file-only HTTPS trust required") from None
+
+
+def bind_voice_http_ca(post,ca):
+    if ca is None:
+        return post
+    return lambda *args:post(*args,ca)
 
 
 def checked_voice_http_response(result):

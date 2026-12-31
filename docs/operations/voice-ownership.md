@@ -19,24 +19,27 @@ UserIO. Адаптер `agentcall_secretary_voice.py` ведёт на опубл
 PCM greeting/wait-prompts и приватные настройки остаются в существующих
 операторских каталогах; `AGENTCALL_ASSET_ROOT` по умолчанию указывает туда же.
 Никакой новой очереди, модели, токена или демона перенос не создаёт.
-Выбранный Rust STT transport отправляет только прямой HTTP без прокси,
-включая incremental streaming/SSE, с исходными URL, model, key, timeout и полями
-multipart. HTTPS и непропущенный прокси пока не перенесены: выбранный Rust путь
-их отклоняет; явный Python rollback сохраняет прежний транспорт и доверенную
-конфигурацию. SSE закрывает поток после done, ошибки либо callback; чтение
-ограничено исходным socket timeout, не новым мгновенным interrupt.
-Новый транспорт не меняет поставщика и не повторяет запрос после ошибки.
-Для qwen-warm TTS и исходного CPU Silero fallback выбранный Rust transport
-аналогично использует только исходный прямой HTTP без прокси, тот же
-text/language/engine form и timeout. Silero сохраняет AGENTCALL_TTS_SILERO_URL,
-engine=silero и timeout=10; порядок существующих fallback не меняется.
-HTTPS/прокси отклоняются с явным Python rollback; остальные исходные
-provider-specific TTS пути пока не перенесены. Проверка WAV/PCM остаётся
-в общей существующей цепочке, без нового credential, endpoint или модели.
-Для qwen-site прямой Rust HTTP выполняет исходный POST /api/speak и затем
-GET выданного провайдером относительного path-suffix на том же origin,
-с тем же x-tts-uid и timeout. Чужой origin, traversal, redirect или неверный
-ответ отклоняются без повторной отправки; HTTPS/прокси требуют явного rollback.
+Выбранный Rust STT transport использует исходный прямой HTTP без прокси,
+включая incremental streaming/SSE, с исходными URL, model, key, timeout и
+полями multipart. Также доступен только доказанный legacy HTTPS: явно
+настроенный SSL_CERT_FILE, без действующего CA-directory и непропущенного
+прокси, стандартный urllib SSL context. Тот же защищённый файл читается
+из одного descriptor, его certificate-only DER roots точно совпадают с
+legacy trust, и существующий pinned Rustls использует только эти roots,
+HTTPS-only, без default-root merge, redirect или повторной отправки.
+Default/mixed/lazy CA-directory, иной context и proxy остаются fail-closed;
+явный Python rollback сохраняет прежний транспорт и доверенную конфигурацию.
+SSE закрывает поток после done, ошибки либо callback; чтение ограничено
+исходным socket timeout, не новым мгновенным interrupt.
+Для qwen-warm TTS и исходного CPU Silero fallback используется тот же
+выбранный HTTP/доказанный HTTPS transport, исходный text/language/engine form
+и timeout. Silero сохраняет AGENTCALL_TTS_SILERO_URL, engine=silero и timeout=10;
+порядок fallback не меняется. Остальные provider-specific TTS пути пока не
+перенесены; проверка WAV/PCM остаётся в общей существующей цепочке.
+Для qwen-site выполняется исходный POST /api/speak и затем GET выданного
+провайдером относительного path-suffix на том же origin, с тем же x-tts-uid
+и timeout/CA. Чужой origin, traversal, redirect или неверный ответ отклоняются
+без повторной отправки. Никакого нового credential, endpoint или модели.
 
 Автоматические звонки:00:00–12:00 Europe/Moscow; все не emergency отменяются
 до резервирования отправки. Уже неизвестные provider outcomes не повторяются.

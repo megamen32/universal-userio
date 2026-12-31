@@ -27,6 +27,7 @@ def fixture_wav():
 
 @pytest.fixture
 def config(monkeypatch):
+    monkeypatch.delenv("SSL_CERT_FILE",raising=False)
     monkeypatch.setattr(urllib.request,"getproxies",lambda:{})
     bridge=fixtures.bridge
     return replace(bridge.BackendConfig.from_environment(),tts_provider="qwen-warm",

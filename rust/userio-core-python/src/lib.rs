@@ -919,13 +919,15 @@ fn speech_stt_error(error:userio_provider_http::voice_stt_http::SttHttpError)->P
 
 /// Fixed direct non-streaming voice STT POST selected by existing BackendConfig.
 #[pyfunction]
+#[pyo3(signature=(url,key,model,language,boundary,wav,timeout,ca=None))]
 fn speech_stt_http<'py>(
     py: Python<'py>,url:&str,key:&str,model:&str,language:&str,boundary:&str,
-    wav:&Bound<'_,PyBytes>,timeout:f64,
+    wav:&Bound<'_,PyBytes>,timeout:f64,ca:Option<&Bound<'_,PyBytes>>,
 )->PyResult<(u16,Bound<'py,PyBytes>)> {
     use userio_provider_http::voice_stt_http::post_stt_http;
     let audio=wav.as_bytes();
-    let result=py.detach(||post_stt_http(url,key,model,language,boundary,audio,timeout))
+    let ca=ca.map(|value|value.as_bytes());
+    let result=py.detach(||post_stt_http(url,key,model,language,boundary,audio,timeout,ca))
         .map_err(speech_stt_error)?;
     Ok((result.status,PyBytes::new(py,&result.body)))
 }
@@ -951,13 +953,15 @@ impl NativeSttStream {
 }
 
 #[pyfunction]
+#[pyo3(signature=(url,key,model,language,boundary,wav,timeout,ca=None))]
 fn speech_stt_http_stream(
     py:Python<'_>,url:&str,key:&str,model:&str,language:&str,boundary:&str,
-    wav:&Bound<'_,PyBytes>,timeout:f64,
+    wav:&Bound<'_,PyBytes>,timeout:f64,ca:Option<&Bound<'_,PyBytes>>,
 )->PyResult<(u16,Option<Py<NativeSttStream>>)> {
     use userio_provider_http::voice_stt_http::open_stt_http_stream;
     let audio=wav.as_bytes();
-    let response=py.detach(||open_stt_http_stream(url,key,model,language,boundary,audio,timeout))
+    let ca=ca.map(|value|value.as_bytes());
+    let response=py.detach(||open_stt_http_stream(url,key,model,language,boundary,audio,timeout,ca))
         .map_err(speech_stt_error)?;
     let stream=response.stream.map(|stream|Py::new(py,NativeSttStream{stream:Some(stream)})).transpose()?;
     Ok((response.status,stream))
@@ -975,22 +979,26 @@ fn speech_tts_error(error:userio_provider_http::voice_stt_http::SttHttpError)->P
 
 /// Existing direct warm TTS form POST; no account or credential lookup.
 #[pyfunction]
+#[pyo3(signature=(url,text,engine,timeout,ca=None))]
 fn speech_warm_tts_http<'py>(
-    py:Python<'py>,url:&str,text:&str,engine:&str,timeout:f64,
+    py:Python<'py>,url:&str,text:&str,engine:&str,timeout:f64,ca:Option<&Bound<'_,PyBytes>>,
 )->PyResult<(u16,Bound<'py,PyBytes>)> {
     use userio_provider_http::voice_tts_http::post_warm_tts_http;
-    let response=py.detach(||post_warm_tts_http(url,text,engine,timeout))
+    let ca=ca.map(|value|value.as_bytes());
+    let response=py.detach(||post_warm_tts_http(url,text,engine,timeout,ca))
         .map_err(speech_tts_error)?;
     Ok((response.status,PyBytes::new(py,&response.body)))
 }
 
 /// Existing direct qwen-site POST and same-origin WAV GET with retained UID.
 #[pyfunction]
+#[pyo3(signature=(url,text,engine,uid,timeout,ca=None))]
 fn speech_qwen_site_http<'py>(
-    py:Python<'py>,url:&str,text:&str,engine:&str,uid:&str,timeout:f64,
+    py:Python<'py>,url:&str,text:&str,engine:&str,uid:&str,timeout:f64,ca:Option<&Bound<'_,PyBytes>>,
 )->PyResult<(u16,Bound<'py,PyBytes>)> {
     use userio_provider_http::voice_tts_http::post_qwen_site_http;
-    let response=py.detach(||post_qwen_site_http(url,text,engine,uid,timeout))
+    let ca=ca.map(|value|value.as_bytes());
+    let response=py.detach(||post_qwen_site_http(url,text,engine,uid,timeout,ca))
         .map_err(speech_tts_error)?;
     Ok((response.status,PyBytes::new(py,&response.body)))
 }

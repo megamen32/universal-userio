@@ -1,8 +1,8 @@
 use super::*;
-struct FixtureRunner { requests: Vec<(String,String,String,Vec<u8>,Duration)>, status:u16 }
+struct FixtureRunner { requests: Vec<(String,String,String,Vec<u8>,Duration,bool)>, status:u16 }
 impl Runner for FixtureRunner {
     fn post(&mut self,req:FixedRequest<'_>)->Result<SttResponse,SttHttpError> {
-        self.requests.push((req.url.into(),req.key.into(),req.content_type,req.body,req.timeout));
+        self.requests.push((req.url.into(),req.key.into(),req.content_type,req.body,req.timeout,req.trust.is_https()));
         Ok(SttResponse { status:self.status, body: br#"{"text":"fixture","served_model":"small-fixture"}"#.to_vec() })
     }
 }
@@ -12,7 +12,7 @@ fn actual_fixed_multipart_route_and_timeout_once() {
     let mut runner=FixtureRunner { requests:vec![],status:200 };
     let url="http://fixture.invalid:7653/v1/audio/transcriptions?fixture=1";
     let wav=b"RIFFfixtureWAVE";
-    let result=post_with(url,"fixture-key","fixture-model","ru",BOUNDARY,wav,12.5,&mut runner).unwrap();
+    let result=post_with(url,"fixture-key","fixture-model","ru",BOUNDARY,wav,12.5,None,&mut runner).unwrap();
     assert_eq!(result.status,200);
     assert_eq!(runner.requests.len(),1);
     let req=&runner.requests[0];
@@ -26,21 +26,21 @@ fn unproven_routes_and_invalid_request_never_dispatch() {
     let mut runner=FixtureRunner { requests:vec![],status:429 };
     for url in ["https://fixture.invalid/transcribe","http://user@fixture.invalid/transcribe",
                 "http://fixture.invalid/a/../transcribe","http://fixture.invalid/transcribe#fragment"] {
-        assert!(post_with(url,"key","model","ru",BOUNDARY,b"wav",1.,&mut runner).is_err());
+        assert!(post_with(url,"key","model","ru",BOUNDARY,b"wav",1.,None,&mut runner).is_err());
     }
-    assert!(post_with("http://fixture.invalid/transcribe","a\r\nb","model","ru",BOUNDARY,b"wav",1.,&mut runner).is_err());
-    assert!(post_with("http://fixture.invalid/transcribe","key","model","ru","bad",b"wav",1.,&mut runner).is_err());
-    assert!(post_with("http://fixture.invalid/transcribe","key","model","ru",BOUNDARY,b"wav",0.,&mut runner).is_err());
+    assert!(post_with("http://fixture.invalid/transcribe","a\r\nb","model","ru",BOUNDARY,b"wav",1.,None,&mut runner).is_err());
+    assert!(post_with("http://fixture.invalid/transcribe","key","model","ru","bad",b"wav",1.,None,&mut runner).is_err());
+    assert!(post_with("http://fixture.invalid/transcribe","key","model","ru",BOUNDARY,b"wav",0.,None,&mut runner).is_err());
     assert!(runner.requests.is_empty());
-    assert_eq!(post_with("http://fixture.invalid/transcribe","key","model","ru",BOUNDARY,b"wav",1.,&mut runner).unwrap().status,429);
+    assert_eq!(post_with("http://fixture.invalid/transcribe","key","model","ru",BOUNDARY,b"wav",1.,None,&mut runner).unwrap().status,429);
     assert_eq!(runner.requests.len(),1);
 }
 
 
-struct StreamFixtureRunner { requests:Vec<(String,String,Vec<u8>,Duration)>, response:Vec<u8> }
+struct StreamFixtureRunner { requests:Vec<(String,String,Vec<u8>,Duration,bool)>, response:Vec<u8> }
 impl StreamRunner for StreamFixtureRunner {
     fn open(&mut self,req:FixedRequest<'_>)->Result<SttStreamResponse,SttHttpError> {
-        self.requests.push((req.url.into(),req.key.into(),req.body,req.timeout));
+        self.requests.push((req.url.into(),req.key.into(),req.body,req.timeout,req.trust.is_https()));
         Ok(SttStreamResponse { status:200, stream:Some(TranscriptStream::new(Box::new(io::Cursor::new(self.response.clone())))) })
     }
 }
@@ -48,7 +48,7 @@ impl StreamRunner for StreamFixtureRunner {
 fn stream_multipart_and_incremental_data_events() {
     let source=b":comment\r\ndata: {\"type\":\"transcript.text.delta\",\r\ndata:  \"delta\":\"first \"}\r\n\r\ndata: {\"type\":\"transcript.text.done\",\"text\":\"first second\"}\n\n";
     let mut runner=StreamFixtureRunner{requests:vec![],response:source.to_vec()};
-    let mut response=open_with("http://fixture.invalid/transcribe","key","model","ru",BOUNDARY,b"wav",3.5,&mut runner).unwrap();
+    let mut response=open_with("http://fixture.invalid/transcribe","key","model","ru",BOUNDARY,b"wav",3.5,None,&mut runner).unwrap();
     assert_eq!(runner.requests.len(),1);
     let req=&runner.requests[0];
     assert_eq!((&req.0[..],&req.1[..],req.3),("http://fixture.invalid/transcribe","key",Duration::from_secs_f64(3.5)));
@@ -76,4 +76,28 @@ fn incomplete_malformed_bounded_and_close_do_not_continue() {
     let mut stream=TranscriptStream::new(Box::new(io::Cursor::new(b"ignored".to_vec())));
     stream.close();
     assert_eq!(stream.next_event().unwrap(),None);
+}
+
+
+#[cfg(feature="semantic-custom-ca")]
+#[test]
+fn configured_https_voice_context_is_roots_only_and_route_bound() {
+    const CA:&[u8]=include_bytes!("../tests/fixtures/semantic_fictional_ca.pem");
+    let trust=voice_trust("https://fixture.invalid/transcribe",Some(CA)).unwrap();
+    assert!(trust.is_https());
+    assert!(trust.accepts("https://fixture.invalid/transcribe"));
+    assert!(!trust.accepts("http://fixture.invalid/transcribe"));
+    let _builder=trust.apply(ureq::AgentBuilder::new());
+    assert!(voice_trust("https://fixture.invalid/transcribe",None).is_err());
+    assert!(voice_trust("https://fixture.invalid/transcribe",Some(b"invalid PEM")).is_err());
+    assert!(voice_trust("http://fixture.invalid/transcribe",Some(CA)).is_err());
+    let mut runner=FixtureRunner { requests:vec![],status:200 };
+    assert_eq!(post_with("https://fixture.invalid/transcribe","key","model","ru",BOUNDARY,b"wav",1.,Some(CA),&mut runner).unwrap().status,200);
+    assert_eq!(runner.requests.len(),1);
+    assert!(runner.requests[0].5);
+    let mut stream_runner=StreamFixtureRunner { requests:vec![],response:b"data: {\"type\":\"transcript.text.done\",\"text\":\"fixture\"}\n\n".to_vec() };
+    let mut response=open_with("https://fixture.invalid/transcribe","key","model","ru",BOUNDARY,b"wav",1.,Some(CA),&mut stream_runner).unwrap();
+    assert_eq!(response.stream.as_mut().unwrap().next_event().unwrap(),Some(TranscriptEvent::Done("fixture".into())));
+    assert_eq!(stream_runner.requests.len(),1);
+    assert!(stream_runner.requests[0].4);
 }

@@ -6,7 +6,7 @@ from universal_userio.rust_core_binding import (
     native_speech_stt_http_stream_for,
 )
 from universal_userio.voice.agentcall_voice_http import (
-    require_direct_voice_http, checked_voice_http_response, check_voice_http_status,
+    selected_voice_http_ca, bind_voice_http_ca, checked_voice_http_response, check_voice_http_status,
 )
 
 
@@ -14,12 +14,12 @@ def selected_stt_http(config):
     evaluate=configured_read_evaluator()
     if evaluate is None:  # explicit Python rollback supports original HTTPS/proxy/SSE
         return None
-    require_direct_voice_http(config.stt_url,"native STT")
+    ca=selected_voice_http_ca(config.stt_url,"native STT")
     post=(native_speech_stt_http_stream_for(evaluate) if config.stt_stream
           else native_speech_stt_http_for(evaluate))
     if post is None:
         raise CoreBindingError()
-    return post
+    return bind_voice_http_ca(post,ca)
 
 
 def _submit(post,config,wav):

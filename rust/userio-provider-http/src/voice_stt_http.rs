@@ -1,4 +1,4 @@
-//! Fixed direct voice STT POST, called only after existing
+//! Fixed direct voice STT POST (plain or configured roots-only HTTPS), called only after existing
 //! BackendConfig selects the exact endpoint and auth. No endpoint discovery,
 //! credential acquisition, redirects, proxy choice, retries or public ingress.
 use std::{error::Error, io::{self, BufRead, BufReader, Read}, time::Duration};
@@ -17,6 +17,7 @@ pub(crate) enum VoiceMethod { Post, Get }
 
 pub(crate) struct FixedRequest<'a> {
     pub(crate) method:VoiceMethod,
+    pub(crate) trust:&'a VoiceTrust,
     pub(crate) url:&'a str,
     pub(crate) key:&'a str,
     pub(crate) uid:Option<&'a str>,
@@ -28,8 +29,9 @@ trait Runner {
     fn post(&mut self,req:FixedRequest<'_>)->Result<SttResponse,SttHttpError>;
 }
 
-pub(crate) fn direct_http(raw:&str)->bool {
-    let Some(rest)=raw.strip_prefix("http://") else { return false };
+fn exact_http(raw:&str,scheme:&str)->bool {
+    let Some((actual,rest))=raw.split_once("://") else { return false };
+    if actual!=scheme { return false; }
     if raw.chars().any(|c|c.is_control()||c.is_whitespace()) || raw.contains('\\') || raw.contains('#') {
         return false;
     }
@@ -37,13 +39,57 @@ pub(crate) fn direct_http(raw:&str)->bool {
     let authority=&rest[..split];
     if authority.is_empty() || authority.contains('@') { return false; }
     let Ok(url)=url::Url::parse(raw) else { return false };
-    if url.scheme()!="http" || !url.has_host() || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme()!=scheme || !url.has_host() || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
     let suffix=&rest[split..];
     let (path,query)=suffix.split_once('?').map_or((suffix,None),|(p,q)|(p,Some(q)));
     // Do not silently normalize an operator's route to a different target.
     url.path()==(if path.is_empty(){"/"}else{path}) && url.query()==query
+}
+
+pub(crate) enum VoiceTrust {
+    PlainHttp,
+    #[cfg(feature="semantic-custom-ca")]
+    ConfiguredHttps(crate::semantic_tls_contract::ConfiguredCaTlsContext),
+}
+
+impl VoiceTrust {
+    pub(crate) fn is_https(&self)->bool {
+        match self {
+            Self::PlainHttp=>false,
+            #[cfg(feature="semantic-custom-ca")]
+            Self::ConfiguredHttps(_)=>true,
+        }
+    }
+
+    pub(crate) fn accepts(&self,raw:&str)->bool {
+        exact_http(raw,if self.is_https(){"https"}else{"http"})
+    }
+
+    pub(crate) fn apply(&self,builder:ureq::AgentBuilder)->ureq::AgentBuilder {
+        match self {
+            Self::PlainHttp=>builder.https_only(false),
+            #[cfg(feature="semantic-custom-ca")]
+            Self::ConfiguredHttps(context)=>context.apply_to_ureq_builder(builder.https_only(true)),
+        }
+    }
+}
+
+pub(crate) fn voice_trust(raw:&str,ca:Option<&[u8]>)->Result<VoiceTrust,SttHttpError> {
+    match ca {
+        None if exact_http(raw,"http")=>Ok(VoiceTrust::PlainHttp),
+        #[cfg(feature="semantic-custom-ca")]
+        Some(bytes) if exact_http(raw,"https")=>{
+            // The retained host caller proves same-open protected file-only
+            // urllib trust. Reuse the pinned strict parser; never merge
+            // system/webpki roots or substitute a custom verifier.
+            let context=crate::semantic_tls_contract::configured_ca_tls_context(bytes)
+                .map_err(|_|SttHttpError::InvalidRequest)?;
+            Ok(VoiceTrust::ConfiguredHttps(context))
+        }
+        _=>Err(SttHttpError::InvalidRoute),
+    }
 }
 
 fn valid_boundary(value:&str)->bool {
@@ -68,8 +114,8 @@ fn multipart(model:&str,language:&str,boundary:&str,wav:&[u8],stream:bool)->Vec<
 }
 
 fn make_request<'a>(url:&'a str,key:&'a str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64,
-                    stream:bool)->Result<FixedRequest<'a>,SttHttpError> {
-    if !direct_http(url) {
+                    stream:bool,trust:&'a VoiceTrust)->Result<FixedRequest<'a>,SttHttpError> {
+    if !trust.accepts(url) {
         return Err(SttHttpError::InvalidRoute);
     }
     let duration=Duration::try_from_secs_f64(timeout).map_err(|_|SttHttpError::InvalidRequest)?;
@@ -77,14 +123,15 @@ fn make_request<'a>(url:&'a str,key:&'a str,model:&str,language:&str,boundary:&s
         || key.bytes().any(|byte| matches!(byte,0|b'\r'|b'\n')) {
         return Err(SttHttpError::InvalidRequest);
     }
-    Ok(FixedRequest { method:VoiceMethod::Post,url,key,uid:None,
+    Ok(FixedRequest { method:VoiceMethod::Post,trust,url,key,uid:None,
         content_type:format!("multipart/form-data; boundary={boundary}"),
         body:multipart(model,language,boundary,wav,stream),timeout:duration })
 }
 
 fn post_with(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64,
-             runner:&mut impl Runner)->Result<SttResponse,SttHttpError> {
-    runner.post(make_request(url,key,model,language,boundary,wav,timeout,false)?)
+             ca:Option<&[u8]>,runner:&mut impl Runner)->Result<SttResponse,SttHttpError> {
+    let trust=voice_trust(url,ca)?;
+    runner.post(make_request(url,key,model,language,boundary,wav,timeout,false,&trust)?)
 }
 
 pub(crate) fn failure(error:&(dyn Error+'static))->SttHttpError {
@@ -103,12 +150,12 @@ struct DirectRunner;
 pub(crate) fn send_direct(req:FixedRequest<'_>)->Result<Result<ureq::Response,u16>,SttHttpError> {
         // Legacy urllib timeout applies to socket operations, not a new
         // overall call deadline. Fresh non-pooled request cannot be retried.
-        let agent=ureq::AgentBuilder::new()
+        let builder=ureq::AgentBuilder::new()
             .try_proxy_from_env(false)
             .timeout_connect(req.timeout).timeout_read(req.timeout).timeout_write(req.timeout)
             .max_idle_connections(0).max_idle_connections_per_host(0)
-            .redirects(0).redirect_auth_headers(ureq::RedirectAuthHeaders::Never)
-            .build();
+            .redirects(0).redirect_auth_headers(ureq::RedirectAuthHeaders::Never);
+        let agent=req.trust.apply(builder).build();
         let mut request=match req.method {
             VoiceMethod::Post=>agent.post(req.url),
             VoiceMethod::Get=>agent.get(req.url),
@@ -150,9 +197,9 @@ impl Runner for DirectRunner {
     }
 }
 
-pub fn post_stt_http(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64)
+pub fn post_stt_http(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64,ca:Option<&[u8]>)
     ->Result<SttResponse,SttHttpError> {
-    post_with(url,key,model,language,boundary,wav,timeout,&mut DirectRunner)
+    post_with(url,key,model,language,boundary,wav,timeout,ca,&mut DirectRunner)
 }
 
 #[derive(Debug,PartialEq,Eq)]
@@ -252,13 +299,14 @@ impl StreamRunner for DirectRunner {
 }
 
 fn open_with(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64,
-             runner:&mut impl StreamRunner)->Result<SttStreamResponse,SttHttpError> {
-    runner.open(make_request(url,key,model,language,boundary,wav,timeout,true)?)
+             ca:Option<&[u8]>,runner:&mut impl StreamRunner)->Result<SttStreamResponse,SttHttpError> {
+    let trust=voice_trust(url,ca)?;
+    runner.open(make_request(url,key,model,language,boundary,wav,timeout,true,&trust)?)
 }
 
-pub fn open_stt_http_stream(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64)
+pub fn open_stt_http_stream(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64,ca:Option<&[u8]>)
     ->Result<SttStreamResponse,SttHttpError> {
-    open_with(url,key,model,language,boundary,wav,timeout,&mut DirectRunner)
+    open_with(url,key,model,language,boundary,wav,timeout,ca,&mut DirectRunner)
 }
 
 #[cfg(test)]
