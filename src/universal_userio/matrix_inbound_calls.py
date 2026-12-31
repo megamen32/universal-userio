@@ -15,6 +15,7 @@ call membership, never from that local record.
 from __future__ import annotations
 
 import hashlib
+from itertools import islice
 import json
 import logging
 import math
@@ -504,6 +505,9 @@ class MatrixInboundCallWorker:
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
         self._cursors: dict[str, str] = {}
+        # History-only recovery while this worker is alive, never an answer guard.
+        # Each entry carries the exact previously admitted call and durable outcome.
+        self._pending_history: dict[tuple[str, str], dict[str, tuple]] = {}
 
     def start(self) -> None:
         self.thread = threading.Thread(target=self.run, name="userio-matrix-inbound-calls", daemon=True)
@@ -542,12 +546,12 @@ class MatrixInboundCallWorker:
             self.stop.wait(self.poll_seconds)
 
     def _project_verified_history(self, record, *, account, own_user_id, call, receipt_id):
-        """Project the exact verified history outcome without inferring completion."""
+        """Return whether projection is settled (complete or permanent collision)."""
         # Old/archive-only records without a frozen identity are not a backfill source.
         identity = _history_identity(record, account=account, own_user_id=own_user_id,
                                      call=call, receipt_id=receipt_id)
         if identity is None or record.get("history_event_written") is True:
-            return
+            return True
         engine_id, when = identity
         account_ref = account["id"]
         # Same local native history entry point as the outgoing Matrix manager.
@@ -592,7 +596,7 @@ class MatrixInboundCallWorker:
                 # Enter the rollback/commit context only after our own BEGIN
                 # succeeded, so a failed BEGIN does not own another transaction.
                 if connection.in_transaction:
-                    return
+                    return False
                 connection.execute("BEGIN IMMEDIATE")
                 with connection:
                     owned = connection.execute("""
@@ -603,13 +607,13 @@ class MatrixInboundCallWorker:
                     policy = store.policy_for(message, fallback_route_id="matrix-read-only", user_id=user_id)
                     if owned is None or not store.route_allowed(
                             user_id=user_id, source=account_ref, route_id=policy.route_id):
-                        return
+                        return False
                     row = existing(connection)
                     if row is not None:
                         # An exact already-inserted event needs no ingest at all.
                         # A collision is not a request to edit any existing row.
                         if not matches(row):
-                            return
+                            return True
                     else:
                         # Protect the existing conversation identity too; route
                         # resolution must never attach this event to a foreign chat.
@@ -629,16 +633,66 @@ class MatrixInboundCallWorker:
                                 conversation["source"] != account_ref
                                 or conversation["account_ref"] != account_ref
                                 or conversation["peer_id"] != call.room_id):
-                            return
+                            return True
                         self.service.receive(message, route_id="matrix-read-only",
                                              user_id=user_id, account_ref=account_ref)
-                        if not matches(existing(connection)):
-                            return
+                        row = existing(connection)
+                        if not matches(row):
+                            return row is not None
             write_receipt(self.call_root, receipt_id, dict(record, history_event_written=True))
+            return True
         except Exception as error:
             # Keep the durable verified receipt pending. The same receipt can
             # be projected on a repeat poll independently of live admission.
             log.warning("matrix inbound history projection pending: %s", type(error).__name__)
+            return False
+
+    def _attempt_verified_history(self, record, *, account, own_user_id, call, receipt_id):
+        """Keep verified history retries independent of future Matrix call signals."""
+        if _history_identity(record, account=account, own_user_id=own_user_id,
+                             call=call, receipt_id=receipt_id) is None:
+            return
+        key = (account["user_id"], account["id"])
+        pending = self._pending_history.setdefault(key, {})
+        try:
+            settled = self._project_verified_history(
+                record, account=account, own_user_id=own_user_id, call=call, receipt_id=receipt_id)
+        except Exception as error:
+            log.warning("matrix inbound history recovery failed: %s", type(error).__name__)
+            settled = False
+        if settled:
+            pending.pop(receipt_id, None)
+        else:
+            pending[receipt_id] = (account["credential_ref"], own_user_id, call, record)
+        if not pending:
+            self._pending_history.pop(key, None)
+
+    def _retry_verified_history(self, account, own_user_id):
+        """Revisit a bounded number of exact pending records even on quiet sync."""
+        key = (account["user_id"], account["id"])
+        pending = self._pending_history.get(key)
+        if not pending:
+            return
+        # The account and credential are observed again by poll_once. The stored
+        # result and frozen identity must still match; a receipt never causes a call.
+        for receipt_id, (credential_ref, recorded_user, call, record) in list(islice(pending.items(), 16)):
+            pending.pop(receipt_id)
+            if credential_ref != account["credential_ref"] or recorded_user != own_user_id:
+                continue
+            current = load_receipt(self.call_root, receipt_id)
+            if current is None:
+                # A temporarily unreadable file remains pending at the tail.
+                pending[receipt_id] = (credential_ref, recorded_user, call, record)
+                continue
+            if (not isinstance(current, Mapping)
+                    or {k: v for k, v in current.items() if k != "history_event_written"}
+                       != {k: v for k, v in record.items() if k != "history_event_written"}):
+                # Do not backfill a replaced or inconsistent outcome.
+                continue
+            self._attempt_verified_history(current, account=account, own_user_id=own_user_id,
+                                           call=call, receipt_id=receipt_id)
+        if not pending:
+            self._pending_history.pop(key, None)
 
     def poll_once(self) -> int:
         vault = self.vault or self._default_vault()
@@ -651,6 +705,7 @@ class MatrixInboundCallWorker:
                 own_user_id = str(secret.get("matrix_user_id") or "")
                 if own_user_id not in self.allowed_accounts:
                     continue
+                self._retry_verified_history(account, own_user_id)
                 reader = self.reader_factory(account, secret)
                 calls, nxt = reader.poll(self._cursors.get(account["id"]))
                 self._cursors[account["id"]] = nxt
@@ -664,11 +719,8 @@ class MatrixInboundCallWorker:
                     previous = load_receipt(self.call_root, receipt_id)
                     if previous is not None:
                         # Recover history independently of live answer admission.
-                        try:
-                            self._project_verified_history(previous, account=account,
-                                own_user_id=own_user_id, call=call, receipt_id=receipt_id)
-                        except Exception as error:
-                            log.warning("matrix inbound history recovery failed: %s", type(error).__name__)
+                        self._attempt_verified_history(previous, account=account,
+                            own_user_id=own_user_id, call=call, receipt_id=receipt_id)
                     if reason is not None:
                         log.warning("matrix inbound call skipped reason=%s", reason)
                         continue
@@ -711,7 +763,7 @@ class MatrixInboundCallWorker:
                     if not preserve_history:
                         write_receipt(self.call_root, receipt_id, record)
                         if verified:
-                            self._project_verified_history(record, account=account,
+                            self._attempt_verified_history(record, account=account,
                                 own_user_id=own_user_id, call=call, receipt_id=receipt_id)
                     answered += int(verified)
                     log.info("matrix inbound call handled room=%s caller=%s verified_transport=%s",
