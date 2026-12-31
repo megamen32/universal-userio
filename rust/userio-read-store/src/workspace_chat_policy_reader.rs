@@ -358,6 +358,10 @@ pub(crate) mod claim_log;
 #[allow(dead_code)]
 pub(crate) mod claim_transition;
 
+#[path = "workspace_triage_begin.rs"]
+#[allow(dead_code)]
+pub(crate) mod triage_begin;
+
 #[cfg(test)]
 mod tests {
     use super::*;
