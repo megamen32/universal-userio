@@ -109,9 +109,16 @@ pub(crate) fn raw_scalar_text(value: Option<&Value>, default: &str) -> Result<St
     let Some(value) = value.filter(|v| truthy(v)) else {
         return Ok(default.to_owned());
     };
+    scalar_text(value)
+}
+
+/// Direct Python str(value), used by the legacy filtered peer profile rather
+/// than its usual str(value or default) envelope coercion.
+pub(crate) fn scalar_text(value: &Value) -> Result<String, DecodeError> {
     match value {
         Value::String(v) => Ok(v.clone()),
-        Value::Bool(true) => Ok("True".to_owned()),
+        Value::Null => Ok("None".to_owned()),
+        Value::Bool(v) => Ok(if *v { "True" } else { "False" }.to_owned()),
         Value::Number(v) if v.is_i64() || v.is_u64() => Ok(v.to_string()),
         _ => Err(DecodeError::UnsupportedMetadataValue),
     }
