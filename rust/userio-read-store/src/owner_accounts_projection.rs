@@ -18,6 +18,10 @@ pub(crate) mod registered_matrix_account;
 #[path = "registered_native_sms_account.rs"]
 #[allow(dead_code)]
 pub(crate) mod registered_native_sms_account;
+// Configured Telegram account read facts; separate from actual registry entry.
+#[path = "configured_telegram_account_read.rs"]
+#[allow(dead_code)]
+pub(crate) mod configured_telegram_account_read;
 
 /// Existing owner-session admission and capability mask, not a credential.
 /// The legacy endpoint returns visible account metadata even when read is
