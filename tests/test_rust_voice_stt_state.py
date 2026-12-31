@@ -57,7 +57,8 @@ def selected(monkeypatch):
     state=TrackingState()
     monkeypatch.setenv("USERIO_CORE_READ_VALIDATION","rust")
     monkeypatch.setitem(sys.modules,"_userio_core",types.SimpleNamespace(evaluate=lambda _:None,
-        voice_recognition_state=lambda:state))
+        voice_recognition_state=lambda:state,
+        voice_recognition_quality=lambda text,pcm:text=="Алло."))
     return state
 
 
@@ -92,7 +93,6 @@ def test_actual_stt_carry_separation_provider_error_policy_and_evidence(selected
         evidence.append((pcm,call_id,number))
         return f"fixture-{number}"
     monkeypatch.setattr(bridge,"retain_unrecognized_audio",retain)
-    monkeypatch.setattr(bridge,"is_speech_for_us",lambda text,measure:text=="Алло.")
     async def run():
         q,out,gate=asyncio.Queue(),asyncio.Queue(),Gate()
         for pcm,at in [(a,1.0),(bytes(320),1.1),(b,1.2),(c,4.0),

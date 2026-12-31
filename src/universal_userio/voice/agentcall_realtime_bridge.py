@@ -3788,7 +3788,8 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     continue
                 if len(text) > 8192:
                     raise RuntimeError('recognized caller text exceeds bounded capacity')
-                if not is_speech_for_us(text, audio_measure(carry)):
+                from universal_userio.voice.agentcall_recognition_quality import recognition_quality
+                if not recognition_quality(text, carry):
                     # A recognizer phrase on near silence (2026-12-29 owner call):
                     # not a turn, no barge-in, and it does not keep the line up.
                     _log(f'call={call_id} ignored empty-audio phrase chars={len(text)}')
