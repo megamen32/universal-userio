@@ -22,9 +22,15 @@ pub(crate) enum PrimaryWriteOperation {
     DraftStatus,
     DraftUpdate,
     DraftDelete,
+    MarkSeen,
     MessagesApprovedReplay,
 }
 impl PrimaryWriteOperation {
+    // Legacy mark_seen is a local read-capability mutation; the stored
+    // restriction tail still excludes all read-only/delegated tokens.
+    pub(crate) fn requires_send(self) -> bool {
+        self != Self::MarkSeen
+    }
     pub(crate) fn tool(self) -> &'static str {
         match self {
             Self::TriageSet => "userio.workspace.triage.set",
@@ -33,6 +39,7 @@ impl PrimaryWriteOperation {
             Self::DraftStatus => "userio.draft.status",
             Self::DraftUpdate => "userio.draft.update",
             Self::DraftDelete => "userio.draft.delete",
+            Self::MarkSeen => "userio.message.mark_seen",
             Self::MessagesApprovedReplay => "userio.messages.send",
         }
     }
@@ -43,6 +50,7 @@ pub(crate) enum PrimaryWriteError {
     StoredAdmission,
     ConfiguredAdmission,
     SendDisabled,
+    ReadDisabled,
     PreferenceUnavailable,
     DraftExpiry(DraftExpiryError),
     Storage(rusqlite::Error),
@@ -138,17 +146,36 @@ fn check_stored_token(
     Ok(())
 }
 
-fn checked_send(db: &Connection, owner: &str) -> Result<(), PrimaryWriteError> {
+pub(crate) fn operation_capability_enabled(
+    db: &Connection,
+    owner: &str,
+    operation: PrimaryWriteOperation,
+) -> Result<bool, PrimaryWriteError> {
     validate_preference_schema(db).map_err(|_| PrimaryWriteError::PreferenceUnavailable)?;
-    let send: Option<String> = db
+    let value: Option<String> = db
         .query_row(
-            include_str!("owner_send_preference_value.sql"),
+            if operation.requires_send() {
+                include_str!("owner_send_preference_value.sql")
+            } else {
+                "SELECT value FROM user_preferences WHERE user_id=?1 AND key='capability:read'"
+            },
             [owner],
             |r| r.get(0),
         )
         .optional()?;
-    if !project_capability_status(send.as_deref()) {
-        return Err(PrimaryWriteError::SendDisabled);
+    Ok(project_capability_status(value.as_deref()))
+}
+fn checked_capability(
+    db: &Connection,
+    owner: &str,
+    operation: PrimaryWriteOperation,
+) -> Result<(), PrimaryWriteError> {
+    if !operation_capability_enabled(db, owner, operation)? {
+        return Err(if operation.requires_send() {
+            PrimaryWriteError::SendDisabled
+        } else {
+            PrimaryWriteError::ReadDisabled
+        });
     }
     Ok(())
 }
@@ -182,7 +209,7 @@ where
         }
         let owner =
             AdmittedOwner::from_admission(inner.metadata().owner_id()).ok_or(StoredAdmission)?;
-        checked_send(&tx, owner.user_id())?;
+        checked_capability(&tx, owner.user_id(), operation)?;
         stage_primary_draft_lifecycle(&tx, &owner, operation, started)?;
         let result = effect(&tx, &owner, started)?;
         let finished = clock();
@@ -191,7 +218,7 @@ where
         }
         check_stored_token(&tx, &outer, finished, operation)?;
         check_stored_token(&tx, &inner, finished, operation)?;
-        checked_send(&tx, owner.user_id())?;
+        checked_capability(&tx, owner.user_id(), operation)?;
         result
     };
     tx.commit()?;
@@ -238,7 +265,7 @@ where
             return Err(ConfiguredAdmission.into());
         }
         let owner = AdmittedOwner::from_admission(inner.user_id()).ok_or(ConfiguredAdmission)?;
-        checked_send(&tx, owner.user_id())?;
+        checked_capability(&tx, owner.user_id(), operation)?;
         stage_primary_draft_lifecycle(&tx, &owner, operation, started)?;
         let result = effect(&tx, &owner, started)?;
         let finished = clock();
@@ -250,7 +277,7 @@ where
         if rechecked != outer || rechecked != inner {
             return Err(ConfiguredAdmission.into());
         }
-        checked_send(&tx, owner.user_id())?;
+        checked_capability(&tx, owner.user_id(), operation)?;
         result
     };
     tx.commit()?;

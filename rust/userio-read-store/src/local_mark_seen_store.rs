@@ -6,7 +6,7 @@ use super::{
     MarkSeenSelection, ObservedSeenRow, MARK_SEEN,
 };
 use crate::AdmittedOwner;
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 #[derive(Debug)]
 pub(crate) enum MarkSeenStoreError {
@@ -76,7 +76,18 @@ pub(crate) fn mark_seen(
     now: f64,
 ) -> Result<bool, MarkSeenStoreError> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let prior = observe(&tx, owner, selection)?;
+    let changed = mark_seen_in_transaction(&tx, owner, selection, now)?;
+    tx.commit()?;
+    Ok(changed)
+}
+
+fn mark_seen_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    selection: MarkSeenSelection<'_>,
+    now: f64,
+) -> Result<bool, MarkSeenStoreError> {
+    let prior = observe(tx, owner, selection)?;
     let observed = match prior.as_ref() {
         Some(row) => MarkSeenObservation {
             owner: &row.owner,
@@ -111,11 +122,109 @@ pub(crate) fn mark_seen(
         ],
     )?;
     expected.seen_at = Some(observed_now);
-    if affected != 1 || observe(&tx, owner, selection)? != Some(expected) {
+    if affected != 1 || observe(tx, owner, selection)? != Some(expected) {
         return Err(MarkSeenStoreError::UnexpectedRow);
     }
-    tx.commit()?;
     Ok(true)
+}
+
+#[derive(Debug)]
+pub(crate) enum PrimaryMarkSeenError {
+    InvalidRequest,
+    Admission(crate::primary_write_transaction::PrimaryWriteError),
+    Storage(MarkSeenStoreError),
+}
+impl From<crate::primary_write_transaction::PrimaryWriteError> for PrimaryMarkSeenError {
+    fn from(error: crate::primary_write_transaction::PrimaryWriteError) -> Self {
+        Self::Admission(error)
+    }
+}
+impl From<rusqlite::Error> for PrimaryMarkSeenError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(error.into())
+    }
+}
+impl From<MarkSeenStoreError> for PrimaryMarkSeenError {
+    fn from(error: MarkSeenStoreError) -> Self {
+        Self::Storage(error)
+    }
+}
+pub(crate) fn parse_mark_seen(
+    args: &serde_json::Value,
+) -> Result<MarkSeenSelection<'_>, PrimaryMarkSeenError> {
+    let fields = args
+        .as_object()
+        .ok_or(PrimaryMarkSeenError::InvalidRequest)?;
+    if fields.len() != 2 {
+        return Err(PrimaryMarkSeenError::InvalidRequest);
+    }
+    let required = |field: &str| {
+        fields
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(|s| {
+                s.trim_matches(|c: char| {
+                    c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c)
+                })
+            })
+            .filter(|s| !s.is_empty())
+            .ok_or(PrimaryMarkSeenError::InvalidRequest)
+    };
+    Ok(MarkSeenSelection {
+        source: required("source")?,
+        message_id: required("message_id")?,
+        expected_conversation: None,
+    })
+}
+pub(crate) fn apply_primary_stored_mark_seen(
+    connection: &mut Connection,
+    bearer: &str,
+    outer: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    inner: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    args: &serde_json::Value,
+    clock: impl FnMut() -> f64,
+) -> Result<serde_json::Value, PrimaryMarkSeenError> {
+    let selection = parse_mark_seen(args)?;
+    crate::primary_write_transaction::execute_stored_write(
+        connection,
+        bearer,
+        outer,
+        inner,
+        crate::primary_write_transaction::PrimaryWriteOperation::MarkSeen,
+        clock,
+        |tx, owner, now| {
+            Ok(
+                serde_json::json!({"ok":true,"changed":mark_seen_in_transaction(tx, owner, selection, now)?}),
+            )
+        },
+    )
+}
+pub(crate) fn apply_primary_configured_mark_seen(
+    connection: &mut Connection,
+    policy: &crate::auth_startup_config::SelectedAuthStartup,
+    authorization: &str,
+    store: &crate::ReadStore,
+    outer: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    inner: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    args: &serde_json::Value,
+    clock: impl FnMut() -> f64,
+) -> Result<serde_json::Value, PrimaryMarkSeenError> {
+    let selection = parse_mark_seen(args)?;
+    crate::primary_write_transaction::execute_configured_write(
+        connection,
+        policy,
+        authorization,
+        store,
+        outer,
+        inner,
+        crate::primary_write_transaction::PrimaryWriteOperation::MarkSeen,
+        clock,
+        |tx, owner, now| {
+            Ok(
+                serde_json::json!({"ok":true,"changed":mark_seen_in_transaction(tx, owner, selection, now)?}),
+            )
+        },
+    )
 }
 
 #[cfg(test)]

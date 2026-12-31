@@ -40,7 +40,9 @@ impl From<PrimaryWriteError> for TriageEffectError {
             PrimaryWriteError::StoredAdmission => Self::StoredAdmission,
             PrimaryWriteError::ConfiguredAdmission => Self::ConfiguredAdmission,
             PrimaryWriteError::SendDisabled => Self::SendDisabled,
-            PrimaryWriteError::PreferenceUnavailable => Self::PreferenceUnavailable,
+            PrimaryWriteError::PreferenceUnavailable | PrimaryWriteError::ReadDisabled => {
+                Self::PreferenceUnavailable
+            }
             PrimaryWriteError::DraftExpiry(error) => Self::Lifecycle(error),
             PrimaryWriteError::Storage(error) => Self::Storage(error),
         }

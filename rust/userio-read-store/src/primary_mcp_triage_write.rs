@@ -7,11 +7,10 @@ use super::{
     NativeReadReply,
 };
 use crate::{
-    owner_read_router::{project_capability_status, validate_preference_schema},
-    primary_write_transaction::PrimaryWriteOperation,
+    primary_write_transaction::{operation_capability_enabled, PrimaryWriteOperation},
     ReadStore,
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::{json, Map, Number, Value};
 
 pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
@@ -25,6 +24,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.draft.status" => Some(PrimaryWriteOperation::DraftStatus),
         "userio.draft.update" => Some(PrimaryWriteOperation::DraftUpdate),
         "userio.draft.delete" => Some(PrimaryWriteOperation::DraftDelete),
+        "userio.message.mark_seen" => Some(PrimaryWriteOperation::MarkSeen),
         "userio.messages.send" => Some(PrimaryWriteOperation::MessagesApprovedReplay),
         _ => None,
     }
@@ -92,19 +92,6 @@ fn normalize_patch(request: &Value) -> Result<Value, NativeReadReply> {
     Ok(Value::Object(patch))
 }
 
-fn send_gate(db: &Connection, owner: &str) -> Result<bool, NativeReadReply> {
-    validate_preference_schema(db).map_err(|_| unavailable())?;
-    let value: Option<String> = db
-        .query_row(
-            include_str!("owner_send_preference_value.sql"),
-            [owner],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| unavailable())?;
-    Ok(project_capability_status(value.as_deref()))
-}
-
 #[path = "primary_mcp_activated_effect.rs"]
 mod activated_effect;
 
@@ -165,6 +152,14 @@ pub(super) fn serve_write(
             crate::primary_draft_mutation::parse_delete(args).map_err(|_| invalid_frame())?;
             (args.clone(), "draft_id")
         }
+        PrimaryWriteOperation::MarkSeen => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::local_mark_seen_candidate::store::parse_mark_seen(args)
+                .map_err(|_| invalid_frame())?;
+            (args.clone(), "source, message_id")
+        }
         PrimaryWriteOperation::MessagesApprovedReplay => {
             let args = request
                 .pointer("/params/arguments")
@@ -218,7 +213,8 @@ pub(super) fn serve_write(
         .map_err(|_| unavailable())?;
     let observed = (|| {
         let owner = pair.current_write_owner(store, current_time()?, operation)?;
-        let send = send_gate(&snapshot, &owner)?;
+        let send = operation_capability_enabled(&snapshot, &owner, operation)
+            .map_err(|_| unavailable())?;
         if pair.current_write_owner(store, current_time()?, operation)? != owner {
             return Err(unavailable());
         }
@@ -227,7 +223,9 @@ pub(super) fn serve_write(
     snapshot.rollback().map_err(|_| unavailable())?;
     let (owner, send) = observed?;
     if pair.current_write_owner(store, current_time()?, operation)? != owner
-        || send_gate(&store.connection, &owner)? != send
+        || operation_capability_enabled(&store.connection, &owner, operation)
+            .map_err(|_| unavailable())?
+            != send
         || pair.current_write_owner(store, current_time()?, operation)? != owner
     {
         return Err(unavailable());
@@ -237,7 +235,7 @@ pub(super) fn serve_write(
             request,
             operation.tool(),
             searched_fields,
-            json!({"ok":false,"error":"send_capability_disabled"}),
+            json!({"ok":false,"error":if operation.requires_send() {"send_capability_disabled"} else {"read_capability_disabled"}}),
             &[],
             compact,
         );
@@ -263,6 +261,9 @@ pub(super) fn serve_write(
         Ok(body) => body,
         Err(activated_effect::WriteRefusal::Disabled) => {
             json!({"ok":false,"error":"send_capability_disabled"})
+        }
+        Err(activated_effect::WriteRefusal::ReadDisabled) => {
+            json!({"ok":false,"error":"read_capability_disabled"})
         }
         Err(activated_effect::WriteRefusal::Unavailable) => return Err(unavailable()),
     };
