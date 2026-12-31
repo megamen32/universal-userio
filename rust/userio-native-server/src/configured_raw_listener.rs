@@ -94,6 +94,7 @@ fn raw_response_body(reply: Reply, allow_get: bool, typed_wire: Option<Vec<u8>>)
     }
     let (status, reason, body) = match reply.status {
         200 => (200, "OK", reply.body),
+        202 => (202, "Accepted", reply.body),
         400 => (400, "Bad Request", reply.body),
         401 => (401, "Unauthorized", reply.body),
         403 => (403, "Forbidden", reply.body),

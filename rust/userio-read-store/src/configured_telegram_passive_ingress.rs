@@ -519,6 +519,19 @@ pub(crate) fn commit_passive_telegram(
     authorization: &[&str],
     body: &Value,
 ) -> Result<PassiveIngressOutcome, Error> {
+    commit_passive_telegram_with_body(primary,startup,method,path,authorization,||Ok(body.clone()))
+}
+/// The raw pending reader is invoked only after selected connector auth and
+/// actual same-primary scope proof. There is no generic fallback.
+#[cfg(all(unix, feature = "raw-http-transport"))]
+pub(crate) fn commit_passive_telegram_with_body(
+    primary: &mut ActivatedPrimaryStage,
+    startup: &SelectedAuthStartup,
+    method: &str,
+    path: &str,
+    authorization: &[&str],
+    read_body: impl FnOnce() -> Result<Value, Error>,
+) -> Result<PassiveIngressOutcome, Error> {
     primary
         .with_primary(|store, writer| {
             let registry = ConfiguredPassiveInboundRegistry::select_current_process(startup, store)
@@ -529,13 +542,15 @@ pub(crate) fn commit_passive_telegram(
             else {
                 return Ok(PassiveIngressOutcome::NoConfiguredMatch);
             };
+            auth.checked_writer_scope(store, writer).map_err(|_| Error::Scope)?;
+            let body = read_body()?;
             let at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| Error::Scope)?
                 .as_secs_f64();
-            let control = project_passive_control(body).map_err(|_| Error::Unsupported)?;
+            let control = project_passive_control(&body).map_err(|_| Error::Unsupported)?;
             let projected = if control.is_none() {
-                Some(project_passive_incoming(body, at).map_err(|_| Error::Unsupported)?)
+                Some(project_passive_incoming(&body, at).map_err(|_| Error::Unsupported)?)
             } else {
                 None
             };

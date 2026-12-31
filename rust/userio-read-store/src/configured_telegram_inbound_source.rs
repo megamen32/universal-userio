@@ -300,6 +300,9 @@ impl<'a> ConfiguredPassiveInboundRegistry<'a> {
         result.observe_current_tokens()?;
         Ok(result)
     }
+    pub(crate) fn has_ordinary_passive_entry(&self) -> bool {
+        self.entries.iter().any(|entry| !entry.archive)
+    }
     fn observe_current_tokens(&self) -> Result<Vec<[u8; 32]>, Error> {
         read_only(&self.store.connection)?;
         let raw = fixed_inbound()?;

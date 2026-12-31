@@ -353,3 +353,30 @@ fn actual_rest_workspace_claim_pending_body_and_finite_paths() {
         assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::WorkspaceClaim).is_err());
     }
 }
+
+#[test]
+fn actual_passive_post_retain_body_and_refuse_aliases_or_duplicate_headers() {
+    use std::{io::Write, net::TcpListener};
+    let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"route_id":"telegram","event":{}}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/messages HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer fictional\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let (mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::PassiveTelegram(pending)=receive_dispatch_raw(&mut stream).unwrap() else { panic!("passive POST was not classified"); };
+    assert_eq!(authorization(pending.head()),Some("Bearer fictional"));
+    client.write_all(body).unwrap();
+    assert_eq!(pending.read_body().unwrap().body(),body);
+    for (target,extra) in [
+        ("/v1/messages?foreign=1",""),
+        ("/v1/messages/",""),
+        ("/v1/messages","Authorization: Bearer other\r\n"),
+        ("/v1/messages","Content-Length: 2\r\n"),
+        ("/v1/messages","Transfer-Encoding: chunked\r\n"),
+    ] {
+        let mut client=TcpStream::connect(address).unwrap();
+        write!(client,"POST {target} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer fictional\r\nContent-Length: 2\r\n{extra}\r\n{{}}").unwrap();
+        let (mut stream,_)=listener.accept().unwrap();
+        assert!(receive_dispatch_raw(&mut stream).is_err());
+    }
+}

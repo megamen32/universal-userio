@@ -365,4 +365,6 @@ pub(crate) mod configured_post_ingress_consumer;
 mod configured_global_connected_poll_source;
 
 #[cfg(all(unix,feature="raw-http-transport"))]
-pub(crate) use configured_inbound_write::telegram_passive_ingress::{commit_passive_telegram, PassiveIngressOutcome};
+pub(crate) use configured_inbound_write::telegram_passive_ingress::{commit_passive_telegram, commit_passive_telegram_with_body, PassiveIngressOutcome};
+#[cfg(all(unix,feature="raw-http-transport"))]
+pub(crate) use configured_inbound_write::InboundWriteError;

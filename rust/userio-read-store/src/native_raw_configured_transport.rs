@@ -104,14 +104,14 @@ impl NativeConfiguredDispatchRequest<'_, '_> {
     pub fn method(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.method(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) => pending.head().method(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) => pending.head().method(),
         }
     }
 
     pub fn raw_target(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.raw_target(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) => pending.head().raw_target(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) => pending.head().raw_target(),
         }
     }
 }
@@ -172,22 +172,38 @@ impl NativeConfiguredMetadataTransport {
     ) -> Result<Self, &'static str> {
         let policy = crate::auth_startup_config::select_current_process_auth_startup()
             .map_err(|_| "staged auth unavailable")?;
-        if policy.empty_inbound_registration_witness().is_none() {
-            return Err("staged inbound registration unavailable");
-        }
-        let primary = super::trusted_composition::activate_restored_writer_stage(
+        let mut primary = super::trusted_composition::activate_restored_writer_stage(
             backup,
             expected_digest,
             stage_directory,
             evidence_directory,
             intent_digest,
         )?;
+        // A nonempty registry never opens generic direct-principal paths.
+        // Only the actual protected fixed ordinary registration can enable
+        // this isolated passive transport mode on the retained stage.
+        if policy.empty_inbound_registration_witness().is_none() {
+            let exists = primary.with_primary(|store,_| {
+                crate::owner_read_router::owner_accounts_projection::configured_telegram_account_read::ConfiguredPassiveInboundRegistry::select_current_process(&policy,store)
+                    .map(|registry|registry.has_ordinary_passive_entry())
+            }).map_err(|_|"staged inbound registration unavailable")?
+              .map_err(|_|"staged inbound registration unavailable")?;
+            if !exists {return Err("staged inbound registration unavailable");}
+        }
         Ok(Self {
             runtime: TransportRuntime::Staged {
                 primary: std::cell::RefCell::new(primary),
                 policy,
             },
         })
+    }
+
+    fn passive_only(&self) -> bool {
+        match &self.runtime {
+            TransportRuntime::Read(_) => false,
+            #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+            TransportRuntime::Staged{policy,..} => policy.empty_inbound_registration_witness().is_none(),
+        }
     }
 
     /// The actual stream supplies local and remote addresses and exact raw
@@ -228,7 +244,7 @@ impl NativeConfiguredMetadataTransport {
             status: 403,
             body: json!({"error":"forbidden"}),
         };
-        if !std::ptr::eq(self, request.transport) {
+        if !std::ptr::eq(self, request.transport) || self.passive_only() {
             return Err(forbidden());
         }
         let RawDispatch::Metadata(head) = request.request else {
@@ -257,7 +273,7 @@ impl NativeConfiguredMetadataTransport {
     /// delegate to the unchanged configured metadata dispatch.
     pub fn serve_web_session_received(&self,request:NativeConfiguredDispatchRequest<'_, '_>)->NativeWebSessionReply {
         let unavailable=|| NativeWebSessionReply::Json(NativeReadReply{status:503,body:json!({"error":"login service unavailable"})});
-        if !std::ptr::eq(self,request.transport) {
+        if !std::ptr::eq(self,request.transport) || self.passive_only() {
             return NativeWebSessionReply::Json(NativeReadReply{status:403,body:json!({"error":"forbidden"})});
         }
         let RawDispatch::WebSessionLogin(pending)=request.request else {return unavailable();};
@@ -273,7 +289,7 @@ impl NativeConfiguredMetadataTransport {
 
     pub fn serve_web_lifecycle_received(&self,request:NativeConfiguredDispatchRequest<'_, '_>)->NativeWebSessionReply {
         let unavailable=|| NativeWebSessionReply::Json(NativeReadReply{status:503,body:json!({"error":"login service unavailable"})});
-        if !std::ptr::eq(self,request.transport) {
+        if !std::ptr::eq(self,request.transport) || self.passive_only() {
             return NativeWebSessionReply::Json(NativeReadReply{status:403,body:json!({"error":"forbidden"})});
         }
         let RawDispatch::Metadata(head)=request.request else {return unavailable();};
@@ -289,7 +305,7 @@ impl NativeConfiguredMetadataTransport {
 
     pub fn serve_frontend_received(&self,request:NativeConfiguredDispatchRequest<'_, '_>)->NativeWebSessionReply {
         let unavailable=|| NativeWebSessionReply::Json(NativeReadReply{status:503,body:json!({"error":"frontend service unavailable"})});
-        if !std::ptr::eq(self,request.transport) {
+        if !std::ptr::eq(self,request.transport) || self.passive_only() {
             return NativeWebSessionReply::Json(NativeReadReply{status:403,body:json!({"error":"forbidden"})});
         }
         let RawDispatch::Metadata(head)=request.request else {return unavailable();};
@@ -313,7 +329,18 @@ impl NativeConfiguredMetadataTransport {
                 body: json!({"error":"forbidden"}),
             });
         }
+        if self.passive_only() && !matches!(&request.request, RawDispatch::PassiveTelegram(_) | RawDispatch::Metadata(_)) {
+            return Some(NativeReadReply{status:403,body:json!({"error":"forbidden"})});
+        }
         match request.request {
+            RawDispatch::PassiveTelegram(pending) => Some(match &self.runtime {
+                TransportRuntime::Read(_) => NativeReadReply{status:403,body:json!({"error":"forbidden"})},
+                #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+                TransportRuntime::Staged {primary,policy} => match primary.try_borrow_mut() {
+                    Ok(mut stage) => serve_passive_telegram_pending(&mut stage,policy,pending),
+                    Err(_) => NativeReadReply{status:503,body:json!({"error":"inbound service unavailable"})},
+                },
+            }),
             RawDispatch::Metadata(head) => self.serve_received(NativeConfiguredRequest {
                 transport: request.transport,
                 head,
@@ -377,6 +404,9 @@ impl NativeConfiguredMetadataTransport {
         if !configured_metadata_target_supported(request.head.raw_target()) {
             return None;
         }
+        if self.passive_only() {
+            return Some(NativeReadReply{status:403,body:json!({"error":"forbidden"})});
+        }
         let headers: Vec<_> = request.head.header_pairs().collect();
         #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
         if let TransportRuntime::Staged {primary,policy} = &self.runtime {
@@ -403,6 +433,38 @@ impl NativeConfiguredMetadataTransport {
             request.head.raw_target(),
             &headers,
         ))
+    }
+}
+
+#[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+fn serve_passive_telegram_pending(
+    stage:&mut super::trusted_composition::ActivatedPrimaryStage,
+    policy:&crate::auth_startup_config::SelectedAuthStartup,
+    pending:raw_http_head::PendingPrimaryMcp<'_>,
+)->NativeReadReply {
+    use crate::configured_owner_principal::{commit_passive_telegram_with_body,PassiveIngressOutcome,InboundWriteError};
+    let forbidden=||NativeReadReply{status:403,body:json!({"error":"inbound_scope_denied"})};
+    let head=pending.head();
+    let headers:Vec<_>=head.header_pairs().collect();
+    if headers.iter().any(|(name,_)|matches!(name.to_ascii_lowercase().as_str(),"origin"|"cookie")) {
+        return forbidden();
+    }
+    let bearer:Vec<String>=headers.iter().filter(|(name,_)|name.eq_ignore_ascii_case("authorization")).map(|(_,value)|(*value).to_owned()).collect();
+    if bearer.len()!=1 {return forbidden();}
+    let authorization:Vec<&str>=bearer.iter().map(String::as_str).collect();
+    let mut raw_refusal=None;
+    let result=commit_passive_telegram_with_body(stage,policy,"POST","/v1/messages",&authorization,|| {
+        let message=pending.read_body().map_err(|error| {
+            raw_refusal=Some(receive_refusal(error));
+            InboundWriteError::Unsupported
+        })?;
+        serde_json::from_slice::<serde_json::Value>(message.body()).map_err(|_|InboundWriteError::Unsupported)
+    });
+    if let Some(reply)=raw_refusal {return reply;}
+    match result {
+        Ok(PassiveIngressOutcome::Committed(body))=>NativeReadReply{status:202,body},
+        Ok(PassiveIngressOutcome::NoConfiguredMatch)|Err(InboundWriteError::Scope|InboundWriteError::Conflict|InboundWriteError::Unsupported)=>forbidden(),
+        Err(InboundWriteError::Storage(_)|InboundWriteError::Readback)=>NativeReadReply{status:503,body:json!({"error":"inbound service unavailable"})},
     }
 }
 
