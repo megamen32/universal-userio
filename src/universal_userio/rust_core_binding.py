@@ -315,6 +315,12 @@ def native_voice_session_policy_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_command_queue_for(evaluate):
+    append = _native_companion_for(evaluate, "voice_command_queue_append")
+    complete = _native_companion_for(evaluate, "voice_command_queue_complete")
+    return (append[1],complete[1]) if append is not None and complete is not None else None
+
+
 def native_telegram_connector_rpc_for(evaluate):
     selected = _native_companion_for(evaluate, "telegram_connector_rpc")
     return selected[1] if selected is not None else None

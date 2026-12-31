@@ -1107,6 +1107,18 @@ fn voice_matrix_crypto_response<'py>(py:Python<'py>,raw:&Bound<'_,PyBytes>,expec
     to_python(py,response)
 }
 
+#[pyfunction]
+fn voice_command_queue_append<'py>(py:Python<'py>,jobs:&Bound<'_,PyAny>,job:&Bound<'_,PyAny>)->PyResult<Bound<'py,PyAny>>{
+    let result=userio_core::append_voice_command(from_python(jobs,0)?,from_python(job,0)?)
+        .map_err(PyValueError::new_err)?;
+    to_python(py,result)
+}
+#[pyfunction]
+fn voice_command_queue_complete<'py>(py:Python<'py>,jobs:&Bound<'_,PyAny>,job:&Bound<'_,PyAny>)->PyResult<Option<Bound<'py,PyAny>>>{
+    userio_core::complete_voice_command(from_python(jobs,0)?,&from_python(job,0)?)
+        .map_err(PyValueError::new_err)?.map(|value|to_python(py,value)).transpose()
+}
+
 /// Actual admitted private control line, no socket or caller authority.
 #[pyfunction]
 fn voice_control_request<'py>(py:Python<'py>,raw:&Bound<'_,PyBytes>)
@@ -1135,6 +1147,8 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<NativeTelegramConnectorRpc>()?;
     module.add_function(wrap_pyfunction!(telegram_connector_rpc, module)?)?;
     module.add_function(wrap_pyfunction!(voice_matrix_crypto_response, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_command_queue_append, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_command_queue_complete, module)?)?;
     module.add_function(wrap_pyfunction!(voice_session_policy, module)?)?;
     module.add_function(wrap_pyfunction!(voice_recognized_segments, module)?)?;
     module.add_class::<NativeVoiceTranscriptionCursor>()?;

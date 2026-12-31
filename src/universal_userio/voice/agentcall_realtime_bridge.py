@@ -4726,14 +4726,15 @@ async def handle_call(
                     answer = await asyncio.to_thread(fast_agent.check_command, jobs[0])
                 except Exception as error:
                     _log(f'call={call_id} command check failed={type(error).__name__}')
-                    answer = 'Не удалось узнать итог запущенной команды.'
-                if answer:
-                    access.update(jobs=access.read()['jobs'][1:])
+                    await say('Не удалось узнать итог запущенной команды.')
+                    last_wait_word=time.monotonic()
+                    continue
+                if answer and access.complete_job(jobs[0]):
                     await say(answer)
-                elif time.monotonic() - last_wait_word > 45:
+                    last_wait_word=time.monotonic()
+                elif not answer and time.monotonic() - last_wait_word > 45:
                     await say('Ещё выполняется.')
-                if answer or time.monotonic() - last_wait_word > 45:
-                    last_wait_word = time.monotonic()
+                    last_wait_word=time.monotonic()
                 continue
             if timed_out and quiet_action != 'legacy':
                 continue  # an outgoing call: quiet_line_step decides on the next pass
@@ -4916,17 +4917,17 @@ async def handle_call(
                     reason='Звонок завершён, но не всю сохранённую речь удалось распознать до истечения времени.', **peer_fields))
         # Closing the call-owned managers releases their worker/MCP/phone
         # processes; it never creates a replacement turn or retries tools.
-        if access is not None and access.read()['jobs']:
+        deferred_commands=access is not None and bool(access.read()['jobs'])
+        if deferred_commands:
             UNFINISHED.add(task := asyncio.create_task(finish_commands(fast_agent)))
             task.add_done_callback(UNFINISHED.discard)
             fast_agent = None
-        elif access is not None:
-            access.path.unlink(missing_ok=True)
         for target in (fast_agent,pipeline):
             close=getattr(target,'close',None)
             if callable(close):
                 try:await asyncio.to_thread(close)
                 except Exception as error:_log(f'call worker cleanup failed={type(error).__name__}')
+        if access is not None and not deferred_commands:access.close_state()
         if hold_task is not None:hold_task.cancel()
         for task in loading:task.cancel()
         if phone_keys is not None:phone_keys.close()
@@ -5004,8 +5005,7 @@ async def finish_commands(brain, *, limit: float = 1800, every: float = 20) -> N
         while (jobs := brain.access.read()['jobs']) and time.monotonic() < deadline:
             await asyncio.sleep(every)
             answer = await asyncio.to_thread(brain.check_command, jobs[0])
-            if answer:
-                brain.access.update(jobs=brain.access.read()['jobs'][1:])
+            if answer and brain.access.complete_job(jobs[0]):
                 await asyncio.to_thread(send_notice, 'Итог команды со звонка', f"{answer}\n\nПросьба: {jobs[0]['heard']}")
         if brain.access.read()['jobs']:
             await asyncio.to_thread(send_notice, 'Команда со звонка ещё идёт', 'Прошло полчаса, итога нет. Журнал: voice-journal.jsonl.')
@@ -5013,7 +5013,7 @@ async def finish_commands(brain, *, limit: float = 1800, every: float = 20) -> N
         _log(f'command outcome after the call was not sent ({type(error).__name__})')
     finally:
         await asyncio.to_thread(brain.close)
-        brain.access.path.unlink(missing_ok=True)
+        brain.access.close_state()
 
 
 def set_incoming_socket_permissions(path: Path, configured_gid: int | None) -> None:
