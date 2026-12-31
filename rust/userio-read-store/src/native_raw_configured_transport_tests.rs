@@ -3269,3 +3269,37 @@ fn actual_primary_automatic_claim_read_gate_and_no_writer_refusal() {
     }
     assert_eq!(fs::read(&path).unwrap(),before);
 }
+
+#[test]
+fn actual_direct_rest_inbox_first_raw_channel_exact_owner() {
+    let f=Fixture::new();
+    let (transport,path)=fixture(&f);
+    add_primary_fixture(&path);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+        ('fictional-other-owner','same','own','route','telegram','Own alpha',2,'telegram:10','p1'),
+        ('fictional-other-owner','max','own-max','route','max','Other own source',1,'max:10','p2'),
+        ('fictional-configured-owner','same','foreign','route','telegram','Foreign same id',999,'telegram:10','p4');
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,provider_reply_to,provider_read,seen_at) VALUES
+        ('fictional-other-owner','telegram','new','same','sender','Own new',30,'',0,40),
+        ('fictional-other-owner','telegram','older','same','sender','Own older',20,'',NULL,NULL),
+        ('fictional-other-owner','max','max','max','sender','Other source',10,'',NULL,NULL),
+        ('fictional-other-owner','telegram','seen','same','sender','Read content',50,'',1,NULL),
+        ('fictional-configured-owner','telegram','new','same','foreign','Foreign content',999,'',0,NULL);").unwrap();
+    drop(db);
+    let before=fs::read(&path).unwrap();
+    let TransportRuntime::Read(runtime)=&transport.runtime else{panic!("fixture reader")};
+    let (runtime,policy)=runtime.retained_pair();
+    let headers=[("Authorization","Bearer fixture-primary-full"),("Host","127.0.0.1:8123")];
+    let reply=runtime.serve_stage_raw_request(policy,"GET","/v1/inbox?channel=telegram&channel=max&limit=1",&headers);
+    assert_eq!(reply.status,200);
+    assert_eq!(reply.body["messages"].as_array().unwrap().len(),2);
+    assert_eq!(reply.body["messages"][0]["body"],"Own new");
+    assert!(reply.body.get("ok").is_none());
+    let upper=runtime.serve_stage_raw_request(policy,"GET","/v1/inbox?channel=Telegram",&headers);
+    assert_eq!(upper.status,200);
+    assert_eq!(upper.body,json!({"messages":[]}));
+    let disabled=runtime.serve_stage_raw_request(policy,"GET","/v1/inbox",&[("Authorization",AUTH),("Host","127.0.0.1:8123")]);
+    assert_eq!(disabled.status,403);
+    assert_eq!(fs::read(&path).unwrap(),before);
+}

@@ -742,6 +742,25 @@ impl NativeReadRuntimeHandle {
         raw_target:&str,parsed:&ParsedReadTarget<'_>,selected_target:ConfiguredMetadataTarget,
         wire_context:bool,
     )->Result<ConfiguredMetadataResult,NativeReadReply> {
+        if selected_target==ConfiguredMetadataTarget::Inbox {
+            if !capabilities.read {
+                return Ok(NativeReadReply{status:403,body:json!({"error":"read_capability_disabled"})}.into());
+            }
+            let store=self.service.store();
+            let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+            if !crate::owner_read_router::observed_direct_capabilities(&snapshot,owner.user_id())
+                .map_err(|_|unavailable())?.read(){return Err(unavailable());}
+            let query=parsed.query_pairs();
+            // The one existing ordinary HTTP engine, not MCP inbox reply
+            // associations or its normalized source/limit. Preserve the
+            // first case-sensitive parsed channel and fixed legacy page.
+            use crate::{read_contract::legacy_http_inbox_channel,workspace_chat_policy::ReadCapabilityFact};
+            let body=store.owner_configured_http_inbox_in_snapshot(
+                owner,ReadCapabilityFact::Enabled,legacy_http_inbox_channel(&query),&snapshot,
+            ).map_err(|_|unavailable())?;
+            snapshot.commit().map_err(|_|unavailable())?;
+            return Ok(NativeReadReply{status:200,body}.into());
+        }
         if selected_target==ConfiguredMetadataTarget::WorkspaceClaimLog {
             // The activated direct REST resolver already observed the real
             // stored bearer/web session pair and exact path restriction. This
