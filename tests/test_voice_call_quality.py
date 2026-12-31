@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
-from universal_userio.voice.agentcall_bridge import dialogue, session, speech_pipeline
+from universal_userio.voice.agentcall_bridge import dialogue, session, speech_warmup
 
 ROOT = Path(__file__).resolve().parents[1] / "src/universal_userio/voice"
 sys.path.insert(0, str(ROOT))
@@ -139,7 +139,7 @@ def test_refused_warm_up_is_retried_once_at_once(monkeypatch):
             raise refused()
         return b"{}", "application/json"
 
-    with patch.object(speech_pipeline, "_request", side_effect=request), patch.object(speech_pipeline, "_log", side_effect=logs.append):
+    with patch.object(speech_warmup, "_request", side_effect=request), patch.object(speech_warmup, "_log", side_effect=logs.append):
         assert bridge.hold_quietly(30) is True
     assert len(calls) == 2
     assert any("503" in line and "cudabroker" in line for line in logs)
@@ -153,7 +153,7 @@ def test_warm_up_failing_twice_stops_retrying(monkeypatch):
         calls.append(url)
         raise refused()
 
-    with patch.object(speech_pipeline, "_request", side_effect=request), patch.object(speech_pipeline, "_log"):
+    with patch.object(speech_warmup, "_request", side_effect=request), patch.object(speech_warmup, "_log"):
         assert bridge.hold_quietly(30) is False
     assert len(calls) == 2
 
