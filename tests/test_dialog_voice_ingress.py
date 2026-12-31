@@ -95,3 +95,37 @@ def test_durable_voice_retry_survives_queue_recreation(tmp_path):
     assert restarted.retry_once() is True
     assert restarted.pending == 0
     assert calls == [record]
+
+
+def test_durable_voice_retry_uses_backoff_and_stops_at_attempt_limit(tmp_path):
+    import sqlite3
+    import threading
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    class Store:
+        def __init__(self):
+            self._connection = sqlite3.connect(tmp_path / "backoff.db",
+                                               check_same_thread=False)
+            self._lock = threading.RLock()
+
+    store = Store()
+    record = {"entry": {"user_id": "u", "account_ref": "a"},
+              "payload": {"route_id": "telegram", "account_id": "a", "event": {}}}
+    queue = VoiceRetryQueue(store, lambda item: False, retry_delay=5, max_attempts=2)
+    assert queue.add("voice-limit", lambda: False, record=record)
+    with store._lock:
+        store._connection.execute(
+            "UPDATE voice_transcription_retries SET next_attempt=0")
+        store._connection.commit()
+    assert queue.retry_once() is False
+    with store._lock:
+        row = store._connection.execute(
+            "SELECT attempts, next_attempt FROM voice_transcription_retries").fetchone()
+    assert row[0] == 1
+    assert row[1] >= 5
+    with store._lock:
+        store._connection.execute(
+            "UPDATE voice_transcription_retries SET next_attempt=0")
+        store._connection.commit()
+    assert queue.retry_once() is False
+    assert queue.pending == 0
