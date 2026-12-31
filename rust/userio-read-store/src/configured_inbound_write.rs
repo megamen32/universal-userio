@@ -81,7 +81,7 @@ impl SelectedIngressAccount<'_> {
                 account_valid
                     && canonical_peer(peer_id)
                     && peer == *peer_id
-                    && id.strip_prefix(&prefix).is_some_and(canonical_peer)
+                    && id.strip_prefix(&prefix).is_some_and(canonical_positive)
             }
             Self::Gmail { account_ref, .. } => {
                 let valid = account_ref.strip_prefix("email:").is_some_and(|v| {
@@ -107,8 +107,7 @@ fn canonical_positive(raw: &str) -> bool {
         .is_ok_and(|v| v > 0 && v.to_string() == raw)
 }
 fn canonical_peer(raw: &str) -> bool {
-    raw.parse::<i64>()
-        .is_ok_and(|v| v != 0 && v.to_string() == raw)
+    raw.parse::<i64>().is_ok_and(|v| v.to_string() == raw)
 }
 
 /// Normalized text row from actual selected provider observation. Attachment
@@ -196,6 +195,7 @@ fn conversation(
     };
     if id.is_empty()
         || !matches!(kind.as_str(), "direct" | "group" | "channel")
+        || (matches!(account, SelectedIngressAccount::Gmail { .. }) && kind != "direct")
         || !peer_matches
         || rows.next()?.is_some()
     {
@@ -506,3 +506,6 @@ pub(super) fn stage_message_ingress_checked(
 #[cfg(test)]
 #[path = "configured_inbound_write_tests.rs"]
 mod tests;
+
+#[path = "configured_inbound_page.rs"]
+pub(super) mod page;

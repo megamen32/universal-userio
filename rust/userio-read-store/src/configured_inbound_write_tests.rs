@@ -98,3 +98,16 @@ fn modern_gmail_uses_legacy_sender_key_and_empty_peer_not_legacy_provider() {
     assert!(stage_bound_rows(&tx, "owner", account, &[]).is_err());
     tx.rollback().unwrap();
 }
+
+#[test]
+fn max_native_key_preserves_zero_peer_and_unsigned_message_id() {
+    let account = SelectedIngressAccount::Max {
+        account_ref: "max:10",
+        credential_ref: "connector:fixture",
+        peer_id: "0",
+    };
+    assert!(account.valid_key("0", "max:10|0:18446744073709551615"));
+    assert!(!account.valid_key("0", "max:10|0:0"));
+    assert!(!account.valid_key("0", "max:10|0:client-cid"));
+    assert!(!account.valid_key("1", "max:10|1:2"));
+}

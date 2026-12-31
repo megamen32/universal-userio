@@ -1,0 +1,182 @@
+//! Exact per-provider legacy preference key/CAS. Only the complete selected
+//! text-page stage may invoke this, inside its retained savepoint.
+use super::{CompleteTextIngressRow, InboundWriteError, SelectedIngressAccount};
+use rusqlite::{params, Connection};
+
+#[derive(Clone, Copy)]
+pub(in crate::configured_owner_principal) enum SelectedPageCursor<'a> {
+    Max {
+        prior: Option<&'a str>,
+        candidate: Option<i64>,
+    },
+    Gmail {
+        prior: Option<&'a str>,
+        candidate: Option<&'a str>,
+    },
+}
+#[derive(Clone, PartialEq)]
+struct CursorState {
+    value: String,
+    updated_at: f64,
+}
+pub(super) struct PreparedCursor {
+    key: String,
+    before: Option<CursorState>,
+    candidate: Option<String>,
+}
+pub(super) struct CursorReadback {
+    pub(super) key: String,
+    pub(super) value: Option<String>,
+    pub(super) changed: bool,
+}
+fn read_cursor(
+    db: &Connection,
+    owner: &str,
+    key: &str,
+) -> Result<Option<CursorState>, InboundWriteError> {
+    let mut statement=db.prepare("SELECT value,updated_at FROM main.user_preferences WHERE user_id=?1 COLLATE BINARY AND key=?2 COLLATE BINARY LIMIT 2")?;
+    let mut rows = statement.query(params![owner, key])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let state = CursorState {
+        value: row.get(0)?,
+        updated_at: row.get(1)?,
+    };
+    if !state.updated_at.is_finite() || rows.next()?.is_some() {
+        return Err(InboundWriteError::Conflict);
+    }
+    Ok(Some(state))
+}
+fn uid(raw: &str) -> Option<u32> {
+    let n = raw.parse::<u32>().ok()?;
+    (n > 0 && n.to_string() == raw).then_some(n)
+}
+fn gmail_value(raw: &str) -> Option<(u32, u32)> {
+    let (v, n) = raw.split_once(':')?;
+    Some((uid(v)?, uid(n)?))
+}
+pub(super) fn prepare_cursor(
+    db: &Connection,
+    owner: &str,
+    account: SelectedIngressAccount<'_>,
+    cursor: SelectedPageCursor<'_>,
+    rows: &[CompleteTextIngressRow<'_>],
+) -> Result<PreparedCursor, InboundWriteError> {
+    use InboundWriteError::{Conflict, Scope};
+    let (key, prior, candidate) = match (account, cursor) {
+        (
+            SelectedIngressAccount::Max {
+                account_ref,
+                peer_id,
+                ..
+            },
+            SelectedPageCursor::Max { prior, candidate },
+        ) => {
+            let previous = match prior {
+                None | Some("") => 0,
+                Some(value) => value.trim().parse::<i64>().map_err(|_| Scope)?,
+            };
+            if candidate.is_some_and(|v| v <= 0 || v < previous || rows.is_empty()) {
+                return Err(Scope);
+            }
+            (
+                format!("max-personal:{account_ref}:{peer_id}"),
+                prior,
+                candidate.map(|v| v.to_string()),
+            )
+        }
+        (
+            SelectedIngressAccount::Gmail { account_ref, .. },
+            SelectedPageCursor::Gmail { prior, candidate },
+        ) => {
+            if let Some(value) = candidate {
+                let (validity, last_uid) = gmail_value(value).ok_or(Scope)?;
+                let old = match prior.filter(|s| !s.is_empty()) {
+                    None => None,
+                    Some(s) if s.contains(':') => {
+                        Some(gmail_value(s).map(|(v, n)| (Some(v), n)).ok_or(Scope)?)
+                    }
+                    Some(s) => Some((None, uid(s).ok_or(Scope)?)),
+                };
+                if old.is_some_and(|(v, n)| (v.is_none() || v == Some(validity)) && last_uid < n) {
+                    return Err(Scope);
+                }
+                if old.is_some_and(|(v, _)| v.is_some() && v != Some(validity))
+                    && rows.iter().any(|r| !r.message.reconciliation)
+                {
+                    return Err(Scope);
+                }
+                let prefix = format!("{account_ref}:");
+                let mut max = None;
+                for row in rows {
+                    let (v, n) =
+                        gmail_value(row.message.message_id.strip_prefix(&prefix).ok_or(Scope)?)
+                            .ok_or(Scope)?;
+                    if v != validity {
+                        return Err(Scope);
+                    }
+                    max = Some(max.map_or(n, |m: u32| m.max(n)));
+                }
+                if max != Some(last_uid) {
+                    return Err(Scope);
+                }
+            }
+            (
+                format!("source_cursor:{account_ref}"),
+                prior,
+                candidate.map(str::to_owned),
+            )
+        }
+        _ => return Err(Scope),
+    };
+    let before = read_cursor(db, owner, &key)?;
+    if before.as_ref().map(|r| r.value.as_str()) != prior {
+        return Err(Conflict);
+    }
+    Ok(PreparedCursor {
+        key,
+        before,
+        candidate,
+    })
+}
+pub(super) fn apply_cursor(
+    db: &Connection,
+    owner: &str,
+    prepared: PreparedCursor,
+    now: f64,
+) -> Result<CursorReadback, InboundWriteError> {
+    use InboundWriteError::{Conflict, Readback};
+    if !now.is_finite() || read_cursor(db, owner, &prepared.key)? != prepared.before {
+        return Err(Conflict);
+    }
+    let existing = prepared.before.as_ref().map(|v| v.value.as_str());
+    let changed = prepared
+        .candidate
+        .as_deref()
+        .is_some_and(|v| Some(v) != existing);
+    let expected = if changed {
+        let value = prepared.candidate.ok_or(Conflict)?;
+        let count=match prepared.before.as_ref(){
+            Some(before)=>db.execute(include_str!("inbound_cursor_update.sql"),params![value,now,owner,prepared.key,before.value,before.updated_at])?,
+            None=>db.execute("INSERT OR IGNORE INTO main.user_preferences(user_id,key,value,updated_at) VALUES (?1,?2,?3,?4)",params![owner,prepared.key,value,now])?,
+        };
+        if count != 1 {
+            return Err(Conflict);
+        }
+        Some(CursorState {
+            value,
+            updated_at: now,
+        })
+    } else {
+        prepared.before
+    };
+    if read_cursor(db, owner, &prepared.key)? != expected {
+        return Err(Readback);
+    }
+    Ok(CursorReadback {
+        key: prepared.key,
+        value: expected.map(|v| v.value),
+        changed,
+    })
+}
