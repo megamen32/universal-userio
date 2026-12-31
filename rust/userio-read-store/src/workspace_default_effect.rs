@@ -287,6 +287,115 @@ mod tests {
         db
     }
     #[test]
+    fn exact_primary_telegram_bot_setting_mutates_only_bot_default_and_owned_events() {
+        let read = auth_fixture();
+        let outer = crate::private_stored_token::match_stored_bearer(&read, "synthetic-a", 10.)
+            .unwrap()
+            .unwrap();
+        let inner = crate::private_stored_token::match_stored_bearer(&read, "synthetic-a", 10.)
+            .unwrap()
+            .unwrap();
+        let readonly = crate::private_stored_token::match_stored_bearer(&read, "synthetic-ro", 10.)
+            .unwrap()
+            .unwrap();
+        let mut writer = auth_fixture();
+        let args = json!({"enabled":false});
+        assert!(apply_primary_stored_telegram_bots_request(
+            &mut writer,
+            "synthetic-ro",
+            &readonly,
+            &readonly,
+            &args,
+            || 10.
+        )
+        .is_err());
+        assert!(apply_primary_stored_telegram_bots_request(
+            &mut writer,
+            "synthetic-b",
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .is_err());
+        assert!(apply_primary_stored_telegram_bots_request(
+            &mut writer,
+            "synthetic-a",
+            &outer,
+            &inner,
+            &json!({"enabled":false,"conversation_kind":"direct"}),
+            || 10.
+        )
+        .is_err());
+        assert!(apply_primary_stored_telegram_bots_request(
+            &mut writer,
+            "synthetic-a",
+            &outer,
+            &inner,
+            &json!({"enabled":null}),
+            || 10.
+        )
+        .is_err());
+        writer
+            .execute_batch(
+                "UPDATE user_preferences SET value='0' WHERE user_id='a' AND key='capability:send'",
+            )
+            .unwrap();
+        assert!(apply_primary_stored_telegram_bots_request(
+            &mut writer,
+            "synthetic-a",
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .is_err());
+        writer
+            .execute_batch(
+                "UPDATE user_preferences SET value='1' WHERE user_id='a' AND key='capability:send'",
+            )
+            .unwrap();
+        let result = apply_primary_stored_telegram_bots_request(
+            &mut writer,
+            "synthetic-a",
+            &outer,
+            &inner,
+            &args,
+            || 10.,
+        )
+        .unwrap();
+        assert_eq!(result["defaults"]["telegram_bot"], false);
+        assert_eq!(result["defaults"]["direct"], true);
+        assert_eq!(result["revision"], 1);
+        assert_eq!(eligible(&writer, "a", "5"), 0);
+        assert_eq!(eligible(&writer, "a", "2"), 1);
+        assert_eq!(eligible(&writer, "b", "5"), 1);
+        let result = apply_primary_stored_telegram_bots_request(
+            &mut writer,
+            "synthetic-a",
+            &outer,
+            &inner,
+            &json!({"enabled":"TRUE"}),
+            || 11.,
+        )
+        .unwrap();
+        assert_eq!(result["defaults"]["telegram_bot"], true);
+        assert_eq!(result["revision"], 2);
+        assert_eq!(eligible(&writer, "a", "5"), 0);
+        writer.execute_batch("CREATE TRIGGER sabotage AFTER UPDATE ON workspace_policy_defaults WHEN NEW.user_id='a' AND NEW.conversation_kind='telegram_bot' BEGIN UPDATE workspace_policy_defaults SET enabled=1 WHERE user_id=NEW.user_id AND conversation_kind=NEW.conversation_kind; END;").unwrap();
+        assert!(apply_primary_stored_telegram_bots_request(
+            &mut writer,
+            "synthetic-a",
+            &outer,
+            &inner,
+            &args,
+            || 12.
+        )
+        .is_err());
+        assert_eq!(writer.query_row("SELECT enabled FROM workspace_policy_defaults WHERE user_id='a' AND conversation_kind='telegram_bot'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(writer.query_row("SELECT value FROM user_preferences WHERE user_id='a' AND key='workspace_policy_revision'",[],|r|r.get::<_,String>(0)).unwrap(),"2");
+    }
+    #[test]
     fn actual_primary_policy_default_commits_real_retirement_only_for_admitted_owner() {
         let read = auth_fixture();
         let outer = crate::private_stored_token::match_stored_bearer(&read, "synthetic-a", 10.)
