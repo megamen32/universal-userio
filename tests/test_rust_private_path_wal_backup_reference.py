@@ -2,6 +2,7 @@
 from pathlib import Path
 import ast
 import hashlib
+import re
 
 ROOT=Path(__file__).resolve().parents[1]
 RUST=ROOT/"rust/userio-read-store/src"
@@ -15,8 +16,28 @@ def test_backup_verifier_retains_runtime_scope_and_refuses_global_recovery():
                  "MissingIndependentBackupCustody", "MissingDurableDirectorySync", "MissingRestoreDrill",
                  "MissingGlobalRecoveryAuthority", "ScopedBackupShapeUnverified"):
         assert part in "".join(src.split())
-    for part in ("std::fs", "File::open", "OpenOptions", "Connection::open", "execute(", ".commit(", "std::env"):
+    for part in ("std::fs", "File::open", "OpenOptions", "execute(", ".commit(", "std::env"):
         assert part not in src
+    # The retained source is never opened by pathname here. The only allowed
+    # constructor is one anonymous in-memory destination for the bounded copy.
+    assert re.findall(r"\bConnection\s*::\s*(open\w*)\b", src) == ["open_in_memory"]
+    snapshot = src.split("fn copy_bounded_snapshot(", 1)[1].split("\n}\n", 1)[0]
+    assert re.search(r"\bConnection\s*::\s*open_in_memory\s*\(\s*\)", snapshot)
+    compact = "".join(snapshot.split())
+    ordered = (
+        "copy_snapshot_into(source,&mutcopy,max_bytes.min(MAX_SNAPSHOT_BYTES))?",
+        'copy.pragma_update(None,"query_only",true)',
+        '.pragma_query_value(None,"query_only",',
+        "Ok(copy)",
+    )
+    positions = [compact.index(part) for part in ordered]
+    assert positions == sorted(positions)
+    observation = src.split("fn observe_bounded_same_connection_snapshot(", 1)[1]
+    compact = "".join(observation.split())
+    assert compact.count("self.runtime.recheck()") == 2
+    assert compact.index("self.runtime.recheck()") < compact.index(
+        "copy_bounded_snapshot(&scope.connection,MAX_SNAPSHOT_BYTES)?"
+    ) < compact.rindex("self.runtime.recheck()")
 
 def test_exact_legacy_digest_on_fictional_bytes_only(tmp_path):
     p=ROOT/"scripts/reconcile_phone_conversations.py"
