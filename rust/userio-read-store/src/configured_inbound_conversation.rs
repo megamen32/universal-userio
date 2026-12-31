@@ -34,6 +34,10 @@ fn canonical_key(
             }
             (peer, "", "")
         }
+        SelectedIngressAccount::Sms => {
+            if peer.is_empty() || peer.chars().any(char::is_control) {return Err(Scope);}
+            ("",peer,folded.as_str())
+        }
         SelectedIngressAccount::Gmail { .. } => {
             if !peer.is_ascii()
                 || userio_core::native_himalaya_sender::canonical_sender_address(peer)
@@ -54,7 +58,7 @@ fn canonical_key(
         sender,
         sender_folded,
         telegram_numeric_peer: false,
-        native_sms: false,
+        native_sms: matches!(account,SelectedIngressAccount::Sms),
     }))
 }
 fn read_exact(
@@ -98,6 +102,7 @@ fn require_scope(
         SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } => {
             actual.peer == peer
         }
+        SelectedIngressAccount::Sms => actual.peer.is_empty() || actual.peer==peer,
         SelectedIngressAccount::Gmail { .. } => {
             actual.peer.is_empty()
                 || actual.peer == peer
@@ -112,7 +117,7 @@ fn require_scope(
             actual.kind.as_str(),
             "direct" | "group" | "channel" | "unknown"
         )
-        || matches!(account, SelectedIngressAccount::Gmail { .. })
+        || matches!(account, SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Sms)
             && !matches!(actual.kind.as_str(), "direct" | "unknown")
     {
         return Err(Scope);
@@ -202,6 +207,7 @@ fn policy_for(
                 SelectedIngressAccount::Max { .. } => "max",
                 SelectedIngressAccount::Gmail { .. } => "email-read-only",
                 SelectedIngressAccount::Matrix { .. } => "matrix-read-only",
+                SelectedIngressAccount::Sms => "sms",
             }
             .to_owned(),
             "approve".to_owned(),
@@ -283,7 +289,7 @@ pub(super) fn ensure_first_contact(
         } else {
             !matches!(kind, "direct" | "group")
         }
-        || matches!(account, SelectedIngressAccount::Gmail { .. })
+        || matches!(account, SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Sms)
             && (kind != "direct" || row.sender != row.peer_id)
     {
         return Err(Scope);
@@ -317,7 +323,7 @@ pub(super) fn ensure_first_contact(
     let policy = policy_for(db, owner, account, row.sender)?;
     let stored_peer = match account {
         SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } => row.peer_id,
-        SelectedIngressAccount::Gmail { .. } => "",
+        SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Sms => "",
     };
     if db.execute(
         include_str!("inbound_conversation_insert.sql"),

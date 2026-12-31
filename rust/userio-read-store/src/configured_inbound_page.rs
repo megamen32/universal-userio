@@ -69,7 +69,7 @@ impl ReceiptScope {
             credential_reference: account.credential_ref().to_owned(),
             peer: match account {
                 SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id.to_owned()),
-                SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Matrix { .. } => {
+                SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms => {
                     None
                 }
             },
@@ -101,7 +101,7 @@ impl ReceiptScope {
                 == match account {
                     SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id),
                     SelectedIngressAccount::Gmail { .. }
-                    | SelectedIngressAccount::Matrix { .. } => None,
+                    | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms => None,
                 }
             && self.matrix_own_user.as_deref()
                 == match account {
@@ -300,14 +300,18 @@ fn stage_complete_text_rows(
         let before = conversation_state(db, owner, &cid)?;
         let attachment_plan = prepare_attachment_page(db, owner, account, &cid, row)?;
         let inserted_before = receipt.inserted;
-        let outcome = apply_row(
+        let mut outcome = apply_row(
             db,
             owner,
             account,
             msg,
             &mut receipt,
-            BodyPolicy::LegacyOrdinary(now),
+            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::RequireUnchanged}else{BodyPolicy::LegacyOrdinary(now)},
         )?;
+        if matches!(account,SelectedIngressAccount::Sms) && msg.provider_read==Some(true) && outcome.state.seen_at.is_none() {
+            if db.execute("UPDATE main.messages SET seen_at=?1 WHERE user_id=?2 COLLATE BINARY AND source='sms' COLLATE BINARY AND message_id=?3 COLLATE BINARY AND conversation_id=?4 COLLATE BINARY AND seen_at IS NULL",params![msg.received_at,owner,msg.message_id,cid])?!=1{return Err(Conflict);}
+            outcome.state.seen_at=Some(msg.received_at);
+        }
         let inserted = receipt.inserted != inserted_before;
         let listener = (
             msg.message_id.to_owned(),

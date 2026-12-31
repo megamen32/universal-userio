@@ -670,3 +670,43 @@ fn actual_matrix_complete_rows_room_identity_and_opaque_cursor() {
     assert!(stage_complete_text_rows(&tx, "owner", account, &[wrong], &mut || Ok(200.0)).is_err());
     tx.rollback().unwrap();
 }
+
+#[test]
+fn actual_sms_incoming_page_message_seen_cursor_and_unsupported_rollback() {
+    use serde_json::json;
+    use userio_core::sms_native_history::{HistoryCursor,observe_page};
+    let mut db=fixture();
+    db.execute_batch("CREATE TABLE legacy_default_account_enrollments(user_id TEXT,provider TEXT); INSERT INTO legacy_default_account_enrollments VALUES('owner','sms'); INSERT INTO provider_accounts(user_id,id,provider,enabled,can_read,credential_ref) VALUES('owner','sms','sms',1,1,'sms-native:default')").unwrap();
+    // The existing fixture omits can_reply; actual selected SMS default
+    // verifies it in the same writer.
+    db.execute_batch("ALTER TABLE provider_accounts ADD COLUMN can_reply INTEGER NOT NULL DEFAULT 1").unwrap();
+    let mut wire=json!({"messages":[{"id":"sms-native:21","contact_number":"900","body":"  fictional  ","direction":"incoming","provider_read":true,"receivedAt":"1970-01-01T00:01:40Z"}],"next_after_id":21,"snapshot_id":22,"has_more":false,"pending_ids":[22]});
+    let prior=HistoryCursor::from_existing_json(None).unwrap();
+    let observed=observe_page(&prior,&wire,None).unwrap();
+    let selection=observed.incoming_selection(None).unwrap();
+    let input=&selection.rows[0];
+    let row=CompleteTextIngressRow{message:InboundMessageRow{message_id:input.message_id,peer_id:input.sender,sender:input.sender,body:input.body,direction:"incoming",received_at:input.received_at,sender_is_bot:false,edited_at:None,provider_read:input.provider_read,provider_reply_to:"",provider_thread_id:"",reconciliation:input.reconciliation,attachments_present:false},sender_name:"",conversation_title:"",conversation_kind:"direct",attachments:&[]};
+    let rows=[row];
+    let tx=db.transaction().unwrap();
+    let cursor=prepare_cursor(&tx,"owner",SelectedIngressAccount::Sms,SelectedPageCursor::Sms{prior:None,page:&observed},&rows).unwrap();
+    let receipt=stage_complete_text_rows(&tx,"owner",SelectedIngressAccount::Sms,&rows,&mut ||Ok(101.0)).unwrap();
+    let cursor=apply_cursor(&tx,"owner",cursor,101.0).unwrap();
+    receipt.recheck(&tx,"owner",SelectedIngressAccount::Sms).unwrap();
+    verify_cursor_readback(&tx,"owner",&cursor).unwrap();
+    tx.commit().unwrap();
+    receipt.recheck(&db,"owner",SelectedIngressAccount::Sms).unwrap();
+    verify_cursor_readback(&db,"owner",&cursor).unwrap();
+    assert_eq!(db.query_row("SELECT body,seen_at FROM messages WHERE message_id='sms-native:21'",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,f64>(1)?))).unwrap(),("  fictional  ".into(),100.0));
+    assert_eq!(db.query_row("SELECT conversation_key,peer_id FROM conversations WHERE account_ref='sms'",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).unwrap(),("sms:900".into(),"".into()));
+    assert_eq!(db.query_row("SELECT value FROM user_preferences WHERE key='source_cursor:sms-native-history:sms'",[],|r|r.get::<_,String>(0)).unwrap(),selection.cursor);
+    wire["messages"][0]["direction"]=json!("outgoing");
+    wire["messages"][0]["id"]=json!("sms-native:22");
+    wire["next_after_id"]=json!(22);
+    wire["pending_ids"]=json!([]);
+    let next_prior=HistoryCursor::from_existing_json(Some(selection.cursor.as_str())).unwrap();
+    let unsupported=observe_page(&next_prior,&wire,None).unwrap();
+    let tx=db.transaction().unwrap();
+    assert!(prepare_cursor(&tx,"owner",SelectedIngressAccount::Sms,SelectedPageCursor::Sms{prior:Some(selection.cursor.as_str()),page:&unsupported},&[]).is_err());
+    tx.rollback().unwrap();
+    assert_eq!(db.query_row("SELECT value FROM user_preferences WHERE key='source_cursor:sms-native-history:sms'",[],|r|r.get::<_,String>(0)).unwrap(),selection.cursor);
+}

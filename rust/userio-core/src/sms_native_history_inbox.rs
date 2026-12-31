@@ -16,6 +16,19 @@ pub(super) struct CapturedSmsInbox {
     route_label: &'static str,
 }
 
+impl CapturedSmsInbox {
+    pub(super) fn incoming(&self)->Result<super::SmsIncomingHistoryRow<'_>,HistoryError>{
+        if self.metadata.direction!=crate::inbox_envelope_metadata::Direction::Incoming
+            || self.metadata.source!="sms" || self.account_label!="sms" || self.route_label!="sms"
+            || self.metadata.sender.is_empty() || !self.outbox_receipt.is_empty()
+            || !self.metadata.received_at.is_finite() {
+            return Err(HistoryError::MissingDeliveryObservation);
+        }
+        Ok(super::SmsIncomingHistoryRow{message_id:&self.metadata.message_id,sender:&self.metadata.sender,body:&self.body,
+            received_at:self.metadata.received_at,provider_read:self.metadata.provider_read,reconciliation:self.metadata.reconciliation})
+    }
+}
+
 /// Legacy sms_address normalizes ordinary Russian ASCII formatting and
 /// preserves sender names/short codes. Unproved non-ASCII numeric-only
 /// forms refuse rather than guess Python str.isdigit normalization.

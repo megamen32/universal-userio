@@ -58,16 +58,15 @@ fn observe(
     {
         return Err(ReadOnlyRequired);
     }
-    // Existing store.accounts orders by id; legacy poll picks the first
-    // enabled native SMS category. Do not select or export credential_ref.
-    // Read exactly the first category plus one collision check, no real
-    // discovery, provider scope derivation, or device/credential retrieval.
+    // Legacy native history accepts exactly one enabled/read-capable
+    // native account. A second eligible row is ambiguity, never a fallback.
+    // Do not select or export credential_ref.
     let mut statement = connection
         .prepare(
             "SELECT user_id,id,provider,display_name,can_read,can_reply,enabled
          FROM main.provider_accounts
          WHERE user_id=?1 COLLATE BINARY AND provider='sms' COLLATE BINARY
-           AND enabled=1 AND typeof(credential_ref)='text'
+           AND enabled=1 AND can_read=1 AND typeof(credential_ref)='text'
            AND credential_ref='sms-native:default' COLLATE BINARY
          ORDER BY id COLLATE BINARY LIMIT 2",
         )
@@ -93,11 +92,8 @@ fn observe(
         can_reply: can_reply == 1,
         enabled: enabled == 1,
     };
-    if let Some(second) = rows.next().map_err(|_| StoreUnavailable)? {
-        let second_id: String = second.get(1).map_err(|_| StoreUnavailable)?;
-        if second_id == stored.id {
-            return Err(AmbiguousAccount);
-        }
+    if rows.next().map_err(|_| StoreUnavailable)?.is_some() {
+        return Err(AmbiguousAccount);
     }
     if stored_owner != owner.user_id() || stored.id != row.id {
         return Err(ScopeMismatch);

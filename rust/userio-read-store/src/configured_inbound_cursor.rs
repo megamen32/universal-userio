@@ -23,6 +23,10 @@ pub(in crate::configured_owner_principal) enum SelectedPageCursor<'a> {
         prior: Option<&'a str>,
         candidate: &'a str,
     },
+    Sms {
+        prior:Option<&'a str>,
+        page:&'a userio_core::sms_native_history::HistoryPage,
+    },
 }
 #[derive(Clone, PartialEq)]
 struct CursorState {
@@ -197,6 +201,17 @@ pub(super) fn prepare_cursor(
                 prior,
                 candidate.map(str::to_owned),
             )
+        }
+        (SelectedIngressAccount::Sms,SelectedPageCursor::Sms{prior,page})=>{
+            let selected=page.incoming_selection(prior).map_err(|_|Scope)?;
+            if selected.rows.len()!=rows.len() || selected.rows.iter().zip(rows).any(|(actual,row)| {
+                let v=&row.message;
+                actual.message_id!=v.message_id || actual.sender!=v.sender || actual.sender!=v.peer_id ||
+                actual.body!=v.body || actual.received_at!=v.received_at || actual.provider_read!=v.provider_read ||
+                actual.reconciliation!=v.reconciliation || v.direction!="incoming" || row.conversation_kind!="direct" ||
+                v.attachments_present || !row.attachments.is_empty() || !row.sender_name.is_empty() || !row.conversation_title.is_empty()
+            }) {return Err(Scope);}
+            ("source_cursor:sms-native-history:sms".into(),prior,Some(selected.cursor))
         }
         _ => return Err(Scope),
     };

@@ -48,6 +48,7 @@ pub(super) enum SelectedIngressAccount<'a> {
         credential_ref: &'a str,
         own_user: &'a str,
     },
+    Sms,
 }
 impl SelectedIngressAccount<'_> {
     fn account_ref(&self) -> &str {
@@ -55,6 +56,7 @@ impl SelectedIngressAccount<'_> {
             Self::Max { account_ref, .. }
             | Self::Gmail { account_ref, .. }
             | Self::Matrix { account_ref, .. } => account_ref,
+            Self::Sms => "sms",
         }
     }
     fn credential_ref(&self) -> &str {
@@ -62,6 +64,7 @@ impl SelectedIngressAccount<'_> {
             Self::Max { credential_ref, .. }
             | Self::Gmail { credential_ref, .. }
             | Self::Matrix { credential_ref, .. } => credential_ref,
+            Self::Sms => "sms-native:default",
         }
     }
     fn provider(&self) -> &str {
@@ -69,16 +72,20 @@ impl SelectedIngressAccount<'_> {
             Self::Max { .. } => "max",
             Self::Gmail { .. } => "email",
             Self::Matrix { .. } => "matrix",
+            Self::Sms => "sms",
         }
     }
     fn source(&self) -> &str {
         match self {
             Self::Max { .. } => "max",
+            Self::Sms => "sms",
             Self::Gmail { account_ref, .. } | Self::Matrix { account_ref, .. } => account_ref,
         }
     }
     fn valid_key(&self, peer: &str, id: &str) -> bool {
         match self {
+            Self::Sms => !peer.is_empty() && peer.len()<=1024 && !peer.chars().any(char::is_control)
+                && id.strip_prefix("sms-native:").is_some_and(canonical_positive),
             Self::Max {
                 account_ref,
                 peer_id,
@@ -182,7 +189,7 @@ impl StagedMessageRows {
     }
 }
 
-fn account_current(
+pub(super) fn account_current(
     db: &Connection,
     owner: &str,
     account: SelectedIngressAccount<'_>,
@@ -198,6 +205,12 @@ fn account_current(
         || rows.next()?.is_some()
     {
         return Err(InboundWriteError::Scope);
+    }
+    if matches!(account,SelectedIngressAccount::Sms) {
+        let enrollment:i64=db.query_row("SELECT COUNT(*) FROM main.legacy_default_account_enrollments WHERE user_id=?1 COLLATE BINARY AND provider='sms' COLLATE BINARY",params![owner],|r|r.get(0))?;
+        let native_readable:i64=db.query_row("SELECT COUNT(*) FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND provider='sms' COLLATE BINARY AND enabled=1 AND can_read=1 AND credential_ref='sms-native:default' COLLATE BINARY",params![owner],|r|r.get(0))?;
+        let reply:i64=db.query_row("SELECT can_reply FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id='sms' COLLATE BINARY",params![owner],|r|r.get(0))?;
+        if enrollment!=1 || native_readable!=1 || reply!=1 {return Err(InboundWriteError::Scope);}
     }
     if let SelectedIngressAccount::Matrix { own_user, .. } = account {
         let display: String = db.query_row("SELECT display_name FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY", params![owner, account.account_ref()], |r|r.get(0))?;
@@ -297,6 +310,12 @@ fn apply_row(
     if matches!(account, SelectedIngressAccount::Gmail { .. }) && row.sender != row.peer_id {
         return Err(Scope);
     }
+    if matches!(account,SelectedIngressAccount::Sms) &&
+        (row.sender!=row.peer_id || row.direction!="incoming" || row.attachments_present || row.sender_is_bot ||
+         row.edited_at.is_some() || !row.provider_reply_to.is_empty() || !row.provider_thread_id.is_empty()) {
+        return Err(Scope);
+    }
+
     if let SelectedIngressAccount::Matrix { own_user, .. } = account {
         if !canonical_matrix_user(row.sender)
             || (row.direction == "outgoing") != (row.sender == own_user)
@@ -316,6 +335,10 @@ fn apply_row(
     }
     let source = account.source();
     let cid = conversation(db, owner, account, row.peer_id)?;
+    if matches!(account,SelectedIngressAccount::Sms) &&
+        message(db,owner,source,row.message_id)?.is_some_and(|prior|prior.direction!="incoming" || !prior.outbox_receipt.is_empty()) {
+        return Err(Scope);
+    }
     let effect = apply_bound_row(
         db,
         owner,

@@ -166,3 +166,5 @@ mod tests;
 #[cfg(feature = "sms-native-provider-config")]
 #[path = "configured_sms_provider_config.rs"]
 mod provider_config;
+#[cfg(feature = "sms-native-provider-config")]
+pub(crate) use provider_config::run_selected_sms_history;

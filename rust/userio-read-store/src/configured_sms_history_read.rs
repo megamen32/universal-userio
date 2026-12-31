@@ -1,9 +1,15 @@
 //! Private fixed legacy native SMS cursor read and history call. The exact
 //! same verified configured owner/default account/client is retained. No
-//! caller cursor, cursor write, message sink, ACK or active route.
+//! caller cursor or ACK. Ordinary selected incoming pages have an actual
+//! retained-writer sink; unsupported mixed/outgoing pages refuse.
 use super::{
     BoundConfiguredSmsHistoryClient, CheckedConfiguredSmsProvider, SmsConfigSelectionError,
 };
+use crate::{ReadStore,configured_owner_principal::{VerifiedConfiguredOwner,
+    configured_inbound_write::{account_current,InboundWriteError,InboundMessageRow,SelectedIngressAccount,
+        page::{CompleteTextIngressRow,SelectedPageCursor,stage_complete_text_page}},
+    configured_connected_poll_source::{ConnectedSlotRunReceipt,ConnectedSlotRunFailure,ConnectedSlotRunFailureReason}}};
+use rusqlite::{Connection,TransactionBehavior};
 use userio_core::sms_gateway_timestamp::VerifiedNaiveTimezone;
 use userio_core::sms_native_history::{HistoryCursor, HistoryPage};
 use userio_provider_http::sms_inbound::SmsHttpError;
@@ -84,9 +90,12 @@ impl<'a, 'owner, 'store> BoundConfiguredSmsHistoryClient<'a, 'owner, 'store> {
         self.proof
             .recheck()
             .map_err(ConfiguredSmsHistoryError::Proof)?;
-        self.proof
-            .check_read_capability()
-            .map_err(ConfiguredSmsHistoryError::Proof)
+        self.proof.check_read_capability().map_err(ConfiguredSmsHistoryError::Proof)?;
+        let enrollment=self.proof.enrollment;
+        let facts=enrollment.owner.current_identity(enrollment.store).map_err(|error|
+            ConfiguredSmsHistoryError::Proof(SmsConfigSelectionError::Enrollment(super::super::SmsEnrollmentObservationError::Owner(error))))?;
+        account_current(&enrollment.store.connection,facts.user_id(),SelectedIngressAccount::Sms)
+            .map_err(|_|ConfiguredSmsHistoryError::CursorUnavailable)
     }
 
     /// The one actual fixed read source. Before and after the provider-only
@@ -118,6 +127,67 @@ impl<'a, 'owner, 'store> BoundConfiguredSmsHistoryClient<'a, 'owner, 'store> {
             page,
         })
     }
+}
+
+/// Actual selected default native SMS source and same retained primary
+/// writer. No caller-supplied cursor or inferred gateway receipt. Unsupported
+/// mixed/outgoing pages stop before any durable effect.
+pub(crate) fn run_selected_sms_history(
+    store:&ReadStore,owner:&VerifiedConfiguredOwner<'_>,writer:&mut Connection,
+    timezone:Option<&dyn VerifiedNaiveTimezone>,
+)->Result<ConnectedSlotRunReceipt,ConnectedSlotRunFailure>{
+    use ConnectedSlotRunFailureReason::*;
+    let mut result=ConnectedSlotRunReceipt::default();
+    let fail=|reason|ConnectedSlotRunReceipt::default().failure(reason);
+    let enrollment=owner.observe_configured_sms_default(store).map_err(|_|fail(SourceUnavailable))?;
+    let proof=enrollment.prepare_current_process_sms_provider_config().map_err(|_|fail(SourceUnavailable))?;
+    let mut binding=proof.bind_current_process_history_client().map_err(|_|fail(SourceUnavailable))?;
+    let facts=owner.current_identity(store).map_err(|_|fail(CustodyChanged))?;
+    if owner.observe_current_writer_identity(writer).map_err(|_|fail(CustodyChanged))?!=*facts {
+        return Err(fail(CustodyChanged));
+    }
+    account_current(writer,facts.user_id(),SelectedIngressAccount::Sms).map_err(|_|fail(CustodyChanged))?;
+    let observed=binding.read_current_history(timezone).map_err(|_|fail(ObservationFailed))?;
+    let selected=observed.page.incoming_selection(observed.cursor.raw.as_deref()).map_err(|_|fail(UnsupportedObservation))?;
+    let rows:Vec<_>=selected.rows.iter().map(|row|CompleteTextIngressRow {
+        message:InboundMessageRow{message_id:row.message_id,peer_id:row.sender,sender:row.sender,body:row.body,
+            direction:"incoming",received_at:row.received_at,sender_is_bot:false,edited_at:None,
+            provider_read:row.provider_read,provider_reply_to:"",provider_thread_id:"",reconciliation:row.reconciliation,
+            attachments_present:false},
+        sender_name:"",conversation_title:"",conversation_kind:"direct",attachments:&[],
+    }).collect();
+    if rows.is_empty(){result.empty_pages=1;}
+    let mut tx=writer.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_|fail(IngressUnavailable))?;
+    let mut custody_changed=false;
+    let staged=stage_complete_text_page(&mut tx,store,owner,SelectedIngressAccount::Sms,&rows,
+        SelectedPageCursor::Sms{prior:observed.cursor.raw.as_deref(),page:&observed.page},
+        |db|{
+            if observed.binding.recheck_history_proof().is_err() ||
+                observe_cursor(&observed.binding.proof).ok().map(|cursor|cursor.raw)!=Some(observed.cursor.raw.clone()) ||
+                account_current(db,facts.user_id(),SelectedIngressAccount::Sms).is_err(){
+                custody_changed=true;
+                return Err(InboundWriteError::Scope);
+            }
+            Ok(())
+        });
+    let staged=match staged{
+        Ok(staged)=>staged,
+        Err(_)=>{
+            tx.rollback().map_err(|_|fail(CommitOrReadbackFailed))?;
+            return Err(fail(if custody_changed{CustodyChanged}else{IngressUnavailable}));
+        }
+    };
+    tx.commit().map_err(|_|fail(CommitOrReadbackFailed))?;
+    let durable=staged.verify_committed(writer,store,owner,SelectedIngressAccount::Sms,|db|{
+        observed.binding.recheck_history_proof().map_err(|_|InboundWriteError::Readback)?;
+        account_current(db,facts.user_id(),SelectedIngressAccount::Sms).map_err(|_|InboundWriteError::Readback)?;
+        if observe_cursor(&observed.binding.proof).map_err(|_|InboundWriteError::Readback)?.raw.as_deref()!=Some(selected.cursor.as_str()){
+            return Err(InboundWriteError::Readback);
+        }
+        Ok(())
+    }).map_err(|_|fail(CommitOrReadbackFailed))?;
+    result.record_durable(durable);
+    Ok(result)
 }
 
 #[cfg(test)]

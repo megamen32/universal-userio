@@ -28,11 +28,12 @@ fn freeze(s: &ReadStore) {
     s.connection.execute_batch("PRAGMA query_only=ON").unwrap();
 }
 #[test]
-fn selects_exact_first_native_category_only_same_owner_and_store() {
+fn selects_exact_unique_read_native_category_only_same_owner_and_store() {
     let s = store();
     put(&s, "fictional", "a-apk", 1, "sms-agent:fixture");
     put(&s, "fictional", "b-native", 1, "sms-native:default");
     put(&s, "fictional", "c-native", 1, "sms-native:default");
+    s.connection.execute("UPDATE provider_accounts SET can_read=0 WHERE id='c-native'",[]).unwrap();
     put(&s, "other", "a-native", 1, "sms-native:default");
     freeze(&s);
     let owner = AdmittedOwner::from_admission("fictional").unwrap();
@@ -85,4 +86,14 @@ fn rejects_writable_wrong_category_read_disabled_and_duplicate() {
     assert!(wrong
         .observe_registered_native_sms_account(&owner, &row("native"))
         .is_err());
+}
+
+#[test]
+fn rejects_distinct_ambiguous_readable_native_accounts(){
+    let s=store();
+    put(&s,"fictional","a-native",1,"sms-native:default");
+    put(&s,"fictional","b-native",1,"sms-native:default");
+    freeze(&s);
+    let owner=AdmittedOwner::from_admission("fictional").unwrap();
+    assert!(matches!(s.observe_registered_native_sms_account(&owner,&row("a-native")),Err(RegisteredNativeSmsError::AmbiguousAccount)));
 }
