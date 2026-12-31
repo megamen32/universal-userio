@@ -57,6 +57,9 @@ pub(super) fn public_help_page(path: &str) -> Option<&'static [u8]> {
         "/connect-mcp" => {
             Some(include_bytes!("../../../src/universal_userio/static/connect-mcp.html"))
         }
+        "/connect-phone" => {
+            Some(include_bytes!("../../../src/universal_userio/static/connect-phone.html"))
+        }
         _ => None,
     }
 }
