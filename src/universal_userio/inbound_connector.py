@@ -90,6 +90,8 @@ class VoiceRetryQueue:
         self._max_attempts = max_attempts
         self._items = {}
         self._lock = threading.Condition()
+        self._stop = threading.Event()
+        self._worker = None
         if store is not None:
             with store._lock:
                 with store._connection:
@@ -103,7 +105,20 @@ class VoiceRetryQueue:
                         store._connection.execute(
                             "ALTER TABLE voice_transcription_retries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         if start_worker:
-            threading.Thread(target=self._run, name="userio-voice-retry", daemon=True).start()
+            self.start_background()
+
+    def start_background(self):
+        if self._worker is None or not self._worker.is_alive():
+            self._stop.clear()
+            self._worker = threading.Thread(
+                target=self._run, name="userio-voice-retry", daemon=True)
+            self._worker.start()
+        return self
+
+    def close(self):
+        self._stop.set()
+        if self._worker is not None:
+            self._worker.join(timeout=2)
 
     @property
     def pending(self):
@@ -179,9 +194,9 @@ class VoiceRetryQueue:
         return succeeded
 
     def _run(self):
-        while True:
+        while not self._stop.is_set():
             if not self.retry_once():
-                time.sleep(0.25)
+                self._stop.wait(0.25)
 
 
 
@@ -198,7 +213,10 @@ def _retry_voice_record(service, record):
 def _voice_retry_queue(service):
     queue = getattr(service, 'voice_retry_queue', None)
     if queue is None:
-        queue = VoiceRetryQueue(service._store, lambda record: _retry_voice_record(service, record), start_worker=True)
+        # Seven retries at an exponential 30-second delay span more than an hour.
+        queue = VoiceRetryQueue(
+            service._store, lambda record: _retry_voice_record(service, record),
+            retry_delay=30.0, max_attempts=8)
         service.voice_retry_queue = queue
     return queue
 

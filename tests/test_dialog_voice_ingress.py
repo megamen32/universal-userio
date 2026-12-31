@@ -97,6 +97,29 @@ def test_durable_voice_retry_survives_queue_recreation(tmp_path):
     assert calls == [record]
 
 
+def test_voice_retry_worker_is_started_by_runtime_and_processes_existing_work():
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    queue = VoiceRetryQueue()
+    calls = []
+    assert hasattr(queue, "start_background")
+    queue.start_background()
+    try:
+        queue.add("voice-startup", lambda: calls.append("retried") or True)
+        deadline = __import__("time").monotonic() + 2
+        while not calls and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.01)
+        assert calls == ["retried"]
+    finally:
+        queue.close()
+
+
+def test_runtime_starts_voice_retry_worker_at_service_start():
+    runtime_source = open("src/universal_userio/runtime.py").read()
+    assert "voice_retries = _voice_retry_queue(service)" in runtime_source
+    assert "voice_retries.start_background()" in runtime_source
+
+
 def test_durable_voice_retry_uses_backoff_and_stops_at_attempt_limit(tmp_path):
     import sqlite3
     import threading

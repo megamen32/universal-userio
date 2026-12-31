@@ -358,6 +358,9 @@ def main() -> None:
     )
 
     inflight = InFlight()
+    from .inbound_connector import _voice_retry_queue
+    voice_retries = _voice_retry_queue(service)
+    voice_retries.start_background()
 
     class UserIOHTTPServer(ThreadingHTTPServer):
         # The socketserver default listen backlog is 5. Under a burst of
@@ -438,6 +441,7 @@ def main() -> None:
             logging.getLogger(__name__).warning(
                 "userio stop: %d request(s) still running after drain; sends stay unknown", abandoned)
         database_warmup.close()
+        voice_retries.close()
         webhook_delivery.close()
         telegram_delivery_reconciliation.close()
         connected_poller.stop.set()
