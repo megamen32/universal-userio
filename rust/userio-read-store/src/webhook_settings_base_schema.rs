@@ -131,3 +131,7 @@ pub(crate) fn stage_webhook_settings_base(
 #[cfg(test)]
 #[path = "webhook_settings_base_schema_tests.rs"]
 mod tests;
+
+// Existing owner-bound display status; no secret reference or delivery.
+#[path = "webhook_status_read.rs"]
+mod status_read;
