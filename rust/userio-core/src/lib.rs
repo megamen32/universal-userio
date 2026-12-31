@@ -67,6 +67,7 @@ pub mod ascii_compare;
 // Unactivated inbound configured-credential match and route contract.
 #[allow(dead_code)]
 mod inbound_auth_contract;
+mod telegram_replay_version;
 pub mod contact_projection;
 mod context_budget;
 mod draft_formatting;
