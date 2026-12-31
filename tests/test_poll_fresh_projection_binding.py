@@ -37,7 +37,7 @@ def load_entry(clock):
     return env["refresh_history"]
 
 
-def run_page(*, selected=True, alter=None, reply=None, shape_reply=None):
+def run_page(*, selected=True, alter=None, reply=None, shape_reply=None, alter_page=None, header_reply=None):
     events = []
     calls = []
     imported = []
@@ -47,12 +47,23 @@ def run_page(*, selected=True, alter=None, reply=None, shape_reply=None):
         alter(row)
     page = {"messages": [row], "next_cursor": "", "partial": True,
             "more_stored": False, "page_limit": 1}
+    if alter_page:
+        alter_page(page)
 
     def evaluate(raw):
         request = json.loads(raw)
         op, payload = request["operation"], request["input"]
         calls.append((op,payload))
-        if op == "history.validate_refresh_identities":
+        if op == "history.validate_refresh_header_shape":
+            result = {"valid": (
+                isinstance(payload["message_count"], int) and 0 <= payload["message_count"] <= payload["limit"]
+                and isinstance(payload["cursor_chars"], int) and 0 <= payload["cursor_chars"] <= 1024
+                and type(payload["partial"]) is bool and type(payload["more_stored"]) is bool
+                and type(payload["page_limit"]) is int and 1 <= payload["page_limit"] <= payload["limit"]
+                and payload["message_count"] <= payload["page_limit"])}
+            if header_reply is not None:
+                result = header_reply
+        elif op == "history.validate_refresh_identities":
             result = {"valid": True}
         elif op == "history.validate_refresh_item_shape":
             result = {"valid": all(payload["source"].get(k) == v for k,v in payload["scope"].items())
@@ -132,7 +143,7 @@ def test_foreign_account_never_reaches_poll_projection():
     result, failure, _, calls, imported, _ = run_page(
         alter=lambda row: row["source"].update(account_ref="foreign-account"))
     assert result is None and failure == "invalid_provider_history"
-    assert [op for op, _ in calls] == ["history.validate_refresh_identities"]
+    assert [op for op, _ in calls] == ["history.validate_refresh_header_shape", "history.validate_refresh_identities"]
     assert not imported
 
 
@@ -140,7 +151,7 @@ def test_missing_poll_is_not_a_zero_observation():
     result, failure, _, calls, imported, _ = run_page(alter=lambda row: row.pop("poll"))
     assert failure is None and "poll" not in result["messages"][0]
     assert [op for op, _ in calls] == [
-        "history.validate_refresh_identities", "history.validate_refresh_item_shape"]
+        "history.validate_refresh_header_shape", "history.validate_refresh_identities", "history.validate_refresh_item_shape"]
     assert len(imported) == 1
 
 
@@ -148,9 +159,9 @@ def test_selected_ordinary_telegram_shape_bridge_keeps_content_out_of_metadata_b
     result, failure, _, calls, imported, row = run_page()
     assert failure is None and result["messages"][0]["poll"] == POLL and len(imported) == 1
     assert [op for op, _ in calls] == [
-        "history.validate_refresh_identities", "history.validate_refresh_item_shape",
+        "history.validate_refresh_header_shape", "history.validate_refresh_identities", "history.validate_refresh_item_shape",
         "history.project_poll_observation"]
-    shape = calls[1][1]
+    shape = calls[2][1]
     assert shape == {
         "scope": {k: SOURCE[k] for k in ("account_ref","conversation_id","peer_id","channel")},
         "source": {**SOURCE,"direction":"incoming"},
@@ -177,7 +188,37 @@ def test_selected_shape_refusal_and_missing_poll_remain_distinct():
         alter=lambda row: row["source"].update(account_ref="foreign-account"),
         shape_reply={"valid": True})
     assert foreign is None and foreign_failure == "invalid_provider_history" and not foreign_imported
-    assert [op for op,_ in foreign_calls] == ["history.validate_refresh_identities"]
+    assert [op for op,_ in foreign_calls] == ["history.validate_refresh_header_shape", "history.validate_refresh_identities"]
     result, failure, _, calls, imported, _ = run_page(alter=lambda row: row.pop("poll"))
     assert failure is None and "poll" not in result["messages"][0] and len(imported) == 1
-    assert [op for op,_ in calls] == ["history.validate_refresh_identities", "history.validate_refresh_item_shape"]
+    assert [op for op,_ in calls] == ["history.validate_refresh_header_shape", "history.validate_refresh_identities", "history.validate_refresh_item_shape"]
+
+def test_selected_page_shape_checks_real_receipt_without_cursor_body_or_rows():
+    result, failure, _, calls, imported, row = run_page(
+        alter_page=lambda page: page.update(next_cursor="secret-fixture-cursor"))
+    assert failure is None and len(imported) == 1
+    assert result["next_cursor"] == "secret-fixture-cursor"
+    assert calls[0] == ("history.validate_refresh_header_shape", {
+        "limit": 1, "message_count": 1, "cursor_chars": 21,
+        "partial": True, "more_stored": False, "page_limit": 1})
+    assert "secret-fixture-cursor" not in json.dumps(calls[0])
+    assert row["text"] not in json.dumps(calls[0])
+    for reply in ({"valid": False}, {"valid": True, "extra": True}, {"valid": 1}):
+        result, failure, _, calls, imported, _ = run_page(header_reply=reply)
+        assert result is None and failure == "invalid_provider_history" and not imported
+        assert [op for op, _ in calls] == ["history.validate_refresh_header_shape"]
+
+@pytest.mark.parametrize("alter", [
+    lambda page: page.update(page_limit=True),
+    lambda page: page.update(page_limit=0),
+    lambda page: page.update(next_cursor="x"*1025),
+    lambda page: page.update(messages=None),
+    lambda page: page.update(partial=1),
+    lambda page: page.update(extra=True),
+])
+def test_selected_and_rollback_refuse_malformed_header_before_row_or_import(alter):
+    for selected in (True, False):
+        result, failure, events, calls, imported, _ = run_page(selected=selected, alter_page=alter)
+        assert result is None and failure == "invalid_provider_history" and not imported
+        assert "canonical_projection" not in events
+        assert all(op == "history.validate_refresh_header_shape" for op, _ in calls)

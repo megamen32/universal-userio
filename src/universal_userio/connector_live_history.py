@@ -97,6 +97,21 @@ def _selected_refresh_item_shape(evaluator, account_ref, conv, item):
     })
 
 
+def _selected_refresh_header_shape(evaluator, limit, page, messages):
+    # The connector registry already selected the trusted ordinary provider
+    # path. Only fixed header shape metadata crosses the local pure ABI.
+    next_cursor = page.get('next_cursor')
+    return valid_read(evaluator, 'history.validate_refresh_header_shape', {
+        'limit': limit,
+        'message_count': len(messages) if isinstance(messages, list) else None,
+        'cursor_chars': len(next_cursor) if isinstance(next_cursor, str) else None,
+        'partial': page['partial'] if type(page['partial']) is bool else None,
+        'more_stored': page['more_stored'] if type(page['more_stored']) is bool else None,
+        'page_limit': page['page_limit'] if type(page['page_limit']) is int
+            and 0 <= page['page_limit'] <= limit else None,
+    })
+
+
 def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connector=None):
     evaluator = store_read_evaluator(api.store)
     try:
@@ -114,8 +129,15 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
     mirror = connector is not None and getattr(connector, 'mirror_evidence', False) is True
     mirror_fields = {'exhausted','projection_complete','coverage','native_boundary','observed_at','native_fetched','provider_read_acknowledged'}
     expected = {'messages', 'next_cursor', 'partial', 'more_stored', 'page_limit'} | ({'omitted_count'} if relay else mirror_fields if mirror else set())
-    if (set(page) != expected
-            or not isinstance(messages, list) or len(messages) > limit
+    if set(page) != expected:
+        raise ValueError('invalid_provider_history')
+    selected_ordinary = evaluator is not None and conv['source'] == 'telegram' and not relay and not mirror
+    if selected_ordinary:
+        if not _selected_refresh_header_shape(evaluator, limit, page, messages):
+            raise ValueError('invalid_provider_history')
+    # REMOVE_AFTER 2027-03-31: retain the unselected and extended evidence
+    # header path until their native parity and caller binding are proven.
+    elif (not isinstance(messages, list) or len(messages) > limit
             or not isinstance(page.get('next_cursor'), str) or len(page['next_cursor']) > 1024
             or type(page.get('partial')) is not bool or type(page.get('more_stored')) is not bool
             or type(page.get('page_limit')) is not int or not 1 <= page['page_limit'] <= limit
@@ -156,7 +178,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
                 or not isinstance(mid, str) or not mid or len(mid) > 512
                 or not isinstance(provider_id, str) or not provider_id or len(provider_id) > 256):
             raise ValueError('invalid_provider_history')
-        if evaluator is not None and conv['source'] == 'telegram' and not relay and not mirror:
+        if selected_ordinary:
             if not _selected_refresh_item_shape(evaluator, account_ref, conv, item):
                 raise ValueError('invalid_provider_history')
         # REMOVE_AFTER 2027-03-31: retain unselected and other-channel row
@@ -181,7 +203,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'provider_reply_to':source.get('reply_to_provider_message_id') or ''})
         if normalized['source']['provider_message_id'] != provider_id:
             raise ValueError('invalid_provider_history')
-        if evaluator is not None and conv['source'] == 'telegram' and not relay and not mirror and 'poll' in item:
+        if selected_ordinary and 'poll' in item:
             # The existing admitted registry and canonical message projection
             # have checked these coordinates. Only the aggregate and the
             # relevant coordinates cross the pure local ABI. This neither

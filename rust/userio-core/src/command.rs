@@ -142,6 +142,10 @@ pub fn execute_pure(request: &Value) -> Value {
             }
             json!({"valid":read_contract::unique_live_history_ids(&input["identities"])})
         }
+        Some("history.validate_refresh_header_shape") => match crate::live_history_header::evaluate_provider_shape(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("history.validate_refresh_item_shape") => match crate::live_history_identity_plan::row_shape::evaluate(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

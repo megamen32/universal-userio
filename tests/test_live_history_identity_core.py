@@ -107,6 +107,11 @@ def test_selected_history_identity_rejects_page_without_fallback(tmp_path, monke
             seed_calls.append(request['input'])
             return json.dumps({'version':1,'request_id':request['request_id'],'ok':True,
                 'result':{'conversation_key':f'telegram:{ACCOUNT}:{PEER}'}}).encode()
+        if request['operation'] == 'history.validate_refresh_header_shape':
+            assert request['input'] == {'limit': 2, 'message_count': 2, 'cursor_chars': 0,
+                'partial': True, 'more_stored': False, 'page_limit': 2}
+            return json.dumps({'version':1,'request_id':request['request_id'],'ok':True,
+                'result':{'valid':True}}).encode()
         assert request['operation'] == 'history.validate_refresh_identities'
         seen.append(request['input'])
         result = {'valid':unique_live_history_ids(request['input']['identities'])}

@@ -202,3 +202,19 @@ fn exact_live_history_item_shape_dispatch_keeps_only_validity() {
     request["input"]["raw_body"]=json!("fictional");
     assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_request");
 }
+
+#[test]
+fn live_history_provider_header_shape_v1() {
+    let mut request = json!({"version":1,"request_id":"header-shape","operation":"history.validate_refresh_header_shape",
+        "input":{"limit":2,"message_count":2,"cursor_chars":1024,"partial":false,"more_stored":true,"page_limit":2}});
+    assert_eq!(command::execute_pure(&request)["result"], json!({"valid":true}));
+    for (field, invalid) in [("message_count",json!(3)),("cursor_chars",json!(1025)),
+        ("page_limit",json!(true)),("page_limit",json!(0)),("partial",json!(1)),
+        ("more_stored",json!(null))] {
+        let mut malformed = request.clone();
+        malformed["input"][field] = invalid;
+        assert_eq!(command::execute_pure(&malformed)["result"], json!({"valid":false}), "{field}");
+    }
+    request["input"]["raw_cursor"] = json!("fixture");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
+}
