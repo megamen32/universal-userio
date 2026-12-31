@@ -41,6 +41,9 @@ mod legacy_conversation_kind_proposal;
 mod historical_key_retained_projection;
 mod accounts;
 mod conversation_identity;
+// Local-only mutation; awaits the exact operation-admitted writable runtime.
+#[allow(dead_code)]
+mod conversation_delete_local;
 mod conversations;
 // Private existing secretary stored job read; no service admission or dispatch.
 #[allow(dead_code)]
