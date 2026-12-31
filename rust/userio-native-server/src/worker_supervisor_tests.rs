@@ -135,7 +135,7 @@ fn bounded_pending_group_keeps_primary_and_never_resends() {
 #[test]
 fn unresolved_secondary_initial_reservation_holds_primary_until_caller_resolves() {
     let (mut supervisor, state) = supervisor();
-    assert!(supervisor.reserve_initial("not-started").is_ok());
+    let ticket = supervisor.reserve_initial("not-started").unwrap();
     state.borrow_mut().exits.extend([
         ("ingress", (seconds(1), true)),
         ("dispatcher", (seconds(1), true)),
@@ -160,7 +160,7 @@ fn unresolved_secondary_initial_reservation_holds_primary_until_caller_resolves(
     // The caller has proved that the reservation produced no live child
     // (or independently reaped a returned handle). Only now is the
     // supervisor allowed to reach the primary worker's stop window.
-    supervisor.resolve_initial_failure("not-started").unwrap();
+    supervisor.resolve_initial_failure(&ticket).unwrap();
     let final_report = supervisor.stop().unwrap();
     assert!(final_report.complete());
     assert!(final_report.clean());

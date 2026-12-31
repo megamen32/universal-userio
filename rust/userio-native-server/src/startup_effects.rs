@@ -7,8 +7,8 @@
 use crate::{
     owned_child::{ChildAttachError, OwnedChild},
     worker_lifecycle::{
-        OwnedWorkerHandle, RegistrationError, RejectedWorker, ReplacementTicket, StopClock,
-        StopOutcome, WorkerGeneration, WorkerStatus, WorkerSupervisor,
+        InitialTicket, OwnedWorkerHandle, RegistrationError, RejectedWorker, ReplacementTicket,
+        StopClock, StopOutcome, WorkerGeneration, WorkerStatus, WorkerSupervisor,
     },
 };
 use serde_json::Value;
@@ -171,8 +171,101 @@ fn launch_telegram(
     OwnedChild::attach(child).map_err(LaunchError::Unattached)
 }
 
+pub(crate) enum StartReservation {
+    Initial(InitialTicket),
+    Replacement(ReplacementTicket),
+}
+
+impl StartReservation {
+    fn resolve<H: OwnedWorkerHandle, C: StopClock>(
+        &self,
+        supervisor: &mut WorkerSupervisor<H, C>,
+    ) -> Result<(), RegistrationError> {
+        match self {
+            Self::Initial(ticket) => supervisor.resolve_initial_failure(ticket),
+            Self::Replacement(ticket) => supervisor.cancel_replacement(ticket),
+        }
+    }
+}
+
+/// A failed pidfd attachment leaves the exact original child with the
+/// caller. Only a terminal wait result may resolve the matching reservation.
+/// Never signal this unverified child or retry a launch through this object.
+#[must_use]
+pub(crate) struct PendingUnattached<U> {
+    child: Option<U>,
+    reservation: StartReservation,
+    terminal: Option<bool>,
+    resolved: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CleanupState {
+    Pending,
+    Reaped { success: bool },
+    AlreadyResolved { success: bool },
+}
+
+#[derive(Debug)]
+pub(crate) enum CleanupError {
+    Reap(io::Error),
+    Reservation(RegistrationError),
+}
+
+impl<U> PendingUnattached<U> {
+    fn reconcile_with<H: OwnedWorkerHandle, C: StopClock>(
+        &mut self,
+        supervisor: &mut WorkerSupervisor<H, C>,
+        wait: impl FnOnce(&mut U) -> io::Result<Option<bool>>,
+    ) -> Result<CleanupState, CleanupError> {
+        if self.terminal.is_none() {
+            let child = self.child.as_mut().expect("unreaped child retained");
+            self.terminal = wait(child).map_err(CleanupError::Reap)?;
+        }
+        let Some(success) = self.terminal else {
+            return Ok(CleanupState::Pending);
+        };
+        if self.resolved {
+            // Cached receipt for the original resolution, never a new proof
+            // about the supplied supervisor.
+            return Ok(CleanupState::AlreadyResolved { success });
+        }
+        // Terminal observation is cached, but ownership/reservation are
+        // held if the caller supplied the wrong supervisor or slot.
+        self.reservation
+            .resolve(supervisor)
+            .map_err(CleanupError::Reservation)?;
+        self.resolved = true;
+        drop(self.child.take());
+        Ok(CleanupState::Reaped { success })
+    }
+}
+
+impl PendingUnattached<ChildAttachError> {
+    /// Preserve the original attachment error for the owning caller's report.
+    /// No access to the child handle is exposed by this accessor.
+    pub(crate) fn attachment_error(&self) -> Option<&io::Error> {
+        self.child.as_ref().map(|owned| &owned.error)
+    }
+}
+
+/// Real nonblocking cleanup of the exact owned Child returned by attachment
+/// failure. No pidfd/kill fallback, raw PID, process launch, or external
+/// selection. Pending preserves the reservation and therefore core custody.
+pub(crate) fn reconcile_unattached<C: StopClock>(
+    supervisor: &mut WorkerSupervisor<OwnedChild, C>,
+    pending: &mut PendingUnattached<ChildAttachError>,
+) -> Result<CleanupState, CleanupError> {
+    pending.reconcile_with(supervisor, |owned| {
+        owned
+            .child
+            .try_wait()
+            .map(|status| status.map(|value| value.success()))
+    })
+}
+
 /// A failed spawn has no child; an attachment/adoption failure retains the
-/// actual returned handle and pending reservation until the caller reaps it.
+/// actual returned handle and pending reservation until confirmed terminal.
 pub(crate) enum StartError<H, U> {
     Config(&'static str),
     Registration(RegistrationError),
@@ -180,15 +273,12 @@ pub(crate) enum StartError<H, U> {
     Resolution {
         cause: io::Error,
         reason: RegistrationError,
-        ticket: Option<ReplacementTicket>,
+        reservation: StartReservation,
     },
-    Unattached {
-        child: U,
-        ticket: Option<ReplacementTicket>,
-    },
+    Unattached(PendingUnattached<U>),
     Rejected {
         worker: RejectedWorker<H>,
-        ticket: Option<ReplacementTicket>,
+        reservation: StartReservation,
     },
 }
 
@@ -285,35 +375,38 @@ fn start_with<H: OwnedWorkerHandle, C: StopClock, U>(
     generation: Option<&WorkerGeneration>,
     launch: impl FnOnce(&TelegramProcessSpec) -> Result<H, LaunchError<U>>,
 ) -> Result<(), StartError<H, U>> {
-    let ticket = match generation {
-        Some(generation) => Some(
+    let reservation = match generation {
+        Some(generation) => StartReservation::Replacement(
             supervisor
                 .reserve_replacement(ID, generation)
                 .map_err(StartError::Registration)?,
         ),
-        None => {
+        None => StartReservation::Initial(
             supervisor
                 .reserve_initial(ID)
-                .map_err(StartError::Registration)?;
-            None
-        }
+                .map_err(StartError::Registration)?,
+        ),
     };
     match launch(spec) {
         Ok(handle) => {
-            let registered = match &ticket {
-                Some(ticket) => supervisor.register_replacement(ticket, handle),
-                None => supervisor.register_reserved_initial(ID, handle),
+            let registered = match &reservation {
+                StartReservation::Replacement(ticket) => {
+                    supervisor.register_replacement(ticket, handle)
+                }
+                StartReservation::Initial(ticket) => {
+                    supervisor.register_reserved_initial(ticket, handle)
+                }
             };
             registered.map_err(|worker| {
                 supervisor.request_shutdown();
-                StartError::Rejected { worker, ticket }
+                StartError::Rejected {
+                    worker,
+                    reservation,
+                }
             })
         }
         Err(LaunchError::Spawn(cause)) => {
-            let resolved = match &ticket {
-                Some(ticket) => supervisor.cancel_replacement(ticket),
-                None => supervisor.resolve_initial_failure(ID),
-            };
+            let resolved = reservation.resolve(supervisor);
             // Legacy initial/restart start error raises and enters shutdown.
             supervisor.request_shutdown();
             match resolved {
@@ -321,7 +414,7 @@ fn start_with<H: OwnedWorkerHandle, C: StopClock, U>(
                 Err(reason) => Err(StartError::Resolution {
                     cause,
                     reason,
-                    ticket,
+                    reservation,
                 }),
             }
         }
@@ -329,7 +422,12 @@ fn start_with<H: OwnedWorkerHandle, C: StopClock, U>(
             supervisor.request_shutdown();
             // The returned child is still owned by the caller; never mark
             // this startup resolved until actual reap.
-            Err(StartError::Unattached { child, ticket })
+            Err(StartError::Unattached(PendingUnattached {
+                child: Some(child),
+                reservation,
+                terminal: None,
+                resolved: false,
+            }))
         }
     }
 }

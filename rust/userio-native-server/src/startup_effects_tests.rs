@@ -220,12 +220,12 @@ fn uncertain_worker_reconciliation_cannot_launch_a_new_generation() {
     let forbidden = |_: &TelegramProcessSpec| -> Result<Fake, LaunchError<()>> {
         panic!("uncertain ownership must not launch")
     };
-    assert!(supervisor.reserve_initial(ID).is_ok());
+    let ticket = supervisor.reserve_initial(ID).unwrap();
     assert!(matches!(
         poll_configured_with(&mut supervisor, Some(&spec), forbidden),
         Err(TickError::Unresolved)
     ));
-    assert!(supervisor.resolve_initial_failure(ID).is_ok());
+    assert!(supervisor.resolve_initial_failure(&ticket).is_ok());
     assert!(start_with(&mut supervisor, &spec, None, |_| {
         Ok::<_, LaunchError<()>>(Fake(first.clone()))
     })
@@ -329,11 +329,7 @@ fn attachment_failure_retains_owned_handle_and_initial_pending() {
     let failure = start_with(&mut supervisor, &spec(), None, |_| {
         Err::<Fake, _>(LaunchError::Unattached(Fake(state.clone())))
     });
-    let Err(StartError::Unattached {
-        child: mut owned,
-        ticket: None,
-    }) = failure
-    else {
+    let Err(StartError::Unattached(mut pending)) = failure else {
         panic!("must retain unattached owned handle")
     };
     let report = supervisor.stop().unwrap();
@@ -341,11 +337,32 @@ fn attachment_failure_retains_owned_handle_and_initial_pending() {
     assert!(!report.clean());
     assert!(report.workers[0].initial_start_pending);
     assert_eq!(state.dropped.get(), 0);
-    // Caller reconciles the returned child, then resolves the reservation.
+    assert_eq!(
+        pending
+            .reconcile_with(&mut supervisor, Fake::try_reap)
+            .unwrap(),
+        CleanupState::Pending
+    );
+    state.reap_error.set(true);
+    assert!(matches!(
+        pending.reconcile_with(&mut supervisor, Fake::try_reap),
+        Err(CleanupError::Reap(_))
+    ));
+    assert!(supervisor.report().workers[0].initial_start_pending);
+    state.reap_error.set(false);
     state.exit.set(Some(false));
-    assert_eq!(owned.try_reap().unwrap(), Some(false));
-    drop(owned);
-    supervisor.resolve_initial_failure(ID).unwrap();
+    assert_eq!(
+        pending
+            .reconcile_with(&mut supervisor, Fake::try_reap)
+            .unwrap(),
+        CleanupState::Reaped { success: false }
+    );
+    assert_eq!(
+        pending
+            .reconcile_with(&mut supervisor, |_| panic!("never re-reap"))
+            .unwrap(),
+        CleanupState::AlreadyResolved { success: false }
+    );
     assert!(supervisor.stop().unwrap().complete());
     assert_eq!(state.dropped.get(), 1);
 }
@@ -367,19 +384,57 @@ fn attachment_failure_during_restart_retains_exact_reservation() {
     let failure = start_with(&mut supervisor, &spec, Some(&prior), |_| {
         Err::<Fake, _>(LaunchError::Unattached(Fake(state.clone())))
     });
-    let Err(StartError::Unattached {
-        child: mut owned,
-        ticket: Some(ticket),
-    }) = failure
-    else {
-        panic!("must retain owned handle and exact ticket")
+    let Err(StartError::Unattached(mut pending)) = failure else {
+        panic!("must retain unattached owned handle and exact ticket")
     };
     assert_eq!(generation(&supervisor), prior);
     assert!(!supervisor.stop().unwrap().complete());
     state.exit.set(Some(false));
-    assert_eq!(owned.try_reap().unwrap(), Some(false));
-    drop(owned);
-    supervisor.cancel_replacement(&ticket).unwrap();
+    assert_eq!(
+        pending
+            .reconcile_with(&mut supervisor, Fake::try_reap)
+            .unwrap(),
+        CleanupState::Reaped { success: false }
+    );
     assert!(supervisor.stop().unwrap().complete());
     assert_eq!(state.dropped.get(), 1);
+}
+
+#[test]
+fn reaped_initial_child_cannot_resolve_another_supervisors_same_named_reservation() {
+    let (mut owner, _) = supervisor();
+    let (mut foreign, _) = supervisor();
+    let foreign_ticket = foreign.reserve_initial(ID).unwrap();
+    let state = Rc::new(State::default());
+    let failure = start_with(&mut owner, &spec(), None, |_| {
+        Err::<Fake, _>(LaunchError::Unattached(Fake(state.clone())))
+    });
+    let Err(StartError::Unattached(mut pending)) = failure else {
+        panic!("attachment failure");
+    };
+    state.exit.set(Some(false));
+    assert!(matches!(
+        pending.reconcile_with(&mut foreign, Fake::try_reap),
+        Err(CleanupError::Reservation(RegistrationError::InvalidTicket))
+    ));
+    assert!(foreign.report().workers[0].initial_start_pending);
+    assert!(owner.report().workers[0].initial_start_pending);
+    assert_eq!(state.dropped.get(), 0);
+    assert_eq!(
+        pending
+            .reconcile_with(&mut owner, |_| panic!("terminal already observed"))
+            .unwrap(),
+        CleanupState::Reaped { success: false }
+    );
+    assert_eq!(state.dropped.get(), 1);
+    assert!(!owner.report().workers[0].initial_start_pending);
+    assert!(foreign.report().workers[0].initial_start_pending);
+    assert_eq!(
+        pending
+            .reconcile_with(&mut foreign, |_| panic!("already resolved"))
+            .unwrap(),
+        CleanupState::AlreadyResolved { success: false }
+    );
+    assert!(foreign.report().workers[0].initial_start_pending);
+    foreign.resolve_initial_failure(&foreign_ticket).unwrap();
 }

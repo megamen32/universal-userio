@@ -191,6 +191,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerLifecycle<H, C> {
 
 #[path = "worker_supervisor.rs"]
 mod supervisor;
+pub(crate) use supervisor::InitialTicket;
 pub use supervisor::{
     RegistrationError, RejectedWorker, ReplacementTicket, SupervisorReport, WorkerGeneration,
     WorkerReport, WorkerStatus, WorkerSupervisor,

@@ -111,6 +111,14 @@ pub struct ReplacementTicket {
     next_generation: u64,
 }
 
+/// Exact one-shot reservation for the initial launch. The private allocation
+/// identity prevents another supervisor's same-named slot from resolving it.
+#[must_use]
+pub(crate) struct InitialTicket {
+    id: String,
+    identity: Arc<()>,
+}
+
 struct WorkerSlot<H> {
     id: String,
     lifecycle: Option<WorkerLifecycle<H, ()>>,
@@ -118,7 +126,7 @@ struct WorkerSlot<H> {
     observed_exit: Option<Duration>,
     starts: VecDeque<Duration>,
     pending_attempt: Option<u64>,
-    initial_pending: bool,
+    initial_pending: Option<Arc<()>>,
 }
 
 impl<H: OwnedWorkerHandle> WorkerSlot<H> {
@@ -143,7 +151,7 @@ impl<H: OwnedWorkerHandle> WorkerSlot<H> {
         self.generation = Some(WorkerGeneration::new(number));
         self.observed_exit = None;
         self.pending_attempt = None;
-        self.initial_pending = false;
+        self.initial_pending = None;
     }
 }
 
@@ -201,7 +209,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                     observed_exit: None,
                     starts: VecDeque::new(),
                     pending_attempt: None,
-                    initial_pending: false,
+                    initial_pending: None,
                 })
                 .collect(),
             primary,
@@ -217,7 +225,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
         let reason = if self.stopping {
             RegistrationError::Stopping
         } else if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
-            if slot.initial_pending {
+            if slot.initial_pending.is_some() {
                 return Err(RejectedWorker {
                     reason: RegistrationError::PendingInitial,
                     handle,
@@ -239,7 +247,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
 
     /// Reserve an initial start before the fixed private launch effect.
     /// No arbitrary command or process is accepted here.
-    pub(crate) fn reserve_initial(&mut self, id: &str) -> Result<(), RegistrationError> {
+    pub(crate) fn reserve_initial(&mut self, id: &str) -> Result<InitialTicket, RegistrationError> {
         if self.stopping {
             return Err(RegistrationError::Stopping);
         }
@@ -251,23 +259,32 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
         if slot.lifecycle.is_some() {
             return Err(RegistrationError::AlreadyRegistered);
         }
-        if slot.initial_pending {
+        if slot.initial_pending.is_some() {
             return Err(RegistrationError::PendingInitial);
         }
-        slot.initial_pending = true;
+        let identity = Arc::new(());
+        slot.initial_pending = Some(identity.clone());
         slot.starts.push_back(self.clock.now());
-        Ok(())
+        Ok(InitialTicket {
+            id: id.into(),
+            identity,
+        })
     }
 
     pub(crate) fn register_reserved_initial(
         &mut self,
-        id: &str,
+        ticket: &InitialTicket,
         handle: H,
     ) -> Result<(), RejectedWorker<H>> {
         let reason = if self.stopping {
             RegistrationError::Stopping
-        } else if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) {
-            if slot.initial_pending && slot.lifecycle.is_none() {
+        } else if let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == ticket.id) {
+            if slot
+                .initial_pending
+                .as_ref()
+                .is_some_and(|identity| Arc::ptr_eq(identity, &ticket.identity))
+                && slot.lifecycle.is_none()
+            {
                 slot.install(handle, 1);
                 return Ok(());
             }
@@ -280,16 +297,23 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
 
     /// The caller resolves only a failed launch with no child, or an already
     /// reaped child returned by attachment/adoption failure.
-    pub(crate) fn resolve_initial_failure(&mut self, id: &str) -> Result<(), RegistrationError> {
+    pub(crate) fn resolve_initial_failure(
+        &mut self,
+        ticket: &InitialTicket,
+    ) -> Result<(), RegistrationError> {
         let slot = self
             .slots
             .iter_mut()
-            .find(|slot| slot.id == id)
+            .find(|slot| slot.id == ticket.id)
             .ok_or(RegistrationError::UnknownWorker)?;
-        if !slot.initial_pending {
+        if !slot
+            .initial_pending
+            .as_ref()
+            .is_some_and(|identity| Arc::ptr_eq(identity, &ticket.identity))
+        {
             return Err(RegistrationError::InvalidTicket);
         }
-        slot.initial_pending = false;
+        slot.initial_pending = None;
         Ok(())
     }
 
@@ -417,7 +441,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                     id: slot.id.clone(),
                     generation: slot.generation.clone(),
                     replacement_pending: slot.pending_attempt.is_some(),
-                    initial_start_pending: slot.initial_pending,
+                    initial_start_pending: slot.initial_pending.is_some(),
                     status: slot
                         .lifecycle
                         .as_ref()
@@ -484,7 +508,7 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
                 // still own a child outside this supervisor. Keep the current
                 // stop group until the caller has reconciled that ownership,
                 // even if there is no tracked handle or the prior is reaped.
-                unresolved |= slot.initial_pending || slot.pending_attempt.is_some();
+                unresolved |= slot.initial_pending.is_some() || slot.pending_attempt.is_some();
                 let Some(worker) = slot.lifecycle.as_mut() else {
                     continue;
                 };
