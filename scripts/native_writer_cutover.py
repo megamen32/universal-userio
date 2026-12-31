@@ -89,7 +89,7 @@ MISSING_LIVE_FACTS = (
 )
 
 
-def _container(observation, role):
+def _container(observation, role, *, running=True):
     if not isinstance(observation, dict) or observation.get("Name") != "/" + role:
         raise RuntimeError("baseline role identity unavailable")
     identity, image = observation.get("Id"), observation.get("Image")
@@ -97,8 +97,11 @@ def _container(observation, role):
         raise RuntimeError("baseline container identity unavailable")
     if not isinstance(image, str) or not image.startswith("sha256:") or not HEX64.fullmatch(image[7:]):
         raise RuntimeError("baseline image identity unavailable")
-    if not isinstance(observation.get("State"), dict) or observation["State"].get("Running") is not True:
-        raise RuntimeError("baseline role was not running")
+    state = observation.get("State")
+    if not isinstance(state, dict) or state.get("Running") is not running:
+        raise RuntimeError("legacy role running state differs")
+    if not running and (state.get("Status") != "exited" or state.get("ExitCode") != 0 or state.get("Pid") != 0):
+        raise RuntimeError("legacy role did not exit cleanly")
     mounts = observation.get("Mounts")
     if not isinstance(mounts, list) or not all(isinstance(m, dict) for m in mounts):
         raise RuntimeError("baseline mount inventory unavailable")
