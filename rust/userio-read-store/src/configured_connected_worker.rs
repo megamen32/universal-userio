@@ -2,7 +2,11 @@
 //! publisher never starts a provider worker while legacy roles are active.
 //! This worker is an internal owned iteration, not deployment activation.
 use super::{
-    configured_connected_poll_source::{ConnectedPollCursor, SelectedEmailSlot, SelectedMaxSlot},
+    configured_connected_poll_source::{
+        ConnectedPollCursor, ConnectedSlotRunReceipt, SelectedEmailSlot, SelectedMaxSlot,
+    },
+    configured_gmail_connected_source::run_selected_gmail_slot,
+    configured_max_poll_source::run_selected_max_slot,
     VerifiedConfiguredOwner,
 };
 use crate::{read_process_startup::trusted_composition::ActivatedPrimaryStage, ReadStore};
@@ -50,6 +54,23 @@ pub(crate) struct ConnectedIteration {
     pub(crate) wait: Duration,
 }
 
+#[derive(Debug)]
+pub(crate) struct ConnectedIterationFailure {
+    pub(crate) reason: &'static str,
+    pub(crate) verified: ConnectedSlotRunReceipt,
+}
+
+fn combine_verified(total: &mut ConnectedSlotRunReceipt, partial: ConnectedSlotRunReceipt) {
+    // All values originate in bounded selected provider pages. No pending
+    // transactions or inferred provider successes enter this receipt.
+    total.durable_pages += partial.durable_pages;
+    total.inserted += partial.inserted;
+    total.existing += partial.existing;
+    total.metadata_changed += partial.metadata_changed;
+    total.cursor_changes += partial.cursor_changes;
+    total.empty_pages += partial.empty_pages;
+}
+
 #[derive(Default)]
 pub(crate) struct ConnectedPollWorker {
     cursor: ConnectedPollCursor,
@@ -57,6 +78,40 @@ pub(crate) struct ConnectedPollWorker {
     poisoned: bool,
 }
 impl ConnectedPollWorker {
+    /// Actual selected provider effects. The operator's future exclusive-role
+    /// runner supplies the activated owner/store and monotonic clock. The
+    /// ordinary stage-only listener intentionally never invokes this method.
+    pub(crate) fn iteration(
+        &mut self,
+        primary: &mut ActivatedPrimaryStage,
+        clock: impl FnMut() -> f64,
+    ) -> Result<(ConnectedIteration, ConnectedSlotRunReceipt), ConnectedIterationFailure> {
+        let mut verified = ConnectedSlotRunReceipt::default();
+        let result = self.iteration_with(primary, clock, |store, owner, slot, writer| {
+            let effect = match slot {
+                SelectedSlot::Max(slot) => run_selected_max_slot(store, owner, slot, writer),
+                SelectedSlot::Gmail(slot) => run_selected_gmail_slot(store, owner, slot, writer),
+            };
+            match effect {
+                Ok(receipt) => {
+                    combine_verified(&mut verified, receipt);
+                    SlotOutcome::Completed
+                }
+                Err(failure) => {
+                    combine_verified(&mut verified, failure.verified);
+                    if failure.reason.fatal() {
+                        SlotOutcome::Fatal
+                    } else {
+                        SlotOutcome::Failed
+                    }
+                }
+            }
+        });
+        result
+            .map(|summary| (summary, verified))
+            .map_err(|reason| ConnectedIterationFailure { reason, verified })
+    }
+
     // At most the existing 16 positions per iteration. The actual held
     // writer is serialized; never issue parallel SQLite writer operations.
     pub(crate) fn iteration_with(
