@@ -546,3 +546,27 @@ def test_selected_native_provider_and_recording_callers_have_revision_provenance
         with patch.object(container_release, 'output', return_value='\n'.join((CORE_MARKER, introduced))):
             assert path in container_release.backend_recovery_hash_paths('new', {})
         assert container_release.backend_source_target(path) == '/opt/universal-userio/' + path
+
+
+def test_selected_max_factory_is_packaged_with_exact_dependency_closure():
+    root = "rust/userio-max-adapter/"
+    paths = set(git(ROOT, "ls-files", root + "Cargo.toml", root + "Cargo.lock", root + "src").splitlines())
+    assert paths == set(container_release.BACKEND_NATIVE_MAX_HASH_PATHS)
+    marker = runtime_release.NATIVE_MAX_FACTORY_MARKER
+    assert marker in container_release.BACKEND_NATIVE_SERVER_HASH_PATHS
+    for path in paths:
+        assert runtime_release.native_max_source(path)
+        assert runtime_release.native_server_source(path)
+        assert container_release.BACKEND_EXISTING_HASH_GATES[path] == marker
+        assert select_image_targets.select([path]) == ("backend", "voice", "native-server")
+        assert container_release.backend_source_target(path) == "/opt/universal-userio/native-core-source/" + path
+    assert not runtime_release.native_max_source(root + "tests/max_web_v10_wire.rs")
+    with patch.object(container_release, "output", return_value="\n".join([MARKER, *sorted(paths)])):
+        assert not paths.intersection(container_release.backend_recovery_hash_paths("old", {}))
+    with patch.object(container_release, "output", return_value="\n".join([MARKER, marker, *sorted(paths)])):
+        assert paths <= set(container_release.backend_recovery_hash_paths("new", {}))
+    docker = (ROOT / "Dockerfile").read_text()
+    assert "COPY rust/userio-max-adapter/src /userio-max-adapter/src" in docker
+    assert docker.count("COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-max-adapter/src") == 2
+    assert "--features audited-writer-sqlite,configured-metadata-transport,max-native-provider-config" in docker
+    assert "native-core-source/rust/userio-max-adapter /opt/userio-telegram-grammers -type f" in docker
