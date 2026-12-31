@@ -1,6 +1,6 @@
 //! Exact currently shipped public asset graph and verified staged app shell.
 //! The existing static sources are embedded, never opened from request paths.
-use super::{raw_http_head::RawRequestHead, NativeReadReply, NativeWebSessionReply};
+use super::{raw_http_head::RawRequestHead, frontend_routes::{public_page, LANDING}, NativeReadReply, NativeWebSessionReply};
 use crate::{
     auth_startup_config::SelectedAuthStartup, configured_auth_match::ProxyRouteEligibility,
     ReadStore,
@@ -18,7 +18,6 @@ macro_rules! web_asset {
     };
 }
 const INDEX: &[u8] = web_asset!("index.html");
-const LANDING: &[u8] = web_asset!("landing.html");
 
 fn public_asset(name: &str) -> Option<(&'static str, &'static [u8])> {
     Some(match name {
@@ -99,8 +98,8 @@ pub(super) fn serve_frontend(
             None => response(404, "not_found"),
         };
     }
-    if path == "/welcome" {
-        return NativeWebSessionReply::Html(LANDING.to_vec());
+    if let Some(page) = public_page(path) {
+        return NativeWebSessionReply::Html(page.to_vec());
     }
     let app = path == "/app" || path.starts_with("/app/");
     if (path != "/" && !app) || !safe_app_path(path) {

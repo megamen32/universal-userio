@@ -213,7 +213,7 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
             } else if (request.method()=="GET" && request.raw_target().split_once('?').map_or(request.raw_target(),|(path,_)|path)=="/login")
                 || (request.method()=="POST" && request.raw_target()=="/auth/logout") {
                 raw_web_session_response(runtime.serve_web_lifecycle_received(request))
-            } else if request.method()=="GET" && request.raw_target().split('?').next().is_some_and(|path|matches!(path,"/"|"/welcome"|"/app")||path.starts_with("/app/")||path.starts_with("/assets/")||path.starts_with("/app-assets/")) {
+            } else if NativeConfiguredMetadataTransport::is_frontend_target(request.method(),request.raw_target()) {
                 raw_web_session_response(runtime.serve_frontend_received(request))
             } else if request.method() == "GET" && request.raw_target() == "/v1/preferences/context" {
                 raw_context_wire_response(runtime.serve_context_wire_received(request))

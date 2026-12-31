@@ -21,6 +21,8 @@ mod web_session_login;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_frontend.rs"]
 mod frontend;
+#[path="native_frontend_routes.rs"]
+mod frontend_routes;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_self_principal.rs"]
 mod self_principal;
@@ -353,6 +355,9 @@ impl NativeConfiguredMetadataTransport {
         }
     }
 
+    pub fn is_frontend_target(method:&str, target:&str)->bool {
+        frontend_routes::selected(method,target)
+    }
     pub fn is_phone_audio_target(raw:&str)->bool{
         #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
         {crate::primary_write_transaction::direct_phone_audio_target(raw).is_some()}
