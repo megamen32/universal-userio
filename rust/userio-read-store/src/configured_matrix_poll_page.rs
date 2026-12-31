@@ -276,6 +276,9 @@ impl<'read, 'a, 'endpoint, 'r, 'owner, 'store>
         })
     }
 }
+#[path = "configured_matrix_poll_ingress.rs"]
+mod ingress;
+
 #[cfg(test)]
 mod tests {
     use super::*;

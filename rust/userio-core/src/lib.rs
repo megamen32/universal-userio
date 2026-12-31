@@ -95,6 +95,7 @@ mod email_read_adapter;
 #[allow(dead_code)]
 mod matrix_adapter_core;
 mod matrix_connected_metadata;
+pub mod matrix_connected_ingress;
 mod matrix_sync_traversal;
 pub mod matrix_bound_gap;
 #[allow(dead_code)]
