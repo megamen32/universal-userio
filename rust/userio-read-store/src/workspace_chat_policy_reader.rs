@@ -354,6 +354,10 @@ pub(crate) mod exclusions;
 #[allow(dead_code)]
 pub(crate) mod claim_log;
 
+#[path = "workspace_claim_transition.rs"]
+#[allow(dead_code)]
+pub(crate) mod claim_transition;
+
 #[cfg(test)]
 mod tests {
     use super::*;
