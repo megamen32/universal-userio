@@ -294,7 +294,7 @@ pub(crate) use private_path_writer::audited_writer_sqlite_compiled_check;
 // Scoped only by the private retained staged WAL transaction. The token is
 // the actual SQLite handle of that already held transaction, never a path.
 std::thread_local! {
-    static STAGED_MIGRATION_HANDLE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static STAGED_MIGRATION_HANDLE: std::cell::Cell<Option<(usize, bool)>> = const { std::cell::Cell::new(None) };
 }
 struct StagedMigrationScope(std::marker::PhantomData<std::rc::Rc<()>>);
 impl Drop for StagedMigrationScope {
@@ -311,13 +311,36 @@ fn begin_staged_migration(tx: &rusqlite::Transaction<'_>) -> Option<StagedMigrat
         if slot.get().is_some() {
             return None;
         }
-        slot.set(Some(handle));
+        slot.set(Some((handle, false)));
         Some(StagedMigrationScope(std::marker::PhantomData))
     })
 }
+impl StagedMigrationScope {
+    fn mark_scalar_owned(&self, db: &rusqlite::Connection) -> bool {
+        if db.is_autocommit() {
+            return false;
+        }
+        let handle = unsafe { db.handle() } as usize;
+        STAGED_MIGRATION_HANDLE.with(|slot| {
+            if slot.get() != Some((handle, false)) {
+                return false;
+            }
+            slot.set(Some((handle, true)));
+            true
+        })
+    }
+}
+pub(crate) fn migration_stage_scalar_owned(db: &rusqlite::Connection) -> bool {
+    !db.is_autocommit()
+        && STAGED_MIGRATION_HANDLE
+            .with(|slot| slot.get() == Some((unsafe { db.handle() } as usize, true)))
+}
 pub(crate) fn migration_stage_file_matches(db: &rusqlite::Connection) -> bool {
     if db.is_autocommit()
-        || !STAGED_MIGRATION_HANDLE.with(|slot| slot.get() == Some(unsafe { db.handle() } as usize))
+        || !STAGED_MIGRATION_HANDLE.with(|slot| {
+            slot.get()
+                .is_some_and(|(handle, _)| handle == unsafe { db.handle() } as usize)
+        })
     {
         return false;
     }

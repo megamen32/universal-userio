@@ -16,6 +16,7 @@ use rusqlite::{Connection, Transaction};
 pub(in super::super) enum StagedRehearsalError {
     StageChanged,
     Snapshot,
+    Scalar,
     Auth(AuthBaseSchemaError),
     Ordinary(OrdinaryBaseObservationError),
 }
@@ -59,10 +60,7 @@ impl StagedWal {
         if schema_catalogue(&self.connection)? != before {
             return Err(Snapshot);
         }
-        let tx = copy
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| Snapshot)?;
-        let result = run_constructor(tx)?;
+        let result = run_scoped_constructor(&mut copy)?;
         check_snapshot_integrity(&copy).map_err(|_| Snapshot)?;
         if schema_catalogue(&copy)? != before || marker(&copy)? != source_marker {
             return Err(Snapshot);
@@ -89,6 +87,34 @@ fn schema_catalogue(
         .map_err(|_| Snapshot)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| Snapshot)
+}
+
+fn run_scoped_constructor(db: &mut Connection) -> Result<IncompletePostBase, StagedRehearsalError> {
+    use StagedRehearsalError::*;
+    let prior = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name='userio_search_text' COLLATE NOCASE)", [], |r| r.get::<_, bool>(0)).map_err(|_| Scalar)?;
+    if prior {
+        return Err(Scalar);
+    }
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| StageChanged)?;
+    let scope = begin_staged_migration(&tx).ok_or(StageChanged)?;
+    crate::search_text_udf::register_search_text_udf(&tx).map_err(|_| Scalar)?;
+    let result = if scope.mark_scalar_owned(&tx) {
+        run_constructor(tx)
+    } else {
+        tx.rollback()
+            .map_err(|err| Ordinary(OrdinaryBaseObservationError::RollbackFailed(err)))?;
+        Err(Scalar)
+    };
+    // Connection-local registration is outside SQL rollback. Always remove
+    // exactly our registration; never remove a pre-existing one.
+    let cleanup = db
+        .remove_function("userio_search_text", 1)
+        .map_err(|_| Scalar);
+    drop(scope);
+    cleanup?;
+    result
 }
 
 fn run_constructor(mut tx: Transaction<'_>) -> Result<IncompletePostBase, StagedRehearsalError> {
@@ -122,13 +148,7 @@ impl StagedWal {
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(|_| Snapshot)?;
         let before = schema_catalogue(&self.connection)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| StageChanged)?;
-        let scope = begin_staged_migration(&tx).ok_or(StageChanged)?;
-        let result = run_constructor(tx);
-        drop(scope);
+        let result = run_scoped_constructor(&mut self.connection);
         self.recheck_pristine()?;
         check_snapshot_integrity(&self.connection).map_err(|_| Snapshot)?;
         let after = self

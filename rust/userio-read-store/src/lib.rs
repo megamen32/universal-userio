@@ -639,3 +639,12 @@ fn migration_stage_file_matches(db: &Connection) -> bool {
         false
     }
 }
+
+// Exact function registration retained by the private stage runner; no
+// arbitrary pre-existing function is accepted as owned.
+fn migration_stage_scalar_owned(db: &Connection) -> bool {
+    #[cfg(unix)]
+    { read_process_startup::trusted_composition::migration_stage_scalar_owned(db) }
+    #[cfg(not(unix))]
+    { let _ = db; false }
+}
