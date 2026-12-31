@@ -48,3 +48,148 @@ fn unavailable_or_disabled_read_refuses_before_catalogue() {
         Err(WorkspacePolicyReadError::Storage(_))
     ));
 }
+
+#[test]
+fn exclusion_add_remove_plans_preserve_conditional_revision_and_readback() {
+    use super::proposal::{propose, ObservedExclusion, Operation, Step};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let mut o = ObservedExclusion {
+        owner_id: "a",
+        send_gate: Some(true),
+        requested_id: "old",
+        resolved_id: "chat",
+        terminal_alias_verified: true,
+        source: Some("toy"),
+        exclusion_present: Some(true),
+        revision: Some(3),
+    };
+    let p = propose(
+        &owner,
+        &o,
+        Operation::Add,
+        &json!({"conversation_id":" old ","reason":" fictional "}),
+        1.0,
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(
+        p.steps,
+        [
+            Step::RefreshExclusion,
+            Step::IgnoreRule,
+            Step::Retire,
+            Step::Bump,
+            Step::ConfirmPresent
+        ]
+    );
+    assert_eq!(
+        (
+            p.owner_id.as_str(),
+            p.resolved_id.as_str(),
+            p.source.as_deref(),
+            p.reason.as_str()
+        ),
+        ("a", "chat", Some("toy"), "fictional")
+    );
+    assert_eq!(p.next_revision, Some(4));
+    let p = propose(
+        &owner,
+        &o,
+        Operation::Remove,
+        &json!({"conversation_id":"old"}),
+        1.0,
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(
+        p.steps,
+        [
+            Step::DeleteExclusion,
+            Step::DeleteIgnoreRule,
+            Step::Bump,
+            Step::ConfirmAbsent
+        ]
+    );
+    assert_eq!(p.expected_removal, Some(true));
+    o.exclusion_present = Some(false);
+    o.source = None;
+    o.terminal_alias_verified = false;
+    let p = propose(
+        &owner,
+        &o,
+        Operation::Remove,
+        &json!({"conversation_id":"old"}),
+        1.0,
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(
+        p.steps,
+        [
+            Step::DeleteExclusion,
+            Step::DeleteIgnoreRule,
+            Step::ConfirmAbsent
+        ]
+    );
+    assert_eq!(p.next_revision, Some(3));
+    assert_eq!(p.expected_removal, Some(false));
+}
+
+#[test]
+fn exclusion_candidates_refuse_foreign_unknown_gate_and_unobserved_rows() {
+    use super::proposal::{propose, ObservedExclusion, Operation, ProposalError};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let mut o = ObservedExclusion {
+        owner_id: "b",
+        send_gate: Some(true),
+        requested_id: "old",
+        resolved_id: "chat",
+        terminal_alias_verified: true,
+        source: Some("toy"),
+        exclusion_present: Some(true),
+        revision: Some(3),
+    };
+    let args = json!({"conversation_id":"old"});
+    for (who, gate, error) in [
+        ("b", Some(true), ProposalError::ForeignObservation),
+        ("a", Some(false), ProposalError::SendDisabled),
+        ("a", None, ProposalError::SendUnverified),
+    ] {
+        o.owner_id = who;
+        o.send_gate = gate;
+        assert_eq!(
+            propose(&owner, &o, Operation::Add, &args, 1.0, 2.0).unwrap_err(),
+            error
+        );
+    }
+    o.send_gate = Some(true);
+    o.source = None;
+    assert_eq!(
+        propose(&owner, &o, Operation::Add, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::MissingConversation
+    );
+    o.source = Some("toy");
+    o.terminal_alias_verified = false;
+    assert_eq!(
+        propose(&owner, &o, Operation::Add, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::InvalidObservation
+    );
+    o.terminal_alias_verified = true;
+    o.exclusion_present = None;
+    assert_eq!(
+        propose(&owner, &o, Operation::Remove, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::InvalidObservation
+    );
+    assert_eq!(
+        propose(
+            &owner,
+            &o,
+            Operation::Add,
+            &json!({"conversation_id":"old","reason":1}),
+            1.0,
+            2.0
+        )
+        .unwrap_err(),
+        ProposalError::Reason
+    );
+}

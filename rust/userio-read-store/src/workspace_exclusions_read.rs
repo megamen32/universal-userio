@@ -57,3 +57,6 @@ impl ReadStore {
 #[cfg(test)]
 #[path = "workspace_exclusions_read_tests.rs"]
 mod tests;
+
+#[path = "workspace_exclusion_setting_proposal.rs"]
+pub(crate) mod proposal;
