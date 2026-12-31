@@ -14,6 +14,8 @@ import urllib.request
 import uuid
 from typing import Any, Callable
 
+from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
+
 
 def stable_vk_random_id(user_id: str, account_ref: str, peer_id: str, draft_id: str) -> int:
     key = chr(0).join((user_id, account_ref, peer_id, draft_id))
@@ -225,6 +227,46 @@ def max_client_id_readback(client: Any, *, peer_id: str,
 
 
 
+def _whatsapp_original_message_id(state, body_sha256, evaluator):
+    if evaluator is not None:
+        # The existing caller has bound the durable journal observation to the
+        # exact owner/account/peer/attempt. Do not send raw body, reply id,
+        # opaque fields, credential or provider response to the pure ABI.
+        status = state.get('state')
+        observed_hash = state.get('body_sha256')
+        message_id = state.get('message_id')
+        payload = {
+            'state': status if isinstance(status, str) and status in {
+                'sent','pending','unknown','not_submitted'} else None,
+            'expected_body_sha256': body_sha256,
+            'observed_body_sha256': observed_hash if isinstance(observed_hash,str)
+                and re.fullmatch(r'[0-9a-f]{64}', observed_hash) else None,
+            'reply_absent': state.get('reply_id') == '',
+            'message_id': message_id if isinstance(message_id,str)
+                and re.fullmatch(r'[A-Za-z0-9_-]{1,128}',message_id) else None,
+        }
+        try:
+            result = evaluate_result(evaluator, 'whatsapp.validate_original_readback', payload)
+        except CoreBindingError:
+            return None
+        if (type(result) is not dict or set(result) != {'message_id'}
+                or not isinstance(result['message_id'], str)
+                or result['message_id'] != message_id):
+            return None
+        # A local positive answer cannot replace the exact original payload
+        # observation or invent an identity. Keep this final custody fence.
+    # REMOVE_AFTER 2027-03-31: retain the Python rollback and independent
+    # positive evidence check until the compiled native readback is accepted.
+    if state.get('state') != 'sent':
+        return None
+    if state.get('body_sha256') != body_sha256 or state.get('reply_id') != '':
+        return None
+    message_id = state.get('message_id')
+    if not isinstance(message_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,128}',message_id):
+        return None
+    return message_id
+
+
 def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
                               user_id: str) -> str | None:
     """Use only existing user-scoped credentials and read-only native APIs."""
@@ -323,9 +365,10 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
             return None
         claim = service._store.draft_delivery_state(draft.id, user_id=user_id)
         binding = (claim.get('evidence') or {}).get('whatsapp_connector_claim')
+        body_sha256 = hashlib.sha256(draft.body.encode()).hexdigest()
         if binding is not None:
             expected = {'version':1, 'attempt_id':f"{draft.id}:{claim['generation']}", 'account_ref':account_ref,
-                        'peer_id':peer, 'body_sha256':hashlib.sha256(draft.body.encode()).hexdigest(), 'generation':claim['generation']}
+                        'peer_id':peer, 'body_sha256':body_sha256, 'generation':claim['generation']}
             if binding != expected:
                 return None
         attempt_id = binding['attempt_id'] if binding else draft.id
@@ -337,15 +380,7 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
                 ('attempt_id', attempt_id), ('account_ref', account_ref),
                 ('chat_id', peer))):
             raise RuntimeError('WhatsApp original journal identity conflict')
-        if state.get('state') != 'sent':
-            return None
-        if (state.get('body_sha256') != hashlib.sha256(draft.body.encode()).hexdigest()
-                or state.get('reply_id') != ''):
-            return None
-        message_id = state.get('message_id')
-        if not isinstance(message_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,128}', message_id):
-            return None
-        return message_id
+        return _whatsapp_original_message_id(state, body_sha256, store_read_evaluator(service._store))
     if source == 'max':
         claim = service._store.draft_delivery_state(draft.id, user_id=user_id)
         native = (claim.get('evidence') or {}).get('native_claim')

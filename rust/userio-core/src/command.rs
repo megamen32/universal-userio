@@ -468,6 +468,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Some(value) => value,
             None => return error(id, "invalid_request"),
         },
+        Some("whatsapp.validate_original_readback") => match crate::whatsapp_original_readback::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("delivery.record_reconciliation") => match delivery_command::evaluate(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

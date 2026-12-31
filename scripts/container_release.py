@@ -883,6 +883,7 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/telemost_metadata_projection.rs',
     'rust/userio-core/src/vk_message_text.rs',
     'rust/userio-core/src/whatsapp_read_adapter.rs',
+    'rust/userio-core/src/whatsapp_original_readback.rs',
     'rust/userio-core/src/yandex_messenger_adapter_core.rs',
 )
 
@@ -1054,6 +1055,7 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/telemost_metadata_projection.rs',
     'rust/userio-core/src/vk_message_text.rs',
     'rust/userio-core/src/whatsapp_read_adapter.rs',
+    'rust/userio-core/src/whatsapp_original_readback.rs',
     'rust/userio-core/src/yandex_messenger_adapter_core.rs',
     *BACKEND_NATIVE_SERVER_HASH_PATHS,
 )

@@ -291,3 +291,22 @@ fn max_group_sender_lookup_plan_v1() {
     request["input"]["senders"][0]["cached"]=json!(0);
     assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_input");
 }
+
+#[test]
+fn whatsapp_original_readback_v1() {
+    let digest="a".repeat(64);
+    let mut request=json!({"version":1,"request_id":"wa-readback-fixture",
+        "operation":"whatsapp.validate_original_readback","input":{"state":"sent",
+        "expected_body_sha256":digest,"observed_body_sha256":digest,"reply_absent":true,
+        "message_id":"FIXTURE_NATIVE_12345678"}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"message_id":"FIXTURE_NATIVE_12345678"}));
+    for (field, invalid) in [("state",json!("unknown")),("observed_body_sha256",json!("b".repeat(64))),
+        ("reply_absent",json!(false)),("reply_absent",json!(1)),("message_id",json!("short")),
+        ("message_id",json!("fixture id")),("message_id",json!(null))] {
+        let mut malformed=request.clone();
+        malformed["input"][field]=invalid;
+        assert_eq!(command::execute_pure(&malformed)["result"],json!({"message_id":null}),"{field}");
+    }
+    request["input"]["raw_body"]=json!("fictional body");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
+}
