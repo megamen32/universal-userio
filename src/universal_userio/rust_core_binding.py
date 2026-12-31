@@ -315,6 +315,11 @@ def native_voice_session_policy_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_sdk_turn_lifecycle_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_sdk_turn_lifecycle")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_command_queue_for(evaluate):
     append = _native_companion_for(evaluate, "voice_command_queue_append")
     complete = _native_companion_for(evaluate, "voice_command_queue_complete")

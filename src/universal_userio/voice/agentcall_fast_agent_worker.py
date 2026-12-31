@@ -46,6 +46,8 @@ def status_agent_instruction():
 
 class VoiceWorker:
     def __init__(self, python, boot, *, env, cwd, timeout=15):
+        from universal_userio.voice.agentcall_sdk_turn_lifecycle import create_sdk_turn_lifecycle
+        self._turn_lifecycle=create_sdk_turn_lifecycle()
         self.process = take_worker([python, str(Path(__file__).resolve())], env, cwd)
         self.responses = queue.Queue(maxsize=2)
         self.closed = False
@@ -66,15 +68,16 @@ class VoiceWorker:
         try:
             self.send(boot)
             ready = self.receive(timeout)
-            if ready.get('event') != 'ready':
-                raise RuntimeError('FastAgent SDK worker failed initialization: '+str(ready.get('reason') or 'no reason'))
+            event=ready.get('event') if isinstance(ready,dict) else None
+            if not self._turn_lifecycle.ready(event if isinstance(event,str) else None):
+                raise RuntimeError('FastAgent SDK worker failed initialization: '+str((ready.get('reason') if isinstance(ready,dict) else None) or 'no reason'))
         except BaseException:
             self.close()
             raise
 
     @property
     def alive(self):
-        return not self.closed and self.process.poll() is None
+        return not self.closed and self._turn_lifecycle.usable and self.process.poll() is None
 
     def send(self, request):
         if not self.alive:
@@ -88,6 +91,7 @@ class VoiceWorker:
     def close(self):
         if self.closed:return
         self.closed = True
+        self._turn_lifecycle.close()
         try:self.process.stdin.close()  # EOF -> SDK context cleanup, including MCP children.
         except (OSError, ValueError):pass
         try:self.process.wait(timeout=5)
@@ -107,10 +111,21 @@ class TurnProcess:
     def communicate(self, timeout=None):
         if self.sent:raise RuntimeError('SDK turn already admitted; no replay')
         self.sent=True
-        self.worker.send(self.request)
-        response=self.worker.receive(timeout)
-        if response.get('event') != 'result' or response.get('turn') != self.request['turn']:
-            raise RuntimeError('SDK turn completion unknown; no replay')
+        turn=self.request['turn']
+        lifecycle=self.worker._turn_lifecycle
+        if not lifecycle.begin_turn(turn):
+            raise RuntimeError('SDK turn already admitted or unavailable; no replay')
+        try:
+            self.worker.send(self.request)
+            response=self.worker.receive(timeout)
+            event=response.get('event') if isinstance(response,dict) else None
+            receipt=response.get('turn') if isinstance(response,dict) else None
+            if not lifecycle.settle(turn,event if isinstance(event,str) else None,
+                                    receipt if isinstance(receipt,str) else None):
+                raise RuntimeError('SDK turn completion unknown; no replay')
+        except BaseException:
+            lifecycle.fail_turn(turn)
+            raise
         self.model_route=response.get('model_route',[])
         self.returncode=1 if response.get('error') else 0
         return response.get('answer',''),response.get('error') or ''

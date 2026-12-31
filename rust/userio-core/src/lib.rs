@@ -107,6 +107,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_sdk_turn_lifecycle;
+pub use voice_sdk_turn_lifecycle::VoiceSdkTurnLifecycle;
 mod voice_command_queue;
 pub use voice_command_queue::{append_voice_command,complete_voice_command};
 mod voice_transcription_segments;
