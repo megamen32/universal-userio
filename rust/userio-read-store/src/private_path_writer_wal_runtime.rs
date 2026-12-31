@@ -337,3 +337,6 @@ mod backup_recovery;
 #[cfg(test)]
 #[path = "private_path_writer_wal_runtime_tests.rs"]
 mod tests;
+
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use backup_recovery::rehearse_restored_writer_stage;

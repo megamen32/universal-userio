@@ -173,7 +173,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           rustc +1.95.0 -vV
           command -v strace
-          git ls-files -z rust/userio-native-server rust/userio-read-store scripts/check_native_server_process.py | xargs -0 sha256sum > "$RUNNER_TEMP/userio-native-transport-source.sha256"
+          git ls-files -z rust/userio-native-server rust/userio-read-store scripts/check_native_server_process.py scripts/check_staged_writer_process.py | xargs -0 sha256sum > "$RUNNER_TEMP/userio-native-transport-source.sha256"
           cat "$RUNNER_TEMP/userio-native-transport-source.sha256"
           python -m pytest -q tests/test_rust_owner_accounts_reference.py tests/test_rust_search_presentation_reference.py
           cargo +1.95.0 test --locked --manifest-path rust/userio-native-server/Cargo.toml
@@ -182,6 +182,7 @@ jobs:
           cargo +1.95.0 test --locked --all-features --manifest-path rust/userio-native-server/Cargo.toml
           cargo +1.95.0 build --locked --all-features --manifest-path rust/userio-native-server/Cargo.toml
           python -I scripts/check_native_server_process.py --configured --binary rust/userio-native-server/target/debug/userio-native-server
+          python -I scripts/check_staged_writer_process.py --binary rust/userio-native-server/target/debug/userio-native-server
           cargo +1.95.0 build --release --locked --manifest-path rust/userio-native-server/Cargo.toml
           native_binary=rust/userio-native-server/target/release/userio-native-server
           sha256sum "$native_binary" > "$RUNNER_TEMP/userio-native-transport-binary.sha256"

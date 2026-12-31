@@ -176,3 +176,6 @@ pub(crate) use runtime_identity::audited_writer_sqlite_compiled_check;
 #[cfg(test)]
 #[path = "private_path_writer_wal_transition_tests.rs"]
 mod tests;
+
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use runtime_identity::rehearse_restored_writer_stage;

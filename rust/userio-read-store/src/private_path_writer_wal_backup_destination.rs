@@ -246,6 +246,10 @@ fn file_digest(
     Ok(format!("{:x}", hash.finalize()))
 }
 
+#[path = "private_path_writer_wal_restore.rs"]
+mod restore;
+pub(super) use restore::restore_closed_stage;
+
 /// The receipt describes a newly copied and checked snapshot, not global
 /// recovery or an immutable independent-disk backup. No source path or data.
 #[derive(Debug)]

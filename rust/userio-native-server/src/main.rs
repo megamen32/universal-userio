@@ -94,6 +94,24 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         return Ok(());
     }
 
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_env = "gnu", target_env = "musl"),
+        feature = "audited-writer-sqlite"
+    ))]
+    if let ["--rehearse-staged-writer", backup, digest, stage, evidence] = args.as_slice() {
+        let receipt = userio_read_store::rehearse_restored_writer_stage(
+            std::path::Path::new(backup),
+            digest,
+            std::path::Path::new(stage),
+            std::path::Path::new(evidence),
+        )
+        .map_err(io::Error::other)?;
+        println!("{receipt}");
+        return Ok(());
+    }
+
     #[cfg(all(unix, feature = "configured-metadata-transport"))]
     if matches!(
         args.as_slice(),

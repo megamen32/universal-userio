@@ -429,3 +429,6 @@ mod staged_wal;
 #[cfg(all(test, feature = "audited-writer-sqlite"))]
 #[path = "private_path_writer_wal_staged_effect_tests.rs"]
 mod staged_wal_tests;
+
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use staged_wal::rehearse_restored_writer_stage;

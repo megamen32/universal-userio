@@ -103,9 +103,10 @@ fn run_scoped_constructor(db: &mut Connection) -> Result<IncompletePostBase, Sta
     let result = if scope.mark_scalar_owned(&tx) {
         run_constructor(tx)
     } else {
-        tx.rollback()
-            .map_err(|err| Ordinary(OrdinaryBaseObservationError::RollbackFailed(err)))?;
-        Err(Scalar)
+        match tx.rollback() {
+            Ok(()) => Err(Scalar),
+            Err(err) => Err(Ordinary(OrdinaryBaseObservationError::RollbackFailed(err))),
+        }
     };
     // Connection-local registration is outside SQL rollback. Always remove
     // exactly our registration; never remove a pre-existing one.

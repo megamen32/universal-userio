@@ -648,3 +648,22 @@ fn migration_stage_scalar_owned(db: &Connection) -> bool {
     #[cfg(not(unix))]
     { let _ = db; false }
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite"
+))]
+/// Explicit closed-backup staged rehearsal. Does not select a live database,
+/// grant writer rights, or finish a migration. Never invokes a listener.
+pub fn rehearse_restored_writer_stage(
+    backup: &Path,
+    expected_digest: &str,
+    stage_directory: &Path,
+    evidence_directory: &Path,
+) -> Result<serde_json::Value, &'static str> {
+    read_process_startup::trusted_composition::rehearse_restored_writer_stage(
+        backup, expected_digest, stage_directory, evidence_directory,
+    )
+}

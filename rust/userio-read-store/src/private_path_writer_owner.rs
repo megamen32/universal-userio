@@ -295,3 +295,6 @@ pub(crate) use busy_policy::audited_writer_sqlite_compiled_check;
 #[cfg(test)]
 #[path = "private_path_writer_owner_tests.rs"]
 mod tests;
+
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use busy_policy::rehearse_restored_writer_stage;

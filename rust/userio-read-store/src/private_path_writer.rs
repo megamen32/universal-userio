@@ -517,3 +517,6 @@ pub(crate) use owner_preflight::audited_writer_sqlite_compiled_check;
 #[cfg(test)]
 #[path = "private_path_writer_tests.rs"]
 mod tests;
+
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use owner_preflight::rehearse_restored_writer_stage;

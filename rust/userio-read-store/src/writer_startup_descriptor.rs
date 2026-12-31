@@ -376,3 +376,11 @@ fn main_or_empty_temp(db: &rusqlite::Connection) -> bool {
     };
     check().unwrap_or(false)
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite"
+))]
+pub(crate) use private_path_writer::rehearse_restored_writer_stage;

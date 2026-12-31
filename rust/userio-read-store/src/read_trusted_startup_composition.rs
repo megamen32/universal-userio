@@ -594,3 +594,11 @@ pub(super) mod tests;
 #[cfg(feature = "raw-http-transport")]
 #[path = "primary_mcp_admission.rs"]
 mod primary_mcp_admission;
+
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite"
+))]
+pub(crate) use writer_startup_descriptor::rehearse_restored_writer_stage;

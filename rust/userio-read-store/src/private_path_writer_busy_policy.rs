@@ -144,3 +144,6 @@ pub(crate) use wal_transition::audited_writer_sqlite_compiled_check;
 #[cfg(test)]
 #[path = "private_path_writer_busy_policy_tests.rs"]
 mod tests;
+
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use wal_transition::rehearse_restored_writer_stage;

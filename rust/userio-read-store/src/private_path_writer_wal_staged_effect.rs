@@ -312,6 +312,12 @@ fn stage_wal_after_backup(
 mod constructor;
 pub(super) use constructor::StagedRehearsalError;
 
+#[cfg(feature = "audited-writer-sqlite")]
+#[path = "private_path_writer_staged_operator.rs"]
+mod operator;
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use operator::rehearse_restored_writer_stage;
+
 #[cfg(all(test, feature = "audited-writer-sqlite"))]
 pub(super) fn stage_fixture_wal(
     connection: Connection,
