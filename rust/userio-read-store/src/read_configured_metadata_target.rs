@@ -99,7 +99,7 @@ impl ConfiguredMetadataTarget {
         }
     }
 
-    fn raw_target(self) -> &'static str {
+    pub(super) fn raw_target(self) -> &'static str {
         match self {
             Self::Reading => "/v1/preferences/reading",
             Self::Ai => "/v1/preferences/ai",
