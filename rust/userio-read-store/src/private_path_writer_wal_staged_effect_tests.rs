@@ -731,6 +731,20 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
     assert_eq!(phone_get("/v1/conversations/phone-chat/phone-history?before=phone-d&limit=1","fictional-chat-full").status,503);
     assert_eq!(phone_get("/v1/conversations/phone-chat/phone-history?before=unknown","fictional-chat-full").status,400);
     assert_ne!(phone_get("/v1/conversations/phone-chat/phone-history?before=phone-c","fictional-chat-foreign").status,200);
+    let audio_get=|target:&str,auth:&str|{
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let mut client=TcpStream::connect(addr).unwrap();
+        write!(client,"GET {target} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {auth}\r\nRange: bytes=0-3\r\n\r\n").unwrap();
+        let(mut stream,_)=listener.accept().unwrap();
+        match transport.receive_dispatch_request(&mut stream){
+            Ok(req)=>match transport.serve_phone_audio_received(req){crate::NativePhoneAudioReply::Json{reply,..}=>reply.status,_=>panic!("unproved recording cannot stream")},
+            Err(reply)=>reply.status,
+        }
+    };
+    assert_eq!(audio_get("/v1/conversations/phone-chat/call-audio/phone-c/caller","fictional-chat-full"),503);
+    assert_eq!(audio_get("/v1/conversations/phone-chat/call-audio/phone-a/caller","fictional-chat-full"),404);
+    assert_ne!(audio_get("/v1/conversations/phone-chat/call-audio/phone-c/caller","fictional-chat-foreign"),200);
     drop(transport);
     let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE id='owned-expiry'",[],|r|r.get::<_,i64>(0)).unwrap(),0);

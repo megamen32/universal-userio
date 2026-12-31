@@ -174,6 +174,12 @@ fn write_phone_audio_reply(mut reply:NativePhoneAudioReply,stream:&mut TcpStream
             let _=write(&response);
         }
         NativePhoneAudioReply::Stream(audio)=>{
+            if !audio.verify_before_response(){
+                let response=raw_response(Reply{status:503,body:serde_json::json!({"error":"call recording unavailable"})},false);
+                let _=write(&response);
+                return;
+            }
+
             let reason=if audio.status()==206{"Partial Content"}else{"OK"};
             let range=audio.content_range().map(|value|format!("Content-Range: {value}\r\n")).unwrap_or_default();
             let head=format!("HTTP/1.1 {} {reason}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nCache-Control: private, no-store\r\nContent-Disposition: inline; filename=\"{}.wav\"\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{range}\r\n",audio.status(),audio.content_length(),audio.track());

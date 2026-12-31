@@ -500,6 +500,7 @@ impl NativePhoneAudioStream {
         }
         Ok(())
     }
+    pub fn verify_before_response(&self)->bool{self.recheck_all().is_ok()}
     pub fn status(&self) -> u16 {
         self.range.2
     }
