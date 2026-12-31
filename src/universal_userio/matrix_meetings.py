@@ -1,24 +1,24 @@
-"""MatrixRTC meeting recording over the shared recording pipeline.
-
-This module contains only Matrix room admission and media transport.  The
-recorder, transcript projection, and request-id fence are in ``recording.py``.
-The room object is a deliberately tiny port so acceptance tests can use an
-isolated synthetic room without importing LiveKit or contacting a homeserver.
-"""
+"""Matrix meeting receipts. Media admission is owned by the MatrixRTC adapter."""
 from __future__ import annotations
 
-import hashlib
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as CaptureTimeout
+import fcntl
 import json
+import os
 from pathlib import Path
 import threading
 import time
 import uuid
-import wave
 
-from .recording import SharedRecorder, RECORDING_STATES, TERMINAL_STATES
+from .matrix_rtc_recording import MatrixRTCRecordingRoom, owned_account
+from .recording import (
+    BYTES_PER_SECOND, LIVE_CHUNK_SECONDS, PCMSpool, RECORDING_STATES, SharedRecorder, sync_dir,
+)
 
 ROOT = Path("/var/lib/universal-userio/matrix-recordings")
 MAX_TRACKS = 64
+MAX_PCM_BYTES = 512 * 1024 * 1024
+_MANAGER_LOCK = threading.Lock()
 
 
 def matrix_recording_id(user_id, request_id):
@@ -28,280 +28,248 @@ def matrix_recording_id(user_id, request_id):
 def validate_matrix_request(*, account_ref, room_id, request_id, max_seconds):
     if not isinstance(account_ref, str) or not account_ref.startswith("matrix:"):
         raise ValueError("matrix account_ref is required")
-    if not isinstance(room_id, str) or not room_id.startswith("!"):
+    if not isinstance(room_id, str) or not room_id.startswith("!") or not 2 <= len(room_id) <= 512:
         raise ValueError("Matrix room_id is required")
     if not isinstance(request_id, str) or not 16 <= len(request_id) <= 128:
         raise ValueError("invalid meeting request_id")
     if type(max_seconds) is not int or not 30 <= max_seconds <= 7200:
         raise ValueError("invalid meeting bounds")
-    return account_ref, room_id, request_id, max_seconds
 
 
-def should_leave(*, participant_count, elapsed, max_seconds, stop_requested):
-    return bool(stop_requested or participant_count == 0 or elapsed >= max_seconds)
-
-
-def _pcm_to_wav(pcm):
-    import io
-    output = io.BytesIO()
-    with wave.open(output, "wb") as audio:
-        audio.setnchannels(1)
-        audio.setsampwidth(2)
-        audio.setframerate(16000)
-        audio.writeframes(pcm)
-    return output.getvalue()
-
-
-class MatrixRTCRecordingTransport:
-    """Small synchronous port around an authenticated MatrixRTC/LiveKit room.
-
-    ``room`` is supplied by the deployment's LiveKit adapter.  It must expose
-    ``join(muted=True, camera=False, display_name=...)``, ``remote_tracks()``,
-    ``participant_count()`` and ``leave()``.  No provider credential or room
-    identifier is printed or placed in an exception.
-    """
-
-    def __init__(self, room, *, account_ref, room_id):
-        self.room = room
-        self.account_ref = account_ref
-        self.room_id = room_id
-        self.joined = False
-        self._pcm = {}
-        self._participants = {}
-
-    def authorize(self):
-        checker = getattr(self.room, "authorize", None)
-        if checker is None:
-            return
-        try:
-            allowed = checker(account_ref=self.account_ref, room_id=self.room_id)
-        except TypeError:
-            allowed = checker()
-        if allowed is not True:
-            raise PermissionError("Matrix recording room authorization failed")
-
-    def join(self):
-        self.authorize()
-        self.room.join(muted=True, camera=False, display_name="UserIO recorder")
-        self.joined = True
-
-    def participant_count(self):
-        value = self.room.participant_count()
-        if type(value) is not int or value < 0:
-            raise ValueError("invalid Matrix participant count")
-        return value
-
-    def remote_tracks(self):
-        tracks = self.room.remote_tracks()
-        if tracks is None:
-            return []
-        if not isinstance(tracks, (list, tuple)):
-            raise ValueError("invalid Matrix remote track list")
-        return list(tracks)[:MAX_TRACKS]
-
-    @staticmethod
-    def _track_identity(track):
-        if isinstance(track, dict):
-            return str(track.get("participant_id") or track.get("identity") or track.get("index") or "")
-        return str(getattr(track, "participant_id", getattr(track, "identity", "")))
-
-    @staticmethod
-    def _track_pcm(track):
-        if isinstance(track, dict):
-            value = track.get("pcm", track.get("audio", b""))
-        elif isinstance(track, (bytes, bytearray)):
-            value = track
-        else:
-            value = track.read_pcm()
-        if not isinstance(value, (bytes, bytearray)):
-            raise ValueError("Matrix remote track is not PCM")
-        return bytes(value)
-
-    def collect(self, tracks):
-        """Append new PCM from every remote track and return stable track data."""
-        result = []
-        for position, track in enumerate(tracks, 1):
-            participant = self._track_identity(track) or "participant-" + str(position)
-            key = participant
-            pcm = self._track_pcm(track)
-            self._pcm[key] = self._pcm.get(key, b"") + pcm
-            self._participants[key] = participant
-            result.append({"key": key, "participant_id": participant, "pcm_bytes": len(self._pcm[key])})
-        return result
-
-    def track_wav(self, key):
-        return _pcm_to_wav(self._pcm.get(key, b""))
-
-    def leave(self):
-        if self.joined:
-            self.room.leave()
-            self.joined = False
+def _try_lock(path):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 class MatrixMeetings(SharedRecorder):
-    """Owner-scoped Matrix recording jobs, using one join per request ID."""
+    """At most one media admission per durable, owner-bound request ID."""
 
-    route_id = "matrix"
+    route_id = "matrix-read-only"
     source = "matrix"
     sender_name = "Matrix recorder"
+    register_recording_account = False  # Never replace the Matrix login with a synthetic one.
 
-    def __init__(self, service, root=ROOT, *, transport_factory=None):
-        super().__init__(service, root)
-        self.transport_factory = transport_factory
-        self.transports = {}
-        self.stop_events = {}
+    def __init__(self, service, root=None, *, room_factory=MatrixRTCRecordingRoom):
+        super().__init__(service, ROOT if root is None else root)
+        self.room_factory = room_factory
 
-    def _save_record(self, record):
-        self._save(record)
+    def _message_source(self, record):
+        return record["account_ref"]  # The connected account owns the existing read route.
+
+    def _spool(self, record):
+        return PCMSpool(self.root / record["id"], max_tracks=MAX_TRACKS, max_pcm_bytes=MAX_PCM_BYTES)
 
     def get(self, identity, owner):
         identity = str(uuid.UUID(identity))
-        path = self.root / identity / "meeting.json"
-        record = json.loads(path.read_text())
+        try:
+            record = json.loads((self.root / identity / "meeting.json").read_text())
+        except FileNotFoundError:
+            raise KeyError("meeting not found") from None
         if record.get("owner") != owner:
             raise KeyError("meeting not found")
+        if (self.root / identity / "stop").exists():
+            record["stop_requested"] = True
         return record
 
-    def _authorized_account(self, user_id, account_ref):
-        store = getattr(self.service, "_store", None)
-        accounts = getattr(store, "accounts", None)
-        if not callable(accounts):
-            return
-        owned = accounts(user_id=user_id)
-        match = next((account for account in owned if account.get("id") == account_ref), None)
-        if (match is None or match.get("provider") != "matrix"
-                or match.get("enabled") is False):
-            raise PermissionError("Matrix account is not owned or enabled")
+    def _launch(self, record, fd, room=None, route_fd=None):
+        def work():
+            try:
+                self._run(record, room)
+            finally:
+                os.close(fd)
+                if route_fd is not None:
+                    os.close(route_fd)
 
-    def _transport(self, *, user_id, account_ref, room_id):
-        if self.transport_factory is not None:
-            return self.transport_factory(user_id=user_id, account_ref=account_ref, room_id=room_id)
-        factory = getattr(self.service, "_matrix_rtc_recording_factory", None)
-        if factory is None:
-            raise RuntimeError("MatrixRTC recording transport is not configured")
-        return factory(user_id=user_id, account_ref=account_ref, room_id=room_id)
+        threading.Thread(target=work, daemon=True, name="matrix-recording").start()
 
     def start(self, *, user_id, account_ref, room_id, request_id, max_seconds=3600):
-        validate_matrix_request(account_ref=account_ref, room_id=room_id,
-                                request_id=request_id, max_seconds=max_seconds)
+        validate_matrix_request(account_ref=account_ref, room_id=room_id, request_id=request_id,
+                                max_seconds=max_seconds)
         identity = matrix_recording_id(user_id, request_id)
-        path = self.root / identity / "meeting.json"
+        folder = self.root / identity
         with self.lock:
-            if path.exists():
+            if (folder / "meeting.json").exists():
                 previous = self.get(identity, user_id)
-                expected = (previous.get("account_ref"), previous.get("room_id"),
-                            previous.get("max_seconds"))
+                expected = (previous["account_ref"], previous["room_id"], previous["max_seconds"])
                 if expected != (account_ref, room_id, max_seconds):
                     raise ValueError("request ID already used")
-                # An accepted or unknown receipt is authoritative: do not join again.
                 return previous
-            self._authorized_account(user_id, account_ref)
-            record = {
-                "id": identity, "owner": user_id, "account_ref": account_ref,
-                "room_id": room_id, "request_id": request_id,
-                "max_seconds": max_seconds, "status": "accepted",
-                "started_at": time.time(), "tracks": [], "participants": [],
-                "partial": False, "mic_enabled": False, "camera_enabled": False,
-                "chat_supported": False, "provider": "matrix",
-                "route_id": self.route_id,
-            }
-            self._save_record(record)
-            stop = threading.Event()
-            transport = self._transport(user_id=user_id, account_ref=account_ref, room_id=room_id)
-            self.transports[identity] = transport
-            self.stop_events[identity] = stop
-            self.active.add(identity)
-            threading.Thread(target=self._run, args=(record, transport, stop),
-                             daemon=True, name="matrix-recording").start()
-            return record.copy()
-
-    def _pending(self, record, track, offset):
-        transport = self.transports.get(record["id"])
-        if transport is None:
-            return b""
-        pcm = getattr(transport, "_pcm", {}).get(track["participant_id"], b"")
-        return pcm[offset:]
-
-    def _audio_to_file(self, record, track, output):
-        transport = self.transports.get(record["id"])
-        if transport is None:
-            raise RuntimeError("Matrix recording transport unavailable")
-        output.write(transport.track_wav(track["participant_id"]))
-
-    def _watch(self, identity, owner):
-        record = self.get(identity, owner)
-        transport = self.transports.get(identity)
-        if transport is None:
-            return
-        stop = threading.Event()
-        self._run(record, transport, stop)
-
-    def _run(self, record, transport, stop):
-        identity = record["id"]
-        try:
-            transport.join()
-            record["status"] = "recording"
-            self._save_record(record)
-            started = time.monotonic()
-            while True:
-                updates = transport.collect(transport.remote_tracks())
-                for update in updates:
-                    track = next((item for item in record["tracks"]
-                                  if item["participant_id"] == update["participant_id"]), None)
-                    if track is None:
-                        if len(record["tracks"]) >= MAX_TRACKS:
-                            raise ValueError("too many Matrix tracks")
-                        index = len(record["tracks"]) + 1
-                        track = {"index": index, "participant_id": update["participant_id"],
-                                 "filename": "track-" + str(index) + ".wav",
-                                 "bytes": 0, "transcripts": []}
-                        record["tracks"].append(track)
-                    wav = transport.track_wav(update["key"])
-                    track["bytes"] = len(wav)
-                    track["sha256"] = hashlib.sha256(wav).hexdigest()
-                    if update["participant_id"] not in record["participants"]:
-                        record["participants"].append(update["participant_id"])
-                self._save_record(record)
-                if should_leave(participant_count=transport.participant_count(),
-                                elapsed=time.monotonic() - started,
-                                max_seconds=record["max_seconds"],
-                                stop_requested=stop.is_set()):
-                    break
-                time.sleep(0.1)
-            record["status"] = "finalizing"
-            self._save_record(record)
-            transport.leave()
-            if record["tracks"]:
-                self._archive(record)
-                record["status"] = "recorded"
-            else:
-                record["status"] = "no_audio"
-        except Exception as error:
-            record["status"] = "failed"
-            record["error"] = type(error).__name__
+            account = owned_account(self.service._store, user_id, account_ref)
+            room = self.room_factory(account, user_id)
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            folder.mkdir(mode=0o700, exist_ok=True)
+            sync_dir(self.root)
+            sync_dir(self.root.parent)
+            fd = _try_lock(folder / "worker.lock")
+            if fd is None:
+                raise RuntimeError("Matrix recording request is being admitted; read its receipt")
+            route_fd = None
             try:
-                transport.leave()
-            except Exception:
-                pass
-        finally:
-            self._save_record(record)
-            self.transports.pop(identity, None)
-            self.stop_events.pop(identity, None)
-            self.active.discard(identity)
+                # The per-job flock also fences races between backend processes.
+                if (folder / "meeting.json").exists():
+                    previous = self.get(identity, user_id)
+                    if (previous["account_ref"], previous["room_id"], previous["max_seconds"]) != (
+                            account_ref, room_id, max_seconds):
+                        raise ValueError("request ID already used")
+                    return previous
+                route = uuid.uuid5(uuid.NAMESPACE_URL, user_id + "\0" + account_ref)
+                route_fd = _try_lock(self.root / (str(route) + ".account-lock"))
+                if route_fd is None:
+                    raise RuntimeError("another recording is active for this Matrix account")
+                record = {
+                    "id": identity, "owner": user_id, "account_ref": account_ref,
+                    "room_id": room_id, "request_id": request_id, "max_seconds": max_seconds,
+                    "status": "accepted", "started_at": time.time(), "tracks": [], "participants": [],
+                    "partial": False, "mic_enabled": False, "camera_enabled": False,
+                    "chat_supported": False, "provider": "matrix", "route_id": self.route_id,
+                }
+                self._save(record)
+                sync_dir(folder)  # No provider effect before the durable receipt.
+                accepted = dict(record, tracks=[], participants=[])
+                try:
+                    self._launch(record, fd, room, route_fd)
+                except RuntimeError as error:
+                    record.update(status="failed", join_outcome="not_attempted", error=type(error).__name__)
+                    self._save(record)
+                    sync_dir(folder)
+                    return record
+                fd = route_fd = None
+                return accepted
+            finally:
+                for lock in (fd, route_fd):
+                    if lock is not None:
+                        os.close(lock)
 
     def stop(self, identity, owner):
         record = self.get(identity, owner)
-        if record.get("status") in TERMINAL_STATES:
-            return record
-        stop_event = self.stop_events.get(record["id"])
-        if stop_event is not None:
-            stop_event.set()
-        transport = self.transports.get(record["id"])
-        if transport is not None:
-            transport.leave()
-        record["stop_requested"] = True
-        self._save_record(record)
-        return record
+        if record["status"] in RECORDING_STATES and not record.get("stop_requested"):
+            folder = self.root / record["id"]
+            (folder / "stop").touch(mode=0o600, exist_ok=True)
+            sync_dir(folder)
+        return self.get(identity, owner)
+
+    def _pending(self, record, track, offset):
+        path = self.root / record["id"] / f"track-{track['index']}.pcm"
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            return stream.read(LIVE_CHUNK_SECONDS * BYTES_PER_SECOND)
+
+    def _audio_to_file(self, record, track, output):
+        self._spool(record).write_wav(track["index"], output)
+
+    def _capture(self, room, record, spool):
+        marker = self.root / record["id"] / "membership.json"
+        stop_path = marker.with_name("stop")
+        ready = threading.Event()
+
+        def journal(lease):
+            self._write_json(marker, lease)
+            sync_dir(marker.parent)
+
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="matrix-rtc") as executor:
+            capture = executor.submit(room.capture, record.copy(), stopping=stop_path.exists,
+                                      append=spool.append, ready=ready, journal=journal)
+            while True:
+                try:
+                    record["end_reason"] = capture.result(timeout=.5)
+                    break
+                except CaptureTimeout:
+                    if capture.done():
+                        capture.result()
+                    if ready.is_set():
+                        record["status"] = "recording"
+                        record["join_outcome"] = "observed"
+                        spool.update(record)
+                        self._save(record)
+                        self._transcribe_live(record)
+                except Exception:
+                    if ready.is_set():
+                        record["join_outcome"] = "observed"
+                    raise
+        if ready.is_set():
+            record["join_outcome"] = "observed"
+
+    def _reconcile(self, record, marker):
+        lease = json.loads(marker.read_text()) if marker.exists() else None
+        if lease is not None:
+            account = owned_account(self.service._store, record["owner"], record["account_ref"])
+            self.room_factory(account, record["owner"]).reconcile(record, lease)
+            self._write_json(marker, None)
+            sync_dir(marker.parent)
+
+    def _run(self, record, room=None):
+        marker = self.root / record["id"] / "membership.json"
+        try:
+            spool = self._spool(record)
+            try:
+                if room is not None:
+                    self._capture(room, record, spool)
+                else:
+                    # After a crash the SFU connection is gone. Recover only the
+                    # exact Matrix membership and local transcription, never join.
+                    record.update(partial=True, end_reason="interrupted")
+                    self._reconcile(record, marker)
+            except Exception as error:
+                record.update(partial=True, error=type(error).__name__)
+            record["cleanup_pending"] = marker.exists() and json.loads(marker.read_text()) is not None
+            if "join_outcome" not in record:
+                record["join_outcome"] = "unknown" if marker.exists() else "not_attempted"
+            spool.update(record)
+            if record["tracks"]:
+                record["status"] = "finalizing"
+                for track in record["tracks"]:
+                    track["sha256"] = spool.digest(track["index"])
+                self._save(record)
+                self._archive(record)
+                record["status"] = "recorded"
+            elif record["join_outcome"] == "unknown":
+                record["status"] = "unknown"
+            elif "error" in record:
+                record["status"] = "failed"
+            else:
+                record["status"] = "no_audio"
+        except Exception as error:
+            record.update(status="failed", partial=True, error=type(error).__name__)
+        self._save(record)
+        sync_dir(marker.parent)
+        # Keep spools only until WAVs have been checked and durably recorded.
+        if record["status"] == "recorded":
+            for track in record["tracks"]:
+                spool.file(track["index"]).unlink(missing_ok=True)
+
+    def _needs_resume(self, record):
+        return super()._needs_resume(record) or record.get("cleanup_pending") is True
+
+    def _watch(self, identity, owner):
+        try:
+            path = self.root / identity
+            fd = _try_lock(path / "worker.lock")
+            if fd is None:
+                return
+            try:
+                record = self.get(identity, owner)
+                if record["status"] in RECORDING_STATES:
+                    self._run(record)
+                elif record.get("cleanup_pending"):
+                    try:
+                        self._reconcile(record, path / "membership.json")
+                    except Exception:
+                        return
+                    record["cleanup_pending"] = False
+                    self._save(record)
+            finally:
+                os.close(fd)
+        finally:
+            with self.lock:
+                self.active.discard(identity)
 
     def audio(self, identity, owner, index):
         record = self.get(identity, owner)
@@ -311,6 +279,7 @@ class MatrixMeetings(SharedRecorder):
 
 
 def meetings_for(service):
-    if not hasattr(service, "_matrix_meetings"):
-        service._matrix_meetings = MatrixMeetings(service)
-    return service._matrix_meetings
+    with _MANAGER_LOCK:
+        if not hasattr(service, "_matrix_meetings"):
+            service._matrix_meetings = MatrixMeetings(service)
+        return service._matrix_meetings

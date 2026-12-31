@@ -37,6 +37,10 @@ class SharedRecorder:
     route_id = "userio-recording"
     source = "userio-recording"
     sender_name = "UserIO recorder"
+    register_recording_account = True
+
+    def _message_source(self, record):
+        return self.source
 
     def __init__(self, service, root):
         self.service = service
@@ -58,19 +62,23 @@ class SharedRecorder:
     def _save(self, record):
         folder = self.root / record["id"]
         folder.mkdir(parents=True, mode=0o700, exist_ok=True)
-        temporary = folder / ("." + uuid.uuid4().hex)
+        self._write_json(folder / "meeting.json", record)
+
+    @staticmethod
+    def _write_json(path, value):
+        temporary = path.parent / ("." + uuid.uuid4().hex)
         with temporary.open("x") as output:
             os.chmod(temporary, 0o600)
-            json.dump(record, output, ensure_ascii=False)
+            json.dump(value, output, ensure_ascii=False)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, folder / "meeting.json")
+        os.replace(temporary, path)
 
     def _emit(self, record, body, suffix):
         if self.service is None:
             return
         store = getattr(self.service, "_store", None)
-        if store is not None and hasattr(store, "register_account"):
+        if self.register_recording_account and store is not None and hasattr(store, "register_account"):
             store.register_account(
                 account_id=record.get("account_ref", self.source),
                 provider=record.get("provider", self.source),
@@ -81,7 +89,7 @@ class SharedRecorder:
                 user_id=record["owner"],
             )
         message = InboxMessage(
-            self.source,
+            self._message_source(record),
             self.source + "-" + record["id"] + "-" + suffix,
             record["id"],
             body,
@@ -134,16 +142,15 @@ class SharedRecorder:
                         "speaker_scope": f"track-{track['index']}/chunk-{offset:g}",
                         "live": True,
                     }
-                    track.setdefault("transcripts", []).append(chunk)
-                    track["pending_offset"] = cursor + len(pcm)
-                    track["live_transcription_status"] = "ready"
-                    self._save(record)
                     body = (
                         f"Расшифровка встречи, дорожка {track['index']}, с {offset:g} с. "
                         "Метки говорящих действуют только внутри этого фрагмента.\n"
                         + (diarization.get("speaker_text") or recognized["transcript"])
                     )
                     self._emit(record, body, f"live-{track['index']}-{int(offset)}")
+                    track.setdefault("transcripts", []).append(chunk)
+                    track["pending_offset"] = cursor + len(pcm)
+                    track["live_transcription_status"] = "ready"
                     self._save(record)
                 except Exception as error:
                     track["live_transcription_error"] = type(error).__name__
@@ -160,6 +167,8 @@ class SharedRecorder:
             with temporary.open("wb") as output:
                 os.chmod(temporary, 0o600)
                 self._audio_to_file(record, track, output)
+                output.flush()
+                os.fsync(output.fileno())
             if temporary.stat().st_size != track["bytes"]:
                 raise ValueError("recording size mismatch")
             digest = hashlib.sha256()
@@ -180,6 +189,7 @@ class SharedRecorder:
                     ) != (1, 2, 16000):
                         raise ValueError("invalid recording format")
                     cursor = int(track.get("pending_offset", 0))
+                    audio.setpos(min(cursor // 2, audio.getnframes()))
                     offset = cursor / BYTES_PER_SECOND
                     while pcm := audio.readframes(16000 * ARCHIVE_CHUNK_SECONDS):
                         recognized = transcribe(
@@ -192,10 +202,6 @@ class SharedRecorder:
                             "diarization": diarization,
                             "speaker_scope": f"track-{track['index']}/chunk-{offset:g}",
                         }
-                        track["transcripts"].append(chunk)
-                        cursor += len(pcm)
-                        track["pending_offset"] = cursor
-                        self._save(record)
                         body = (
                             f"Расшифровка встречи, дорожка {track['index']}, "
                             f"фрагмент с {offset:g} с. Метки говорящих действуют "
@@ -207,6 +213,10 @@ class SharedRecorder:
                             body,
                             f"transcript-{track['index']}-{int(offset)}",
                         )
+                        track["transcripts"].append(chunk)
+                        cursor += len(pcm)
+                        track["pending_offset"] = cursor
+                        self._save(record)
                         offset += len(pcm) / BYTES_PER_SECOND
                 track["transcription_status"] = "ready"
             except Exception as error:
@@ -229,6 +239,9 @@ class SharedRecorder:
         )
         self._save(record)
 
+    def _needs_resume(self, record):
+        return record.get("status") in RECORDING_STATES
+
     def resume(self):
         """Reattach only unfinished jobs; never rejoin a terminal recording."""
         if not self.root.exists():
@@ -239,7 +252,7 @@ class SharedRecorder:
                 identity = str(uuid.UUID(str(record.get("id", ""))))
             except (OSError, ValueError, TypeError, json.JSONDecodeError):
                 continue
-            if record.get("status") not in RECORDING_STATES:
+            if not self._needs_resume(record):
                 continue
             with self.lock:
                 if identity in self.active:
@@ -257,3 +270,101 @@ class SharedRecorder:
 
     def _watch(self, identity, owner):
         raise NotImplementedError
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class PCMSpool:
+    """Private, bounded mono PCM spooled by publication, not participant."""
+
+    def __init__(self, path, *, max_tracks, max_pcm_bytes):
+        self.path = path
+        self.max_tracks, self.max_pcm_bytes = max_tracks, max_pcm_bytes
+        self.lock = threading.Lock()
+        self.by_sid = {}
+        self.total = 0
+        for meta in sorted(path.glob("track-*.json")):
+            item = json.loads(meta.read_text())
+            self.by_sid[item["sid"]] = item
+            self.total += self.size(item["index"])
+
+    def file(self, index):
+        return self.path / f"track-{index}.pcm"
+
+    def size(self, index):
+        path = self.file(index)
+        return path.stat().st_size & ~1 if path.exists() else 0
+
+    def append(self, sid, participant, pcm):
+        if not sid or not participant or len(pcm) % 2:
+            raise ValueError("invalid recording audio frame")
+        if not pcm:
+            return
+        with self.lock:
+            if self.total + len(pcm) > self.max_pcm_bytes:
+                raise BufferError("PCM recording storage limit reached")
+            item = self.by_sid.get(sid)
+            if item is None:
+                if len(self.by_sid) >= self.max_tracks:
+                    raise BufferError("PCM recording track limit reached")
+                index = len(self.by_sid) + 1
+                item = {"sid": sid, "participant_id": participant, "index": index,
+                        "filename": f"track-{index}.wav"}
+                SharedRecorder._write_json(self.path / f"track-{index}.json", item)
+                sync_dir(self.path)
+                self.by_sid[sid] = item
+            if item["participant_id"] != participant:
+                raise ValueError("PCM recording publication identity changed")
+            fd = os.open(self.file(item["index"]), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(pcm)
+            self.total += len(pcm)
+
+    def update(self, record):
+        current = {item["index"]: item for item in record["tracks"]}
+        with self.lock:
+            for item in sorted(self.by_sid.values(), key=lambda entry: entry["index"]):
+                index = item["index"]
+                size = self.size(index)
+                if size:
+                    track = current.get(index)
+                    if track is None:
+                        track = {k: v for k, v in item.items() if k != "sid"}
+                        track["transcripts"] = []
+                        record["tracks"].append(track)
+                    track["bytes"] = size + 44
+        record["participants"] = list(dict.fromkeys(t["participant_id"] for t in record["tracks"]))
+
+    def write_wav(self, index, output):
+        size = self.size(index)
+        with self.file(index).open("rb") as source, wave.open(output, "wb") as target:
+            target.setparams((1, 2, 16000, size // 2, "NONE", "not compressed"))
+            while size:
+                pcm = source.read(min(size, 65536))
+                if not pcm:
+                    raise ValueError("truncated PCM recording")
+                target.writeframesraw(pcm)
+                size -= len(pcm)
+
+
+    def digest(self, index):
+        output = _Digest()
+        self.write_wav(index, output)
+        return output.hash.hexdigest()
+
+
+class _Digest:
+    def __init__(self):
+        self.hash = hashlib.sha256()
+
+    def write(self, data):
+        self.hash.update(data)
+
+    def flush(self):
+        pass

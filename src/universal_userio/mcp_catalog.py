@@ -713,7 +713,7 @@ MATRIX_MEETING_SPECS = (
                 'max_seconds':{'type':'integer','minimum':30,'maximum':7200}},
                ['account_ref','room_id','request_id'])),
     ToolSpec('userio.meetings.matrix.get',
-        'Read recording, audio links and transcription for this owned MatrixRTC meeting.',
+        'Read capture status, track metadata and the transcript conversation for this owned MatrixRTC meeting.',
         schema({'meeting_id':{'type':'string'}},['meeting_id'])),
     ToolSpec('userio.meetings.matrix.stop',
         'Stop this owned MatrixRTC recording without joining another room.',
