@@ -589,3 +589,23 @@ def test_a_new_call_of_the_same_device_is_not_the_previous_call():
     # The same device with a new session is a new call.
     assert calls[0].membership_id == "session-2"
     assert module._call_identity(membership) == "session-2"
+
+
+@pytest.mark.parametrize('case', ['valid', 'malformed', 'nonobject', 'oversize', 'nonregular'])
+def test_legacy_history_receipt_reader_accepts_only_bounded_regular_json(tmp_path, case):
+    module = load()
+    root = tmp_path / 'calls'
+    root.mkdir(mode=0o700)
+    receipt_id = call(module).receipt_id('matrix:1')
+    directory = root / receipt_id
+    directory.mkdir(mode=0o700)
+    path = directory / 'call.json'
+    record = {'call_id': receipt_id, 'status': 'sent'}
+    if case == 'nonregular':
+        path.mkdir(mode=0o700)
+    else:
+        data = {'valid': json.dumps(record), 'malformed': '{', 'nonobject': '[]',
+                'oversize': json.dumps({**record, 'text': 'x' * (1024 * 1024)})}[case]
+        path.write_text(data)
+        path.chmod(0o600)
+    assert module.load_receipt(root, receipt_id) == (record if case == 'valid' else None)
