@@ -3383,7 +3383,13 @@ fn raw_primary_exact_combined_search_has_real_coverage_and_no_partial_attachment
     assert_eq!(hybrid.body["semantic"],json!({"available":false,"reason":"not_configured"}));
     assert_eq!(rest("/v1/search?q=omega+attachment&scope=message&mode=text&match_type=exact").status,503);
     assert_eq!(rest("/v1/search?q=alpha+beta&scope=message&mode=text&match_type=all&limit=1").status,200);
-    assert_eq!(rest("/v1/search?q=alpha+beta&scope=message&mode=text&match_type=all&limit=10").status,503);
+    let all=rest("/v1/search?q=alpha+beta&scope=message&mode=text&match_type=all&limit=10");
+    assert_eq!(all.status,200);assert_eq!(all.body["results"][0]["message_id"],"owned-hit");
+    let fuzzy=rest("/v1/search?q=alphx+beta&scope=message&mode=text&match_type=fuzzy");
+    assert_eq!(fuzzy.status,200);assert_eq!(fuzzy.body["results"][0]["message_id"],"owned-hit");
+    assert_eq!(fuzzy.body["results"][0]["match_type"],"fuzzy");
+    assert_eq!(fuzzy.body["results"][0]["score"],0.5);
+    assert!(fuzzy.body["results"].as_array().unwrap().iter().all(|row|row["message_id"]!="foreign-hit"));
     let empty=rest("/v1/search?scope=message&mode=hybrid&match_type=exact");
     assert_eq!(empty.status,200);assert_eq!(empty.body["mode_used"],"none");assert_eq!(empty.body["results"],json!([]));
     let TransportRuntime::Read(runtime)=&transport.runtime else{panic!("fixture reader")};
