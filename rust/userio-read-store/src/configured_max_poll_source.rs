@@ -127,12 +127,12 @@ impl RetainedMaxPoll<'_, '_, '_> {
         &self,tx:&mut rusqlite::Transaction<'_>,peer:i64,
         rows:&[super::configured_inbound_write::InboundMessageRow<'_>],
     )->Result<super::configured_inbound_write::StagedMessageRows,super::configured_inbound_write::InboundWriteError>{
-        use super::configured_inbound_write::{stage_message_ingress,SelectedIngressAccount,InboundWriteError};
+        use super::configured_inbound_write::{stage_message_ingress_checked,SelectedIngressAccount,InboundWriteError};
         self.recheck().map_err(|_|InboundWriteError::Scope)?;
         let peer=peer.to_string();
-        stage_message_ingress(tx,self.store,self.owner,SelectedIngressAccount::Max{
+        stage_message_ingress_checked(tx,self.store,self.owner,SelectedIngressAccount::Max{
             account_ref:&self.row.account_id,credential_ref:&self.row.reference,peer_id:&peer
-        },rows)
+        },rows, |_|self.recheck().map_err(|_|InboundWriteError::Scope))
     }
 
     pub(crate) fn recheck(&self) -> Result<(), Error> {
