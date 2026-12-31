@@ -657,6 +657,13 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
           INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at) VALUES
           ('fictional-owner','sms','owned-message','owned-chat','sender','fixture body','incoming',1),
           ('fictional-other','sms','foreign-message','foreign-chat','other','foreign body','incoming',2);
+          INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref) VALUES
+          ('fictional-owner','phone-chat','phone-key','route','phone','fixture phone',NULL,'approve',4,'direct','44','phone:fixture');
+          INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at) VALUES
+          ('fictional-owner','phone','phone-a','phone-chat','fixture phone','ordinary older','incoming',1),
+          ('fictional-owner','phone','phone-b','phone-chat','fixture phone','ordinary newer','incoming',2),
+          ('fictional-owner','phone','phone-c','phone-chat','fixture phone','Звонок завершён','system',3),
+          ('fictional-owner','phone','phone-d','phone-chat','fixture phone','anchor','incoming',4);
           INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,transcript,transcription_status) VALUES
           ('fictional-owner','sms','owned-message',0,'voice','audio/ogg','fixture.ogg','fixture transcript','completed'),
           ('fictional-owner','sms','owned-message',1,'photo','image/png','fixture.png',NULL,NULL);
@@ -705,6 +712,20 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
     ] { assert_ne!(read(args,"fictional-chat-full").body["result"]["structuredContent"]["ok"],true); }
     let one=read(json!({"channel":"sms","message_id":"owned-message","include_images":false}),"fictional-chat-full");
     assert_eq!(one.body["result"]["structuredContent"]["message"]["message_id"],"owned-message");
+    let phone_get=|target:&str,auth:&str|{
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let mut client=TcpStream::connect(addr).unwrap();
+        write!(client,"GET {target} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {auth}\r\n\r\n").unwrap();
+        let(mut stream,_)=listener.accept().unwrap();
+        match transport.receive_dispatch_request(&mut stream){Ok(req)=>transport.serve_dispatch_received(req).unwrap(),Err(reply)=>reply}
+    };
+    let page=phone_get("/v1/conversations/phone-chat/phone-history?before=phone-c&limit=1","fictional-chat-full");
+    assert_eq!(page.status,200);assert_eq!(page.body["conversation_id"],"phone-chat");assert_eq!(page.body["messages"][0]["message_id"],"phone-b");assert_eq!(page.body["oldest_id"],"phone-b");assert_eq!(page.body["has_more"],true);
+    assert_eq!(phone_get("/v1/conversations/phone-chat/phone-history?before=phone-b&limit=1","fictional-chat-full").body["messages"][0]["message_id"],"phone-a");
+    assert_eq!(phone_get("/v1/conversations/phone-chat/phone-history?before=phone-d&limit=1","fictional-chat-full").status,503);
+    assert_eq!(phone_get("/v1/conversations/phone-chat/phone-history?before=unknown","fictional-chat-full").status,400);
+    assert_ne!(phone_get("/v1/conversations/phone-chat/phone-history?before=phone-c","fictional-chat-foreign").status,200);
     drop(transport);
     let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE id='owned-expiry'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
