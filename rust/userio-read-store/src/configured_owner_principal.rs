@@ -158,3 +158,7 @@ pub(crate) mod configured_gmail_registration_observation;
 #[path = "configured_matrix_poll_source.rs"]
 #[allow(dead_code)]
 pub(crate) mod configured_matrix_poll_source;
+
+#[path = "configured_connected_poll_source.rs"]
+#[allow(dead_code)]
+pub(crate) mod configured_connected_poll_source;

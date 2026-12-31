@@ -1,0 +1,104 @@
+use super::*;
+use crate::{configured_auth_match::configured_service_match, ReadStore};
+use rusqlite::Connection;
+
+fn fixture() -> ReadStore {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE users(id TEXT,username TEXT,role TEXT);
+        CREATE TABLE settings(key TEXT,value TEXT);
+        CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,display_name TEXT,can_read INTEGER,enabled INTEGER,credential_ref TEXT);
+        CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,key));
+        INSERT INTO users VALUES('fictional-owner','fixture-display','owner');
+        INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
+        INSERT INTO provider_accounts VALUES
+          ('fictional-owner','matrix:0000000000000000000000000001','matrix','@a:fixture.invalid',1,1,'connector:aaaaaaaabbbbbbbbcccccccc'),
+          ('other','matrix:0000000000000000000000000001','matrix','@foreign:fixture.invalid',1,1,'connector:ddddddddeeeeeeeeffffffff'),
+          ('fictional-owner','ignored-sms','sms','fixture',1,1,'connector:fixture'),
+          ('fictional-owner','ignored-gmail','gmail','fixture',1,1,'connector:fixture'),
+          ('fictional-owner','ignored-disabled','email','fixture',1,0,'connector:fixture'),
+          ('fictional-owner','ignored-local','matrix','fixture',1,1,'env:fixture');").unwrap();
+    for index in 0..12 {
+        c.execute("INSERT INTO provider_accounts VALUES('fictional-owner',?1,'email','fixture',?2,1,'connector:fixture')",
+            rusqlite::params![format!("a-{index:02}"),i64::from(index!=0)]).unwrap();
+    }
+    for index in 0..8 {
+        c.execute("INSERT INTO provider_accounts VALUES('fictional-owner',?1,'vk','fixture',1,1,'connector:fixture')",
+            rusqlite::params![format!("z-{index:02}")]).unwrap();
+    }
+    c.execute_batch("PRAGMA query_only=ON;").unwrap();
+    ReadStore { connection: c }
+}
+fn owner(store: &ReadStore) -> VerifiedConfiguredOwner<'_> {
+    store
+        .observe_configured_owner(
+            configured_service_match("Bearer fictional-poll", "fictional-poll")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap()
+}
+#[test]
+fn configured_owner_batch_preserves_unsupported_slots_and_exact_matrix_row() {
+    let store = fixture();
+    let owner = owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let matrix = owner
+        .observe_configured_matrix_poll_sources(&store)
+        .unwrap();
+    let mut cursor = ConnectedPollCursor::default();
+    let first = source.next_batch(&mut cursor).unwrap();
+    assert_eq!(first.selected_count(), 16);
+    assert_eq!(first.max_concurrent(), 4);
+    assert_eq!(first.wait_after_iteration().as_secs(), 15);
+    assert!(matches!(first.matrix_slot(0).unwrap(), None)); // read-disabled email still occupies a legacy slot
+    assert!(matches!(first.matrix_slot(11).unwrap(), None));
+    let selected = first.matrix_slot(12).unwrap().unwrap();
+    let bound = matrix.retain_selected_matrix_slot(selected).unwrap();
+    assert!(bound.recheck().is_ok());
+    assert!(matches!(
+        first.matrix_slot(16),
+        Err(ConnectedOwnerPollError::SlotUnavailable)
+    ));
+    let second = source.next_batch(&mut cursor).unwrap();
+    assert_eq!(second.selected_count(), 16);
+    assert!(second.matrix_slot(0).unwrap().is_none()); // wraps at owner-local index 21
+    assert!(second.matrix_slot(12).unwrap().is_none());
+    store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE provider_accounts SET enabled=0 WHERE user_id='other'; PRAGMA query_only=ON;").unwrap();
+    assert!(bound.recheck().is_ok());
+    store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE provider_accounts SET enabled=0 WHERE user_id='fictional-owner' AND id='a-00'; PRAGMA query_only=ON;").unwrap();
+    assert_eq!(source.recheck(), Err(ConnectedOwnerPollError::Changed));
+    assert!(bound.recheck().is_err());
+    assert!(matches!(
+        source.next_batch(&mut cursor),
+        Err(ConnectedOwnerPollError::Changed)
+    ));
+}
+
+#[test]
+fn foreign_store_selection_and_revoked_read_never_yield_a_matrix_binding() {
+    let one = fixture();
+    let two = fixture();
+    let owner_one = owner(&one);
+    let owner_two = owner(&two);
+    let source = owner_one
+        .observe_configured_connected_poll_source(&one)
+        .unwrap();
+    let matrix_other = owner_two
+        .observe_configured_matrix_poll_sources(&two)
+        .unwrap();
+    let mut cursor = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut cursor).unwrap();
+    let selected = batch.matrix_slot(12).unwrap().unwrap();
+    assert!(matrix_other.retain_selected_matrix_slot(selected).is_err());
+    one.connection.execute_batch("PRAGMA query_only=OFF; INSERT INTO user_preferences VALUES('fictional-owner','capability:read','false',0); PRAGMA query_only=ON;").unwrap();
+    assert_eq!(
+        source.recheck(),
+        Err(ConnectedOwnerPollError::ReadUnavailable)
+    );
+    assert!(matches!(
+        batch.matrix_slot(12),
+        Err(ConnectedOwnerPollError::ReadUnavailable)
+    ));
+}

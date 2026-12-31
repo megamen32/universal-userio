@@ -176,6 +176,50 @@ impl ConfiguredMatrixPollSource<'_, '_> {
         Ok(())
     }
 }
+/// Selected owner-local scheduling slot matched to the actual retained Matrix
+/// source. No credential read or provider permission.
+pub(crate) struct RetainedMatrixPollSlot<'a, 'owner, 'store, 'p, 'po, 'ps> {
+    source: &'a ConfiguredMatrixPollSource<'owner, 'store>,
+    row: &'a MatrixPollRow,
+    selected: super::configured_connected_poll_source::SelectedMatrixSlot<'p, 'po, 'ps>,
+}
+impl<'owner, 'store> ConfiguredMatrixPollSource<'owner, 'store> {
+    pub(crate) fn retain_selected_matrix_slot<'a, 'p, 'po, 'ps>(
+        &'a self,
+        selected: super::configured_connected_poll_source::SelectedMatrixSlot<'p, 'po, 'ps>,
+    ) -> Result<RetainedMatrixPollSlot<'a, 'owner, 'store, 'p, 'po, 'ps>, MatrixPollSourceError>
+    {
+        self.recheck()?;
+        selected
+            .recheck_scope(self.store, self.owner)
+            .map_err(|_| MatrixPollSourceError::MissingBinding)?;
+        let row = self
+            .rows
+            .iter()
+            .find(|row| selected.matches_account(&row.account_id))
+            .ok_or(MatrixPollSourceError::MissingBinding)?;
+        let bound = RetainedMatrixPollSlot {
+            source: self,
+            row,
+            selected,
+        };
+        bound.recheck()?;
+        Ok(bound)
+    }
+}
+impl RetainedMatrixPollSlot<'_, '_, '_, '_, '_, '_> {
+    pub(crate) fn recheck(&self) -> Result<(), MatrixPollSourceError> {
+        self.source.recheck()?;
+        self.selected
+            .recheck_scope(self.source.store, self.source.owner)
+            .map_err(|_| MatrixPollSourceError::MissingBinding)?;
+        if !self.selected.matches_account(&self.row.account_id) {
+            return Err(MatrixPollSourceError::MissingBinding);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(all(target_os = "linux", feature = "matrix-native-provider-config"))]
 #[path = "configured_matrix_vault_source.rs"]
 mod vault_source;
