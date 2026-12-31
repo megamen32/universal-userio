@@ -292,6 +292,9 @@ pub(super) fn execute(
             let _ = source;
             Err(Unavailable)
         }
+        PrimaryWriteOperation::WorkspaceRenew | PrimaryWriteOperation::WorkspaceComplete | PrimaryWriteOperation::WorkspaceFail => super::workspace_claim::execute_transition(
+            writer,store,policy,pair,authorization,operation,args,clock
+        ),
         PrimaryWriteOperation::MessagesApprovedReplay => {
             let existing = invoke!(
                 apply_primary_stored_approved_replay,

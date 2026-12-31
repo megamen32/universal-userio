@@ -32,6 +32,9 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.draft.delete" => Some(PrimaryWriteOperation::DraftDelete),
         "userio.message.mark_seen" => Some(PrimaryWriteOperation::MarkSeen),
         "userio.workspace.claim" => Some(PrimaryWriteOperation::WorkspaceClaim),
+        "userio.workspace.renew" => Some(PrimaryWriteOperation::WorkspaceRenew),
+        "userio.workspace.complete" => Some(PrimaryWriteOperation::WorkspaceComplete),
+        "userio.workspace.fail" => Some(PrimaryWriteOperation::WorkspaceFail),
         "userio.conversation.delete_local" => Some(PrimaryWriteOperation::DeleteLocalConversation),
         "userio.messages.send" => Some(PrimaryWriteOperation::MessagesApprovedReplay),
         _ => None,
@@ -244,6 +247,11 @@ pub(super) fn serve_write(
             let args=request.pointer("/params/arguments").ok_or_else(invalid_frame)?;
             workspace_claim::parse_claim(args).map_err(|_|invalid_frame())?;
             (args.clone(),"worker_id, lease_seconds, after, telegram_direct_only")
+        }
+        PrimaryWriteOperation::WorkspaceRenew | PrimaryWriteOperation::WorkspaceComplete | PrimaryWriteOperation::WorkspaceFail => {
+            let args=request.pointer("/params/arguments").ok_or_else(invalid_frame)?;
+            workspace_claim::parse_transition(operation,args).map_err(|_|invalid_frame())?;
+            (args.clone(),"event_seq, worker_id")
         }
         PrimaryWriteOperation::MessagesApprovedReplay => {
             let args = request

@@ -3257,5 +3257,15 @@ fn actual_primary_automatic_claim_read_gate_and_no_writer_refusal() {
     assert!(matches!(readonly.status,403|503));assert!(readonly.body.get("result").is_none());
     let invalid=primary_request(&transport,"Authorization: Bearer fixture-primary-full\r\n",&request(json!({"worker_id":"worker","automatic":false})),true);
     assert_eq!(invalid.status,400);
+    for name in ["userio.workspace.renew","userio.workspace.complete","userio.workspace.fail"] {
+        let call=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":name,"arguments":{"event_seq":7,"worker_id":"worker","lease_token":"ucl_fixture"}}});
+        let direct=primary_request(&transport,"Authorization: Bearer fixture-primary-full\r\n",&call,true);
+        assert_eq!(direct.status,503);
+        let configured=primary_request(&transport,&format!("Authorization: {AUTH}\r\n"),&call,true);
+        assert_eq!(configured.status,200);
+        assert_eq!(configured.body["result"]["structuredContent"],json!({"ok":false,"error":"read_capability_disabled"}));
+        let readonly=primary_request(&transport,"Authorization: Bearer fixture-primary-readonly\r\n",&call,false);
+        assert!(matches!(readonly.status,403|503));
+    }
     assert_eq!(fs::read(&path).unwrap(),before);
 }

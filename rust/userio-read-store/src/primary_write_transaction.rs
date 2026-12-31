@@ -30,6 +30,9 @@ pub(crate) enum PrimaryWriteOperation {
     DraftDelete,
     MarkSeen,
     WorkspaceClaim,
+    WorkspaceRenew,
+    WorkspaceComplete,
+    WorkspaceFail,
     DeleteLocalConversation,
     MessagesApprovedReplay,
 }
@@ -37,7 +40,7 @@ impl PrimaryWriteOperation {
     // Legacy mark_seen and local conversation deletion are read-capability mutations; the stored
     // restriction tail still excludes all read-only/delegated tokens.
     pub(crate) fn requires_send(self) -> bool {
-        !matches!(self, Self::MarkSeen | Self::WorkspaceClaim | Self::DeleteLocalConversation)
+        !matches!(self, Self::MarkSeen | Self::WorkspaceClaim | Self::WorkspaceRenew | Self::WorkspaceComplete | Self::WorkspaceFail | Self::DeleteLocalConversation)
     }
     pub(crate) fn tool(self) -> &'static str {
         match self {
@@ -55,6 +58,9 @@ impl PrimaryWriteOperation {
             Self::DraftDelete => "userio.draft.delete",
             Self::MarkSeen => "userio.message.mark_seen",
             Self::WorkspaceClaim => "userio.workspace.claim",
+            Self::WorkspaceRenew => "userio.workspace.renew",
+            Self::WorkspaceComplete => "userio.workspace.complete",
+            Self::WorkspaceFail => "userio.workspace.fail",
             Self::DeleteLocalConversation => "userio.conversation.delete_local",
             Self::MessagesApprovedReplay => "userio.messages.send",
         }
