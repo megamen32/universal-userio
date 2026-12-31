@@ -987,6 +987,7 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/private_request_context.rs',
     'rust/userio-native-server/src/private_request_context_tests.rs',
     'rust/userio-native-server/src/configured_raw_listener.rs',
+    'rust/userio-native-server/src/configured_raw_listener_tests.rs',
     'rust/userio-native-server/src/voice_incoming_socket_plan.rs',
     'rust/userio-native-server/src/voice_incoming_socket_plan_tests.rs',
     'rust/userio-native-server/src/protected_descriptor_primitives.rs',
