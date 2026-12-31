@@ -197,6 +197,24 @@ impl<'a, 'owner, 'store> SelectedConnectedPollBatch<'a, 'owner, 'store> {
             ),
         )
     }
+    pub(crate) fn max_slot(
+        &self,
+        index: usize,
+    ) -> Result<Option<SelectedMaxSlot<'a, 'owner, 'store>>, ConnectedOwnerPollError> {
+        self.source.recheck()?;
+        let row = self
+            .batch
+            .selected
+            .get(index)
+            .copied()
+            .ok_or(ConnectedOwnerPollError::SlotUnavailable)?;
+        Ok(
+            (row.category == ProviderCategory::Max && row.can_read).then_some(SelectedMaxSlot {
+                source: self.source,
+                row,
+            }),
+        )
+    }
 }
 
 /// Exact selected row and its retained current owner snapshot. The Matrix
@@ -218,6 +236,27 @@ impl SelectedMatrixSlot<'_, '_, '_> {
     }
     pub(super) fn matches_account(&self, account_id: &str) -> bool {
         self.row.account_id == account_id
+    }
+}
+
+/// The same retained MAX slot, not an arbitrary account ID or grant.
+pub(crate) struct SelectedMaxSlot<'a, 'owner, 'store> {
+    source: &'a ConfiguredConnectedPollSource<'owner, 'store>,
+    row: &'a ConnectedPollRow,
+}
+impl SelectedMaxSlot<'_, '_, '_> {
+    pub(super) fn recheck_scope(
+        &self,
+        store: &ReadStore,
+        owner: &VerifiedConfiguredOwner<'_>,
+    ) -> Result<(), ConnectedOwnerPollError> {
+        if !std::ptr::eq(self.source.store, store) || !std::ptr::eq(self.source.owner, owner) {
+            return Err(ConnectedOwnerPollError::ScopeMismatch);
+        }
+        self.source.recheck()
+    }
+    pub(super) fn account_id(&self) -> &str {
+        &self.row.account_id
     }
 }
 

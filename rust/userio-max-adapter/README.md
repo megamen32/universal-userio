@@ -82,3 +82,23 @@ Focused synthetic Rust tests:
 ```sh
 cargo test --locked --manifest-path rust/userio-max-adapter/Cargo.toml
 ```
+
+The read-store now has a default-off `max-native-provider-config` feature
+(forwarded by the native server). Its selected MAX poll slot retains the
+exact configured owner, read capability, same read store, canonical
+`max:<positive decimal>` personal account and connector reference; a
+changed reference is rejected even when the ordered slot is unchanged.
+The private preparation source uses the existing fixed ConnectorSecrets
+root, retained no-follow descriptors and exact private file owner/mode,
+checks the recorded owner/account/provider/identity, and retains the
+configured direct or SOCKS5 route. Synthetic fixtures exercise the selected
+identity through the actual native INIT/LOGIN wire and reject another
+provider identity. The real system TLS trust publisher, live worker and
+ingress/durable writer receipts are still not bound; no active factory,
+provider call, raw credential export or startup change is made. The feature
+is not a grant. Legacy alias `max`, custom vault paths, and unknown routes
+are not silently selected.
+
+```sh
+cargo test --locked --manifest-path rust/userio-read-store/Cargo.toml --features max-native-provider-config
+```

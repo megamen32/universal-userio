@@ -102,3 +102,35 @@ fn foreign_store_selection_and_revoked_read_never_yield_a_matrix_binding() {
         Err(ConnectedOwnerPollError::ReadUnavailable)
     ));
 }
+
+#[test]
+fn max_retained_selection_rejects_foreign_and_rotated_rows() {
+    use super::super::configured_max_poll_source::retain_selected_max;
+    let one = fixture();
+    let two = fixture();
+    for store in [&one, &two] {
+        store.connection.execute_batch("PRAGMA query_only=OFF;
+        INSERT INTO provider_accounts VALUES
+          ('fictional-owner','0-max-disabled','max','fictional',0,1,'connector:aaaaaaaabbbbbbbbcccccccc'),
+          ('fictional-owner','0-max-valid','max','fictional',1,1,'connector:aaaaaaaabbbbbbbbcccccccc'),
+          ('fictional-owner','max:77','max','fictional',1,1,'connector:aaaaaaaabbbbbbbbcccccccc'),
+          ('other','max:77','max','fictional',1,1,'connector:ddddddddeeeeeeeeffffffff'); PRAGMA query_only=ON;").unwrap();
+    }
+    let one_owner = owner(&one);
+    let two_owner = owner(&two);
+    let source = one_owner
+        .observe_configured_connected_poll_source(&one)
+        .unwrap();
+    let mut cursor = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut cursor).unwrap();
+    assert!(batch.max_slot(0).unwrap().is_none());
+    assert!(retain_selected_max(&one, &one_owner, batch.max_slot(1).unwrap().unwrap()).is_err());
+    assert!(batch.max_slot(2).unwrap().is_none());
+    let slot = batch.max_slot(15).unwrap().unwrap();
+    assert!(retain_selected_max(&two, &two_owner, slot).is_err());
+    let retained =
+        retain_selected_max(&one, &one_owner, batch.max_slot(15).unwrap().unwrap()).unwrap();
+    assert!(retained.recheck().is_ok());
+    one.connection.execute_batch("PRAGMA query_only=OFF; UPDATE provider_accounts SET credential_ref='connector:ddddddddeeeeeeeeffffffff' WHERE user_id='fictional-owner' AND id='max:77'; PRAGMA query_only=ON;").unwrap();
+    assert!(retained.recheck().is_err());
+}
