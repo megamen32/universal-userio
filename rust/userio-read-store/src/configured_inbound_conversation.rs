@@ -3,7 +3,6 @@
 //! rules only; no new account/route/send grant. Exact scope/readback.
 use super::{InboundMessageRow, InboundWriteError, SelectedIngressAccount};
 use rusqlite::{params, Connection, OptionalExtension};
-use sha2::{Digest, Sha256};
 use userio_core::peer_identity::{conversation_key, PeerLexemes};
 
 #[derive(PartialEq)]
@@ -228,8 +227,7 @@ fn policy_for(
     })
 }
 fn deterministic_id(owner: &str, key: &str) -> String {
-    let digest = format!("{:x}", Sha256::digest(format!("{owner}\0{key}").as_bytes()));
-    format!("conv_{}", &digest[..24])
+    crate::create_conversation_key_candidate::deterministic_local_id(owner,key)
 }
 fn presentation_policy(
     db: &Connection,

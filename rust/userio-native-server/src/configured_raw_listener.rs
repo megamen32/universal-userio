@@ -94,6 +94,7 @@ fn raw_response_body(reply: Reply, allow_get: bool, typed_wire: Option<Vec<u8>>)
     }
     let (status, reason, body) = match reply.status {
         200 => (200, "OK", reply.body),
+        201 => (201, "Created", reply.body),
         202 => (202, "Accepted", reply.body),
         400 => (400, "Bad Request", reply.body),
         401 => (401, "Unauthorized", reply.body),
@@ -545,6 +546,15 @@ mod tests {
             assert!(text.starts_with("HTTP/1.1 503 Service Unavailable"));
             assert!(!text.contains("foreign"));
         }
+    }
+
+    #[test]
+    fn actual_local_create_response_retains_201_and_json_body(){
+        let reply=Reply{status:201,body:serde_json::json!({"conversation":{"id":"fixture-local"}})};
+        let raw=raw_response(reply,false);
+        let text=std::str::from_utf8(&raw).unwrap();
+        assert!(text.starts_with("HTTP/1.1 201 Created\r\n"));
+        assert!(text.ends_with("{\"conversation\":{\"id\":\"fixture-local\"}}"));
     }
 
     #[test]

@@ -254,6 +254,34 @@ pub(crate) fn direct_http_ordinary_projection(store:&ReadStore,owner:&crate::Adm
     snapshot.commit()?;
     Ok(result)
 }
+/// Exact legacy create_conversation() response, not GET's additional
+/// can_edit/provider or MCP task association metadata. The caller has
+/// already retained the direct write/read admission and owner-wide expiry.
+/// Include phone stored history, which is a local read in this route.
+pub(crate) fn direct_local_created_projection_in_snapshot(
+    db:&Connection,owner:&crate::AdmittedOwner<'_>,id:&str,
+)->Result<Option<Value>,ConversationGetError>{
+    if db.is_autocommit()||!crate::primary_write_transaction::operation_capability_enabled(
+        db,owner.user_id(),crate::primary_write_transaction::PrimaryWriteOperation::ConversationGet)?{
+        return Err(crate::primary_write_transaction::PrimaryWriteError::ReadDisabled.into());
+    }
+    let admitted=AdmittedOrdinaryHistory{owner,read:crate::workspace_chat_policy::ReadCapabilityFact::Enabled,raw_conversation_id:id};
+    let result=match enriched_mcp_history_in_snapshot(db,&admitted).map_err(|_|ConversationGetError::Unavailable)?{
+        EnrichedStoredHistory::Missing=>None,
+        EnrichedStoredHistory::UnsupportedPhone=>return Err(ConversationGetError::Unavailable),
+        EnrichedStoredHistory::Stored{mut header,messages}=>{
+            let canonical=header["id"].as_str().ok_or(ConversationGetError::Unavailable)?.to_owned();
+            let drafts=draft_details::read_all(db,owner,&canonical).map_err(|_|ConversationGetError::Unavailable)?.ok_or(ConversationGetError::Unavailable)?;
+            let fields=header.as_object_mut().ok_or(ConversationGetError::Unavailable)?;
+            if fields.insert("messages".into(),json!(messages)).is_some()||fields.insert("drafts".into(),json!(drafts)).is_some(){return Err(ConversationGetError::Unavailable);}
+            Some(header)
+        }
+    };
+    if !crate::primary_write_transaction::operation_capability_enabled(db,owner.user_id(),crate::primary_write_transaction::PrimaryWriteOperation::ConversationGet)?{
+        return Err(crate::primary_write_transaction::PrimaryWriteError::ReadDisabled.into());
+    }
+    Ok(result)
+}
 fn ordinary_projection(
     store: &ReadStore,
     owner: &crate::AdmittedOwner<'_>,

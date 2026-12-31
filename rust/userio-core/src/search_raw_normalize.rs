@@ -11,7 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 
 /// Reuse the pinned default full casefold without deciding whether a caller
 /// requires NFKC. Search and contact identity have different normalization.
-pub(crate) fn default_full_casefold(chars: impl Iterator<Item = char>, capacity: usize) -> String {
+pub fn default_full_casefold(chars: impl Iterator<Item = char>, capacity: usize) -> String {
     let mut result = String::with_capacity(capacity);
     for ch in chars {
         match DEFAULT_FULL_CASE_FOLD.binary_search_by_key(&ch, |entry| entry.0) {

@@ -47,6 +47,7 @@ enum BodyPolicy {
     SecretaryProgress,
     DraftPatch,
     MessagesPrepare,
+    LocalConversationCreate,
     PersonalSend,
     LocalRead,
 }
@@ -181,6 +182,7 @@ fn parse_head_for(
             BodyPolicy::ConversationAccountPin if method!="POST" || target!="/v1/conversations/set-account" => return Err(UnsupportedRoute),
             BodyPolicy::AutoReplyRules if method!="POST" || !matches!(target,"/v1/auto-replies"|"/v1/auto-replies/preview") => return Err(UnsupportedRoute),
             BodyPolicy::DraftPatch if method!="PATCH" || !draft_patch_target(target) => return Err(UnsupportedRoute),
+            BodyPolicy::LocalConversationCreate if method!="POST" || target!="/v1/conversations" => return Err(UnsupportedRoute),
             BodyPolicy::MessagesPrepare if method!="POST" || target!="/v1/messages/prepare" => return Err(UnsupportedRoute),
             BodyPolicy::LocalRead if method!="POST" || !local_read_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::PersonalSend if method!="POST" || !personal_send_target(target) => return Err(UnsupportedRoute),
@@ -229,14 +231,14 @@ fn parse_head_for(
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
                     BodyPolicy::PersonalSend if normalized=="0" && draft_approve_target(target) => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend | BodyPolicy::LocalRead
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
                         normalized
                             .parse::<usize>()
                             .ok()
-                            .filter(|length| (1..=if matches!(policy, BodyPolicy::PrimaryMcp | BodyPolicy::PassiveTelegram | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend | BodyPolicy::SecretaryProgress | BodyPolicy::ContextPreferenceWrite) {MAX_PRIMARY_MCP_BODY} else {MAX_PASSWORD_LOGIN_BODY}).contains(length))
+                            .filter(|length| (1..=if matches!(policy, BodyPolicy::PrimaryMcp | BodyPolicy::PassiveTelegram | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::SecretaryProgress | BodyPolicy::ContextPreferenceWrite) {MAX_PRIMARY_MCP_BODY} else {MAX_PASSWORD_LOGIN_BODY}).contains(length))
                             .ok_or(UnsupportedBody)?
                     }
                     _ => return Err(UnsupportedBody),
@@ -269,7 +271,7 @@ fn parse_head_for(
             (BodyPolicy::Empty, None) => 0,
             (BodyPolicy::PersonalSend,None) if draft_approve_target(target)=>0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend | BodyPolicy::LocalRead, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -535,6 +537,7 @@ pub(super) enum RawDispatch<'s> {
     SecretaryProgress(PendingPrimaryMcp<'s>),
     DraftPatch(PendingPrimaryMcp<'s>),
     MessagesPrepare(PendingPrimaryMcp<'s>),
+    LocalConversationCreate(PendingPrimaryMcp<'s>),
     PersonalSend(PendingPrimaryMcp<'s>),
     LocalRead(PendingPrimaryMcp<'s>),
 }
@@ -671,6 +674,10 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::PersonalSend)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::PersonalSend(PendingPrimaryMcp{stream,deadline,pending}))
+    } else if head.starts_with(b"POST /v1/conversations HTTP/1.1\r\n")||head.starts_with(b"POST /v1/conversations HTTP/1.0\r\n") {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::LocalConversationCreate)?;
+        if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
+        Ok(RawDispatch::LocalConversationCreate(PendingPrimaryMcp{stream,deadline,pending}))
     } else if head.starts_with(b"POST /v1/messages/prepare HTTP/1.1\r\n") || head.starts_with(b"POST /v1/messages/prepare HTTP/1.0\r\n") {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::MessagesPrepare)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}

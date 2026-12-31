@@ -133,3 +133,13 @@ pub(crate) mod insert_source;
 // Conservative readback proposal only; no writer or update authority.
 #[path = "create_conversation_readback.rs"]
 pub(crate) mod readback;
+
+// Pure legacy owner/key identifier, shared with ingress. This produces no
+// permission or write receipt; a real selected writer still checks key/id.
+pub(crate) fn deterministic_local_id(owner:&str,key:&str)->String{
+    use sha2::{Digest,Sha256};
+    let digest=format!("{:x}",Sha256::digest(format!("{owner}\0{key}").as_bytes()));
+    format!("conv_{}",&digest[..24])
+}
+#[path="create_conversation_effect.rs"]
+pub(crate) mod effect;
