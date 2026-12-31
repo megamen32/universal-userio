@@ -24,6 +24,27 @@ fn raw_profile_shares_rest_verifies_full_direct_profile_and_filters_active_incom
         [credential_digest("fixture-profile-oauth").as_slice()],
     )
     .unwrap();
+    for (id, token, scope, refs) in [
+        (
+            "fixture-messenger",
+            "fixture-profile-messenger",
+            "messenger_actions",
+            Some("[\"telegram:fixture-new\"]"),
+        ),
+        (
+            "fixture-recorder",
+            "fixture-profile-recorder",
+            "meeting_recording",
+            None,
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,account_refs)
+             VALUES(?1,'fictional-other-owner',?2,'personal','access',?3,?4)",
+            rusqlite::params![id, credential_digest(token).as_slice(), scope, refs],
+        )
+        .unwrap();
+    }
     let cookie = format!("fictional_{}", "x".repeat(33));
     db.execute(
         "INSERT INTO oauth_sessions(session_hash,user_id,expires_at)
@@ -103,6 +124,14 @@ fn raw_profile_shares_rest_verifies_full_direct_profile_and_filters_active_incom
         .status,
         503
     );
+    for (token, error) in [
+        ("fixture-profile-messenger", "messenger_scope_only"),
+        ("fixture-profile-recorder", "meeting_recording_scope_only"),
+    ] {
+        let header = format!("Authorization: Bearer {token}\r\n");
+        let denied = get("/v1/profile-shares", &header);
+        assert_eq!((denied.status, denied.body), (403, json!({"error":error})));
+    }
     assert_eq!(serve("POST", "/v1/profile-shares", personal).status, 403);
     assert_eq!(fs::read(&path).unwrap(), before);
     // A malformed schema is not silently accepted or initialized on GET.
