@@ -134,9 +134,9 @@ jobs:
           pkg-config --modversion sqlite3
           python -c 'import sqlite3; print("Python linked SQLite version:", sqlite3.sqlite_version)'
           sha256sum rust/userio-read-store/Cargo.lock
-          # One locked optimized test build runs the complete existing suite.
+          # One locked optimized all-feature build executes raw transport and provider tests too.
           # Reuse its exact unfiltered lib-test executable for the synthetic process comparison.
-          cargo +1.95.0 test --release --locked --manifest-path rust/userio-read-store/Cargo.toml --message-format=json-render-diagnostics -- --nocapture | tee "$RUNNER_TEMP/userio-read-store-cargo.jsonl"
+          cargo +1.95.0 test --release --locked --all-features --manifest-path rust/userio-read-store/Cargo.toml --message-format=json-render-diagnostics -- --nocapture | tee "$RUNNER_TEMP/userio-read-store-cargo.jsonl"
           native_test_bin="$(python - "$RUNNER_TEMP/userio-read-store-cargo.jsonl" <<'PYTHON'
           import json
           import sys
