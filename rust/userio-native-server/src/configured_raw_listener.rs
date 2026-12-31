@@ -6,13 +6,15 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     sync::atomic::Ordering,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use userio_native_server::{InFlightRequests, Reply};
 use userio_read_store::{NativeConfiguredMetadataTransport, NativeReadReply};
 
 #[path = "receiver_finally.rs"]
 mod receiver_finally;
+#[path = "receiver_write_deadline.rs"]
+mod receiver_write_deadline;
 
 fn reply_from_read(reply: NativeReadReply) -> Reply {
     Reply {
@@ -165,12 +167,19 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
     // primary POST may read its retained body after admission checks. Never
     // reuse or pipeline the connection.
     // The existing owner list bounds row count and previews for GET.
-    if stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .is_ok()
-    {
-        let _ = stream.write_all(&response);
-        let _ = stream.flush();
+    // A per-syscall socket timeout is not a total response deadline. Keep
+    // the same two-second budget across short writes and interruptions;
+    // closing this single-use unbuffered TCP stream never retries delivery.
+    if let Some(deadline) = Instant::now().checked_add(Duration::from_secs(2)) {
+        let _ = receiver_write_deadline::write_response_before(
+            &response,
+            deadline,
+            Instant::now,
+            |bytes, remaining| {
+                stream.set_write_timeout(Some(remaining))?;
+                stream.write(bytes)
+            },
+        );
     }
 }
 

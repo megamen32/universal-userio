@@ -71,3 +71,17 @@ def test_legacy_accept_failure_runs_selected_drain_and_native_finally_is_wired()
     assert run.count("drain_current_process_shutdown()") == 1
     helper=(ROOT/"rust/userio-native-server/src/receiver_finally.rs").read_text()
     assert helper.index("let loop_result = accept();") < helper.index("let drain_result = drain();")
+
+
+def test_actual_raw_response_write_uses_one_bounded_monotonic_deadline():
+    listener=(ROOT/"rust/userio-native-server/src/configured_raw_listener.rs").read_text()
+    serve=listener.split("fn serve_one",1)[1].split("pub(super) fn run",1)[0]
+    assert "Instant::now().checked_add(Duration::from_secs(2))" in serve
+    assert "receiver_write_deadline::write_response_before(" in serve
+    assert "stream.set_write_timeout(Some(remaining))?" in serve
+    assert "stream.write(bytes)" in serve
+    assert "write_all(&response)" not in serve
+    helper=(ROOT/"rust/userio-native-server/src/receiver_write_deadline.rs").read_text()
+    assert "deadline" in helper and "checked_duration_since(now())" in helper
+    assert "bytes = &bytes[n..]" in helper
+    assert "io::ErrorKind::Interrupted" in helper and "io::ErrorKind::TimedOut" in helper
