@@ -2333,14 +2333,24 @@ def build_turn_detector(config: BackendConfig) -> TurnDetector:
 class EventBroker:
     def __init__(self, path: Path):
         self.path = path
-        self.clients: set[asyncio.StreamWriter] = set()
+        self.clients: dict[int, asyncio.StreamWriter] = {}
+        self._subscribers = None
+
+    def _retire(self, token: int) -> None:
+        self._subscribers.retire(token)
+        self.clients.pop(token, None)
 
     async def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        token = None
         try:
             request = json.loads((await reader.readline()).decode())
             if request.get("method") != "events":
                 raise ValueError("expected events subscription")
-            self.clients.add(writer)
+            if self._subscribers is None:
+                from universal_userio.voice.agentcall_event_subscribers import create_event_subscribers
+                self._subscribers = create_event_subscribers()
+            token = self._subscribers.subscribe()
+            self.clients[token] = writer
             writer.write(
                 (json.dumps({"id": request.get("id"), "result": {"subscribed": True}}) + "\n").encode()
             )
@@ -2349,7 +2359,8 @@ class EventBroker:
         except Exception:
             pass
         finally:
-            self.clients.discard(writer)
+            if token is not None:
+                self._retire(token)
             writer.close()
             try:
                 await writer.wait_closed()
@@ -2358,15 +2369,22 @@ class EventBroker:
 
     async def emit(self, event: dict[str, Any]) -> None:
         line = (json.dumps({"event": event}, ensure_ascii=False) + "\n").encode()
+        if self._subscribers is None:
+            return
         failed = []
-        for writer in self.clients:
+        # Snapshot exact admitted connection tokens before any cancellable
+        # drain; a concurrent accept/close cannot mutate this delivery set.
+        for token in self._subscribers.snapshot():
+            writer = self.clients.get(token)
+            if writer is None:
+                continue
             try:
                 writer.write(line)
                 await writer.drain()
             except Exception:
-                failed.append(writer)
-        for writer in failed:
-            self.clients.discard(writer)
+                failed.append(token)
+        for token in failed:
+            self._retire(token)
 
 
 def load_wait_prompts() -> tuple[tuple[str, bytes], ...]:

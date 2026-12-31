@@ -108,6 +108,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_event_subscribers;
+pub use voice_event_subscribers::VoiceEventSubscribers;
 mod voice_vad_detector;
 pub use voice_vad_detector::VoiceVadDetector;
 mod voice_recognition_quality;
