@@ -413,6 +413,11 @@ fn existing_owner_selected_stage_commits_exact_native_constructor_only() {
             use crate::configured_owner_principal::configured_connected_worker::{
                 ConnectedPollWorker, SlotOutcome,
             };
+            // The real provider dispatcher has nothing to call before any
+            // selected account exists. This actual stage needs no network.
+            let (summary, durable) = ConnectedPollWorker::default().iteration(&mut primary, || 0.0).unwrap();
+            assert_eq!(summary.selected, 0);
+            assert_eq!(durable.durable_pages, 0);
             primary.with_primary(|_, writer| writer.execute_batch("
                 INSERT INTO provider_accounts VALUES
                   ('fictional-owner','email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa','email','fixture',1,0,'connector:aaaaaaaaaaaaaaaaaaaaaaaa',1),
