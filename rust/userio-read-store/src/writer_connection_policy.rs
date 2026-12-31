@@ -52,6 +52,12 @@ fn clamped(raw: Option<&str>, (default, minimum, maximum): (i64, i64, i64)) -> i
     (if negative { -value } else { value }).clamp(minimum, maximum)
 }
 
+/// The exact initial legacy busy setting can be selected independently of
+/// the deferred journal transition and later connection settings.
+pub(crate) fn select_busy_timeout(raw: Option<&str>) -> i64 {
+    clamped(raw, BUSY)
+}
+
 /// These three optional strings are selected values, not an environment reader.
 /// Names in legacy are USERIO_SQLITE_BUSY_TIMEOUT_MS,
 /// USERIO_SQLITE_WAL_AUTOCHECKPOINT_PAGES, USERIO_SQLITE_JOURNAL_SIZE_LIMIT_BYTES.
@@ -61,7 +67,7 @@ pub(crate) fn select(
     journal_size_limit_bytes: Option<&str>,
 ) -> SelectedPolicy {
     SelectedPolicy {
-        busy_timeout_ms: clamped(busy_timeout_ms, BUSY),
+        busy_timeout_ms: select_busy_timeout(busy_timeout_ms),
         wal_autocheckpoint_pages: clamped(wal_autocheckpoint_pages, AUTOCHECKPOINT),
         journal_size_limit_bytes: clamped(journal_size_limit_bytes, JOURNAL_LIMIT),
     }

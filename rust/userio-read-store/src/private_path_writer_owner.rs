@@ -220,6 +220,10 @@ impl ExistingOwnerPreflight<'_> {
     }
 }
 
+#[path = "private_path_writer_busy_policy.rs"]
+#[allow(dead_code)]
+mod busy_policy;
+
 #[cfg(test)]
 #[path = "private_path_writer_owner_tests.rs"]
 mod tests;
