@@ -278,13 +278,36 @@ fn map_account_edit(account:&str,update:&e::Update)->Result<Option<Value>,&'stat
     Ok(Some(payload))
 }
 
+/// The global provider update carries its own actual PTS. Channel outbox
+/// updates have no PTS and cannot manufacture this control cursor.
+fn map_account_outbox_read(account:&str,update:&e::Update)->Result<Option<Value>,&'static str>{
+    let e::Update::ReadHistoryOutbox(value)=update else{return Ok(None);};
+    if account.is_empty() || value.pts<=0 || value.max_id<0{return Err("outbox read scope unavailable");}
+    let peer=match &value.peer {
+        e::Peer::User(v)=>PeerId::user(v.user_id),
+        e::Peer::Chat(v)=>PeerId::chat(v.chat_id),
+        e::Peer::Channel(v)=>PeerId::channel(v.channel_id),
+    }.and_then(|peer|peer.bot_api_dialog_id()).ok_or("outbox read scope unavailable")?.to_string();
+    Ok(Some(json!({"route_id":"telegram","account_id":account,"event":{"event_type":"message_read","cursor":value.pts.to_string(),"inbox":false,"peer_id":peer,"max_id":value.max_id}})))
+}
+
 #[derive(Debug,PartialEq,Eq)]
-pub(crate) enum Posted { Delivered(ValidatedDelivery), Unscoped }
+pub(crate) enum Posted { Delivered(ValidatedDelivery), ObservedOutboxRead{account:String,cursor:String}, Unscoped }
 
 /// `scoped` is the bound conversation; account scope lets the core name it.
 fn interpret(status:u16, body:&[u8], payload:&Value, scoped:Option<&str>) -> Result<Posted, &'static str> {
     if status!=202 { return Err("refused"); }
     let receipt:Value=serde_json::from_slice(body).map_err(|_| "unconfirmed")?;
+    if let Some(event)=payload.get("event") {
+        let account=payload["account_id"].as_str().ok_or("unconfirmed")?;
+        let cursor=event["cursor"].as_str().ok_or("unconfirmed")?;
+        if scoped.is_some() || event["event_type"]!="message_read" || event["inbox"]!=false
+            || receipt.as_object().map_or(true,|value|value.len()!=2)
+            || receipt["account_id"]!=account || receipt["cursor"]!=cursor {
+            return Err("unconfirmed");
+        }
+        return Ok(Posted::ObservedOutboxRead{account:account.into(),cursor:cursor.into()});
+    }
     if receipt["account_id"]!=payload["account_id"] || receipt["message_id"]!=payload["message"]["message_id"]
         || !receipt["accepted"].is_boolean() || receipt.get("draft")!=Some(&Value::Null) { return Err("unconfirmed"); }
     if scoped.is_some_and(|expected| receipt["conversation_id"].as_str()!=Some(expected)) { return Err("unconfirmed"); }
@@ -324,7 +347,7 @@ pub(crate) fn post(binding:&Binding<'_>, payload: &Value, scoped:Option<&str>) -
 fn post_loopback(binding:&Binding<'_>, payload: &Value) -> Result<ValidatedDelivery, &'static str> {
     match post(binding, payload, Some(&binding.conversation))? {
         Posted::Delivered(delivery) => Ok(delivery),
-        Posted::Unscoped => Err("refused"),
+        Posted::Unscoped | Posted::ObservedOutboxRead{..} => Err("refused"),
     }
 }
 
@@ -417,10 +440,12 @@ pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut
         };
         crate::scheduled_receipts::record_batch(binding.owner,&binding.account,&batch)?;
         for update in batch {
-            let (mut payload,is_edit)=if let Some(payload)=map_update(&binding.account,None,&update) {
-                (payload,false)
+            let (mut payload,is_edit,is_outbox_read)=if let Some(payload)=map_update(&binding.account,None,&update) {
+                (payload,false,false)
             } else if let Some(payload)=map_account_edit(&binding.account,&update)? {
-                (payload,true)
+                (payload,true,false)
+            } else if let Some(payload)=map_account_outbox_read(&binding.account,&update)? {
+                (payload,false,true)
             } else {continue;};
             if let Some(label) = payload["message"]["peer_id"].as_str().and_then(|peer| stream.label(peer)) {
                 payload["message"]["sender"] = json!(label);
@@ -437,15 +462,17 @@ pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut
                     }
                 }
             };
-            if let Posted::Delivered(delivery) = posted {
-                // A receipt for an edit of an older native ID is not a new
-                // message delivery checkpoint. The actual batch state below
-                // can advance only after the edit POST is confirmed.
-                if !is_edit {
-                    write_checkpoint(binding, &delivery).map_err(|_| "checkpoint unavailable")?;
+            match posted {
+                Posted::ObservedOutboxRead{account,cursor} if is_outbox_read && account==binding.account && payload["event"]["cursor"]==cursor=>{},
+                Posted::Delivered(delivery) if !is_outbox_read=>{
+                    // A receipt for an edit of an older native ID is not a new
+                    // message delivery checkpoint. A read observation also
+                    // never writes this message-only checkpoint.
+                    if !is_edit {write_checkpoint(binding,&delivery).map_err(|_|"checkpoint unavailable")?;}
                 }
-            } else if is_edit {
-                return Err("unconfirmed edit");
+                Posted::Unscoped if !is_edit && !is_outbox_read=>{},
+                _ if is_edit=>return Err("unconfirmed edit"),
+                _=>return Err("unconfirmed outbox read"),
             }
         }
         stream.persist().await?;
@@ -627,6 +654,37 @@ mod account_tests {
         let mut stream=Scripted{log:invalid.clone(),batches:VecDeque::from(vec![Ok(vec![edit_update(5,user(1),18,100,154)])])};
         assert_eq!(receive_account(&binding,&mut stream,|_|Ok(Posted::Unscoped),|_|Duration::ZERO).await,Err("unconfirmed edit"));
         assert!(invalid.borrow().is_empty());
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn account_outbox_read_uses_global_pts_and_exact_control_receipt_before_persist(){
+        let (_dir,guard)=owner();
+        let binding=Binding::account(&guard,"telegram:123","18093","unused").unwrap();
+        let read=||e::Update::ReadHistoryOutbox(t::UpdateReadHistoryOutbox{peer:user(1),max_id:8,pts:12,pts_count:1});
+        let log=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:log.clone(),batches:VecDeque::from(vec![Ok(vec![text_update(9,user(1),11)]),Ok(vec![read()]),Ok(vec![read()])])};
+        let delivery=|payload:&Value|{
+            if payload["event"]["event_type"]=="message_read"{
+                assert_eq!(payload["event"],json!({"event_type":"message_read","cursor":"12","inbox":false,"peer_id":"1","max_id":8}));
+                log.borrow_mut().push("read".into());
+                interpret(202,br#"{"account_id":"telegram:123","cursor":"12"}"#,payload,None)
+            }else{
+                log.borrow_mut().push("message".into());
+                Ok(Posted::Delivered(ValidatedDelivery{message_id:"telegram:123|1:9".into(),conversation:"room".into()}))
+            }
+        };
+        assert_eq!(receive_account(&binding,&mut stream,delivery,|_|Duration::ZERO).await,Ok(()));
+        assert_eq!(*log.borrow(),["message","persist","read","persist","read","persist"]);
+        assert_eq!(delivery_checkpoint(binding.owner,"telegram:123","room").unwrap().as_deref(),Some("telegram:123|1:9"));
+        let failed=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:failed.clone(),batches:VecDeque::from(vec![Ok(vec![read()])])};
+        assert_eq!(receive_account(&binding,&mut stream,|payload|interpret(202,br#"{"account_id":"telegram:foreign","cursor":"12"}"#,payload,None),|_|Duration::ZERO).await,Err("unconfirmed"));
+        assert!(failed.borrow().is_empty());
+        let mut stream=Scripted{log:failed.clone(),batches:VecDeque::from(vec![Ok(vec![read()])])};
+        assert_eq!(receive_account(&binding,&mut stream,|payload|interpret(202,br#"{"account_id":"telegram:123","cursor":"11"}"#,payload,None),|_|Duration::ZERO).await,Err("unconfirmed"));
+        assert!(failed.borrow().is_empty());
+        assert!(map_update("telegram:123",Some("1"),&read()).is_none());
+        let channel=e::Update::ReadChannelOutbox(t::UpdateReadChannelOutbox{channel_id:42,max_id:8});
+        assert!(map_account_outbox_read("telegram:123",&channel).unwrap().is_none());
     }
     #[tokio::test(flavor = "current_thread")]
     async fn whole_batch_is_delivered_before_state_is_persisted() {
