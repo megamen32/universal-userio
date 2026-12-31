@@ -76,3 +76,7 @@ impl ReadStore {
 #[cfg(test)]
 #[path = "inbound_message_key_occupancy_tests.rs"]
 mod tests;
+
+// Fixed private mutation statements; no executable writer.
+#[path = "inbound_message_mutation_source.rs"]
+mod mutation_source;
