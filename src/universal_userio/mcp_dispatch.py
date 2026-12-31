@@ -60,6 +60,9 @@ class UserIOToolDispatcher:
             from .mcp_company_search import dispatch
             return dispatch(name, arguments, store=self._store, principal=principal,
                             call=lambda child, args: self.dispatch(child, args, principal=principal))
+        if principal.hidden_chats:
+            from .connection_visibility import dispatch
+            return dispatch(self._store, self._service, principal, name, arguments)
         from .account_links import LINK_TOOLS, linked_principal, scoped_accounts
         if name in LINK_TOOLS:
             principal = linked_principal(self._store, principal, name.removeprefix('userio.messenger.'), arguments)

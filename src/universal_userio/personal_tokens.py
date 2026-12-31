@@ -19,14 +19,16 @@ class PersonalTokens:
     def list(self, user_id: str) -> list[dict]:
         with self.store._lock:
             rows = self.store._connection.execute(
-                "SELECT id,name,created_at,revoked_at,expires_at,COALESCE(scope,'full_access') AS scope,account_refs FROM api_tokens "
+                "SELECT id,name,created_at,revoked_at,expires_at,COALESCE(scope,'full_access') AS scope,account_refs,hidden_chats FROM api_tokens "
                 "WHERE user_id=? AND kind='personal' AND name<>'' ORDER BY created_at DESC",
                 (user_id,),
             ).fetchall()
         return [dict(row) | {'grants': json.loads(row['account_refs'] or '[]') if row['scope']=='scoped_messenger' else None,
+            'hidden_chats': json.loads(row['hidden_chats'] or '[]') if row['hidden_chats'] else [],
             'account_refs':json.loads(row['account_refs'] or '[]') if row['scope'] in {'messenger_actions','telegram_admin'} else None} for row in rows]
 
-    def create(self, user_id: str, name: str, *, scope: str = "full_access", account_refs=None, grants=None) -> dict:
+    def create(self, user_id: str, name: str, *, scope: str = "full_access", account_refs=None, grants=None, hidden_chats=None) -> dict:
+        hidden_chats = _validated_hidden_chats([] if hidden_chats is None else hidden_chats)
         if not isinstance(scope, str) or scope not in {"full_access", "read_only", "messenger_actions", "meeting_recording", "scoped_messenger"}:
             raise ValueError("unsupported token scope")
         if scope == 'scoped_messenger':
@@ -51,25 +53,44 @@ class PersonalTokens:
         token_id, value, created = "token_" + uuid.uuid4().hex, "uio_" + secrets.token_urlsafe(32), time.time()
         with self.store._lock, self.store._connection:
             self.store._connection.execute(
-                "INSERT INTO api_tokens (id,user_id,token_hash,created_at,kind,token_type,name,scope,account_refs) "
-                "VALUES (?,?,?,?,'personal','access',?,?,?)",
+                "INSERT INTO api_tokens (id,user_id,token_hash,created_at,kind,token_type,name,scope,account_refs,hidden_chats) "
+                "VALUES (?,?,?,?,'personal','access',?,?,?,?)",
                 (token_id, user_id, self.store._token_hash(value), created, name.strip(), scope,
-                 json.dumps(account_refs) if account_refs is not None else None),
+                 json.dumps(account_refs) if account_refs is not None else None, json.dumps(hidden_chats)),
             )
         return {"id": token_id, "name": name.strip(), "created_at": created,
                 "expires_at": None, "scope": scope, "token": value, "token_returned_once": True,
-                **({'account_refs':account_refs} if account_refs is not None else {})}
+                **({'account_refs':account_refs} if account_refs is not None else {}),
+                "hidden_chats": hidden_chats}
 
-    def update_permissions(self, user_id: str, token_id: str, grants) -> dict:
+    def update_permissions(self, user_id: str, token_id: str, grants, hidden_chats=None) -> dict:
         from .scoped_permissions import validate_grants
         grants = validate_grants(self.store,user_id,grants)
+        hidden = None if hidden_chats is None else json.dumps(_validated_hidden_chats(hidden_chats))
         with self.store._lock, self.store._connection:
-            result = self.store._connection.execute("""UPDATE api_tokens SET scope='scoped_messenger',account_refs=?
-                WHERE user_id=? AND id=? AND kind='personal' AND name<>'' AND revoked_at IS NULL""",
-                (json.dumps(grants),user_id,token_id))
+            result = self.store._connection.execute(
+                "UPDATE api_tokens SET scope='scoped_messenger',account_refs=?,hidden_chats=COALESCE(?,hidden_chats) "
+                "WHERE user_id=? AND id=? AND kind='personal' AND name<>'' AND revoked_at IS NULL",
+                (json.dumps(grants),hidden,user_id,token_id))
             if result.rowcount != 1:
                 raise KeyError('token_not_found')
-        return {'id':token_id,'scope':'scoped_messenger','grants':grants,'updated':True}
+            row = self.store._connection.execute("SELECT hidden_chats FROM api_tokens WHERE id=?", (token_id,)).fetchone()
+        return {'id':token_id,'scope':'scoped_messenger','grants':grants,
+                'hidden_chats':json.loads(row[0] or '[]'),'updated':True}
+
+    def update_hidden_chats(self, user_id: str, token_id: str, hidden_chats) -> dict:
+        chats = _validated_hidden_chats(hidden_chats)
+        chats = _validated_hidden_chats([self.store.resolve_conversation_id(cid, user_id=user_id) for cid in chats])
+        with self.store._lock, self.store._connection:
+            result = self.store._connection.execute(
+                "UPDATE api_tokens SET hidden_chats=? WHERE user_id=? AND id=? "
+                "AND kind='personal' AND name<>'' AND revoked_at IS NULL "
+                "AND (expires_at IS NULL OR expires_at>?)",
+                (json.dumps(chats), user_id, token_id, time.time()),
+            )
+            if result.rowcount != 1:
+                raise KeyError('token_not_found')
+        return {'id':token_id,'hidden_chats':chats,'updated':True}
 
     def revoke(self, user_id: str, token_id: str) -> bool:
         with self.store._lock, self.store._connection:
@@ -79,3 +100,13 @@ class PersonalTokens:
                 (time.time(), token_id, user_id),
             )
         return row.rowcount == 1
+
+
+def _validated_hidden_chats(value):
+    if (not isinstance(value, list) or len(value) > 100
+            or any(not isinstance(chat, str) or not chat.strip() for chat in value)):
+        raise ValueError("hidden_chats must contain up to 100 unique chat ids")
+    chats = [chat.strip() for chat in value]
+    if len(set(chats)) != len(chats):
+        raise ValueError("hidden_chats must contain up to 100 unique chat ids")
+    return chats

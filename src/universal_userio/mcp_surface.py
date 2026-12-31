@@ -339,10 +339,12 @@ class UserIOMcpSurface:
     def tool_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
         from .account_links import connected, LINK_TOOLS
+        from .connection_visibility import TOOLS as CONNECTION_TOOLS
         linked = bool(principal.messenger_grants is not None and connected(self._store, principal))
         specs = tuple(
             spec for spec in TOOL_SPECS
-            if (not principal.read_only or spec.name in READ_ONLY_TOOLS)
+            if (not principal.hidden_chats or spec.name in CONNECTION_TOOLS)
+            and (not principal.read_only or spec.name in READ_ONLY_TOOLS or principal.hidden_chats)
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
                  or linked and spec.name in LINK_TOOLS
@@ -373,7 +375,7 @@ class UserIOMcpSurface:
 
     def resource_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
-        if principal.messenger_accounts is not None or principal.meeting_recorder: return {'resources':[]}
+        if principal.hidden_chats or principal.messenger_accounts is not None or principal.meeting_recorder: return {'resources':[]}
         if not self._store.capability_enabled("read", user_id=principal.user_id):
             return {"resources": []}
         return {"resources": [
@@ -384,7 +386,7 @@ class UserIOMcpSurface:
 
     def resource_template_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
-        if principal.messenger_accounts is not None or principal.meeting_recorder: return {'resourceTemplates':[]}
+        if principal.hidden_chats or principal.messenger_accounts is not None or principal.meeting_recorder: return {'resourceTemplates':[]}
         if not self._store.capability_enabled("read", user_id=principal.user_id):
             return {"resourceTemplates": []}
         return {"resourceTemplates": [
@@ -576,6 +578,8 @@ class UserIOMcpSurface:
         self, uri: str, *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        if principal.hidden_chats:
+            raise PermissionError("connection_read_scope_only")
         if principal.meeting_recorder:
             raise PermissionError('meeting_recording_scope_only')
         user_id = principal.user_id
@@ -613,6 +617,13 @@ class UserIOMcpSurface:
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        if principal.hidden_chats:
+            if name == "tools/list":
+                return self.tool_manifest(principal=principal)
+            if name == "tools/call":
+                return self.dispatch(str(arguments.get("name")), arguments.get("arguments", {}), principal=principal)
+            from .mcp_dispatch import UserIOToolDispatcher
+            return UserIOToolDispatcher(self._store, self._service).dispatch(name, arguments, principal=principal)
         if principal.read_only and name not in READ_ONLY_TOOLS | {"tools/list", "tools/call"}:
             return {"ok": False, "error": "read_only_token"}
         if name == "userio.web_session.issue":

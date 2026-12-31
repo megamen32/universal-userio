@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from universal_userio.contracts import ConversationPolicy, InboxMessage
+from universal_userio.contracts import ConversationPolicy, InboxMessage, UserPrincipal
 from universal_userio.mcp_surface import UserIOMcpSurface
 from universal_userio.personal_tokens import PersonalTokens
 from universal_userio.service import UserIOService
@@ -111,3 +111,102 @@ def test_stored_list_invalid_selected_projection_fails_closed(change):
         return json.dumps({"version":1,"request_id":req["request_id"],"ok":True,"result":result}).encode()
     with pytest.raises(CoreBindingError):
         stored_chat_fields(row, evaluator=evaluate)
+
+
+def test_connection_hides_configured_chats_from_list_search_and_read(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "hidden.sqlite")
+    owner = store.owner()
+    account = "telegram:hidden"
+    store.register_account(account_id=account, provider="telegram", display_name="Fixture",
+                           can_read=True, can_reply=False, credential_ref="fixture")
+    policy = ConversationPolicy("fixture")
+    for cid, peer, body in [("private-chat", "101", "private needle"), ("visible-chat", "102", "visible needle")]:
+        store.ingest(InboxMessage("telegram", f"{account}|{peer}:1", peer, body, 1,
+                                  peer_id=peer, conversation_kind="direct"),
+                     conversation_id=cid, policy=policy, account_ref=account,
+                     user_id=owner.user_id)
+    principal = UserPrincipal(owner.user_id, owner.username, owner.role, hidden_chats=("private-chat",))
+    service = UserIOService(store, None, None)
+    surface = UserIOMcpSurface(store, service)
+    listed = surface.dispatch("userio.channels.list", {"channel": "telegram"}, principal=principal)
+    assert [row["id"] for row in listed["chats"]] == ["visible-chat"]
+    searched = surface.dispatch("userio.channels.search", {"query": "private needle"}, principal=principal)
+    assert searched["results"] == []
+    hidden = surface.dispatch("userio.channels.read", {"channel": "telegram", "chat_id": "private-chat"}, principal=principal)
+    assert hidden == {"ok": False, "error": "closed for this connection"}
+
+
+def test_hidden_chats_are_persisted_on_connection_token(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "hidden-token.sqlite")
+    owner = store.owner()
+    account = "telegram:hidden-token"
+    store.register_account(account_id=account, provider="telegram", display_name="Fixture",
+                           can_read=True, can_reply=False, credential_ref="fixture")
+    store.ingest(InboxMessage("telegram", f"{account}|101:1", "101", "private needle", 1,
+                              peer_id="101", conversation_kind="direct"),
+                 conversation_id="private-chat", policy=ConversationPolicy("fixture"),
+                 account_ref=account, user_id=owner.user_id)
+    store.ingest(InboxMessage("telegram", f"{account}|102:1", "102", "visible needle", 1,
+                              peer_id="102", conversation_kind="direct"),
+                 conversation_id="visible-chat", policy=ConversationPolicy("fixture"),
+                 account_ref=account, user_id=owner.user_id)
+    token = PersonalTokens(store).create(owner.user_id, "connection", hidden_chats=["private-chat"])["token"]
+    principal = store.authenticate_token(token)
+    assert principal.hidden_chats == ("private-chat",)
+    surface = UserIOMcpSurface(store, UserIOService(store, None, None))
+    owner_list = surface.dispatch("userio.channels.list", {"channel": "telegram"}, principal=owner)
+    assert {row["id"] for row in owner_list["chats"]} == {"private-chat", "visible-chat"}
+    listed = surface.dispatch("userio.channels.list", {"channel": "telegram"}, principal=principal)
+    assert [row["id"] for row in listed["chats"]] == ["visible-chat"]
+    searched = surface.dispatch("userio.channels.search", {"query": "private needle"}, principal=principal)
+    assert searched["results"] == []
+    hidden = surface.dispatch("userio.channels.read", {"channel": "telegram", "chat_id": "private-chat"}, principal=principal)
+    assert hidden == {"ok": False, "error": "closed for this connection"}
+
+
+def test_hidden_chat_policy_is_reloaded_and_covers_both_dispatchers(tmp_path):
+    from universal_userio.mcp_dispatch import UserIOToolDispatcher
+
+    store = SQLiteUserIOStore(tmp_path / "policy.sqlite")
+    owner = store.owner()
+    account = "telegram:fixture"
+    store.register_account(account_id=account, provider="telegram", display_name="Fixture",
+                           can_read=True, can_reply=False, credential_ref="fixture")
+    for number, cid in enumerate(("closed-a", "closed-b", "visible"), 1):
+        peer = str(number)
+        store.ingest(InboxMessage("telegram", f"{account}|{peer}:1", peer, f"needle {cid}", number,
+                                  peer_id=peer, conversation_kind="direct"),
+                     conversation_id=cid, policy=ConversationPolicy("fixture"),
+                     account_ref=account, user_id=owner.user_id)
+    tokens = PersonalTokens(store)
+    limited = tokens.create(owner.user_id, "fixture-limited", scope="read_only")
+    control = tokens.create(owner.user_id, "fixture-control", scope="read_only")
+    service = UserIOService(store, None, None)
+    for surface in (UserIOMcpSurface(store, service), UserIOToolDispatcher(store, service)):
+        tokens.update_hidden_chats(owner.user_id, limited["id"], ["closed-a", "closed-b"])
+
+        def call(name, args, token=limited):
+            principal = store.authenticate_token(token["token"])
+            return surface.dispatch(name, args, principal=principal)
+
+        assert [x["id"] for x in call("userio.channels.list", {"channel": "telegram"})["chats"]] == ["visible"]
+        assert {x["id"] for x in call("userio.channels.list", {"channel": "telegram"}, control)["chats"]} == {
+            "closed-a", "closed-b", "visible",
+        }
+        for cid in ("closed-a", "closed-b"):
+            query = {"conversation_id": cid}
+            assert call("userio.channels.search", query)["results"] == []
+            assert [x["id"] for x in call("userio.channels.search", query, control)["results"]] == [cid]
+        for cid in ("closed-a", "closed-b"):
+            read = {"channel": "telegram", "chat_id": cid}
+            assert call("userio.channels.read", read) == {"ok": False, "error": "closed for this connection"}
+            assert call("userio.channels.read", read, control)["chat"]["id"] == cid
+            assert call("userio.channels.export", {"conversation_id": cid})["error"] == "closed for this connection"
+        assert call("userio.channels.read", {"channel": "telegram", "chat_id": "visible"})["chat"]["id"] == "visible"
+        assert {event["message"]["text"] for event in call(
+            "userio.messenger.events", {"account_ref": account, "after": 0}
+        )["events"]} == {"needle visible"}
+        assert {event["conversation_id"] for event in call("userio.workspace.poll", {"after": 0})["events"]} == {"visible"}
+        assert {m["conversation_id"] for m in call("userio.inbox.list_new", {})["messages"]} == {"visible"}
+        tokens.update_hidden_chats(owner.user_id, limited["id"], ["closed-b"])
+        assert call("userio.channels.read", {"channel": "telegram", "chat_id": "closed-a"})["chat"]["id"] == "closed-a"

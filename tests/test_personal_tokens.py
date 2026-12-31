@@ -60,6 +60,17 @@ def test_personal_tokens_multiple_clients_revocation_and_user_isolation(tmp_path
         status, tools, _ = call("POST", "/mcp", first["token"],
                                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         assert status == 200 and tools["result"]["tools"]
+        setting = "/v1/personal-tokens/" + first["id"] + "/hidden-chats"
+        assert call("POST", setting, login, {"hidden_chats": ["fixture-closed"]})[0] == 200
+        assert call("GET", "/v1/conversations/fixture-closed", first["token"])[1] == {
+            "error": "closed for this connection",
+        }
+        assert call("GET", "/v1/conversations/fixture-closed", second["token"])[0] == 404
+        assert call("GET", "/v1/conversations", first["token"])[1] == {"conversations": []}
+        assert call("GET", "/v1/search?q=fixture-closed", first["token"])[1]["results"] == []
+        assert call("POST", setting, first["token"], {"hidden_chats": []})[0] == 403
+        assert call("POST", setting, login, {"hidden_chats": []})[0] == 200
+        assert call("GET", "/v1/conversations/fixture-closed", first["token"])[0] == 404
         assert call("DELETE", "/v1/personal-tokens/" + first["id"], login)[1] == {"revoked": True}
         assert call("GET", "/v1/accounts", first["token"])[0] == 401
         assert call("GET", "/v1/accounts", second["token"])[0] == 200
