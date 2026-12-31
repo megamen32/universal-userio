@@ -40,6 +40,7 @@ pub(super) struct StagedWal {
     descriptor: RetainedDatabaseDescriptor,
     header: [u8; 100],
     expected: ExpectedWalHeader,
+    policy: SelectedPolicy,
 }
 
 fn basic_selected_source(db: &Connection, selected: &SelectedWriterStartup) -> bool {
@@ -305,6 +306,7 @@ fn stage_wal_after_backup(
         descriptor,
         header,
         expected,
+        policy,
     })
 }
 
@@ -312,6 +314,8 @@ fn stage_wal_after_backup(
 mod constructor;
 pub(super) use constructor::StagedRehearsalError;
 
+#[path = "private_path_writer_staged_activation.rs"]
+mod activation;
 #[cfg(feature = "audited-writer-sqlite")]
 #[path = "private_path_writer_staged_operator.rs"]
 mod operator;

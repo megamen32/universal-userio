@@ -334,6 +334,14 @@ fn copy_exact(
 pub(super) struct LegacyConversionCompletion {
     _owner: ExistingOwnerBootstrap,
 }
+impl LegacyConversionCompletion {
+    pub(super) fn recheck_owner(&self, tx: &Transaction<'_>, expected_owner_id: &str) -> Result<(), OwnerLegacyEffectError> {
+        if stage_existing_owner_bootstrap(tx, expected_owner_id)? != self._owner {
+            return Err(OwnerLegacyEffectError::Owner);
+        }
+        Ok(())
+    }
+}
 pub(super) fn finish_legacy_conversion(
     tx: &Transaction<'_>,
     prepared: PreparedLegacyConversion,

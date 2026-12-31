@@ -193,6 +193,39 @@ impl PendingPostBase<'_> {
     pub(crate) fn queued_at_metadata(&self) -> &QueuedAtMetadataStage {
         &self.queued_at
     }
+    /// Commit only on the real protected staged file, after every owner,
+    /// legacy data, additive, policy, marker and lexical phase succeeded.
+    /// The private migration scope owns this very transaction and scalar.
+    /// This is not a deployment publisher or new owner admission.
+    pub(crate) fn commit_selected_stage(self, expected_owner_id: &str) -> Result<i64, OrdinaryBaseObservationError> {
+        let tx = &self.additives.base.transaction;
+        let checked = (|| {
+            if self.missing() != &[MissingPostBasePhase::WritableCustody]
+                || !crate::migration_stage_file_matches(tx)
+                || !crate::migration_stage_scalar_owned(tx)
+            {
+                return Err(OrdinaryBaseObservationError::NotIsolated);
+            }
+            self.additives.base.owner_legacy.as_ref().ok_or(OrdinaryBaseObservationError::NotIsolated)?
+                .recheck_owner(tx, expected_owner_id).map_err(OrdinaryBaseObservationError::OwnerLegacyFailed)?;
+            let marker = tx.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i64>(0))?;
+            if marker != self.additives.base.unchanged_marker.max(1) {
+                return Err(OrdinaryBaseObservationError::MarkerChanged);
+            }
+            Ok(marker)
+        })();
+        match checked {
+            Ok(marker) => {
+                self.additives.base.transaction.commit()?;
+                Ok(marker)
+            }
+            Err(error) => {
+                self.additives.base.transaction.rollback().map_err(OrdinaryBaseObservationError::RollbackFailed)?;
+                Err(error)
+            }
+        }
+    }
+
     pub(crate) fn rollback(self) -> Result<IncompletePostBase, OrdinaryBaseObservationError> {
         let missing = self.missing();
         let additives = self.additives.rollback()?;

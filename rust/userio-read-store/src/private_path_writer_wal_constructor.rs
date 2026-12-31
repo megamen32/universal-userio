@@ -1,11 +1,13 @@
 use super::super::super::super::super::super::super::super::{
     begin_staged_migration, main_or_empty_temp,
 };
+use super::super::super::super::super::super::observe_owner;
 use super::super::{check_snapshot_integrity, copy_snapshot_into, MAX_SNAPSHOT_BYTES};
 use super::{basic_selected_source, verify_wal_shape, StagedWal};
 use crate::auth_base_schema::{stage_auth_schema, AuthBaseSchemaError};
 use crate::ordinary_base_order_observation::{
-    postbase::IncompletePostBase, stage_ordinary_base, OrdinaryBaseObservationError,
+    postbase::{IncompletePostBase, PendingPostBase},
+    stage_ordinary_base, stage_ordinary_base_with_owner, OrdinaryBaseObservationError,
 };
 use rusqlite::{Connection, Transaction};
 
@@ -17,11 +19,13 @@ pub(in super::super) enum StagedRehearsalError {
     StageChanged,
     Snapshot,
     Scalar,
+    Owner,
+    ActivationIndeterminate,
     Auth(AuthBaseSchemaError),
     Ordinary(OrdinaryBaseObservationError),
 }
 impl StagedWal {
-    fn recheck_pristine(&self) -> Result<(), StagedRehearsalError> {
+    pub(super) fn recheck_pristine(&self) -> Result<(), StagedRehearsalError> {
         if !basic_selected_source(&self.connection, &self.selected) {
             return Err(StagedRehearsalError::StageChanged);
         }
@@ -60,7 +64,7 @@ impl StagedWal {
         if schema_catalogue(&self.connection)? != before {
             return Err(Snapshot);
         }
-        let result = run_scoped_constructor(&mut copy)?;
+        let result = run_scoped_constructor(&mut copy, None)?;
         check_snapshot_integrity(&copy).map_err(|_| Snapshot)?;
         if schema_catalogue(&copy)? != before || marker(&copy)? != source_marker {
             return Err(Snapshot);
@@ -89,7 +93,10 @@ fn schema_catalogue(
         .map_err(|_| Snapshot)
 }
 
-fn run_scoped_constructor(db: &mut Connection) -> Result<IncompletePostBase, StagedRehearsalError> {
+fn run_scoped_constructor(
+    db: &mut Connection,
+    owner: Option<&str>,
+) -> Result<IncompletePostBase, StagedRehearsalError> {
     use StagedRehearsalError::*;
     let prior = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name='userio_search_text' COLLATE NOCASE)", [], |r| r.get::<_, bool>(0)).map_err(|_| Scalar)?;
     if prior {
@@ -101,7 +108,7 @@ fn run_scoped_constructor(db: &mut Connection) -> Result<IncompletePostBase, Sta
     let scope = begin_staged_migration(&tx).ok_or(StageChanged)?;
     crate::search_text_udf::register_search_text_udf(&tx).map_err(|_| Scalar)?;
     let result = if scope.mark_scalar_owned(&tx) {
-        run_constructor(tx)
+        prepare_constructor(tx, owner).and_then(|pending| pending.rollback().map_err(Ordinary))
     } else {
         match tx.rollback() {
             Ok(()) => Err(Scalar),
@@ -118,7 +125,10 @@ fn run_scoped_constructor(db: &mut Connection) -> Result<IncompletePostBase, Sta
     result
 }
 
-fn run_constructor(mut tx: Transaction<'_>) -> Result<IncompletePostBase, StagedRehearsalError> {
+pub(super) fn prepare_constructor<'a>(
+    mut tx: Transaction<'a>,
+    owner: Option<&str>,
+) -> Result<PendingPostBase<'a>, StagedRehearsalError> {
     use StagedRehearsalError::*;
     tx.set_drop_behavior(rusqlite::DropBehavior::Rollback);
     if let Err(e) = stage_auth_schema(&mut tx) {
@@ -126,13 +136,14 @@ fn run_constructor(mut tx: Transaction<'_>) -> Result<IncompletePostBase, Staged
             .map_err(|e| Ordinary(OrdinaryBaseObservationError::RollbackFailed(e)))?;
         return Err(Auth(e));
     }
-    stage_ordinary_base(tx)
-        .map_err(Ordinary)?
-        .stage_additives()
+    let base = match owner {
+        Some(id) => stage_ordinary_base_with_owner(tx, id),
+        None => stage_ordinary_base(tx),
+    }
+    .map_err(Ordinary)?;
+    base.stage_additives()
         .map_err(Ordinary)?
         .stage_postbase_fixed()
-        .map_err(Ordinary)?
-        .rollback()
         .map_err(Ordinary)
 }
 impl StagedWal {
@@ -149,7 +160,11 @@ impl StagedWal {
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(|_| Snapshot)?;
         let before = schema_catalogue(&self.connection)?;
-        let result = run_scoped_constructor(&mut self.connection);
+        let actual_owner = observe_owner(&self.connection).ok();
+        let result = run_scoped_constructor(
+            &mut self.connection,
+            actual_owner.as_ref().map(|facts| facts.id.as_str()),
+        );
         self.recheck_pristine()?;
         check_snapshot_integrity(&self.connection).map_err(|_| Snapshot)?;
         let after = self
