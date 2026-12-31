@@ -408,3 +408,9 @@ pub(crate) use direct_http_prepare::serve_direct_http_messages_prepare;
 mod direct_http_immediate_send;
 #[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 pub(crate) use direct_http_immediate_send::{personal_send_chat_id,direct_approve_draft_id,direct_reconcile_draft_id,direct_immediate_send_with_clock};
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="primary_direct_http_read_through.rs"]
+mod direct_http_read_through;
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use direct_http_read_through::{local_read_chat_id,serve_direct_http_read_through};

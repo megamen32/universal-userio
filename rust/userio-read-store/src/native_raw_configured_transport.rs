@@ -28,7 +28,7 @@ mod self_principal;
 #[path="native_raw_workspace_claim.rs"]
 mod workspace_claim;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
-pub(crate) use workspace_claim::{read_expiring_owner_get_credential,same_writer_expiring_owner_get_credential,read_delete_draft_credential,same_writer_delete_draft_credential,read_patch_draft_credential,same_writer_patch_draft_credential,read_prepare_credential,same_writer_prepare_credential,read_personal_send_credential,same_writer_personal_send_credential};
+pub(crate) use workspace_claim::{read_expiring_owner_get_credential,same_writer_expiring_owner_get_credential,read_delete_draft_credential,same_writer_delete_draft_credential,read_patch_draft_credential,same_writer_patch_draft_credential,read_prepare_credential,same_writer_prepare_credential,read_personal_send_credential,same_writer_personal_send_credential,read_local_read_credential,same_writer_local_read_credential};
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_preferences_write.rs"]
 mod preferences_write;
@@ -116,14 +116,14 @@ impl NativeConfiguredDispatchRequest<'_, '_> {
     pub fn method(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.method(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) => pending.head().method(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().method(),
         }
     }
 
     pub fn raw_target(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.raw_target(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) => pending.head().raw_target(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().raw_target(),
         }
     }
 }
@@ -383,6 +383,21 @@ impl NativeConfiguredMetadataTransport {
                     Ok(mut stage) => stage.with_primary(|store,writer|password_login::serve_password_login(pending,store,writer))
                         .unwrap_or_else(|_|NativeReadReply {status:503,body:json!({"error":"login service unavailable"})}),
                     Err(_)=>NativeReadReply {status:503,body:json!({"error":"login service unavailable"})},
+                },
+            }),
+            RawDispatch::LocalRead(pending) => Some(match &self.runtime {
+                TransportRuntime::Read(_) => NativeReadReply{status:503,body:json!({"error":"conversation read writer unavailable"})},
+                #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+                TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut(){
+                    Ok(mut stage)=>stage.with_primary(|store,writer|{
+                        let target=pending.head().raw_target().to_owned();
+                        let owned:Vec<_>=pending.head().header_pairs().map(|(key,value)|(key.to_owned(),value.to_owned())).collect();
+                        let headers:Vec<_>=owned.iter().map(|(key,value)|(key.as_str(),value.as_str())).collect();
+                        crate::primary_write_transaction::serve_direct_http_read_through(store,writer,policy,&target,&headers,
+                            ||pending.read_body().map(|message|message.body().to_vec()).map_err(receive_refusal),
+                            ||std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs_f64()).unwrap_or(f64::NAN))
+                    }).unwrap_or_else(|_|NativeReadReply{status:503,body:json!({"error":"conversation read writer unavailable"})}),
+                    Err(_)=>NativeReadReply{status:503,body:json!({"error":"conversation read writer unavailable"})},
                 },
             }),
             RawDispatch::PersonalSend(pending) => Some(match &self.runtime {
