@@ -4738,12 +4738,8 @@ async def handle_call(
                     closed_after_turn = True
                     break
                 texts.append(extra)
-            text = '\n'.join(texts)
-            origins=[item.ended_at for item in texts if getattr(item,'ended_at',None) is not None]
-            oldest=[item.oldest_at for item in texts if getattr(item,'oldest_at',None) is not None]
-            caller_timing={'ended_at':max(origins) if origins else None,'oldest_at':min(oldest) if oldest else (min(origins) if origins else None),
-                           'stt_seconds':sum(getattr(item,'stt_seconds',0) for item in texts)}
-            rough = any(getattr(item, 'rough', False) for item in texts)
+            from universal_userio.voice.agentcall_recognition_batch import recognition_batch
+            text, caller_timing, rough = recognition_batch(texts)
             if access is not None:
                 access.update(rough=rough)  # stays for the turn after the code, which is the phone's and not his
             _log(f"call={call_id} heard{' by the small model' if rough else ''}: {text[:120]}")

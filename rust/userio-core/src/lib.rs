@@ -107,6 +107,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_recognition_batch;
+pub use voice_recognition_batch::{voice_recognition_batch, RecognitionBatch, RecognitionReceipt};
 mod voice_turn_stream_state;
 pub use voice_turn_stream_state::VoiceTurnStreamState;
 mod voice_speech_chunk_budget;

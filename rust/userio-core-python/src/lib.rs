@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_recognition_batch_binding;
+use voice_recognition_batch_binding::voice_recognition_batch;
 mod voice_turn_stream_state_binding;
 use voice_turn_stream_state_binding::{voice_turn_stream_state,NativeVoiceTurnStreamState};
 mod voice_speech_chunk_budget_binding;
@@ -1161,6 +1163,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
     module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_recognition_batch, module)?)?;
     module.add_class::<NativeVoiceTurnStreamState>()?;
     module.add_function(wrap_pyfunction!(voice_turn_stream_state, module)?)?;
     module.add_class::<NativeVoiceSpeechChunkBudget>()?;
