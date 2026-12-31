@@ -455,6 +455,34 @@ fn existing_owner_selected_stage_commits_exact_native_constructor_only() {
             });
             assert!(fatal.is_err());
             assert!(worker.iteration_with(&mut primary, || 100.0, |_, _, _, _| panic!("uncertain writer must not run again")).is_err());
+            #[cfg(feature="matrix-native-provider-config")]
+            {
+                use crate::configured_owner_principal::{configured_connected_worker::SelectedSlot,configured_post_ingress_consumer::consume_selected_listener_queue};
+                primary.with_primary(|_,writer| {
+                    writer.execute_batch(include_str!("inbound_listener_queue_schema.sql")).unwrap();
+                    writer.execute_batch("
+                      INSERT INTO provider_accounts VALUES('other-user','matrix:0000000000000000000000000001','matrix','@owner:fixture.invalid',1,0,'connector:aaaaaaaaaaaaaaaaaaaaaaaa',1);
+                      INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref)
+                        VALUES('other-user','fixture-room','matrix:0000000000000000000000000001:!room:fixture.invalid','matrix-read-only','matrix:0000000000000000000000000001','@a:fixture.invalid',NULL,'approve',1,'unknown','!room:fixture.invalid','matrix:0000000000000000000000000001');
+                      INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at)
+                        VALUES('other-user','matrix:0000000000000000000000000001','!room:fixture.invalid:$event','fixture-room','@a:fixture.invalid','fictional','incoming',1);
+                      INSERT INTO post_ingress_listener_queue(user_id,source,account_ref,message_id,conversation_id,created_at)
+                        VALUES('other-user','matrix:0000000000000000000000000001','matrix:0000000000000000000000000001','!room:fixture.invalid:$event','fixture-room',1);
+                    ").unwrap();
+                }).unwrap();
+                let mut selected_matrix=0;
+                let summary=ConnectedPollWorker::default().iteration_with(&mut primary,||1.0,|store,owner,slot,writer|{
+                    if matches!(&slot,SelectedSlot::Matrix(_)) {
+                        assert_eq!(owner.current_identity(store).unwrap().user_id(),"other-user");
+                        let receipt=consume_selected_listener_queue(store,owner,writer,2.0).unwrap();
+                        assert_eq!((receipt.retired,receipt.pending),(1,0));
+                        selected_matrix+=1;
+                    }
+                    SlotOutcome::Completed
+                }).unwrap();
+                assert_eq!(selected_matrix,1);
+                assert_eq!(summary.selected,7);
+            }
         }
         drop(primary);
     }
