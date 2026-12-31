@@ -515,3 +515,6 @@ mod semantic_state_transition_candidate;
 // Private nonphone key metadata lookup; native ingress caller missing.
 #[allow(dead_code)]
 mod conversation_key_read;
+// Private phone-key metadata decision; no lookup or routing authority.
+#[allow(dead_code)]
+mod phone_key_fallback_selection;
