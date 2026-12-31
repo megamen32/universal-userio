@@ -1588,6 +1588,22 @@ def handler(
                     cid = unquote(path.removeprefix('/v1/conversations/').removesuffix('/read').strip('/'))
                     self._reply(200,service.read_conversation(conversation_id=cid,message_id=str(payload.get('message_id') or ''),automatic=automatic,user_id=user_id))
                     return
+                if path == "/v1/phone/dot-routes":
+                    if principal.role != "owner" or principal.read_only:
+                        self._reply(403, {"error": "owner required"})
+                        return
+                    from .voice.phone_dot_routes import (
+                        INVALID, PhoneDotRouteError, save_phone_dot_routes,
+                    )
+                    payload = self._json()
+                    try:
+                        result = save_phone_dot_routes(payload.get("routes"))
+                    except PhoneDotRouteError as error:
+                        self._reply(400 if str(error) == INVALID else 409,
+                                    {"error": str(error)})
+                        return
+                    self._reply(200, result, {"Cache-Control": "no-store"})
+                    return
                 if path == "/v1/preferences/capabilities":
                     payload = self._json()
                     updates = payload.get("capabilities", payload)
@@ -2582,6 +2598,20 @@ def handler(
                 return
             if path == "/v1/preferences/context":
                 self._reply(200, {"context": _context_preferences(service, user_id)})
+                return
+            if path == "/v1/phone/dot-routes":
+                if principal.role != "owner" or principal.read_only:
+                    self._reply(403, {"error": "owner required"})
+                    return
+                from .voice.phone_dot_routes import (
+                    PhoneDotRouteError, load_phone_dot_routes,
+                )
+                try:
+                    result = load_phone_dot_routes()
+                except PhoneDotRouteError as error:
+                    self._reply(409, {"error": str(error)})
+                    return
+                self._reply(200, result, {"Cache-Control": "no-store"})
                 return
             if path in {'/v1/phone/sip/connections','/v1/phone/sip/settings'}:
                 if principal.service_account or principal.read_only or not service._store.capability_enabled('read',user_id=user_id):
