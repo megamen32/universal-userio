@@ -6,6 +6,7 @@ use rusqlite::{params, Connection};
 #[derive(Clone, Copy)]
 pub(super) enum BodyPolicy {
     RequireUnchanged,
+    VkObservedHistory,
     LegacyOrdinary(f64),
     SmsObservedHistory,
 }

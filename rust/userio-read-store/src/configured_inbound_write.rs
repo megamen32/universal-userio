@@ -323,7 +323,7 @@ fn apply_row(
         return Err(Scope);
     }
 
-    if matches!(account,SelectedIngressAccount::Vk{..}) && (!vk_peer(row.sender) || row.attachments_present) {
+    if matches!(account,SelectedIngressAccount::Vk{..}) && !vk_peer(row.sender) {
         return Err(Scope);
     }
     if let SelectedIngressAccount::Matrix { own_user, .. } = account {
@@ -384,7 +384,7 @@ fn apply_bound_row(
     let expected = if let Some(old) = before {
         if old.conversation != cid
             || old.sender != row.sender
-            || (matches!(body_policy, BodyPolicy::RequireUnchanged) && old.body != row.body)
+            || (matches!(body_policy, BodyPolicy::RequireUnchanged | BodyPolicy::VkObservedHistory) && old.body != row.body)
             || old.deleted_at.is_some()
         {
             return Err(Conflict);

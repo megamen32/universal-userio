@@ -394,6 +394,152 @@ struct DialogScope {
     prior_raw: Option<String>,
     previous: u64,
 }
+struct VkMedia {
+    kind: &'static str,
+    mime: &'static str,
+    filename: String,
+    size: Option<i64>,
+    source: Option<String>,
+    reference: String,
+}
+impl VkMedia {
+    fn descriptor(&self) -> MaxIngressAttachment<'_> {
+        MaxIngressAttachment {
+            kind: self.kind,
+            content_type: Some(self.mime),
+            filename: Some(&self.filename),
+            size: self.size,
+            src: self.source.as_deref(),
+            attachment_id: Some(&self.reference),
+        }
+    }
+}
+/// Finite, common exact Python mimetypes mappings. A document with an
+/// unreviewed suffix is not advanced past with an invented MIME.
+fn document_mime(name: &str) -> Result<&'static str, Error> {
+    let Some((_, suffix)) = name.rsplit_once('.') else {
+        return Ok("application/octet-stream");
+    };
+    match suffix.to_ascii_lowercase().as_str() {
+        "pdf" => Ok("application/pdf"),
+        "txt" => Ok("text/plain"),
+        "jpg" | "jpeg" => Ok("image/jpeg"),
+        "png" => Ok("image/png"),
+        "gif" => Ok("image/gif"),
+        "zip" => Ok("application/zip"),
+        "doc" => Ok("application/msword"),
+        "docx" => Ok("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "xls" => Ok("application/vnd.ms-excel"),
+        "xlsx" => Ok("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        _ => Err(Error::ObservationFailed),
+    }
+}
+fn media_source(value: Option<&Value>) -> Result<Option<String>, Error> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) if v.is_empty() => Ok(None),
+        Some(Value::String(v)) if vk_native_media_url(v) => Ok(Some(v.clone())),
+        _ => Err(Error::ObservationFailed),
+    }
+}
+fn project_vk_attachment(attachment: &Value) -> Result<VkMedia, Error> {
+    let kind = attachment
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or(Error::ObservationFailed)?;
+    if !matches!(kind, "photo" | "doc") {
+        return Err(Error::ObservationFailed);
+    }
+    let value = attachment
+        .get(kind)
+        .filter(|v| v.is_object())
+        .ok_or(Error::ObservationFailed)?;
+    let owner = value
+        .get("owner_id")
+        .and_then(Value::as_i64)
+        .ok_or(Error::ObservationFailed)?;
+    let id = value
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or(Error::ObservationFailed)?;
+    let mut reference = format!("{kind}{owner}_{id}");
+    match value.get("access_key") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(key)) if key.is_empty() => {}
+        Some(Value::String(key))
+            if key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) =>
+        {
+            reference.push('_');
+            reference.push_str(key);
+        }
+        _ => return Err(Error::ObservationFailed),
+    }
+    if reference.len() > 256 {
+        return Err(Error::ObservationFailed);
+    }
+    let size = match value.get("size") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .filter(|v| *v >= 0)
+                .ok_or(Error::ObservationFailed)?,
+        ),
+    };
+    let (kind, mime, filename, source) = if kind == "photo" {
+        let mut best: Option<(u64, &Value)> = None;
+        if let Some(sizes) = value.get("sizes").filter(|v| !v.is_null()) {
+            for item in sizes.as_array().ok_or(Error::ObservationFailed)? {
+                if !item.is_object()
+                    || item
+                        .get("url")
+                        .is_none_or(|v| v.is_null() || v.as_str() == Some(""))
+                {
+                    continue;
+                }
+                let dimension = |k| -> Result<u64, Error> {
+                    match item.get(k) {
+                        None => Ok(0),
+                        Some(v) => v.as_u64().ok_or(Error::ObservationFailed),
+                    }
+                };
+                let area = dimension("width")?
+                    .checked_mul(dimension("height")?)
+                    .ok_or(Error::ObservationFailed)?;
+                if best.is_none_or(|(old, _)| area > old) {
+                    best = Some((area, item));
+                }
+            }
+        }
+        (
+            "image",
+            "image/jpeg",
+            format!("photo-{id}.jpg"),
+            media_source(best.and_then(|(_, v)| v.get("url")))?,
+        )
+    } else {
+        let filename = match value.get("title") {
+            None | Some(Value::Null) => format!("file-{id}"),
+            Some(Value::String(v)) if v.is_empty() => format!("file-{id}"),
+            Some(Value::String(v)) => v.clone(),
+            _ => return Err(Error::ObservationFailed),
+        };
+        let mime = document_mime(&filename)?;
+        ("doc", mime, filename, media_source(value.get("url"))?)
+    };
+    if filename.len() > 1024 || filename.chars().any(char::is_control) {
+        return Err(Error::ObservationFailed);
+    }
+    Ok(VkMedia {
+        kind,
+        mime,
+        filename,
+        source,
+        size,
+        reference,
+    })
+}
 struct TextRow {
     id: u64,
     sender: String,
@@ -403,6 +549,7 @@ struct TextRow {
     direction: &'static str,
     provider_read: Option<bool>,
     edited_at: Option<f64>,
+    attachments: Vec<VkMedia>,
 }
 fn text_row(desc: &DialogScope, value: &Value) -> Result<TextRow, Error> {
     let id = value
@@ -416,20 +563,29 @@ fn text_row(desc: &DialogScope, value: &Value) -> Result<TextRow, Error> {
     {
         return Err(Error::Scope);
     }
-    if value
-        .get("attachments")
-        .is_some_and(|v| !v.is_null() && v.as_array().map_or(true, |v| !v.is_empty()))
-    {
+    let attachments = match value.get("attachments") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => v
+            .as_array()
+            .ok_or(Error::ObservationFailed)?
+            .iter()
+            .map(project_vk_attachment)
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let text = match value.get("text") {
+        None | Some(Value::Null) => "",
+        Some(v) => v.as_str().ok_or(Error::ObservationFailed)?,
+    };
+    let body = if !text.is_empty() {
+        text
+    } else if !attachments.is_empty() {
+        "[Вложение VK]"
+    } else {
         return Err(Error::ObservationFailed);
     }
-    let body = value
-        .get("text")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-        .ok_or(Error::ObservationFailed)?
-        .chars()
-        .take(50_000)
-        .collect();
+    .chars()
+    .take(50_000)
+    .collect();
     let received = value
         .get("date")
         .and_then(Value::as_u64)
@@ -479,6 +635,7 @@ fn text_row(desc: &DialogScope, value: &Value) -> Result<TextRow, Error> {
             desc.in_read.map(|r| id <= r)
         },
         edited_at,
+        attachments,
     })
 }
 /// Exact legacy history cap/catch-up; prove ordered unique raw IDs, only
@@ -700,7 +857,10 @@ use super::configured_connected_poll_source::{
     ConnectedSlotRunFailure, ConnectedSlotRunFailureReason as Failure, ConnectedSlotRunReceipt,
 };
 use super::configured_inbound_write::{
-    page::{stage_complete_text_page, CompleteTextIngressRow, SelectedPageCursor},
+    page::{
+        stage_complete_text_page, vk_native_media_url, CompleteTextIngressRow,
+        MaxIngressAttachment, SelectedPageCursor,
+    },
     InboundMessageRow, InboundWriteError, SelectedIngressAccount,
 };
 use rusqlite::{Connection, TransactionBehavior};
@@ -934,10 +1094,15 @@ pub(crate) fn run_selected_vk_slot<'a, 'owner, 'store>(
             .iter()
             .map(|row| format!("{}|{}:{}", source.row.account, peer, row.id))
             .collect();
+        let descriptors: Vec<Vec<_>> = rows
+            .iter()
+            .map(|row| row.attachments.iter().map(VkMedia::descriptor).collect())
+            .collect();
         let rows: Vec<_> = rows
             .iter()
             .zip(&ids)
-            .map(|(row, id)| CompleteTextIngressRow {
+            .zip(&descriptors)
+            .map(|((row, id), attachments)| CompleteTextIngressRow {
                 message: InboundMessageRow {
                     message_id: id,
                     peer_id: &peer,
@@ -951,12 +1116,12 @@ pub(crate) fn run_selected_vk_slot<'a, 'owner, 'store>(
                     provider_reply_to: "",
                     provider_thread_id: "",
                     reconciliation: desc.previous == 0,
-                    attachments_present: false,
+                    attachments_present: !attachments.is_empty(),
                 },
                 sender_name: &row.sender_name,
                 conversation_title: &desc.title,
                 conversation_kind: desc.kind,
-                attachments: &[],
+                attachments,
             })
             .collect();
         let account = SelectedIngressAccount::Vk {
@@ -1071,6 +1236,43 @@ mod tests {
             .map(row)
             .collect()))
         .is_err());
+    }
+
+    #[test]
+    fn actual_vk_photo_doc_metadata_and_unsupported_refusal() {
+        let photo = json!({"type":"photo","photo":{"owner_id":-7,"id":2,"access_key":"synthetic_key","sizes":[{"width":10,"height":10,"url":"https://fixture.userapi.com/small.jpg"},{"width":20,"height":20,"url":"https://fixture.userapi.com/large.jpg"}]}});
+        let projected = project_vk_attachment(&photo).unwrap();
+        assert_eq!(projected.reference, "photo-7_2_synthetic_key");
+        assert_eq!(projected.filename, "photo-2.jpg");
+        assert_eq!(
+            projected.source.as_deref(),
+            Some("https://fixture.userapi.com/large.jpg")
+        );
+        let doc = json!({"type":"doc","doc":{"owner_id":111,"id":3,"title":"fixture.pdf","url":"https://fixture.vk.com/file.pdf","size":123}});
+        let projected = project_vk_attachment(&doc).unwrap();
+        assert_eq!(projected.reference, "doc111_3");
+        assert_eq!(projected.mime, "application/pdf");
+        assert_eq!(projected.size, Some(123));
+        let mut foreign = doc.clone();
+        foreign["doc"]["url"] = json!("https://fixture.vk.com@foreign.invalid/file.pdf");
+        assert!(project_vk_attachment(&foreign).is_err());
+        assert!(project_vk_attachment(&json!({"type":"video"})).is_err());
+        let desc = DialogScope {
+            peer: 111,
+            kind: "direct",
+            title: String::new(),
+            in_read: None,
+            latest: 21,
+            prior_raw: None,
+            previous: 0,
+        };
+        let row = text_row(
+            &desc,
+            &json!({"id":21,"date":1001,"from_id":111,"text":"","attachments":[photo,doc]}),
+        )
+        .unwrap();
+        assert_eq!(row.body, "[Вложение VK]");
+        assert_eq!(row.attachments.len(), 2);
     }
 
     #[test]

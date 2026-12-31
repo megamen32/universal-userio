@@ -773,3 +773,25 @@ fn actual_vk_personal_text_page_and_exact_peer_cursor(){
     assert_eq!(db.query_row("SELECT conversation_key FROM conversations WHERE account_ref='vk:42'",[],|r|r.get::<_,String>(0)).unwrap(),"vk:vk:42:111");
     assert_eq!(db.query_row("SELECT value FROM user_preferences WHERE key='vk-personal:message-cursor:vk:42:111'",[],|r|r.get::<_,String>(0)).unwrap(),"12");
 }
+
+#[test]
+fn actual_vk_attachment_metadata_upsert_and_durable_readback(){
+    let mut db=fixture();
+    db.execute("INSERT INTO main.provider_accounts(user_id,id,provider,enabled,can_read,credential_ref) VALUES('owner','vk:42','vk',1,1,'connector:fixture')",[]).unwrap();
+    let account=SelectedIngressAccount::Vk{account_ref:"vk:42",credential_ref:"connector:fixture",peer_id:"111"};
+    let attachments=[
+      MaxIngressAttachment{kind:"image",content_type:Some("image/jpeg"),filename:Some("photo-2.jpg"),size:None,src:Some("https://fixture.userapi.com/large.jpg"),attachment_id:Some("photo-7_2_synthetic_key")},
+      MaxIngressAttachment{kind:"doc",content_type:Some("application/pdf"),filename:Some("fixture.pdf"),size:Some(123),src:Some("https://fixture.vk.com/file.pdf"),attachment_id:Some("doc111_3")}
+    ];
+    let rows=[CompleteTextIngressRow{message:InboundMessageRow{message_id:"vk:42|111:21",peer_id:"111",sender:"111",body:"[Вложение VK]",direction:"incoming",received_at:1001.,sender_is_bot:false,edited_at:None,provider_read:None,provider_reply_to:"",provider_thread_id:"",reconciliation:true,attachments_present:true},sender_name:"Fixture",conversation_title:"Fixture",conversation_kind:"direct",attachments:&attachments}];
+    let tx=db.transaction().unwrap();
+    let cursor=prepare_cursor(&tx,"owner",account,SelectedPageCursor::Vk{prior:None,candidate:21},&rows).unwrap();
+    let staged=stage_complete_text_rows(&tx,"owner",account,&rows,&mut ||Ok(1100.)).unwrap();
+    let cursor=apply_cursor(&tx,"owner",cursor,1100.).unwrap();
+    staged.recheck(&tx,"owner",account).unwrap();
+    tx.commit().unwrap();
+    staged.recheck(&db,"owner",account).unwrap();
+    verify_cursor_readback(&db,"owner",&cursor).unwrap();
+    assert_eq!(db.query_row("SELECT provider_ref FROM message_attachments WHERE source='vk' AND idx=0",[],|r|r.get::<_,String>(0)).unwrap(),"photo-7_2_synthetic_key");
+    assert_eq!(db.query_row("SELECT provider_ref FROM message_attachments WHERE source='vk' AND idx=1",[],|r|r.get::<_,String>(0)).unwrap(),"doc111_3");
+}

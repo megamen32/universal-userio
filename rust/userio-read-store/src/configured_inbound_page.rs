@@ -5,7 +5,7 @@ use super::*;
 use std::collections::BTreeMap;
 #[path = "configured_inbound_attachment.rs"]
 mod attachments;
-pub(in crate::configured_owner_principal) use attachments::MaxIngressAttachment;
+pub(in crate::configured_owner_principal) use attachments::{MaxIngressAttachment,vk_native_media_url};
 use attachments::{
     apply_attachment_page, prepare_attachment_page, verify_attachment_page, AttachmentState,
 };
@@ -345,7 +345,7 @@ fn stage_complete_text_rows_with_sms(
             account,
             msg,
             &mut receipt,
-            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::SmsObservedHistory}else if matches!(account,SelectedIngressAccount::Vk{..}){BodyPolicy::RequireUnchanged}else{BodyPolicy::LegacyOrdinary(now)},
+            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::SmsObservedHistory}else if matches!(account,SelectedIngressAccount::Vk{..}){BodyPolicy::VkObservedHistory}else{BodyPolicy::LegacyOrdinary(now)},
         )?;
         if let Some(observed)=sms_row {
             if stage_sms_history_receipt(db,owner,msg,&mut outcome.state,observed.outbox_receipt)? {
