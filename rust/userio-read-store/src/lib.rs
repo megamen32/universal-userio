@@ -181,6 +181,7 @@ mod owner_read_service;
 mod owner_read_router;
 mod primary_write_transaction;
 mod primary_draft_status;
+mod primary_approved_replay;
 // Private binding-independent public account effect; no provider authority.
 #[allow(dead_code)]
 mod owner_account_read_effects;

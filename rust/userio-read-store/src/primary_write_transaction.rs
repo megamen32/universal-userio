@@ -21,6 +21,7 @@ pub(crate) enum PrimaryWriteOperation {
     PolicyDefaultSet,
     MessagesPrepare,
     DraftStatus,
+    MessagesApprovedReplay,
 }
 impl PrimaryWriteOperation {
     pub(crate) fn tool(self) -> &'static str {
@@ -29,6 +30,7 @@ impl PrimaryWriteOperation {
             Self::PolicyDefaultSet => "userio.workspace.policy.set_default",
             Self::MessagesPrepare => "userio.messages.prepare",
             Self::DraftStatus => "userio.draft.status",
+            Self::MessagesApprovedReplay => "userio.messages.send",
         }
     }
 }
@@ -80,7 +82,9 @@ fn stage_primary_draft_lifecycle(
 ) -> Result<(), PrimaryWriteError> {
     if matches!(
         operation,
-        PrimaryWriteOperation::MessagesPrepare | PrimaryWriteOperation::DraftStatus
+        PrimaryWriteOperation::MessagesPrepare
+            | PrimaryWriteOperation::DraftStatus
+            | PrimaryWriteOperation::MessagesApprovedReplay
     ) {
         // This runs only after real full-personal or configured-service and
         // exact send admission, inside the held transaction. No generic

@@ -5,7 +5,7 @@ use crate::{
     auth_startup_config::SelectedAuthStartup,
     configured_owner_principal::VerifiedConfiguredOwner,
     conversation_identity::lookup_conversation_identity,
-    draft_prepare_store::{manual_draft_id, read_existing, PrepareTextError},
+    draft_prepare_store::{manual_draft_id, read_existing, PrepareTextError, StoredDraft},
     primary_write_transaction::{
         execute_configured_write, execute_stored_write, PrimaryWriteOperation,
     },
@@ -82,6 +82,18 @@ fn read_status_after_expiry(
     if draft.conversation != conversation.id {
         return Ok(json!({"ok":false,"error":"draft_not_found"}));
     }
+    let uploads = read_upload_ids(tx, owner, &draft)?;
+    Ok(
+        json!({"ok":true,"draft":{"state":"present","id":draft.id,"conversation_id":draft.conversation,
+        "body":draft.body,"status":draft.status,"receipt":draft.receipt.filter(|v|!v.is_empty()),"attachment_upload_ids":uploads}}),
+    )
+}
+
+pub(crate) fn read_upload_ids(
+    tx: &Connection,
+    owner: &AdmittedOwner<'_>,
+    draft: &StoredDraft,
+) -> Result<Vec<String>, PrepareTextError> {
     let mut uploads: Vec<String> =
         serde_json::from_str(&draft.media).map_err(PrepareTextError::InvalidMedia)?;
     for (table, sql) in [
@@ -104,15 +116,13 @@ fn read_status_after_expiry(
             .is_some();
         if exists {
             let mut statement = tx.prepare(sql)?;
-            let rows =
-                statement.query_map(params![owner.user_id(), id], |row| row.get::<_, String>(0))?;
+            let rows = statement.query_map(params![owner.user_id(), draft.id], |row| {
+                row.get::<_, String>(0)
+            })?;
             uploads.extend(rows.collect::<rusqlite::Result<Vec<String>>>()?);
         }
     }
-    Ok(
-        json!({"ok":true,"draft":{"state":"present","id":draft.id,"conversation_id":draft.conversation,
-        "body":draft.body,"status":draft.status,"receipt":draft.receipt.filter(|v|!v.is_empty()),"attachment_upload_ids":uploads}}),
-    )
+    Ok(uploads)
 }
 
 pub(crate) fn apply_primary_stored_status_request(

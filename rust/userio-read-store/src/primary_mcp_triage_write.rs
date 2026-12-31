@@ -23,6 +23,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.workspace.policy.set_default" => Some(PrimaryWriteOperation::PolicyDefaultSet),
         "userio.messages.prepare" => Some(PrimaryWriteOperation::MessagesPrepare),
         "userio.draft.status" => Some(PrimaryWriteOperation::DraftStatus),
+        "userio.messages.send" => Some(PrimaryWriteOperation::MessagesApprovedReplay),
         _ => None,
     }
 }
@@ -142,6 +143,21 @@ pub(super) fn serve_write_without_writer(
                 .ok_or_else(invalid_frame)?;
             crate::primary_draft_status::parse_status_query(args).map_err(|_| invalid_frame())?;
             (args.clone(), "conversation_id, draft_id, request_id")
+        }
+        PrimaryWriteOperation::MessagesApprovedReplay => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::primary_approved_replay::parse_approved_replay(args).map_err(
+                |error| match error {
+                    crate::draft_prepare_store::PrepareTextError::Unsupported => unavailable(),
+                    _ => invalid_frame(),
+                },
+            )?;
+            (
+                args.clone(),
+                "draft_id, confirm, expected_text, expected_chat_id, expected_attachments",
+            )
         }
     };
     // The existing pair was observed twice from the exact retained TCP
