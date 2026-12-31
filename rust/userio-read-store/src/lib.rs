@@ -324,6 +324,9 @@ mod semantic_v2_base_schema;
 // Private fixed semantic trigger registration only; no worker or activation.
 #[allow(dead_code)]
 mod semantic_trigger_stage;
+// Private pure bounded semantic queue decisions; no worker or effect.
+#[allow(dead_code)]
+mod semantic_queue_reconcile_plan;
 mod search_backfill_private_plan;
 #[cfg(test)]
 mod search_exact_bench;
