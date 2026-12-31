@@ -186,3 +186,6 @@ mod telegram_member_readback;
 pub mod poll_contract;
 
 pub mod poll_observation;
+
+// Pure primary MCP frame preflight; no authenticated tool admission.
+pub mod primary_mcp_transport;
