@@ -92,3 +92,33 @@ fn nonregular_unreserved_and_invalid_rate_never_initialize() {
     assert_eq!(file.metadata().unwrap().len(), 43);
     assert!(TrackWriter::new(File::open(&dir.0).unwrap(), 8000).is_err());
 }
+
+#[test]
+fn finalize_only_own_exact_reservation_and_frame_count() {
+    let dir = SyntheticDir::new();
+    let reserved = 256 * 1024;
+    let mut file = dir.file(reserved);
+    file.seek(SeekFrom::Start(7)).unwrap();
+    let mut writer = TrackWriter::new(file.try_clone().unwrap(), 8000).unwrap();
+    writer.append(&[7, 8, 9, 10]).unwrap();
+    assert!(writer.finish_reserved(1, reserved).is_err());
+    assert!(writer.finish_reserved(2, reserved * 2).is_err());
+    assert_eq!(file.metadata().unwrap().len(), reserved);
+    file.set_len(reserved * 2).unwrap();
+    assert!(writer.finish_reserved(2, reserved).is_err());
+    let mut header_before = [0; 44];
+    file.read_exact_at(&mut header_before, 0).unwrap();
+    assert_eq!(&header_before[40..44], &0u32.to_le_bytes());
+    file.set_len(reserved).unwrap();
+    assert_eq!(writer.finish_reserved(2, reserved).unwrap(), 48);
+    assert_eq!(file.metadata().unwrap().len(), 48);
+    assert_eq!(file.stream_position().unwrap(), 7);
+    let mut bytes = [0; 48];
+    file.read_exact_at(&mut bytes, 0).unwrap();
+    assert_eq!(&bytes[4..8], &40u32.to_le_bytes());
+    assert_eq!(&bytes[40..44], &4u32.to_le_bytes());
+    assert_eq!(&bytes[44..], &[7, 8, 9, 10]);
+    assert!(writer.finish_reserved(2, reserved).is_err());
+    writer.close().unwrap();
+    assert_eq!(file.metadata().unwrap().len(), 48);
+}

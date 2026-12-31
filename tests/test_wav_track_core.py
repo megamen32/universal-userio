@@ -202,6 +202,56 @@ class ArchiveTrackCore(unittest.TestCase):
             else:
                 self.assertEqual((self.root / call_id / "caller.wav").stat().st_size, 0)
 
+    def test_selected_finalization_consumes_exact_retained_writer_receipt(self):
+        from universal_userio.voice.agentcall_recording import CallRecorder, RESERVATION
+        finished = []
+        rejected = []
+        def factory(stream, rate):
+            writer = wave.open(stream, "wb")
+            writer.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            def finalize(frames, reserved):
+                self.assertEqual(os.fstat(stream.fileno()).st_size, reserved)
+                finished.append((frames, reserved))
+                writer.close()
+                size = 44 + 2 * frames
+                os.ftruncate(stream.fileno(), size)
+                os.fsync(stream.fileno())
+                return size
+            writer.finish_reserved = finalize
+            return writer
+        def reserve(stream, needed, current, target, rate):
+            os.ftruncate(stream.fileno(), target)
+            return target
+        core = SimpleNamespace(evaluate=lambda _: None, archive_track_writer=factory,
+                               archive_track_reserve=reserve)
+        with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
+                sys.modules, {"_userio_core": core}):
+            rec = CallRecorder(str(uuid.uuid4()), "outgoing", {}, self.root,
+                               clock=lambda: 0.0)
+            rec.outgoing(b"abcd")
+            manifest = json.loads(rec.finish().read_text())
+            self.assertTrue(manifest["complete"], manifest["recordingFailure"])
+            self.assertEqual(finished, [(2, RESERVATION)] * 2)
+            for name in ("caller", "assistant"):
+                self.assertEqual((rec.path / (name + ".wav")).stat().st_size, 48)
+
+            def refused_factory(stream, rate):
+                writer = factory(stream, rate)
+                def stale(frames, reserved):
+                    rejected.append((frames, reserved))
+                    raise RuntimeError("stale receipt")
+                writer.finish_reserved = stale
+                return writer
+            core.archive_track_writer = refused_factory
+            rec = CallRecorder(str(uuid.uuid4()), "outgoing", {}, self.root,
+                               clock=lambda: 0.0)
+            rec.outgoing(b"ab")
+            manifest = json.loads(rec.finish().read_text())
+            self.assertFalse(manifest["complete"])
+            self.assertEqual(rejected, [(1, RESERVATION)] * 2)
+            for name in ("caller", "assistant"):
+                self.assertEqual((rec.path / (name + ".wav")).stat().st_size, RESERVATION)
+
     def test_selected_native_capture_effect_uses_existing_reserved_tracks(self):
         from universal_userio.voice.agentcall_recording import CallRecorder
         calls = []
