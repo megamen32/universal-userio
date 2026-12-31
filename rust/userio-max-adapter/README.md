@@ -142,3 +142,25 @@ write; a changed scope or cursor invalidates the run. The actual legacy
 mock-socket oracle covers initial, catch-up, incomplete and foreign-login
 cases with exact outgoing binary frames. No active scheduler, ingestion,
 message dispatch or cursor advancement is added.
+
+The selected personal read now projects ordinary actual history into the
+existing legacy ingress metadata/body contract: exact provider-native
+positive u64 message ID (not the SDK hash), signed peer including zero,
+original opaque client CID when present, preserved text whitespace,
+provider edit/reply/time/direction, group/direct/title and reconciliation
+based on the exact prior cursor and same-transaction stored-message fact.
+Attachment presence and skipped raw items are retained, never silently
+converted into a complete text receipt.
+
+The private selected owner/account/vault/CA observation can invoke the
+actual held-writer ordinary row stage with exact conversation key/kind,
+owner/account/reference and prior cursor checked before and after the
+savepoint. Row-only evidence never moves the cursor. For an entirely
+canonicalized, reached, supported existing text page, the separate
+complete-text stage checks every selected raw row, exact proposed
+timestamp maximum, and stages message/conversation/contact/workspace
+effects and cursor CAS with their same-transaction readback. This is
+only a staged receipt; the actual activated writer must still commit
+and read back the result before any durable cursor update/ACK is claimed.
+No live provider, active scheduler, writer activation, or CID-based
+send receipt is created by these source fixtures.

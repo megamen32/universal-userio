@@ -1,0 +1,287 @@
+{
+  "current": {
+    "peer": 0,
+    "chat": {
+      "id": 0,
+      "type": "DIALOG",
+      "title": "Избранное"
+    },
+    "raw_rows": [
+      {
+        "id": 9223372036854775808,
+        "sender": 77,
+        "text": "  own body  ",
+        "time": 1000,
+        "updateTime": 1500,
+        "cid": 12345,
+        "link": {
+          "type": "REPLY",
+          "message": {
+            "id": 42
+          }
+        }
+      },
+      {
+        "id": 2,
+        "sender": 88,
+        "text": "incoming equal",
+        "time": 2000
+      },
+      {
+        "id": 3,
+        "sender": 88,
+        "text": "fresh",
+        "time": 3000
+      }
+    ],
+    "prior": "2000",
+    "stored": [
+      "max:77|0:2"
+    ],
+    "candidate": 3000,
+    "accepted": [
+      {
+        "message_id": "max:77|0:9223372036854775808",
+        "sender": "77",
+        "body": "  own body  ",
+        "received_at": 1.0,
+        "edited_at": 1.5,
+        "direction": "outgoing",
+        "peer_id": "0",
+        "conversation_kind": "direct",
+        "conversation_title": "Избранное",
+        "provider_reply_to": "42",
+        "reconciliation": true,
+        "attachments_present": false
+      },
+      {
+        "message_id": "max:77|0:2",
+        "sender": "88",
+        "body": "incoming equal",
+        "received_at": 2.0,
+        "edited_at": 0.0,
+        "direction": "incoming",
+        "peer_id": "0",
+        "conversation_kind": "direct",
+        "conversation_title": "Избранное",
+        "provider_reply_to": "",
+        "reconciliation": true,
+        "attachments_present": false
+      },
+      {
+        "message_id": "max:77|0:3",
+        "sender": "88",
+        "body": "fresh",
+        "received_at": 3.0,
+        "edited_at": 0.0,
+        "direction": "incoming",
+        "peer_id": "0",
+        "conversation_kind": "direct",
+        "conversation_title": "Избранное",
+        "provider_reply_to": "",
+        "reconciliation": false,
+        "attachments_present": false
+      }
+    ]
+  },
+  "initial": {
+    "peer": 0,
+    "chat": {
+      "id": 0,
+      "type": "DIALOG",
+      "title": "Избранное"
+    },
+    "raw_rows": [
+      {
+        "id": 9223372036854775808,
+        "sender": 77,
+        "text": "  own body  ",
+        "time": 1000,
+        "updateTime": 1500,
+        "cid": 12345,
+        "link": {
+          "type": "REPLY",
+          "message": {
+            "id": 42
+          }
+        }
+      },
+      {
+        "id": 2,
+        "sender": 88,
+        "text": "incoming equal",
+        "time": 2000
+      },
+      {
+        "id": 3,
+        "sender": 88,
+        "text": "fresh",
+        "time": 3000
+      }
+    ],
+    "prior": null,
+    "stored": [],
+    "candidate": 3000,
+    "accepted": [
+      {
+        "message_id": "max:77|0:9223372036854775808",
+        "sender": "77",
+        "body": "  own body  ",
+        "received_at": 1.0,
+        "edited_at": 1.5,
+        "direction": "outgoing",
+        "peer_id": "0",
+        "conversation_kind": "direct",
+        "conversation_title": "Избранное",
+        "provider_reply_to": "42",
+        "reconciliation": true,
+        "attachments_present": false
+      },
+      {
+        "message_id": "max:77|0:2",
+        "sender": "88",
+        "body": "incoming equal",
+        "received_at": 2.0,
+        "edited_at": 0.0,
+        "direction": "incoming",
+        "peer_id": "0",
+        "conversation_kind": "direct",
+        "conversation_title": "Избранное",
+        "provider_reply_to": "",
+        "reconciliation": true,
+        "attachments_present": false
+      },
+      {
+        "message_id": "max:77|0:3",
+        "sender": "88",
+        "body": "fresh",
+        "received_at": 3.0,
+        "edited_at": 0.0,
+        "direction": "incoming",
+        "peer_id": "0",
+        "conversation_kind": "direct",
+        "conversation_title": "Избранное",
+        "provider_reply_to": "",
+        "reconciliation": true,
+        "attachments_present": false
+      }
+    ]
+  },
+  "group": {
+    "peer": -9,
+    "chat": {
+      "id": -9,
+      "type": "GROUP",
+      "title": "Group"
+    },
+    "raw_rows": [
+      {
+        "id": 23,
+        "sender": 88,
+        "text": "group message",
+        "time": 4000
+      }
+    ],
+    "prior": null,
+    "stored": [],
+    "candidate": 4000,
+    "accepted": [
+      {
+        "message_id": "max:77|-9:23",
+        "sender": "88",
+        "body": "group message",
+        "received_at": 4.0,
+        "edited_at": 0.0,
+        "direction": "incoming",
+        "peer_id": "-9",
+        "conversation_kind": "group",
+        "conversation_title": "Group",
+        "provider_reply_to": "",
+        "reconciliation": true,
+        "attachments_present": false
+      }
+    ]
+  },
+  "attachment": {
+    "peer": 0,
+    "chat": {
+      "id": 0,
+      "type": "DIALOG",
+      "title": "Избранное"
+    },
+    "raw_rows": [
+      {
+        "id": 24,
+        "sender": 88,
+        "text": "with file",
+        "time": 4000,
+        "attaches": [
+          {
+            "_type": "FILE",
+            "fileId": 4
+          }
+        ]
+      }
+    ],
+    "prior": null,
+    "stored": [],
+    "candidate": 4000,
+    "accepted": [
+      {
+        "message_id": "max:77|0:24",
+        "sender": "88",
+        "body": "with file",
+        "received_at": 4.0,
+        "edited_at": 0.0,
+        "direction": "incoming",
+        "peer_id": "0",
+        "conversation_kind": "direct",
+        "conversation_title": "Избранное",
+        "provider_reply_to": "",
+        "reconciliation": true,
+        "attachments_present": true
+      }
+    ]
+  },
+  "skipped": {
+    "peer": 0,
+    "chat": {
+      "id": 0,
+      "type": "DIALOG",
+      "title": "Избранное"
+    },
+    "raw_rows": [
+      {
+        "id": 3,
+        "sender": 88,
+        "text": "fresh",
+        "time": 3000
+      },
+      {
+        "id": 25,
+        "sender": 88,
+        "text": "   ",
+        "time": 5000
+      }
+    ],
+    "prior": null,
+    "stored": [],
+    "candidate": 5000,
+    "accepted": [
+      {
+        "message_id": "max:77|0:3",
+        "sender": "88",
+        "body": "fresh",
+        "received_at": 3.0,
+        "edited_at": 0.0,
+        "direction": "incoming",
+        "peer_id": "0",
+        "conversation_kind": "direct",
+        "conversation_title": "Избранное",
+        "provider_reply_to": "",
+        "reconciliation": true,
+        "attachments_present": false
+      }
+    ]
+  }
+}

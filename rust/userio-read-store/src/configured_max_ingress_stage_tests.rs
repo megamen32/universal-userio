@@ -1,0 +1,279 @@
+use super::*;
+use crate::{
+    configured_auth_match::configured_service_match,
+    configured_owner_principal::{
+        configured_connected_poll_source::ConnectedPollCursor,
+        configured_inbound_write::InboundWriteError,
+        configured_max_poll_source::retain_selected_max,
+    },
+    ReadStore,
+};
+use rusqlite::{params, Connection, OpenFlags};
+use serde_json::Value;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+use userio_max_adapter::{
+    max_session::ObservedPersonalPeer,
+    max_wire::WireValue as V,
+    personal_ingress::{project_personal_ingress, ProjectedPersonalPage},
+};
+struct Fixture {
+    path: PathBuf,
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+fn fixture() -> (Fixture, Connection, ReadStore) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "fictional-max-ingress-{}-{}.sqlite",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    let fixture = Fixture { path };
+    let writer = Connection::open(&fixture.path).unwrap();
+    writer.execute_batch("CREATE TABLE users(id TEXT,username TEXT,role TEXT);CREATE TABLE settings(key TEXT,value TEXT);
+       INSERT INTO users VALUES('fixture-owner','fixture-display','owner');INSERT INTO settings VALUES('service_owner_user_id','fixture-owner');
+       CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,display_name TEXT,can_read INTEGER,enabled INTEGER,credential_ref TEXT,PRIMARY KEY(user_id,id));
+       INSERT INTO provider_accounts VALUES('fixture-owner','max:77','max','fictional',1,1,'connector:aaaaaaaabbbbbbbbcccccccc');
+       CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));
+       INSERT INTO user_preferences VALUES('fixture-owner','max-personal:max:77:0','2000',0);
+       CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,conversation_key TEXT,sender TEXT,route_id TEXT,identity_id TEXT,response_mode TEXT,updated_at REAL,PRIMARY KEY(user_id,id));
+       INSERT INTO conversations VALUES('fixture-owner','fictional-conv','max','max:77','0','direct','max:max:77:0','88','max','','approve',0);
+       CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,sender_is_bot INTEGER,edited_at REAL,provider_read INTEGER,outbox_receipt TEXT,provider_reply_to TEXT,provider_thread_id TEXT,deleted_at REAL,seen_at REAL,PRIMARY KEY(user_id,source,message_id));
+       INSERT INTO messages VALUES('fixture-owner','max','max:77|0:2','fictional-conv','88','incoming equal','incoming',2.0,0,NULL,NULL,'','','',NULL,NULL);
+       CREATE TABLE conversation_summaries(user_id TEXT,conversation_id TEXT,through_message_rowid INTEGER);
+       CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,eligible INTEGER,reconciled INTEGER,queued_at REAL,UNIQUE(user_id,source,message_id));
+       CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,PRIMARY KEY(user_id,conversation_kind));
+       CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));
+       CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));
+       CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,PRIMARY KEY(user_id,old_id));
+       CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER);
+       CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));").unwrap();
+    let reader =
+        Connection::open_with_flags(&fixture.path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    (fixture, writer, ReadStore { connection: reader })
+}
+fn owner(store: &ReadStore) -> crate::configured_owner_principal::VerifiedConfiguredOwner<'_> {
+    store
+        .observe_configured_owner(
+            configured_service_match("Bearer fictional-max-ingress", "fictional-max-ingress")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap()
+}
+fn wire(v: &Value) -> V {
+    match v {
+        Value::Null => V::Nil,
+        Value::Bool(b) => V::Bool(*b),
+        Value::Number(n) => {
+            if let Some(v) = n.as_i64() {
+                V::Integer(v.into())
+            } else if let Some(v) = n.as_u64() {
+                V::Integer(v.into())
+            } else {
+                V::Float(n.as_f64().unwrap())
+            }
+        }
+        Value::String(s) => V::Text(s.clone()),
+        Value::Array(a) => V::Array(a.iter().map(wire).collect()),
+        Value::Object(o) => V::Map(
+            o.iter()
+                .map(|(k, v)| (V::Text(k.clone()), wire(v)))
+                .collect(),
+        ),
+    }
+}
+fn page(name: &str) -> ProjectedPersonalPage {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../userio-max-adapter/tests/fixtures/max_personal_ingress_legacy.json"
+    ))
+    .unwrap();
+    let c = &fixture[name];
+    let obs = ObservedPersonalPeer {
+        peer_id: c["peer"].as_i64().unwrap(),
+        raw_chat: wire(&c["chat"]),
+        raw_rows: c["raw_rows"].as_array().unwrap().iter().map(wire).collect(),
+        prior_cursor: c["prior"].as_str().map(str::to_owned),
+        candidate_cursor: c["candidate"].as_i64(),
+        reached: true,
+    };
+    project_personal_ingress(&obs, "max:77", "77").unwrap()
+}
+fn count(db: &Connection) -> i64 {
+    db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+        .unwrap()
+}
+fn cursor(db: &Connection) -> String {
+    db.query_row("SELECT value FROM user_preferences WHERE user_id='fixture-owner' AND key='max-personal:max:77:0'",[],|r|r.get(0)).unwrap()
+}
+#[test]
+fn actual_selected_max_row_stage_peer_zero_u64_native_id_and_cid_not_delivery() {
+    let (_fixture, mut writer, store) = fixture();
+    let owner = owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained =
+        retain_selected_max(&store, &owner, batch.max_slot(0).unwrap().unwrap()).unwrap();
+    let p = page("current");
+    let mut tx = writer.transaction().unwrap();
+    let receipt = retained
+        .stage_personal_rows(&mut tx, &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(receipt.counts(), (2, 1, 0));
+    assert_eq!(count(&tx), 3);
+    assert_eq!(cursor(&tx), "2000");
+    let row:(String,String,String,String)=tx.query_row("SELECT conversation_id,body,direction,outbox_receipt FROM messages WHERE user_id='fixture-owner' AND message_id='max:77|0:9223372036854775808'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(
+        row,
+        (
+            "fictional-conv".into(),
+            "  own body  ".into(),
+            "outgoing".into(),
+            "".into()
+        )
+    );
+    tx.commit().unwrap();
+    assert_eq!(count(&writer), 3);
+    assert_eq!(cursor(&writer), "2000");
+    let mut tx = writer.transaction().unwrap();
+    let receipt = retained
+        .stage_personal_rows(&mut tx, &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(receipt.counts(), (0, 3, 0));
+    assert_eq!(cursor(&tx), "2000");
+    tx.rollback().unwrap();
+}
+#[test]
+fn selected_max_stage_refuses_stale_cursor_foreign_peer_and_failed_guard() {
+    let (_fixture, mut writer, store) = fixture();
+    let owner = owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained =
+        retain_selected_max(&store, &owner, batch.max_slot(0).unwrap().unwrap()).unwrap();
+    let p = page("current");
+    let mut tx = writer.transaction().unwrap();
+    tx.execute("UPDATE user_preferences SET value='9999'", [])
+        .unwrap();
+    assert!(retained
+        .stage_personal_rows(&mut tx, &p, &mut |_| Ok(()))
+        .is_err());
+    assert_eq!(count(&tx), 1);
+    tx.rollback().unwrap();
+    let mut tx = writer.transaction().unwrap();
+    tx.execute(
+        "UPDATE conversations SET peer_id='9' WHERE user_id='fixture-owner'",
+        [],
+    )
+    .unwrap();
+    assert!(retained
+        .stage_personal_rows(&mut tx, &p, &mut |_| Ok(()))
+        .is_err());
+    assert_eq!(count(&tx), 1);
+    tx.rollback().unwrap();
+    let mut tx = writer.transaction().unwrap();
+    let mut guard = |db: &Connection| {
+        if count(db) > 1 {
+            Err(InboundWriteError::Readback)
+        } else {
+            Ok(())
+        }
+    };
+    assert!(retained
+        .stage_personal_rows(&mut tx, &p, &mut guard)
+        .is_err());
+    assert_eq!(count(&tx), 1);
+    assert_eq!(cursor(&tx), "2000");
+    tx.commit().unwrap();
+    assert_eq!(count(&writer), 1);
+    assert_eq!(cursor(&writer), "2000");
+}
+
+#[test]
+fn complete_selected_max_page_stages_cursor_only_with_full_text_effect_readback() {
+    let (_fixture, mut writer, store) = fixture();
+    let owner = owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained =
+        retain_selected_max(&store, &owner, batch.max_slot(0).unwrap().unwrap()).unwrap();
+    let p = page("current");
+    let mut tx = writer.transaction().unwrap();
+    let receipt = retained
+        .stage_complete_personal_page(&mut tx, &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(receipt.counts(), (2, 1, 0));
+    assert_eq!(
+        receipt.cursor_readback(),
+        ("max-personal:max:77:0", Some("3000"), true)
+    );
+    assert_eq!(count(&tx), 3);
+    assert_eq!(cursor(&tx), "3000");
+    let event: (String, i64, i64) = tx
+        .query_row(
+            "SELECT message_id,eligible,reconciled FROM workspace_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(event, ("max:77|0:3".into(), 1, 0));
+    let title: String = tx
+        .query_row(
+            "SELECT name FROM contact_names WHERE sender='chat:max:77:0'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "Избранное");
+    tx.rollback().unwrap();
+    assert_eq!(count(&writer), 1);
+    assert_eq!(cursor(&writer), "2000");
+    let mut tx = writer.transaction().unwrap();
+    let mut guard = |db: &Connection| {
+        if count(db) > 1 {
+            Err(InboundWriteError::Readback)
+        } else {
+            Ok(())
+        }
+    };
+    assert!(retained
+        .stage_complete_personal_page(&mut tx, &p, &mut guard)
+        .is_err());
+    assert_eq!(count(&tx), 1);
+    assert_eq!(cursor(&tx), "2000");
+    tx.commit().unwrap();
+    let mut tx = writer.transaction().unwrap();
+    assert!(matches!(
+        retained.stage_complete_personal_page(&mut tx, &page("attachment"), &mut |_| Ok(())),
+        Err(InboundWriteError::Unsupported)
+    ));
+    assert!(matches!(
+        retained.stage_complete_personal_page(&mut tx, &page("skipped"), &mut |_| Ok(())),
+        Err(InboundWriteError::Unsupported)
+    ));
+    assert_eq!(count(&tx), 1);
+    assert_eq!(cursor(&tx), "2000");
+    tx.rollback().unwrap();
+}

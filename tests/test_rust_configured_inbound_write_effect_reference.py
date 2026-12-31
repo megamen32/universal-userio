@@ -4,8 +4,9 @@ import sqlite3,re
 RUST=Path(__file__).resolve().parents[1]/"rust/userio-read-store/src"
 
 def test_selected_max_scope_calls_shared_held_transaction_effect():
-    parent=(RUST/"configured_max_poll_source.rs").read_text()
-    assert "stage_selected_message_rows" in parent and "stage_message_ingress_checked(" in parent
+    parent=(RUST/"configured_max_vault_source.rs").read_text()
+    assert "stage_personal_rows" in parent and "stage_message_ingress_checked(" in parent
+    assert "ObservedSelectedMax" in parent and "verify_personal_scope" in parent
     effect=(RUST/"configured_inbound_write.rs").read_text()
     assert "lookup_owner_rows" in effect and "current_identity" in effect
     assert "savepoint()" in effect and "INSERT_MESSAGE" in effect

@@ -147,3 +147,6 @@ fn selected_record_drives_existing_init_and_login_wire() {
         }
     }
 }
+
+#[path = "configured_max_ingress_stage_tests.rs"]
+mod ingress_stage_tests;

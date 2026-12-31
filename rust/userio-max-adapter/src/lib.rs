@@ -15,6 +15,7 @@ pub mod max_web_socket;
 mod catchup_state;
 pub mod bound_catalog;
 mod ingress_metadata;
+pub mod personal_ingress;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadError<E = Infallible> {

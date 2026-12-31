@@ -9,7 +9,7 @@ mod configured_max_tls_source;
 use configured_max_tls_source::RetainedTlsPolicy;
 use subtle::ConstantTimeEq;
 use userio_max_adapter::max_session::{
-    ConnectSocket, MaxSession, ObservedPersonalPeer, PersonalPoll, SelectedIdentity, SessionError,
+    ConnectSocket, MaxSession, PersonalPoll, SelectedIdentity, SessionError,
 };
 use userio_max_adapter::max_web_socket::MaxWebConnector;
 
@@ -180,8 +180,8 @@ struct SelectedMaxPersonalPoll<'s, 'p, 'a, 'owner, 'store> {
     prepared: &'s PreparedMaxPoll<'p, 'a, 'owner, 'store>,
     poll: PersonalPoll<'s, MaxWebConnector>,
 }
-impl SelectedMaxPersonalPoll<'_, '_, '_, '_, '_> {
-    fn next(&mut self) -> Result<Option<ObservedPersonalPeer>, Error> {
+impl<'s, 'p, 'a, 'owner, 'store> SelectedMaxPersonalPoll<'s, 'p, 'a, 'owner, 'store> {
+    fn next(&mut self) -> Result<Option<ObservedSelectedMax<'s, 'p, 'a, 'owner, 'store>>, Error> {
         let prepared = self.prepared;
         let mut verify = || prepared.recheck().map_err(|_| SessionError::Configuration);
         let mut cursor = |peer| {
@@ -190,9 +190,20 @@ impl SelectedMaxPersonalPoll<'_, '_, '_, '_, '_> {
                 .read_personal_cursor(peer)
                 .map_err(|_| SessionError::Configuration)
         };
-        self.poll
+        let raw = self
+            .poll
             .next(unix_ms, &mut verify, &mut cursor)
-            .map_err(|_| Error::MissingBinding)
+            .map_err(|_| Error::MissingBinding)?;
+        let Some(raw) = raw else { return Ok(None) };
+        prepared.recheck()?;
+        let page = project_personal_ingress(
+            &raw,
+            &prepared.source.row.account_id,
+            &prepared.source.row.max_user_id,
+        )
+        .map_err(|_| Error::Incompatible)?;
+        prepared.recheck()?;
+        Ok(Some(ObservedSelectedMax { prepared, page }))
     }
 }
 
@@ -201,6 +212,290 @@ fn make_session<C: ConnectSocket>(
     connector: C,
 ) -> Result<MaxSession<'_, C>, Error> {
     MaxSession::new(connector, record.identity()).map_err(|_| Error::Incompatible)
+}
+
+use super::super::configured_inbound_write::{
+    page::{
+        stage_complete_text_page, CompleteTextIngressRow, SelectedPageCursor,
+        StagedCompleteTextPage,
+    },
+    stage_message_ingress_checked, InboundMessageRow, InboundWriteError, SelectedIngressAccount,
+    StagedMessageRows,
+};
+use rusqlite::{params, Connection, Transaction};
+use userio_max_adapter::personal_ingress::{project_personal_ingress, ProjectedPersonalPage};
+
+impl RetainedMaxPoll<'_, '_, '_> {
+    fn verify_personal_writer(
+        &self,
+        db: &Connection,
+        page: &ProjectedPersonalPage,
+    ) -> Result<(), InboundWriteError> {
+        use InboundWriteError::{Scope, Unsupported};
+        if page.account_ref != self.row.account_id || page.own_id != self.row.max_user_id {
+            return Err(Scope);
+        }
+        let mut stmt=db.prepare("SELECT provider,can_read,enabled,credential_ref FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY LIMIT 2")?;
+        let mut results = stmt.query(params![self.row.user_id, self.row.account_id])?;
+        let row = results.next()?.ok_or(Scope)?;
+        let current: (String, i64, i64, String) =
+            (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+        if current.0 != "max"
+            || current.1 != 1
+            || current.2 != 1
+            || current.3 != self.row.reference
+            || results.next()?.is_some()
+        {
+            return Err(Scope);
+        }
+        let peer = page.peer_id.to_string();
+        let key = format!("max-personal:{}:{peer}", self.row.account_id);
+        let mut stmt=db.prepare("SELECT value FROM main.user_preferences WHERE user_id=?1 COLLATE BINARY AND key=?2 COLLATE BINARY LIMIT 2")?;
+        let mut results = stmt.query(params![self.row.user_id, key])?;
+        let current = results.next()?.map(|r| r.get::<_, String>(0)).transpose()?;
+        if current != page.prior_cursor || results.next()?.is_some() {
+            return Err(Scope);
+        }
+        let key = format!("max:{}:{peer}", self.row.account_id);
+        let mut stmt=db.prepare("SELECT conversation_kind,conversation_key FROM main.conversations WHERE user_id=?1 COLLATE BINARY AND source='max' COLLATE BINARY AND account_ref=?2 COLLATE BINARY AND peer_id=?3 COLLATE BINARY LIMIT 2")?;
+        let mut results = stmt.query(params![self.row.user_id, self.row.account_id, peer])?;
+        let row = results.next()?.ok_or(Unsupported)?;
+        let kind: String = row.get(0)?;
+        let actual_key: String = row.get(1)?;
+        if kind != page.kind || actual_key != key || results.next()?.is_some() {
+            return Err(Scope);
+        }
+        Ok(())
+    }
+    fn stored_personal(
+        &self,
+        db: &Connection,
+        message_id: &str,
+    ) -> Result<bool, InboundWriteError> {
+        let mut stmt=db.prepare("SELECT message_id FROM main.messages WHERE user_id=?1 COLLATE BINARY AND source='max' COLLATE BINARY AND message_id=?2 COLLATE BINARY AND deleted_at IS NULL LIMIT 2")?;
+        let mut results = stmt.query(params![self.row.user_id, message_id])?;
+        let present = results.next()?.is_some();
+        if results.next()?.is_some() {
+            return Err(InboundWriteError::Conflict);
+        }
+        Ok(present)
+    }
+    fn selected_rows<'a>(
+        &self,
+        db: &Connection,
+        page: &'a ProjectedPersonalPage,
+        peer: &'a str,
+    ) -> Result<Vec<InboundMessageRow<'a>>, InboundWriteError> {
+        use InboundWriteError::{Scope, Unsupported};
+        if page.rows.is_empty() || page.rows.iter().any(|r| r.attachments_present) {
+            return Err(Unsupported);
+        }
+        let prior = match page.prior_cursor.as_deref() {
+            None | Some("") => 0,
+            Some(value) => value.trim().parse::<i64>().map_err(|_| Scope)?,
+        };
+        let mut rows = Vec::with_capacity(page.rows.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for row in &page.rows {
+            if row.native_message_id == 0
+                || row.message_id
+                    != format!("{}|{peer}:{}", self.row.account_id, row.native_message_id)
+                || !seen.insert(row.message_id.as_str())
+                || row.reconciliation_required
+                    != (page.prior_cursor.is_none() || row.timestamp_ms < prior)
+                || row.body.is_empty()
+                || !row.received_at.is_finite()
+                || row.received_at <= 0.0
+            {
+                return Err(Scope);
+            }
+            // Exact legacy already-stored observation on the same held tx.
+            // CID is retained in the private projection only, never becomes
+            // message key/outbox receipt or claim of SMTP/MAX delivery.
+            let reconciliation =
+                row.reconciliation_required || self.stored_personal(db, &row.message_id)?;
+            rows.push(InboundMessageRow {
+                message_id: &row.message_id,
+                peer_id: peer,
+                sender: &row.sender,
+                body: &row.body,
+                direction: row.direction,
+                received_at: row.received_at,
+                sender_is_bot: false,
+                edited_at: row.edited_at,
+                provider_read: None,
+                provider_reply_to: &row.provider_reply_to,
+                provider_thread_id: "",
+                reconciliation,
+                attachments_present: row.attachments_present,
+            });
+        }
+        Ok(rows)
+    }
+    fn verify_personal_scope(
+        &self,
+        db: &Connection,
+        page: &ProjectedPersonalPage,
+    ) -> Result<(), InboundWriteError> {
+        self.recheck().map_err(|_| InboundWriteError::Scope)?;
+        if self
+            .read_personal_cursor(page.peer_id)
+            .map_err(|_| InboundWriteError::Scope)?
+            != page.prior_cursor
+        {
+            return Err(InboundWriteError::Scope);
+        }
+        self.verify_personal_writer(db, page)
+    }
+    /// Ordinary row evidence only. Never commit or advance this as a
+    /// complete poll page; use the complete supported effect instead when
+    /// all selected raw observations are canonicalizable.
+    fn stage_personal_rows(
+        &self,
+        tx: &mut Transaction<'_>,
+        page: &ProjectedPersonalPage,
+        guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
+    ) -> Result<StagedMessageRows, InboundWriteError> {
+        self.verify_personal_scope(tx, page)?;
+        guard(tx)?;
+        let peer = page.peer_id.to_string();
+        let rows = self.selected_rows(tx, page, &peer)?;
+        stage_message_ingress_checked(
+            tx,
+            self.store,
+            self.owner,
+            SelectedIngressAccount::Max {
+                account_ref: &self.row.account_id,
+                credential_ref: &self.row.reference,
+                peer_id: &peer,
+            },
+            &rows,
+            |db| {
+                self.verify_personal_scope(db, page)?;
+                guard(db)
+            },
+        )
+    }
+    /// A complete supported text-page CAS is staged inside the same held
+    /// writer savepoint only AFTER all selected message/conversation/
+    /// contact/workspace effects and their readback. No external ACK,
+    /// active writer commit, or durable post-commit readback is provided.
+    fn stage_complete_personal_page(
+        &self,
+        tx: &mut Transaction<'_>,
+        page: &ProjectedPersonalPage,
+        guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
+    ) -> Result<StagedCompleteTextPage, InboundWriteError> {
+        if !page.reached
+            || page.candidate_cursor.is_none()
+            || page.skipped != 0
+            || page.raw_count != page.rows.len()
+            || page.rows.is_empty()
+            || page.rows.iter().any(|r| r.attachments_present)
+        {
+            return Err(InboundWriteError::Unsupported);
+        }
+        let prior = match page.prior_cursor.as_deref() {
+            None | Some("") => 0,
+            Some(value) => value
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| InboundWriteError::Scope)?,
+        };
+        let maximum = page
+            .rows
+            .iter()
+            .map(|r| r.timestamp_ms)
+            .max()
+            .ok_or(InboundWriteError::Unsupported)?;
+        if page.candidate_cursor != Some(maximum.max(prior)) {
+            return Err(InboundWriteError::Scope);
+        }
+        self.verify_personal_scope(tx, page)?;
+        guard(tx)?;
+        let peer = page.peer_id.to_string();
+        let rows = self
+            .selected_rows(tx, page, &peer)?
+            .into_iter()
+            .map(|message| CompleteTextIngressRow {
+                message,
+                sender_name: "",
+                conversation_title: &page.title,
+            })
+            .collect::<Vec<_>>();
+        stage_complete_text_page(
+            tx,
+            self.store,
+            self.owner,
+            SelectedIngressAccount::Max {
+                account_ref: &self.row.account_id,
+                credential_ref: &self.row.reference,
+                peer_id: &peer,
+            },
+            &rows,
+            SelectedPageCursor::Max {
+                prior: page.prior_cursor.as_deref(),
+                candidate: page.candidate_cursor,
+            },
+            |db| {
+                // Same legacy configured owner branch: route_allowed returns
+                // true only for the durable current owner. Existing selected
+                // direct/group conversation key/kind/route remain retained;
+                // this is not new route or worker admission.
+                self.verify_personal_scope(db, page)?;
+                guard(db)
+            },
+        )
+    }
+}
+
+struct ObservedSelectedMax<'s, 'p, 'a, 'owner, 'store> {
+    prepared: &'s PreparedMaxPoll<'p, 'a, 'owner, 'store>,
+    page: ProjectedPersonalPage,
+}
+struct StagedSelectedMaxRows<'o, 's, 'p, 'a, 'owner, 'store> {
+    observation: &'o ObservedSelectedMax<'s, 'p, 'a, 'owner, 'store>,
+    rows: StagedMessageRows,
+}
+struct StagedSelectedMaxComplete<'o, 's, 'p, 'a, 'owner, 'store> {
+    observation: &'o ObservedSelectedMax<'s, 'p, 'a, 'owner, 'store>,
+    staged: StagedCompleteTextPage,
+}
+impl<'s, 'p, 'a, 'owner, 'store> ObservedSelectedMax<'s, 'p, 'a, 'owner, 'store> {
+    fn stage_message_rows<'o>(
+        &'o self,
+        tx: &mut Transaction<'_>,
+    ) -> Result<StagedSelectedMaxRows<'o, 's, 'p, 'a, 'owner, 'store>, InboundWriteError> {
+        let rows = self
+            .prepared
+            .source
+            .stage_personal_rows(tx, &self.page, &mut |_| {
+                self.prepared
+                    .recheck()
+                    .map_err(|_| InboundWriteError::Scope)
+            })?;
+        Ok(StagedSelectedMaxRows {
+            observation: self,
+            rows,
+        })
+    }
+    fn stage_complete_text<'o>(
+        &'o self,
+        tx: &mut Transaction<'_>,
+    ) -> Result<StagedSelectedMaxComplete<'o, 's, 'p, 'a, 'owner, 'store>, InboundWriteError> {
+        let staged =
+            self.prepared
+                .source
+                .stage_complete_personal_page(tx, &self.page, &mut |_| {
+                    self.prepared
+                        .recheck()
+                        .map_err(|_| InboundWriteError::Scope)
+                })?;
+        Ok(StagedSelectedMaxComplete {
+            observation: self,
+            staged,
+        })
+    }
 }
 
 #[cfg(test)]

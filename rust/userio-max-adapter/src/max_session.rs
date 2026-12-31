@@ -8,6 +8,7 @@ mod original_readback;
 pub use original_readback::original_cid_for_draft;
 #[path = "max_personal_poll.rs"]
 mod personal_poll;
+pub(crate) use personal_poll::{optional_field, timestamp};
 pub use personal_poll::{ObservedPersonalPeer, PersonalPoll};
 use std::{
     collections::VecDeque,

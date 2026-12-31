@@ -24,7 +24,7 @@ pub struct PersonalPoll<'a, C: ConnectSocket> {
     started: Instant,
     failed: bool,
 }
-fn optional_field<'a>(v: &'a V, name: &str) -> Result<Option<&'a V>, SessionError> {
+pub(crate) fn optional_field<'a>(v: &'a V, name: &str) -> Result<Option<&'a V>, SessionError> {
     let V::Map(entries) = v else {
         return Err(SessionError::Protocol);
     };
@@ -37,7 +37,7 @@ fn optional_field<'a>(v: &'a V, name: &str) -> Result<Option<&'a V>, SessionErro
     }
     Ok(selected)
 }
-fn timestamp(v: &V) -> Result<i64, SessionError> {
+pub(crate) fn timestamp(v: &V) -> Result<i64, SessionError> {
     match optional_field(v, "time")? {
         None | Some(V::Nil) | Some(V::Bool(false)) => Ok(0),
         Some(V::Bool(true)) => Ok(1),
