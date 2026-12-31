@@ -8,14 +8,21 @@ const EXPECTED: &[OrdinaryBaseStage] = &[
     OrdinaryBaseStage::PollObservations,
     OrdinaryBaseStage::MessageIndexes,
     OrdinaryBaseStage::WorkspaceEvents,
+    OrdinaryBaseStage::WorkspaceClaimsEmpty,
+    OrdinaryBaseStage::WorkspaceTriageEmpty,
     OrdinaryBaseStage::SecretaryJobs,
     OrdinaryBaseStage::WorkspacePolicyEmpty,
     OrdinaryBaseStage::ContactDraft,
     OrdinaryBaseStage::ReconciliationEvents,
+    OrdinaryBaseStage::DraftConversationIndex,
     OrdinaryBaseStage::DraftContext,
+    OrdinaryBaseStage::IdentityReplyRulesEmpty,
     OrdinaryBaseStage::ProviderAccounts,
+    OrdinaryBaseStage::EnrollmentChannelRoutesEmpty,
     OrdinaryBaseStage::MessageAttachments,
+    OrdinaryBaseStage::AiSearchSettingsEmpty,
     OrdinaryBaseStage::UserPreferences,
+    OrdinaryBaseStage::ConversationSummariesEmpty,
 ];
 
 fn catalogue(db: &Connection) -> Vec<(String, Option<String>)> {
@@ -53,6 +60,13 @@ fn exact_subset_stages_all_expected_objects_without_unported_ones() {
         "messages_source_freshness_idx",
         "workspace_events",
         "workspace_events_user_seq_idx",
+        "workspace_claims",
+        "workspace_claims_user_status_idx",
+        "workspace_claim_log",
+        "workspace_claim_log_event_idx",
+        "workspace_triage_settings",
+        "workspace_triage",
+        "workspace_triage_status_idx",
         "conversation_secretary_jobs",
         "conversation_secretary_jobs_status_idx",
         "workspace_exclusions",
@@ -63,17 +77,27 @@ fn exact_subset_stages_all_expected_objects_without_unported_ones() {
         "drafts",
         "draft_delivery_reconciliation_events",
         "draft_delivery_reconciliation_events_idx",
+        "drafts_conversation_idx",
         "draft_context_snapshots",
         "draft_reply_origins",
+        "identities",
+        "reply_rules",
         "provider_accounts",
+        "legacy_default_account_enrollments",
+        "channel_routes",
         "message_attachments",
+        "user_ai_settings",
+        "user_search_settings",
         "user_preferences",
+        "conversation_summaries",
+        "conversation_summaries_updated_idx",
     ] {
         assert!(exists(&tx, name), "{name}");
     }
     for name in [
         "contact_address_aliases",
-        "workspace_claims",
+        "task_mandates",
+        "user_webhook_settings",
         "draft_delivery_reconciliation_leases",
         "telegram_read_state",
         "search_index_state",
@@ -195,6 +219,68 @@ fn empty_policy_stage_is_in_exact_order_and_failure_rolls_back_earlier_base() {
     assert_eq!(catalogue(&db), before);
     assert!(!exists(&db, "conversations"));
     assert!(!exists(&db, "workspace_exclusions"));
+    assert_eq!(
+        db.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        7
+    );
+}
+
+#[test]
+fn actual_stage_holds_same_incomplete_transaction_then_explicitly_rolls_back() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA main.user_version=7").unwrap();
+    let before = catalogue(&db);
+    let tx = db.transaction().unwrap();
+    let pending = stage_ordinary_base(tx).unwrap();
+    assert_eq!(pending.observed(), EXPECTED);
+    assert_eq!(pending.missing(), MISSING);
+    assert!(!pending.transaction.is_autocommit());
+    assert!(exists(
+        &pending.transaction,
+        "conversation_summaries_updated_idx"
+    ));
+    assert!(exists(
+        &pending.transaction,
+        "workspace_claim_log_event_idx"
+    ));
+    assert!(!exists(&pending.transaction, "contact_address_aliases"));
+    let incomplete = pending.rollback().unwrap();
+    assert_eq!(incomplete.unchanged_marker, 7);
+    assert_eq!(catalogue(&db), before);
+}
+
+#[test]
+fn incomplete_stage_drop_cannot_commit_even_if_caller_selected_commit_on_drop() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut tx = db.transaction().unwrap();
+    tx.set_drop_behavior(rusqlite::DropBehavior::Commit);
+    let pending = stage_ordinary_base(tx).unwrap();
+    assert!(exists(&pending.transaction, "conversations"));
+    drop(pending);
+    assert!(catalogue(&db).is_empty());
+    assert!(db.is_autocommit());
+}
+
+#[test]
+fn actual_stage_late_summary_conflict_rolls_back_all_prior_base_objects() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "PRAGMA main.user_version=7; CREATE TABLE conversation_summaries(user_id TEXT)",
+    )
+    .unwrap();
+    let before = catalogue(&db);
+    let tx = db.transaction().unwrap();
+    assert!(matches!(
+        stage_ordinary_base(tx),
+        Err(OrdinaryBaseObservationError::StageFailed(
+            OrdinaryBaseStage::ConversationSummariesEmpty
+        ))
+    ));
+    assert_eq!(catalogue(&db), before);
+    assert!(!exists(&db, "conversations"));
+    assert!(!exists(&db, "workspace_claim_log"));
+    assert!(!exists(&db, "user_ai_settings"));
     assert_eq!(
         db.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),

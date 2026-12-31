@@ -15,14 +15,21 @@ STAGES = [
     ("PollObservations", ("poll_observations_v1",)),
     ("MessageIndexes", ("messages_conversation_idx", "messages_source_freshness_idx")),
     ("WorkspaceEvents", ("workspace_events", "workspace_events_user_seq_idx")),
+    ("WorkspaceClaimsEmpty", ("workspace_claims", "workspace_claims_user_status_idx", "workspace_claim_log", "workspace_claim_log_event_idx")),
+    ("WorkspaceTriageEmpty", ("workspace_triage_settings", "workspace_triage", "workspace_triage_status_idx")),
     ("SecretaryJobs", ("conversation_secretary_jobs", "conversation_secretary_jobs_status_idx")),
     ("WorkspacePolicyEmpty", ("workspace_exclusions", "workspace_exclusions_user_source_idx", "workspace_policy_defaults", "workspace_chat_rules")),
     ("ContactDraft", ("contact_names", "drafts")),
     ("ReconciliationEvents", ("draft_delivery_reconciliation_events", "draft_delivery_reconciliation_events_idx")),
+    ("DraftConversationIndex", ("drafts_conversation_idx",)),
     ("DraftContext", ("draft_context_snapshots", "draft_reply_origins")),
+    ("IdentityReplyRulesEmpty", ("identities", "reply_rules")),
     ("ProviderAccounts", ("provider_accounts",)),
+    ("EnrollmentChannelRoutesEmpty", ("legacy_default_account_enrollments", "channel_routes")),
     ("MessageAttachments", ("message_attachments",)),
+    ("AiSearchSettingsEmpty", ("user_ai_settings", "user_search_settings")),
     ("UserPreferences", ("user_preferences",)),
+    ("ConversationSummariesEmpty", ("conversation_summaries", "conversation_summaries_updated_idx")),
 ]
 
 
@@ -66,7 +73,7 @@ def test_exact_legacy_subset_on_empty_fixture_rolls_back():
             db.execute(stmt)
     actual={r[0] for r in db.execute("SELECT name FROM sqlite_schema")}
     assert expected <= actual
-    assert not {"workspace_claims","contact_address_aliases","telegram_read_state","search_index_state"} & actual
+    assert not {"contact_address_aliases","draft_delivery_reconciliation_leases","task_mandates","user_webhook_settings","telegram_read_state","search_index_state"} & actual
     for name in ("workspace_exclusions", "workspace_policy_defaults", "workspace_chat_rules"):
         assert db.execute("SELECT count(*) FROM "+name).fetchone()==(0,)
     actual_order=[r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE name IN ("+",".join("?" for _ in expected)+") ORDER BY rowid",tuple(expected))]
@@ -75,3 +82,16 @@ def test_exact_legacy_subset_on_empty_fixture_rolls_back():
     db.rollback()
     assert db.execute("SELECT name,sql FROM sqlite_schema").fetchall()==before
     assert db.execute("PRAGMA user_version").fetchone()==(7,)
+
+
+
+def test_actual_stage_keeps_incomplete_transaction_private_and_rolls_back_on_error():
+    assert "pub(crate) fn stage_ordinary_base(" in RUST or "pub(crate) fn stage_ordinary_base<" in RUST
+    assert "struct PendingOrdinaryBase" in RUST
+    assert "transaction: Transaction" in RUST and "pub(crate) transaction:" not in RUST
+    assert "pub(crate) fn commit" not in RUST and "into_transaction" not in RUST
+    compact="".join(RUST.split())
+    assert "stage_subset(&muttransaction)" in compact
+    assert "transaction.rollback()" in compact
+    assert "stage_ordinary_base(transaction)?.rollback()" in compact
+    assert "MissingBasePhase::UnportedBaseTablesAndIndexes" in RUST
