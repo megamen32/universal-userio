@@ -1,13 +1,14 @@
-//! Fixed direct non-streaming voice STT POST, called only after existing
+//! Fixed direct voice STT POST, called only after existing
 //! BackendConfig selects the exact endpoint and auth. No endpoint discovery,
 //! credential acquisition, redirects, proxy choice, retries or public ingress.
-use std::{error::Error, io::{self, Read}, time::Duration};
+use std::{error::Error, io::{self, BufRead, BufReader, Read}, time::Duration};
 
 const MAX_RESPONSE: usize=16*1024*1024;
+const MAX_EVENT: usize=1024*1024;
 const MAX_WAV: usize=64*1024*1024+44;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum SttHttpError { InvalidRoute, InvalidRequest, Timeout, Transport, ResponseLimit }
+pub enum SttHttpError { InvalidRoute, InvalidRequest, Timeout, Transport, ResponseLimit, InvalidStream, IncompleteStream }
 
 pub struct SttResponse { pub status:u16, pub body:Vec<u8> }
 
@@ -45,10 +46,12 @@ fn valid_boundary(value:&str)->bool {
         suffix.len()==32 && suffix.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))
 }
 
-fn multipart(model:&str,language:&str,boundary:&str,wav:&[u8])->Vec<u8> {
+fn multipart(model:&str,language:&str,boundary:&str,wav:&[u8],stream:bool)->Vec<u8> {
     let mut result=Vec::new();
-    for (name,value) in [("model",model),("language",language),("response_format","json"),
-                         ("vad_filter","true"),("cache","false")] {
+    let mut fields=vec![("model",model)];
+    if stream { fields.push(("stream","true")); }
+    fields.extend([("language",language),("response_format","json"),("vad_filter","true"),("cache","false")]);
+    for (name,value) in fields {
         result.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes());
         result.extend_from_slice(value.as_bytes());
         result.extend_from_slice(b"\r\n");
@@ -59,8 +62,8 @@ fn multipart(model:&str,language:&str,boundary:&str,wav:&[u8])->Vec<u8> {
     result
 }
 
-fn post_with(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64,
-             runner:&mut impl Runner)->Result<SttResponse,SttHttpError> {
+fn make_request<'a>(url:&'a str,key:&'a str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64,
+                    stream:bool)->Result<FixedRequest<'a>,SttHttpError> {
     if !direct_http(url) {
         return Err(SttHttpError::InvalidRoute);
     }
@@ -69,8 +72,13 @@ fn post_with(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],
         || key.bytes().any(|byte| matches!(byte,0|b'\r'|b'\n')) {
         return Err(SttHttpError::InvalidRequest);
     }
-    runner.post(FixedRequest { url,key,content_type:format!("multipart/form-data; boundary={boundary}"),
-        body:multipart(model,language,boundary,wav),timeout:duration })
+    Ok(FixedRequest { url,key,content_type:format!("multipart/form-data; boundary={boundary}"),
+        body:multipart(model,language,boundary,wav,stream),timeout:duration })
+}
+
+fn post_with(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64,
+             runner:&mut impl Runner)->Result<SttResponse,SttHttpError> {
+    runner.post(make_request(url,key,model,language,boundary,wav,timeout,false)?)
 }
 
 fn failure(error:&(dyn Error+'static))->SttHttpError {
@@ -86,8 +94,7 @@ fn failure(error:&(dyn Error+'static))->SttHttpError {
 }
 
 struct DirectRunner;
-impl Runner for DirectRunner {
-    fn post(&mut self,req:FixedRequest<'_>)->Result<SttResponse,SttHttpError> {
+fn send_direct(req:FixedRequest<'_>)->Result<Result<ureq::Response,u16>,SttHttpError> {
         // Legacy urllib timeout applies to socket operations, not a new
         // overall call deadline. Fresh non-pooled request cannot be retried.
         let agent=ureq::AgentBuilder::new()
@@ -100,10 +107,17 @@ impl Runner for DirectRunner {
         if !req.key.is_empty() {
             request=request.set("Authorization",&format!("Bearer {}",req.key));
         }
-        let response=match request.send_bytes(&req.body) {
+        match request.send_bytes(&req.body) {
+            Ok(response)=>Ok(Ok(response)),
+            Err(ureq::Error::Status(status,_))=>Ok(Err(status)),
+            Err(ureq::Error::Transport(error))=>Err(failure(&error)),
+        }
+}
+impl Runner for DirectRunner {
+    fn post(&mut self,req:FixedRequest<'_>)->Result<SttResponse,SttHttpError> {
+        let response=match send_direct(req)? {
             Ok(response)=>response,
-            Err(ureq::Error::Status(status,_))=>return Ok(SttResponse { status,body:vec![] }),
-            Err(ureq::Error::Transport(error))=>return Err(failure(&error)),
+            Err(status)=>return Ok(SttResponse { status,body:vec![] }),
         };
         let status=response.status();
         if !(200..300).contains(&status) {
@@ -120,6 +134,112 @@ impl Runner for DirectRunner {
 pub fn post_stt_http(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64)
     ->Result<SttResponse,SttHttpError> {
     post_with(url,key,model,language,boundary,wav,timeout,&mut DirectRunner)
+}
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum TranscriptEvent { Delta(String), Done(String) }
+
+pub struct TranscriptStream {
+    reader:Option<BufReader<Box<dyn Read+Send+Sync>>>,
+    data:Vec<u8>,
+    has_data:bool,
+    bytes_read:usize,
+}
+
+impl TranscriptStream {
+    fn new(reader:Box<dyn Read+Send+Sync>)->Self {
+        Self { reader:Some(BufReader::new(reader)),data:Vec::new(),has_data:false,bytes_read:0 }
+    }
+
+    fn bounded_line(&mut self)->Result<Option<Vec<u8>>,SttHttpError> {
+        let Some(reader)=self.reader.as_mut() else { return Ok(None) };
+        let mut line=Vec::new();
+        loop {
+            let buffer=reader.fill_buf().map_err(|error|failure(&error))?;
+            if buffer.is_empty() { return Ok(if line.is_empty(){None}else{Some(line)}); }
+            let count=buffer.iter().position(|byte|*byte==b'\n').map_or(buffer.len(),|i|i+1);
+            if line.len()+count>MAX_EVENT || self.bytes_read+count>MAX_RESPONSE {
+                return Err(SttHttpError::ResponseLimit);
+            }
+            line.extend_from_slice(&buffer[..count]);
+            let newline=buffer[count-1]==b'\n';
+            reader.consume(count);
+            self.bytes_read+=count;
+            if newline { return Ok(Some(line)); }
+        }
+    }
+
+    fn read_event(&mut self)->Result<TranscriptEvent,SttHttpError> {
+        loop {
+            let Some(mut line)=self.bounded_line()? else { return Err(SttHttpError::IncompleteStream) };
+            while matches!(line.last().copied(),Some(b'\r'|b'\n')) { line.pop(); }
+            if let Some(data)=line.strip_prefix(b"data:") {
+                let start=data.iter().position(|byte|*byte!=b' ').unwrap_or(data.len());
+                let data=&data[start..];
+                if self.data.len()+(if self.has_data {1} else {0})+data.len()>MAX_EVENT {
+                    return Err(SttHttpError::ResponseLimit);
+                }
+                if self.has_data { self.data.push(b'\n'); }
+                self.data.extend_from_slice(data);
+                self.has_data=true;
+            }
+            if !line.is_empty() || !self.has_data { continue; }
+            let event:serde_json::Value=serde_json::from_slice(&self.data).map_err(|_|SttHttpError::InvalidStream)?;
+            self.data.clear();
+            self.has_data=false;
+            return match event.get("type").and_then(serde_json::Value::as_str) {
+                Some("transcript.text.delta")=>event.get("delta").and_then(serde_json::Value::as_str)
+                    .map(|text|TranscriptEvent::Delta(text.to_owned())).ok_or(SttHttpError::InvalidStream),
+                Some("transcript.text.done")=>event.get("text").and_then(serde_json::Value::as_str)
+                    .map(|text|TranscriptEvent::Done(text.to_owned())).ok_or(SttHttpError::InvalidStream),
+                _=>Err(SttHttpError::InvalidStream),
+            };
+        }
+    }
+
+    pub fn next_event(&mut self)->Result<Option<TranscriptEvent>,SttHttpError> {
+        if self.reader.is_none() { return Ok(None); }
+        let result=self.read_event();
+        if result.is_err() || matches!(&result,Ok(TranscriptEvent::Done(_))) {
+            self.close();
+        }
+        result.map(Some)
+    }
+
+    pub fn close(&mut self) {
+        drop(self.reader.take());
+        self.data.clear();
+        self.has_data=false;
+    }
+}
+
+pub struct SttStreamResponse { pub status:u16, pub stream:Option<TranscriptStream> }
+
+trait StreamRunner {
+    fn open(&mut self,req:FixedRequest<'_>)->Result<SttStreamResponse,SttHttpError>;
+}
+impl StreamRunner for DirectRunner {
+    fn open(&mut self,req:FixedRequest<'_>)->Result<SttStreamResponse,SttHttpError> {
+        let response=match send_direct(req)? {
+            Ok(response)=>response,
+            Err(status)=>return Ok(SttStreamResponse { status,stream:None }),
+        };
+        let status=response.status();
+        if !(200..300).contains(&status) {
+            return Ok(SttStreamResponse { status,stream:None });
+        }
+        Ok(SttStreamResponse { status,stream:Some(TranscriptStream::new(response.into_reader())) })
+    }
+}
+
+fn open_with(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64,
+             runner:&mut impl StreamRunner)->Result<SttStreamResponse,SttHttpError> {
+    runner.open(make_request(url,key,model,language,boundary,wav,timeout,true)?)
+}
+
+pub fn open_stt_http_stream(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],timeout:f64)
+    ->Result<SttStreamResponse,SttHttpError> {
+    open_with(url,key,model,language,boundary,wav,timeout,&mut DirectRunner)
 }
 
 #[cfg(test)]

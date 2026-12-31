@@ -55,14 +55,12 @@ def test_actual_selected_stt_preserves_exact_route_audio_model_and_response(conf
     legacy.assert_not_called()
 
 
-@pytest.mark.parametrize("route",["https","proxy","stream"])
+@pytest.mark.parametrize("route",["https","proxy"])
 def test_unported_selected_routes_fail_closed_before_provider(config,monkeypatch,route):
     bridge=fixtures.bridge
     select(monkeypatch,lambda *_:pytest.fail("unproven native route"))
     if route=="https":
         config=replace(config,stt_url=config.stt_url.replace("http:","https:"))
-    elif route=="stream":
-        config=replace(config,stt_stream=True)
     else:
         monkeypatch.setattr(urllib.request,"getproxies",lambda:{"http":"http://fixture-proxy.invalid:80"})
         monkeypatch.setattr(urllib.request,"proxy_bypass",lambda _:False)

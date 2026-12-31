@@ -626,3 +626,15 @@ def test_native_stt_http_refuses_unproven_routes_before_network():
         _userio_core.speech_stt_http("https://fixture.invalid/transcribe","key","model","ru",boundary,b"fixture",1.0)
     with pytest.raises(ValueError):
         _userio_core.speech_stt_http("http://fixture.invalid/transcribe","key","model","ru","bad",b"fixture",1.0)
+
+
+def test_native_stt_stream_refuses_unproven_routes_before_network():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    boundary="agentcall-"+"a"*32
+    with pytest.raises(ValueError):
+        _userio_core.speech_stt_http_stream("https://fixture.invalid/transcribe","key","model","ru",boundary,b"fixture",1.0)
+    with pytest.raises(ValueError):
+        _userio_core.speech_stt_http_stream("http://fixture.invalid/transcribe","key","model","ru","bad",b"fixture",1.0)
