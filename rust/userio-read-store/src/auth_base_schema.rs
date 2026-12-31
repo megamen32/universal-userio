@@ -367,3 +367,7 @@ pub(crate) fn stage_auth_base_schema(
 #[cfg(test)]
 #[path = "auth_base_schema_tests.rs"]
 mod tests;
+
+// Separate exact legacy additive phase; no owner or credential operation.
+#[path = "auth_additive_schema_migration.rs"]
+pub(crate) mod additive;
