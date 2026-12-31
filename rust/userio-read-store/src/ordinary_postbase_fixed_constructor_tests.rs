@@ -32,7 +32,7 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
         &[
             IndexCleanup,
             ContactNames,
-            SecretaryCurrentMetadata,
+            SecretaryLegacyRebuildOrCurrent,
             WorkspaceFlags,
             MessageReadColumns,
             MessageOutboxReceipt,
@@ -125,4 +125,43 @@ fn existing_scalar_is_neither_replaced_nor_removed_on_whole_rollback() {
     assert!(names(&db).is_empty());
     assert!(scalar_exists(&db));
     db.remove_function("userio_search_text", 1).unwrap();
+}
+
+
+#[test]
+fn actual_legacy_secretary_rows_rebuild_inside_pending_postbase_and_rollback() {
+    let mut db=Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "PRAGMA user_version=7;
+         CREATE TABLE conversation_secretary_jobs (
+          user_id TEXT NOT NULL,job_id TEXT NOT NULL,conversation_id TEXT NOT NULL,
+          event_seq INTEGER NOT NULL,triage_request_id TEXT NOT NULL,actor TEXT NOT NULL,
+          status TEXT NOT NULL,worker_id TEXT,session_id TEXT,session_url TEXT,
+          result_text TEXT,last_error TEXT,created_at REAL NOT NULL,updated_at REAL NOT NULL,
+          PRIMARY KEY(user_id,job_id),UNIQUE(user_id,conversation_id,event_seq));
+         INSERT INTO conversation_secretary_jobs(user_id,job_id,conversation_id,event_seq,triage_request_id,actor,status,result_text,created_at,updated_at)
+         VALUES('fixture-owner','job','chat',1,'triage','actor','done','old result',1,2);"
+    ).unwrap();
+    let before=names(&db);
+    let mut tx=db.transaction().unwrap();
+    stage_auth_schema(&mut tx).unwrap();
+    let pending=stage_ordinary_base(tx).unwrap();
+    pending.transaction.execute_batch(
+        "INSERT INTO workspace_events(seq,user_id,source,message_id,conversation_id)
+         VALUES(1,'fixture-owner','telegram','event-message','chat');"
+    ).unwrap();
+    let pending=pending.stage_additives().unwrap().stage_postbase_fixed().unwrap();
+    let retained=&pending.additives.base.transaction;
+    let observed: (String,String,String,Option<String>,i64,String)=retained.query_row(
+        "SELECT user_id,job_id,message_id,parent_job_id,attempt,result_text FROM conversation_secretary_jobs",
+        [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
+    ).unwrap();
+    assert_eq!(observed,("fixture-owner".into(),"job".into(),"event-message".into(),None,1,"old result".into()));
+    assert!(names(retained).iter().any(|name|name=="conversation_secretary_jobs_root_idx"));
+    assert!(!names(retained).iter().any(|name|name=="legacy_conversation_secretary_jobs"));
+    pending.rollback().unwrap();
+    assert_eq!(names(&db),before);
+    assert_eq!(db.query_row("SELECT result_text FROM conversation_secretary_jobs",[],|r|r.get::<_,String>(0)).unwrap(),"old result");
+    assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);
+    assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_secretary_jobs') WHERE name='parent_job_id')",[],|r|r.get::<_,bool>(0)).unwrap());
 }

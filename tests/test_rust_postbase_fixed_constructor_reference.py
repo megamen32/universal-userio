@@ -6,7 +6,7 @@ RUST=ROOT/"rust/userio-read-store/src"
 ORDER=[
  ("IndexCleanup","stage_index_overhead_cleanup"),
  ("ContactNames","migrate_contact_names_schema"),
- ("SecretaryCurrentMetadata","stage_current_secretary_metadata"),
+ ("SecretaryLegacyRebuildOrCurrent","stage_secretary_schema"),
  ("WorkspaceFlags","stage_workspace_event_flags"),
  ("MessageReadColumns","stage_message_read_columns"),
  ("MessageOutboxReceipt","stage_message_outbox_receipt"),
@@ -30,7 +30,7 @@ def test_actual_pending_constructor_fixed_phase_order_and_gap_receipt():
     assert "self.base.transaction" in text
     assert ".rollback()" in text
     assert "transaction.commit()" not in text
-    for gap in ("OwnerBootstrapAndLegacyConversion","AccountRefRecovery","IndexVersionMarker","SecretaryLegacyRowRebuild","WorkspacePolicyRowsAndMarker","WorkspaceEventBackfillAndQueueTime","ConversationSummariesMaintenance","LexicalReadyMarkerAndExistingSchemaProof","WritableCustody"):
+    for gap in ("OwnerBootstrapAndLegacyConversion","IndexVersionMarker","WorkspacePolicyRowsAndMarker","WorkspaceEventBackfillAndQueueTime","ConversationSummariesMaintenance","LexicalReadyMarkerAndExistingSchemaProof","WritableCustody"):
         assert "MissingPostBasePhase::"+gap in text
 
 def test_real_legacy_relative_order():
@@ -39,3 +39,13 @@ def test_real_legacy_relative_order():
     phrases=["self._sqlite_index_overhead_migration()", "self._contact_names_migration()", "self._conversation_secretary_jobs_migration()", "self._workspace_policy_migration()", "ADD COLUMN direction", "ADD COLUMN sender_is_bot", '("provider_read", "INTEGER")', '("deleted_at", "REAL")', '("outbox_receipt",', "messages_unread_conversation_idx", "CREATE TABLE IF NOT EXISTS telegram_read_state", "CREATE TABLE IF NOT EXISTS telegram_history_state", "self._backfill_workspace_events()", "ADD COLUMN queued_at", "CREATE TABLE IF NOT EXISTS workspace_batches", "self.maintain_conversation_summaries()", "initialize_search(self)", "initialize_semantic_index(self)"]
     offsets=[body.index(p) for p in phrases]
     assert offsets==sorted(offsets)
+
+
+def test_actual_legacy_secretary_rebuild_is_bound_to_existing_pending_stage():
+    text=(RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
+    assert "stage_secretary_schema(tx)" in text
+    assert "stage_current_secretary_metadata(tx)" not in text
+    assert "MissingPostBasePhase::SecretaryLegacyRowRebuild" not in text
+    assert "MissingPostBasePhase::AccountRefRecovery" not in text
+    assert "MissingPostBasePhase::WritableCustody" in text
+    assert "transaction.commit()" not in text

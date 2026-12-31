@@ -1,5 +1,5 @@
-//! Same pending ordinary transaction, fixed later constructor structure only.
-//! Unported owner-bound row effects and marker/custody stay explicit.
+//! Same pending ordinary transaction, later constructor subset with real secretary row rebuild.
+//! Remaining owner-bound effects and marker/custody stay explicit.
 use super::{
     require_isolated, IncompleteOrdinaryAdditives, OrdinaryBaseObservationError,
     PendingOrdinaryAdditives,
@@ -9,7 +9,7 @@ use crate::{
     message_outbox_receipt_schema::stage_message_outbox_receipt,
     message_read_schema_migration::{stage_message_read_columns, stage_message_unread_index},
     search_relational_base_schema::search_structure_prefix::stage_search_structure_without_scalar,
-    secretary_schema_migration::stage_current_secretary_metadata,
+    secretary_schema_migration::stage_secretary_schema,
     semantic_trigger_stage::stage_semantic_triggers,
     semantic_v1_base_schema::stage_semantic_v1_base,
     semantic_v2_base_schema::stage_semantic_v2_base,
@@ -29,7 +29,7 @@ use rusqlite::Transaction;
 pub(crate) enum PostBaseStage {
     IndexCleanup,
     ContactNames,
-    SecretaryCurrentMetadata,
+    SecretaryLegacyRebuildOrCurrent,
     WorkspaceFlags,
     MessageReadColumns,
     MessageOutboxReceipt,
@@ -46,9 +46,7 @@ pub(crate) enum PostBaseStage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MissingPostBasePhase {
     OwnerBootstrapAndLegacyConversion,
-    AccountRefRecovery,
     IndexVersionMarker,
-    SecretaryLegacyRowRebuild,
     WorkspacePolicyRowsAndMarker,
     WorkspaceEventBackfillAndQueueTime,
     ConversationSummariesMaintenance,
@@ -57,9 +55,7 @@ pub(crate) enum MissingPostBasePhase {
 }
 const MISSING: &[MissingPostBasePhase] = &[
     MissingPostBasePhase::OwnerBootstrapAndLegacyConversion,
-    MissingPostBasePhase::AccountRefRecovery,
     MissingPostBasePhase::IndexVersionMarker,
-    MissingPostBasePhase::SecretaryLegacyRowRebuild,
     MissingPostBasePhase::WorkspacePolicyRowsAndMarker,
     MissingPostBasePhase::WorkspaceEventBackfillAndQueueTime,
     MissingPostBasePhase::ConversationSummariesMaintenance,
@@ -90,13 +86,14 @@ fn stage_fixed_subset(
             outcome
         }};
     }
-    // Existing legacy constructor, store.py 293 onward. No global marker,
-    // copy, policy classification, UPDATE, maintenance or backfill is staged.
+    // Existing legacy constructor, store.py 293 onward. Existing exact
+    // secretary rebuild now participates in this same isolated transaction.
+    // No global marker, policy classification, eligibility or later backfill.
     fixed!(IndexCleanup, stage_index_overhead_cleanup(tx));
     fixed!(ContactNames, migrate_contact_names_schema(tx));
     fixed!(
-        SecretaryCurrentMetadata,
-        stage_current_secretary_metadata(tx)
+        SecretaryLegacyRebuildOrCurrent,
+        stage_secretary_schema(tx)
     );
     fixed!(WorkspaceFlags, stage_workspace_event_flags(tx));
     // Legacy workspace policy row/marker phase remains absent.

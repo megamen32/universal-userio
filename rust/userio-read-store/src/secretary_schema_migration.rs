@@ -502,18 +502,6 @@ fn require_isolated_transaction(tx: &Transaction<'_>) -> Result<(), SecretaryMig
     }
     Ok(())
 }
-/// Only the current metadata branch: old row-copy migrations are explicitly
-/// outside the fixed-structure composition. No job rows are read or copied.
-pub(crate) fn stage_current_secretary_metadata(
-    tx: &Transaction<'_>,
-) -> Result<SecretaryMigrationOutcome, SecretaryMigrationError> {
-    require_isolated_transaction(tx)?;
-    if inspect(tx)?.0 != Shape::Current {
-        return Err(SecretaryMigrationError::UnsupportedSchema);
-    }
-    stage_secretary_schema(tx)
-}
-
 /// Stage only this exact ordinary migration in the caller's existing
 /// isolated synthetic transaction. The caller must roll back on every
 /// error and must not commit an incomplete startup prefix.
