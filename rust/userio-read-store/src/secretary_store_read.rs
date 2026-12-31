@@ -230,3 +230,8 @@ mod tests {
         }
     }
 }
+
+// Private exact conversation anchor metadata, no content or worker.
+#[allow(dead_code)]
+#[path = "secretary_latest_event_metadata.rs"]
+pub(crate) mod latest_event_metadata;
