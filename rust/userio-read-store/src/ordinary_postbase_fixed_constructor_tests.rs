@@ -160,6 +160,13 @@ fn actual_legacy_secretary_rows_rebuild_inside_pending_postbase_and_rollback() {
     ).unwrap();
     let pending=pending.stage_additives().unwrap().stage_postbase_fixed().unwrap();
     let retained=&pending.additives.base.transaction;
+    // The successful fixed rebuild may leave SQLite's internal empty TEMP;
+    // the same owned snapshot can continue without admitting foreign data.
+    assert!(retained.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='temp' AND file='')",
+        [], |r| r.get::<_, bool>(0)).unwrap());
+    assert!(!retained.query_row(
+        "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema)", [], |r| r.get::<_, bool>(0)).unwrap());
     let observed: (String,String,String,Option<String>,i64,String)=retained.query_row(
         "SELECT user_id,job_id,message_id,parent_job_id,attempt,result_text FROM conversation_secretary_jobs",
         [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),

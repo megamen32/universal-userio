@@ -483,6 +483,33 @@ fn actual_existing_owner_legacy_conversion_copies_only_selected_owner_and_rolls_
     assert!(!pending.missing().contains(&MissingBasePhase::AuthOwnerBootstrapAndLegacyProof));
     assert_eq!(pending.transaction.query_row("SELECT user_id,body FROM messages",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).unwrap(),("fixture-owner".to_owned(),"fictional".to_owned()));
     assert_eq!(pending.transaction.query_row("SELECT COUNT(*) FROM main.sqlite_schema WHERE name LIKE 'legacy_%'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    // The audited SQLite ALTER leaves an empty internal TEMP on this same
+    // pending transaction. The exact fixed effect remains usable only here.
+    use crate::ordinary_message_base_schema::{stage_messages_base, OrdinaryMessageBaseError};
+    assert!(pending.transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='temp' AND file='')",
+        [], |r| r.get::<_, bool>(0)).unwrap());
+    assert!(stage_messages_base(&pending.transaction).is_ok());
+
+    // A foreign anonymous handle has the identical empty TEMP shape, but
+    // never receives the original pending transaction's scoped admission.
+    let mut other = Connection::open_in_memory().unwrap();
+    other.execute_batch("CREATE TABLE main.fixture(id); ALTER TABLE main.fixture RENAME TO new_fixture;").unwrap();
+    let foreign = other.transaction().unwrap();
+    assert!(matches!(stage_messages_base(&foreign),
+        Err(OrdinaryMessageBaseError::NotIsolatedTransaction)));
+    foreign.rollback().unwrap();
+
+    // Neither anonymous attachments nor user-defined TEMP objects may
+    // enter any fixed constructor effect, even on the held handle.
+    pending.transaction.execute_batch("CREATE TEMP TABLE unexpected(id)").unwrap();
+    assert!(matches!(stage_messages_base(&pending.transaction),
+        Err(OrdinaryMessageBaseError::NotIsolatedTransaction)));
+    pending.transaction.execute_batch("DROP TABLE temp.unexpected; ATTACH DATABASE ':memory:' AS unexpected").unwrap();
+    assert!(matches!(stage_messages_base(&pending.transaction),
+        Err(OrdinaryMessageBaseError::NotIsolatedTransaction)));
+    pending.transaction.execute_batch("DETACH DATABASE unexpected").unwrap();
+
     pending.rollback().unwrap();
     assert_eq!(db.query_row("SELECT body FROM messages",[],|r|r.get::<_,String>(0)).unwrap(),"fictional");
     assert_eq!(db.query_row("SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='user_id'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
