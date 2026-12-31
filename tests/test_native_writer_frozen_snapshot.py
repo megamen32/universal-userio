@@ -121,9 +121,13 @@ def test_real_docker_role_stop_order_and_pre_candidate_rollback(tmp_path):
             state[name] = argv[1]=="start"
             return argv[-1]
         raise AssertionError(argv)
+    draining = False
     def maintenance(action):
+        nonlocal draining
         actions.append(("voice",action))
-        return {"ok":True,"draining":action!="open","safe":action!="open","admissions":0,"audio":0,"prepared":0}
+        if action in ("drain","open"):
+            draining = action == "drain"
+        return {"ok":True,"draining":draining,"safe":draining,"admissions":0,"audio":0,"prepared":0}
     fence = promotion.LegacyFrozenFence(plan, receipt, inspect=inspect, run=run,
         maintenance=maintenance, idle=lambda: actions.append(("idle",)),
         writer_check=lambda path: None, health=lambda: actions.append(("health",)))
