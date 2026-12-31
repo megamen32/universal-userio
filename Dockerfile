@@ -60,6 +60,7 @@ COPY rust/userio-yandex-adapter/Cargo.toml rust/userio-yandex-adapter/Cargo.lock
 COPY rust/userio-max-adapter/src /userio-max-adapter/src
 COPY rust/userio-yandex-adapter/src /userio-yandex-adapter/src
 COPY src/universal_userio/static/index.html src/universal_userio/static/landing.html /src/universal_userio/static/
+COPY src/universal_userio/static/connect-accounts.html src/universal_userio/static/docs.html src/universal_userio/static/connect-mcp.html src/universal_userio/static/connect-phone.html /src/universal_userio/static/
 COPY src/universal_userio/static/assets/userio-onboarding.css src/universal_userio/static/assets/userio-onboarding-theme.js src/universal_userio/static/assets/index-BxuAv54N.js src/universal_userio/static/assets/index-DClPV7ZK.css src/universal_userio/static/assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2 src/universal_userio/static/assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2 src/universal_userio/static/assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2 src/universal_userio/static/assets/geist-latin-wght-normal-BgDaEnEv.woff2 src/universal_userio/static/assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2 /src/universal_userio/static/assets/
 # The standalone candidate uses the exact audited bundled SQLite source in
 # Cargo.lock. No system SQLite fallback or environment-supplied SQLite flags.

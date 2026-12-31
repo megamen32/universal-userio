@@ -33,6 +33,10 @@ def affected(path: str) -> tuple[str, ...]:
         if path in {
             'src/universal_userio/static/index.html',
             'src/universal_userio/static/landing.html',
+            'src/universal_userio/static/connect-accounts.html',
+            'src/universal_userio/static/docs.html',
+            'src/universal_userio/static/connect-mcp.html',
+            'src/universal_userio/static/connect-phone.html',
             'src/universal_userio/static/assets/userio-onboarding.css',
             'src/universal_userio/static/assets/userio-onboarding-theme.js',
             'src/universal_userio/static/assets/index-BxuAv54N.js',
