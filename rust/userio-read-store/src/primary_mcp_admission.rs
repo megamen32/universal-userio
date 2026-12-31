@@ -49,10 +49,21 @@ enum PrimaryReadTool {
     WorkspacePolicyChatsList,
     StoredInbox,
     WorkspacePoll,
+    UnreadResource,
 }
 
 impl PrimaryReadTool {
     fn select(request: &Value) -> Result<Self, NativeReadReply> {
+        match request.get("method").and_then(Value::as_str) {
+            Some("resources/read")
+                if request.pointer("/params/uri").and_then(Value::as_str)
+                    == Some("userio://inbox/unread") =>
+            {
+                return Ok(Self::UnreadResource)
+            }
+            Some("tools/call") => (),
+            _ => return Err(forbidden()),
+        }
         match request.pointer("/params/name").and_then(Value::as_str) {
             Some("userio.workspace.triage.get") => Ok(Self::Triage),
             Some("userio.channels.list") => Ok(Self::StoredChannelsList),
@@ -78,6 +89,7 @@ impl PrimaryReadTool {
             Self::WorkspacePolicyChatsList => "userio.workspace.policy.chats.list",
             Self::StoredInbox => "userio.inbox.list_new",
             Self::WorkspacePoll => "userio.workspace.poll",
+            Self::UnreadResource => "resources/read",
         }
     }
 
@@ -92,6 +104,7 @@ impl PrimaryReadTool {
             Self::WorkspacePolicyChatsList => "source, account_ref, peer_id, conversation_kind, action, query, limit, offset",
             Self::StoredInbox => "limit, channel, ignored_chats",
             Self::WorkspacePoll => "after, limit",
+            Self::UnreadResource => "",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -206,6 +219,12 @@ fn current_receipts(
     now: f64,
     tool: PrimaryReadTool,
 ) -> Result<(), NativeReadReply> {
+    // Resource operations do not run the legacy tool-tail restriction at
+    // all, but still must retain the exact primary direct-personal POST
+    // identities. The actual resource read gate follows in the snapshot.
+    if matches!(tool, PrimaryReadTool::UnreadResource) {
+        return current_post_receipts(store, outer, inner, now);
+    }
     if outer.metadata() != inner.metadata() {
         return Err(forbidden());
     }
@@ -271,6 +290,13 @@ fn read_primary_body(
                         .map_err(|_| unavailable())?;
                     json!({"ok":true,"settings":settings})
                 }
+                PrimaryReadTool::UnreadResource => store
+                    .owner_primary_mcp_unread_resource_in_snapshot(
+                        &owner,
+                        ReadCapabilityFact::Enabled,
+                        &snapshot,
+                    )
+                    .map_err(|_| unavailable())?,
                 PrimaryReadTool::WorkspacePoll => {
                     let bound = |name, default| match arguments.get(name) {
                         None => Some(default),
@@ -528,6 +554,28 @@ fn response(
     })
 }
 
+fn unread_resource_response(request: &Value, body: Value) -> NativeReadReply {
+    if body.get("ok").and_then(Value::as_bool) == Some(false) {
+        return NativeReadReply {
+            status: 200,
+            body: json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32003,"message":"read capability disabled"}}),
+        };
+    }
+    let mut result = json!({"contents":[{"uri":"userio://inbox/unread","mimeType":"application/json","text":body.to_string()}]});
+    if request
+        .pointer("/params/_meta/io.modelcontextprotocol~1protocolVersion")
+        .and_then(Value::as_str)
+        == Some(MODERN)
+    {
+        result["resultType"] = json!("complete");
+        result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":{"name":"universal-userio","version":"0.2.0"}});
+    }
+    NativeReadReply {
+        status: 200,
+        body: json!({"jsonrpc":"2.0","id":request["id"],"result":result}),
+    }
+}
+
 impl NativeReadRuntimeHandle {
     pub(in super::super) fn serve_private_primary_mcp_pending(
         &self,
@@ -612,6 +660,14 @@ impl NativeReadRuntimeHandle {
         )
         .map_err(|_| invalid_frame())?;
         let tool = PrimaryReadTool::select(&request)?;
+        if matches!(tool, PrimaryReadTool::UnreadResource) {
+            if !inbound.proves_no_inbound_match_for(policy) {
+                return Err(unavailable());
+            }
+            let body = read_primary_body(store, outer, inner, tool, &json!({}))?;
+            return Ok(unread_resource_response(&request, body));
+        }
+
         // Immutable exact framed request and actual verified PersonalFull
         // receipt supply the schema and fixed read scope. No owner in args.
         let (arguments, ignored) =

@@ -340,3 +340,23 @@ def test_exact_legacy_max_receipt_link_on_full_native_scope_fixture():
         assert "receipt.body.chars().take(65_537).count() > 65_536" in max_source
     finally:
         db.close()
+
+def test_exact_legacy_unread_resource_and_native_retained_dispatch():
+    store=fixture()
+    service=UserIOService.__new__(UserIOService)
+    service._store=store
+    surface=UserIOMcpSurface(store,service,principal=UserPrincipal("a","fixture","owner",read_only=True))
+    try:
+        # Legacy resource read has no task association contract unlike
+        # tools/call; no resolver may be invoked here.
+        with patch.object(service,"task_reply_association_for_message",side_effect=AssertionError("resource must not resolve")):
+            reply=surface.read_resource("userio://inbox/unread",principal=surface._principal)
+        content=reply["contents"][0]
+        assert content["uri"]=="userio://inbox/unread" and content["mimeType"]=="application/json"
+        assert json.loads(content["text"])=={"messages":store.new_messages(limit=100,user_id="a")}
+    finally:
+        store._connection.close()
+    src=(SOURCE.parent/"primary_mcp_admission.rs").read_text()
+    assert "UnreadResource" in src and "userio://inbox/unread" in src
+    assert "owner_primary_mcp_unread_resource_in_snapshot(" in src
+    assert '"contents"' in src and 'read capability disabled' in src

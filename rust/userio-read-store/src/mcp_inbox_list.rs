@@ -331,6 +331,23 @@ impl ReadStore {
             ReadCapabilityFact::Unverified => return Err(Unavailable),
         }
         let selection = prepare_inbox(arguments)?;
+        self.verify_inbox_snapshot(snapshot)?;
+        match Self::project_inbox_page(
+            snapshot,
+            owner,
+            &selection,
+            nonmax_association::resolve_verified_reply,
+        )? {
+            PrivateInboxPage::Complete(body) => Ok(body),
+            PrivateInboxPage::PendingAssociation(_) => Err(Unavailable),
+        }
+    }
+
+    fn verify_inbox_snapshot(
+        &self,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<(), InboxError> {
+        use InboxError::Unavailable;
         if !std::ptr::eq(&self.connection, &**snapshot)
             || snapshot.is_autocommit()
             || !self
@@ -349,15 +366,34 @@ impl ReadStore {
         {
             return Err(Unavailable);
         }
-        match Self::project_inbox_page(
-            snapshot,
-            owner,
-            &selection,
-            nonmax_association::resolve_verified_reply,
-        )? {
-            PrivateInboxPage::Complete(body) => Ok(body),
-            PrivateInboxPage::PendingAssociation(_) => Err(Unavailable),
+        Ok(())
+    }
+
+    /// The actual fixed unread resource has a different legacy contract:
+    /// one plain 100-row page, no task-reply association or tool wrapper.
+    pub(crate) fn owner_primary_mcp_unread_resource_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
+        use InboxError::{Refused, Unavailable};
+        match read {
+            ReadCapabilityFact::Enabled => (),
+            ReadCapabilityFact::Disabled => return Err(Refused("read_capability_disabled")),
+            ReadCapabilityFact::Unverified => return Err(Unavailable),
         }
+        self.verify_inbox_snapshot(snapshot)?;
+        let selection = InboxSelection {
+            source: None,
+            limit: 100,
+            ignored: BTreeSet::new(),
+        };
+        let messages = unread_rows(snapshot, owner, &selection)?
+            .into_iter()
+            .map(plain_inbox_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(json!({"messages":messages}))
     }
 
     fn project_inbox_page(
@@ -419,11 +455,7 @@ impl ReadStore {
                 });
                 continue;
             }
-            if !row.received_at.is_finite() {
-                return Err(Unavailable);
-            }
-            let mut message = json!({"source":row.source,"message_id":row.message_id,"sender":row.sender,"body":row.body,
-                "received_at":row.received_at,"conversation_id":row.conversation_id,"identity_id":row.identity_id});
+            let mut message = plain_inbox_row(row)?;
             if let Some(association) = association {
                 message
                     .as_object_mut()
@@ -444,6 +476,16 @@ impl ReadStore {
             json!({"ok":true,"messages":messages}),
         ))
     }
+}
+
+fn plain_inbox_row(row: InboxRow) -> Result<Value, InboxError> {
+    if !row.received_at.is_finite() {
+        return Err(InboxError::Unavailable);
+    }
+    Ok(
+        json!({"source":row.source,"message_id":row.message_id,"sender":row.sender,"body":row.body,
+        "received_at":row.received_at,"conversation_id":row.conversation_id,"identity_id":row.identity_id}),
+    )
 }
 
 #[path = "mcp_inbox_max_association.rs"]
