@@ -146,3 +146,7 @@ mod tests;
 // Separate existing-owner bootstrap observation; no owner creation or authority.
 #[path = "earliest_owner_bootstrap_observation.rs"]
 pub(crate) mod earliest_owner_bootstrap_observation;
+
+#[path = "configured_sms_enrollment_observation.rs"]
+#[allow(dead_code)]
+pub(crate) mod configured_sms_enrollment_observation;
