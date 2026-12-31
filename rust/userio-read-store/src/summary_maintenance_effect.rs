@@ -204,3 +204,17 @@ pub(crate) fn projected_selected_summary(
     let limit=config["context"]["summary_token_budget"].as_u64().ok_or(Incoherent)? as usize;
     Ok(userio_core::prefix_for_tokens(python_strip(&summary),limit).to_owned())
 }
+
+// Opaque owner-only maintenance readback retained by actual context settings
+// writer. The cache bodies are never exposed in the REST settings response.
+pub(crate) struct SelectedSummaryReceipt { owner:String,expected:Vec<SummaryRow> }
+impl SelectedSummaryReceipt {
+    pub(crate) fn verify_snapshot(&self,tx:&Transaction<'_>,owner:&crate::AdmittedOwner<'_>)->Result<(),SummaryEffectError>{
+        if self.owner!=owner.user_id()||snapshot(tx,Some(owner.user_id()))?!=self.expected{return Err(SummaryEffectError::Incoherent);}
+        Ok(())
+    }
+}
+pub(crate) fn stage_selected_summary_maintenance_receipt(tx:&Transaction<'_>,owner:&crate::AdmittedOwner<'_>,now:f64)->Result<SelectedSummaryReceipt,SummaryEffectError>{
+    stage_selected_summary_maintenance(tx,owner,now)?;
+    Ok(SelectedSummaryReceipt{owner:owner.user_id().to_owned(),expected:snapshot(tx,Some(owner.user_id()))?})
+}

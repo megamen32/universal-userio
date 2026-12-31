@@ -32,6 +32,8 @@ pub(crate) use workspace_claim::{read_expiring_owner_get_credential,same_writer_
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_preferences_write.rs"]
 mod preferences_write;
+#[path="native_raw_context_preference_write.rs"]
+mod context_preference_write;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_auto_reply_rules.rs"]
 mod auto_reply_rules;
@@ -120,14 +122,14 @@ impl NativeConfiguredDispatchRequest<'_, '_> {
     pub fn method(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.method(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::AnalysisPolicyWrite(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().method(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::ContextPreferenceWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::AnalysisPolicyWrite(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().method(),
         }
     }
 
     pub fn raw_target(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.raw_target(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::AnalysisPolicyWrite(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().raw_target(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::ContextPreferenceWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::AnalysisPolicyWrite(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().raw_target(),
         }
     }
 }
@@ -490,6 +492,15 @@ impl NativeConfiguredMetadataTransport {
                     Ok(mut stage)=>stage.with_primary(|store,writer|auto_reply_rules::serve_auto_reply_rules(pending,store,writer,policy))
                         .unwrap_or_else(|_|NativeReadReply{status:503,body:json!({"error":"auto-reply writer unavailable"})}),
                     Err(_)=>NativeReadReply{status:503,body:json!({"error":"auto-reply writer unavailable"})},
+                },
+            }),
+            RawDispatch::ContextPreferenceWrite(pending) => Some(match &self.runtime {
+                TransportRuntime::Read(_) => NativeReadReply{status:503,body:json!({"error":"context preference writer unavailable"})},
+                #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+                TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut(){
+                    Ok(mut stage)=>stage.with_primary_runtime(|runtime,writer|context_preference_write::serve_context_preferences(pending,runtime,writer,policy))
+                        .unwrap_or_else(|_|NativeReadReply{status:503,body:json!({"error":"context preference writer unavailable"})}),
+                    Err(_)=>NativeReadReply{status:503,body:json!({"error":"context preference writer unavailable"})},
                 },
             }),
             RawDispatch::PreferencesWrite(pending) => Some(match &self.runtime {

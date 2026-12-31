@@ -224,6 +224,9 @@ impl NativeReadRuntimeHandle {
         PrivateOpenedStartup{dependencies,diagnostic,schema}.into_read_runtime()
     }
     pub(crate) fn retained_stage_store(&self)->&crate::ReadStore {self.service.store()}
+    pub(crate) fn retained_stage_context_models(&self)->Option<&crate::context_model_labels::PublicContextModelLabels>{
+        self.service.context_model_labels().ok()
+    }
 
     /// Bind an existing verified admission decision (including refusals) to
     /// the already custody-checked opened runtime. The real producer of that

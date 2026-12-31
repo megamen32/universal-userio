@@ -28,12 +28,12 @@ pub(crate) struct ProjectedOwnerSettings<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct IncoherentFacts;
 
-fn python_strip_lower(raw: &str) -> String {
+pub(crate) fn python_strip_lower(raw: &str) -> String {
     raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
         .to_lowercase()
 }
 
-fn cache_channel(source: &str) -> String {
+pub(crate) fn cache_channel(source: &str) -> String {
     let value = python_strip_lower(source);
     if matches!(value.as_str(), "mail" | "email" | "gmail")
         || ["gmail:", "email:"]
