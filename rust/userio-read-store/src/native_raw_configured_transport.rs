@@ -234,7 +234,7 @@ impl NativeConfiguredMetadataTransport {
         if let TransportRuntime::Staged {primary,policy}=&self.runtime {
             let unavailable=||NativeReadReply{status:503,body:json!({"error":"read service unavailable"})};
             let stage=primary.try_borrow().map_err(|_|unavailable())?;
-            return stage.with_read_runtime(|runtime|runtime.serve_configured_raw_context(policy,head.method(),head.raw_target(),&headers))
+            return stage.with_read_runtime(|runtime|runtime.serve_stage_raw_context(policy,head.method(),head.raw_target(),&headers))
                 .map_err(|_|unavailable())?;
         }
         let Some(runtime) = self.runtime.read() else {
@@ -341,7 +341,7 @@ impl NativeConfiguredMetadataTransport {
             }
             let unavailable=||NativeReadReply{status:503,body:json!({"error":"read service unavailable"})};
             return Some(match primary.try_borrow() {
-                Ok(stage)=>stage.with_read_runtime(|runtime|runtime.serve_configured_raw_request(policy,request.head.method(),request.head.raw_target(),&headers))
+                Ok(stage)=>stage.with_read_runtime(|runtime|runtime.serve_stage_raw_request(policy,request.head.method(),request.head.raw_target(),&headers))
                     .unwrap_or_else(|_|unavailable()),
                 Err(_)=>unavailable(),
             });
