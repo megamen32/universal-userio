@@ -41,8 +41,18 @@ IDs/subject/sender/date/reconciliation. Unsupported or ambiguous MIME
 fails the observation instead of advancing its cursor. It retains the
 exact prior cursor, parsed rows and proposed cursor in a private selected
 observation, rechecking the cursor and source again. This is not a
-durable ingress receipt: actual worker activation, same-transaction
-ingress/readback and cursor advancement remain separate requirements.
+durable complete ingress receipt. The selected observation now invokes
+the existing held-transaction ordinary message-row stage with exact
+modern `provider=email`, source/account, canonical sender conversation
+key (legacy persisted `peer_id` may be empty), UIDVALIDITY/ordered positive
+UIDs and exact prior/candidate cursor. The actual row insert/replay and
+full readback are guarded by a savepoint; changed writer account/display,
+direct conversation scope, cursor or retained source rejects the stage
+before release. An attachment-containing observation is refused rather
+than silently completing its cursor. This is row-stage evidence only:
+new-conversation/route/workspace/attachment complete effects, durable
+whole-page receipt, cursor advancement, and actual worker activation
+remain separate requirements. No cursor update is installed here.
 
 Independent Python fixtures exercise the actual legacy poll worker and
 stdlib IMAP parser using a synthetic byte stream only. Rust tests use

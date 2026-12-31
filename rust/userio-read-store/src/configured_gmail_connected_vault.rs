@@ -154,6 +154,228 @@ impl<'p, 'a, 'owner, 'store> PreparedGmailImap<'p, 'a, 'owner, 'store> {
         })
     }
 }
+
+use super::super::configured_inbound_write::{
+    stage_message_ingress_checked, InboundMessageRow, InboundWriteError, SelectedIngressAccount,
+    StagedMessageRows,
+};
+use rusqlite::{params, Connection, Transaction};
+use userio_core::native_himalaya_sender::canonical_sender_address;
+
+fn checked_uid(text: &str, allow_zero: bool) -> Result<u32, InboundWriteError> {
+    text.parse::<u32>()
+        .ok()
+        .filter(|n| (allow_zero || *n > 0) && n.to_string() == text)
+        .ok_or(InboundWriteError::Scope)
+}
+fn selected_rows<'a>(
+    account: &str,
+    prior: Option<&str>,
+    parsed: &'a ParsedGmailObservation,
+) -> Result<Vec<InboundMessageRow<'a>>, InboundWriteError> {
+    use InboundWriteError::{Scope, Unsupported};
+    if parsed.uid_validity == 0 || parsed.messages.is_empty() {
+        return Err(Unsupported);
+    }
+    let (prior_epoch, prior_uid) = prior
+        .map(|value| value.split_once(':').unwrap_or(("", value)))
+        .unwrap_or(("", ""));
+    let reset = !prior_epoch.is_empty() && checked_uid(prior_epoch, false)? != parsed.uid_validity;
+    if parsed.initial != (prior.is_none() || reset) {
+        return Err(Scope);
+    }
+    let prior_uid = if parsed.initial || prior_uid.is_empty() {
+        0
+    } else {
+        checked_uid(prior_uid, true)?
+    };
+    if parsed.messages.len() > if parsed.initial { 25 } else { 100 } {
+        return Err(Unsupported);
+    }
+    let prefix = format!("{account}:{}:", parsed.uid_validity);
+    let mut previous = prior_uid;
+    let mut rows = Vec::with_capacity(parsed.messages.len());
+    for row in &parsed.messages {
+        let uid = checked_uid(row.message_id.strip_prefix(&prefix).ok_or(Scope)?, false)?;
+        if uid <= previous
+            || row.reconciliation != parsed.initial
+            || row.body.is_empty()
+            || !row.received_at.is_finite()
+            || row.received_at <= 1.0
+        {
+            return Err(Scope);
+        }
+        // Peer is the legacy exact parsed sender; modern Gmail conversation
+        // key is its ASCII-folded address, not a persisted native IMAP peer.
+        if !row.sender.is_ascii()
+            || canonical_sender_address(&row.sender)
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some(row.sender.as_str())
+        {
+            return Err(Unsupported);
+        }
+        // Legacy connected inbox does not publish attachments. Preserve
+        // explicit attachment presence and refuse the unsupported full row.
+        if row.attachments_present {
+            return Err(Unsupported);
+        }
+        previous = uid;
+        rows.push(InboundMessageRow {
+            message_id: &row.message_id,
+            peer_id: &row.sender,
+            sender: &row.sender,
+            body: &row.body,
+            direction: "incoming",
+            received_at: row.received_at,
+            sender_is_bot: false,
+            edited_at: None,
+            provider_read: None,
+            provider_reply_to: "",
+            provider_thread_id: "",
+            reconciliation: row.reconciliation,
+            attachments_present: row.attachments_present,
+        });
+    }
+    if parsed.candidate_cursor.as_deref()
+        != Some(format!("{}:{previous}", parsed.uid_validity).as_str())
+    {
+        return Err(Scope);
+    }
+    Ok(rows)
+}
+impl RetainedGmailImap<'_, '_, '_> {
+    fn verify_writer_selection(
+        &self,
+        db: &Connection,
+        prior: Option<&str>,
+        rows: &[InboundMessageRow<'_>],
+    ) -> Result<(), InboundWriteError> {
+        use InboundWriteError::{Scope, Unsupported};
+        let mut stmt=db.prepare("SELECT display_name,provider,can_read,enabled,credential_ref FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY LIMIT 2")?;
+        let mut results = stmt.query(params![self.row.user_id, self.row.account_id])?;
+        let row = results.next()?.ok_or(Scope)?;
+        let current: (String, String, i64, i64, String) = (
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+        );
+        if current.0 != self.row.display_name
+            || current.1 != "email"
+            || current.2 != 1
+            || current.3 != 1
+            || current.4 != self.row.reference
+            || results.next()?.is_some()
+        {
+            return Err(Scope);
+        }
+        let key = format!("source_cursor:{}", self.row.account_id);
+        let mut stmt=db.prepare("SELECT value FROM main.user_preferences WHERE user_id=?1 COLLATE BINARY AND key=?2 COLLATE BINARY LIMIT 2")?;
+        let mut results = stmt.query(params![self.row.user_id, key])?;
+        let current = results.next()?.map(|r| r.get::<_, String>(0)).transpose()?;
+        if current.as_deref() != prior || results.next()?.is_some() {
+            return Err(Scope);
+        }
+        // Existing ordinary direct conversation only; no implicit new
+        // contact/route/workspace effect or alias cross-account fallback.
+        let mut keys = std::collections::BTreeSet::new();
+        for row in rows {
+            let key = format!(
+                "{}:{}",
+                self.row.account_id,
+                row.sender.to_ascii_lowercase()
+            );
+            if !keys.insert(key.clone()) {
+                continue;
+            }
+            let mut statement=db.prepare("SELECT conversation_kind FROM main.conversations WHERE user_id=?1 COLLATE BINARY AND source=?2 COLLATE BINARY AND account_ref=?2 COLLATE BINARY AND conversation_key=?3 COLLATE BINARY LIMIT 2")?;
+            let mut results =
+                statement.query(params![self.row.user_id, self.row.account_id, key])?;
+            let kind: String = results.next()?.ok_or(Unsupported)?.get(0)?;
+            if kind != "direct" || results.next()?.is_some() {
+                return Err(Scope);
+            }
+        }
+        Ok(())
+    }
+    // Private caller only: actual provider observation must carry retained
+    // selected source and exact prior cursor. Row stage is not page ACK.
+    fn stage_parsed_rows(
+        &self,
+        tx: &mut Transaction<'_>,
+        prior: Option<&str>,
+        parsed: &ParsedGmailObservation,
+        guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
+    ) -> Result<StagedMessageRows, InboundWriteError> {
+        let rows = selected_rows(&self.row.account_id, prior, parsed)?;
+        self.recheck().map_err(|_| InboundWriteError::Scope)?;
+        if self
+            .read_cursor()
+            .map_err(|_| InboundWriteError::Scope)?
+            .as_deref()
+            != prior
+        {
+            return Err(InboundWriteError::Scope);
+        }
+        self.verify_writer_selection(tx, prior, &rows)?;
+        guard(tx)?;
+        stage_message_ingress_checked(
+            tx,
+            self.store,
+            self.owner,
+            SelectedIngressAccount::Gmail {
+                account_ref: &self.row.account_id,
+                credential_ref: &self.row.reference,
+            },
+            &rows,
+            |db| {
+                self.recheck().map_err(|_| InboundWriteError::Scope)?;
+                if self
+                    .read_cursor()
+                    .map_err(|_| InboundWriteError::Scope)?
+                    .as_deref()
+                    != prior
+                {
+                    return Err(InboundWriteError::Scope);
+                }
+                self.verify_writer_selection(db, prior, &rows)?;
+                guard(db)
+            },
+        )
+    }
+}
+struct StagedSelectedGmailRows<'o, 's, 'p, 'a, 'owner, 'store> {
+    observation: &'o ObservedSelectedGmail<'s, 'p, 'a, 'owner, 'store>,
+    rows: StagedMessageRows,
+}
+impl<'s, 'p, 'a, 'owner, 'store> ObservedSelectedGmail<'s, 'p, 'a, 'owner, 'store> {
+    /// Only actual selected provider observation calls the held-writer
+    /// stage. The resulting evidence covers ordinary message rows only;
+    /// durable complete ingress/workspace/cursor receipt remains absent.
+    fn stage_message_rows<'o>(
+        &'o self,
+        tx: &mut Transaction<'_>,
+    ) -> Result<StagedSelectedGmailRows<'o, 's, 'p, 'a, 'owner, 'store>, InboundWriteError> {
+        let rows = self.prepared.source.stage_parsed_rows(
+            tx,
+            self.prior_cursor.as_deref(),
+            &self.parsed,
+            &mut |_| {
+                self.prepared
+                    .recheck()
+                    .map_err(|_| InboundWriteError::Scope)
+            },
+        )?;
+        Ok(StagedSelectedGmailRows {
+            observation: self,
+            rows,
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "configured_gmail_connected_vault_tests.rs"]
 mod tests;

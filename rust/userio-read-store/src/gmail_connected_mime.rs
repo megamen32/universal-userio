@@ -17,8 +17,11 @@ pub(crate) struct ParsedGmailMessage {
     pub(crate) body: String,
     pub(crate) received_at: f64,
     pub(crate) reconciliation: bool,
+    pub(crate) attachments_present: bool,
 }
 pub(crate) struct ParsedGmailObservation {
+    pub(crate) uid_validity: u32,
+    pub(crate) initial: bool,
     pub(crate) messages: Vec<ParsedGmailMessage>,
     pub(crate) candidate_cursor: Option<String>,
 }
@@ -37,6 +40,7 @@ fn text_projection(op: &str, input: Value) -> Result<String, ImapError> {
 struct BodyCandidate {
     plain: Option<String>,
     html: Option<String>,
+    attachments_present: bool,
 }
 fn body_candidate(mail: &ParsedMail<'_>, depth: usize) -> Result<BodyCandidate, ImapError> {
     if depth > 16 {
@@ -46,6 +50,7 @@ fn body_candidate(mail: &ParsedMail<'_>, depth: usize) -> Result<BodyCandidate, 
         return Ok(BodyCandidate {
             plain: None,
             html: None,
+            attachments_present: true,
         });
     }
     let ty = mail.ctype.mimetype.as_str();
@@ -56,9 +61,11 @@ fn body_candidate(mail: &ParsedMail<'_>, depth: usize) -> Result<BodyCandidate, 
         let mut chosen = BodyCandidate {
             plain: None,
             html: None,
+            attachments_present: false,
         };
         for part in &mail.subparts {
             let part = body_candidate(part, depth + 1)?;
+            chosen.attachments_present |= part.attachments_present;
             if chosen.plain.is_none() {
                 chosen.plain = part.plain;
             }
@@ -73,11 +80,13 @@ fn body_candidate(mail: &ParsedMail<'_>, depth: usize) -> Result<BodyCandidate, 
             Ok(BodyCandidate {
                 plain: Some(text),
                 html: None,
+                attachments_present: false,
             })
         } else {
             Ok(BodyCandidate {
                 plain: None,
                 html: Some(text),
+                attachments_present: false,
             })
         }
     } else {
@@ -122,6 +131,7 @@ fn project_row(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Без темы".into());
     let candidate = body_candidate(&mail, 0)?;
+    let attachments_present = candidate.attachments_present;
     let body = if let Some(plain) = candidate.plain {
         plain
     } else if let Some(html) = candidate.html {
@@ -149,6 +159,7 @@ fn project_row(
         body: format!("Тема: {subject}\n\n{body}"),
         received_at,
         reconciliation: initial,
+        attachments_present,
     })
 }
 pub(crate) fn project_observation(
@@ -175,6 +186,8 @@ pub(crate) fn project_observation(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ParsedGmailObservation {
+        uid_validity: observation.uid_validity,
+        initial: observation.initial,
         messages,
         candidate_cursor: observation.candidate_cursor,
     })

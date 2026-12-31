@@ -33,3 +33,25 @@ fn unsupported_mime_does_not_return_candidate() {
     let observation=GmailImapObservation{uid_validity:42,initial:true,messages:vec![RawGmailMessage{uid:21,rfc822:b"From: fixture@example.invalid\r\nContent-Type: multipart/related; boundary=broken\r\n\r\n--broken\r\nContent-Type: text/html\r\n\r\n<p>ambiguous root</p>\r\n--broken--\r\n".to_vec()}],candidate_cursor:Some("42:21".into())};
     assert!(project_observation("email:fixture", observation, 1730000000.0).is_err());
 }
+
+#[test]
+fn actual_mime_attachment_presence_is_not_discarded_by_row_observation() {
+    let raw=b"From: sender@example.invalid\r\nSubject: fixture\r\nContent-Type: multipart/mixed; boundary=fixture\r\n\r\n--fixture\r\nContent-Type: text/plain\r\n\r\nhello\r\n--fixture\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=fixture.bin\r\n\r\nfixture bytes\r\n--fixture--\r\n";
+    let observed = project_observation(
+        "email:fixture",
+        GmailImapObservation {
+            uid_validity: 42,
+            initial: true,
+            messages: vec![RawGmailMessage {
+                uid: 21,
+                rfc822: raw.to_vec(),
+            }],
+            candidate_cursor: Some("42:21".into()),
+        },
+        1730000000.0,
+    )
+    .unwrap();
+    assert!(observed.messages[0].attachments_present);
+    assert_eq!(observed.uid_validity, 42);
+    assert!(observed.initial);
+}

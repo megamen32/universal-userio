@@ -49,3 +49,6 @@ fn exact_fictional_connector_identity_and_explicit_openssl_paths() {
     })
     .is_ok());
 }
+
+#[path = "configured_gmail_ingress_stage_tests.rs"]
+mod ingress_stage_tests;
