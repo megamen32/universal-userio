@@ -283,3 +283,49 @@ pub fn reconcile_record(
         stale,
     })
 }
+
+/// Timing metadata for an already selected automatic Telegram delivery
+/// reconciliation. Neither a claim, evidence, nor permission to send/retry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutomaticTelegramCheckPlan {
+    pub next_check_at: f64,
+    pub terminal_unknown: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutomaticTelegramScheduleError {
+    InvalidAttemptCount,
+    InvalidClock,
+}
+
+/// Exact TelegramDeliveryReconciliationWorker.run_once timing, including
+/// the capped two-hour checks after the sixth unknown. The caller must
+/// supply its actual leased row and observed wall clock. Refuse values
+/// that the existing SQLite attempt counter cannot record or that cannot
+/// produce a finite strictly future deadline.
+pub fn plan_automatic_telegram_check(
+    attempts: i64,
+    observed_at: f64,
+) -> Result<AutomaticTelegramCheckPlan, AutomaticTelegramScheduleError> {
+    const DELAYS: [f64; 5] = [30.0, 120.0, 600.0, 1800.0, 7200.0];
+    let check_number = attempts
+        .checked_add(1)
+        .filter(|_| attempts >= 0)
+        .ok_or(AutomaticTelegramScheduleError::InvalidAttemptCount)?;
+    let next_check_at = observed_at + DELAYS[attempts.min(4) as usize];
+    if !observed_at.is_finite()
+        || observed_at < 0.0
+        || !next_check_at.is_finite()
+        || next_check_at <= observed_at
+    {
+        return Err(AutomaticTelegramScheduleError::InvalidClock);
+    }
+    Ok(AutomaticTelegramCheckPlan {
+        next_check_at,
+        terminal_unknown: check_number >= 6,
+    })
+}
+
+#[cfg(test)]
+#[path = "delivery_state_automatic_schedule_tests.rs"]
+mod automatic_schedule_tests;
