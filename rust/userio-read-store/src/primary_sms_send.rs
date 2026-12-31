@@ -510,6 +510,25 @@ fn finish_reconcile(
         _ => Err(PrepareTextError::Changed),
     }
 }
+/// Exact retained original read plan for the direct HTTP counterpart.
+pub(crate) struct DirectSmsReconcile(SmsReconcilePlan);
+impl DirectSmsReconcile {
+    pub(crate) fn stage(tx:&Transaction<'_>,owner:&AdmittedOwner<'_>,request:&ApprovedReplayRequest<'_>,policy:&SelectedAuthStartup)->Result<Self,PrepareTextError>{
+        let selected=policy.selected_sms_gateway().ok_or(PrepareTextError::Unsupported)?;
+        reconcile_plan(tx,owner,request,&selected).map(Self)
+    }
+    pub(crate) fn approved(&self)->Option<Value>{
+        match &self.0 {SmsReconcilePlan::Approved(value)=>Some(value.clone()),_=>None}
+    }
+    pub(crate) fn observe_original(&self,policy:&SelectedAuthStartup)->Result<Option<String>,PrepareTextError>{
+        let selected=policy.selected_sms_gateway().ok_or(PrepareTextError::Unsupported)?;
+        match &self.0 {SmsReconcilePlan::Pending(claim)=>Ok(get_reconcile(&selected,claim)),_=>Err(PrepareTextError::Changed)}
+    }
+    pub(crate) fn finish(self,tx:&Transaction<'_>,owner:&AdmittedOwner<'_>,request:&ApprovedReplayRequest<'_>,policy:&SelectedAuthStartup,receipt:Option<&str>,now:f64)->Result<Value,PrepareTextError>{
+        let selected=policy.selected_sms_gateway().ok_or(PrepareTextError::Unsupported)?;
+        match self.0 {SmsReconcilePlan::Pending(claim)=>finish_reconcile(tx,owner,request,&selected,&claim,receipt,now),_=>Err(PrepareTextError::Changed)}
+    }
+}
 pub(crate) fn apply_primary_stored_sms_reconcile(
     connection: &mut Connection,
     policy: &SelectedAuthStartup,

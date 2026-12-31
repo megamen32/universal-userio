@@ -22,6 +22,12 @@ pub(crate) fn personal_send_chat_id(raw: &str) -> Option<String> {
     let id = crate::private_read_target::decode_path(encoded);
     (!id.is_empty() && !id.chars().any(char::is_control)).then_some(id)
 }
+pub(crate) fn direct_reconcile_draft_id(raw: &str) -> Option<String> {
+    let path = raw.split_once('?').map_or(raw, |(path, _)| path);
+    super::direct_delete_draft_id(path.strip_suffix("/reconcile-delivery")?)
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+        .map(str::to_owned)
+}
 pub(crate) fn direct_approve_draft_id(raw: &str) -> Option<String> {
     let path = raw.split_once('?').map_or(raw, |(path, _)| path);
     super::direct_delete_draft_id(path.strip_suffix("/approve")?)
@@ -73,6 +79,74 @@ fn run_plan(
         }
     }
 }
+enum DirectReconcile {
+    #[cfg(feature = "whatsapp-native-draft-send")]
+    Whatsapp(crate::primary_whatsapp_send::DirectWhatsappReconcile),
+    #[cfg(feature = "sms-native-draft-send")]
+    Sms(crate::primary_sms_send::DirectSmsReconcile),
+}
+impl DirectReconcile {
+    fn stage(
+        tx: &Transaction<'_>,
+        owner: &AdmittedOwner<'_>,
+        request: &crate::primary_approved_replay::ApprovedReplayRequest<'_>,
+        policy: &SelectedAuthStartup,
+        source: &str,
+    ) -> Result<Self, crate::draft_prepare_store::PrepareTextError> {
+        #[cfg(feature = "whatsapp-native-draft-send")]
+        if source == "whatsapp" {
+            return crate::primary_whatsapp_send::DirectWhatsappReconcile::stage(
+                tx, owner, request, policy,
+            )
+            .map(Self::Whatsapp);
+        }
+        #[cfg(feature = "sms-native-draft-send")]
+        if source == "sms" {
+            return crate::primary_sms_send::DirectSmsReconcile::stage(tx, owner, request, policy)
+                .map(Self::Sms);
+        }
+        Err(crate::draft_prepare_store::PrepareTextError::Unsupported)
+    }
+    fn approved(&self) -> Option<Value> {
+        match self {
+            #[cfg(feature = "whatsapp-native-draft-send")]
+            Self::Whatsapp(plan) => plan.approved(),
+            #[cfg(feature = "sms-native-draft-send")]
+            Self::Sms(plan) => plan.approved(),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+    fn observe_original(
+        &self,
+        policy: &SelectedAuthStartup,
+    ) -> Result<Option<String>, crate::draft_prepare_store::PrepareTextError> {
+        match self {
+            #[cfg(feature = "whatsapp-native-draft-send")]
+            Self::Whatsapp(plan) => plan.observe_original(policy),
+            #[cfg(feature = "sms-native-draft-send")]
+            Self::Sms(plan) => plan.observe_original(policy),
+            #[allow(unreachable_patterns)]
+            _ => Err(crate::draft_prepare_store::PrepareTextError::Unsupported),
+        }
+    }
+    fn finish(
+        self,
+        tx: &Transaction<'_>,
+        owner: &AdmittedOwner<'_>,
+        request: &crate::primary_approved_replay::ApprovedReplayRequest<'_>,
+        policy: &SelectedAuthStartup,
+        receipt: Option<&str>,
+        now: f64,
+    ) -> Result<Value, crate::draft_prepare_store::PrepareTextError> {
+        match self {
+            #[cfg(feature = "whatsapp-native-draft-send")]
+            Self::Whatsapp(plan) => plan.finish(tx, owner, request, policy, receipt, now),
+            #[cfg(feature = "sms-native-draft-send")]
+            Self::Sms(plan) => plan.finish(tx, owner, request, policy, receipt, now),
+        }
+    }
+}
 pub(crate) fn direct_immediate_send_with_clock(
     store: &ReadStore,
     writer: &mut Connection,
@@ -99,9 +173,10 @@ pub(crate) fn direct_immediate_send_with_clock(
         body: json!({"error":"delivery_outcome_unknown","code":"delivery_outcome_unknown","retry_allowed":false}),
     };
     let run = || -> Result<NativeReadReply, NativeReadReply> {
+        let reconciliation = direct_reconcile_draft_id(raw);
         let approval = direct_approve_draft_id(raw);
         let immediate = personal_send_chat_id(raw);
-        if approval.is_none() && immediate.is_none() {
+        if reconciliation.is_none() && approval.is_none() && immediate.is_none() {
             return Err(refusal(404, "conversation or draft not found"));
         }
         let path = raw.split_once('?').map_or(raw, |(path, _)| path);
@@ -139,7 +214,7 @@ pub(crate) fn direct_immediate_send_with_clock(
             return Err(unavailable());
         }
         let expected = read_personal_send_credential(store, policy, headers, path, started)?;
-        if approval.is_none() && !expected.is_personal() {
+        if reconciliation.is_none() && approval.is_none() && !expected.is_personal() {
             return Err(refusal(
                 403,
                 "Используйте явное подтверждение черновика для автоматической отправки",
@@ -153,7 +228,11 @@ pub(crate) fn direct_immediate_send_with_clock(
             operation_capability_enabled(
                 db,
                 owner.user_id(),
-                PrimaryWriteOperation::MessagesPrepare,
+                if reconciliation.is_some() {
+                    PrimaryWriteOperation::DraftReconcile
+                } else {
+                    PrimaryWriteOperation::MessagesPrepare
+                },
             )
             .map_err(|_| unavailable())
             .and_then(|enabled| {
@@ -174,7 +253,22 @@ pub(crate) fn direct_immediate_send_with_clock(
         let fields = payload
             .as_object()
             .ok_or_else(|| refusal(400, "JSON object required"))?;
-        let prepare_args = if approval.is_some() {
+        let reconcile_args = if let Some(id) = reconciliation.as_ref() {
+            let mut fields = fields.clone();
+            if fields.contains_key("draft_id") {
+                return Err(refusal(400, "draft id is selected by path"));
+            }
+            fields.insert("draft_id".into(), json!(id));
+            Some(
+                crate::primary_approved_replay::normalize_reconcile_args(&Value::Object(fields))
+                    .map_err(|_| refusal(400, "exact_confirmation_required"))?,
+            )
+        } else {
+            None
+        };
+        let prepare_args = if reconciliation.is_some() {
+            None
+        } else if approval.is_some() {
             if !fields.is_empty() {
                 return Err(refusal(400, "approval uses existing draft"));
             }
@@ -213,7 +307,7 @@ pub(crate) fn direct_immediate_send_with_clock(
         send(&tx)?;
         stage_owner_expiry(&tx, &AdmittedDraftExpiry { owner: &owner }, &owner, now)
             .map_err(|_| unavailable())?;
-        let existing = match approval.as_ref() {
+        let existing = match approval.as_ref().or(reconciliation.as_ref()) {
             Some(id) => Some(
                 read_existing(&tx, &owner, id)
                     .map_err(|_| unavailable())?
@@ -250,6 +344,73 @@ pub(crate) fn direct_immediate_send_with_clock(
         }
         if !selected {
             return Err(unavailable());
+        }
+        if let Some(args) = reconcile_args.as_ref() {
+            let request = crate::primary_approved_replay::parse_approved_replay(args)
+                .map_err(|_| refusal(400, "exact_confirmation_required"))?;
+            let plan = DirectReconcile::stage(&tx, &owner, &request, policy, &chat.source)
+                .map_err(|error| match error {
+                    PrepareTextError::RequestConflict => refusal(409, "draft_snapshot_conflict"),
+                    _ => unavailable(),
+                })?;
+            same_writer_personal_send_credential(&tx, policy, headers, path, clock(), &expected)?;
+            send(&tx)?;
+            tx.commit().map_err(|_| unavailable())?;
+            if read_personal_send_credential(store, policy, headers, path, clock())
+                .ok()
+                .as_ref()
+                != Some(&expected)
+                || send(&store.connection).is_err()
+            {
+                return Err(unavailable());
+            }
+            let result = if let Some(value) = plan.approved() {
+                value
+            } else {
+                let receipt = plan.observe_original(policy).map_err(|_| unavailable())?;
+                let now = clock();
+                if !now.is_finite() {
+                    return Err(unavailable());
+                }
+                let tx = writer
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|_| unavailable())?;
+                same_writer_personal_send_credential(&tx, policy, headers, path, now, &expected)?;
+                send(&tx)?;
+                let result = plan
+                    .finish(&tx, &owner, &request, policy, receipt.as_deref(), now)
+                    .map_err(|_| unavailable())?;
+                same_writer_personal_send_credential(
+                    &tx,
+                    policy,
+                    headers,
+                    path,
+                    clock(),
+                    &expected,
+                )?;
+                send(&tx)?;
+                tx.commit().map_err(|_| unavailable())?;
+                result
+            };
+            let observed = read_existing(&store.connection, &owner, request.draft_id)
+                .map_err(|_| unavailable())?
+                .ok_or_else(unavailable)?;
+            if observed.body != request.body
+                || observed.conversation != request.chat
+                || result["status"] != observed.status
+                || (result["resolution"] == "delivered"
+                    && result["receipt"].as_str() != observed.receipt.as_deref())
+                || read_personal_send_credential(store, policy, headers, path, clock())
+                    .ok()
+                    .as_ref()
+                    != Some(&expected)
+            {
+                return Err(unavailable());
+            }
+            return Ok(NativeReadReply {
+                status: 200,
+                body: result,
+            });
         }
         let draft = if let Some(draft) = existing {
             if !crate::primary_draft_status::read_upload_ids(&tx, &owner, &draft)

@@ -538,6 +538,8 @@ fn draft_approve_target(target:&str)->bool{
 fn personal_send_target(target:&str)->bool{
     if draft_approve_target(target){return true;}
     let path=target.split_once('?').map_or(target,|(path,_)|path);
+    if path.strip_prefix("/v1/drafts/").and_then(|path|path.strip_suffix("/reconcile-delivery")).is_some_and(|id|!id.is_empty()&&id.len()<=256&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%".contains(&b))){return true;}
+    let path=target.split_once('?').map_or(target,|(path,_)|path);
     path.strip_prefix("/v1/conversations/").and_then(|path|path.strip_suffix("/send")).map(|id|id.trim_matches('/')).is_some_and(|id|!id.is_empty()&&id.len()<=512&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%/".contains(&b)))
 }
 fn personal_send_request_line(head:&[u8])->bool{

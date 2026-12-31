@@ -382,6 +382,12 @@ def check_activated_primary(binary: Path) -> None:
             approve({"Authorization":"Bearer fictional-readonly"},403)
             approve({"Cookie":value},400,'{"body":"unreviewed"}')
             approve({"Cookie":value},503) # no selected SMS gateway in this staged fixture
+            connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+            connection.request("POST","/v1/drafts/"+draft["draft_id"]+"/reconcile-delivery",json.dumps({"confirm":False}),{"Content-Type":"application/json","Cookie":value})
+            r=connection.getresponse();assert r.status==400;r.read();connection.close()
+            connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+            connection.request("POST","/v1/drafts/"+draft["draft_id"]+"/reconcile-delivery",json.dumps({"confirm":True,"expected_text":draft["body"],"expected_chat_id":"fixture-chat","expected_attachments":[]}),{"Content-Type":"application/json","Cookie":value})
+            r=connection.getresponse();assert r.status==503;r.read();connection.close()
             assert prepare(payload,202)==draft
             assert prepare(dict(payload,text="other body"),400)["error"]
             prepare(dict(payload,conversation_id="foreign-chat"),400)
