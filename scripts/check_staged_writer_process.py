@@ -320,6 +320,20 @@ def check_activated_primary(binary: Path) -> None:
             status,loc,ck,body=web_lifecycle("GET",pending,{"Cookie":value})
             assert (status,loc,ck,json.loads(body))==(403,None,None,{"error":"read_capability_disabled"})
             assert preference_post(caps,{"capabilities":{"read":True}},200)["capabilities"]["read"] is True
+            status_path="/v1/drafts/status?conversation_id=missing&draft_id=fixture-absent"
+            status,loc,ck,body=web_lifecycle("GET",status_path,{"Cookie":value})
+            assert (status,loc,ck,json.loads(body))==(409,None,None,{"ok":False,"error":"conversation_not_found"})
+            assert web_lifecycle("GET",status_path+"&draft_id=other",{"Cookie":value})[0]==400
+            assert web_lifecycle("GET",status_path,{"Authorization":"Bearer fictional-readonly"})[0]==403
+            assert preference_post(send,{"enabled":False},200)=={"send_enabled":False}
+            status,loc,ck,body=web_lifecycle("GET",status_path,{"Cookie":value})
+            assert (status,loc,ck,json.loads(body))==(409,None,None,{"ok":False,"error":"send_capability_disabled"})
+            # Local DELETE is distinct from send: the legacy HTTP route has
+            # no global send gate. Exact absent own draft remains false.
+            status,loc,ck,body=web_lifecycle("DELETE","/v1/drafts/fixture-absent",{"Cookie":value})
+            assert (status,loc,ck,json.loads(body))==(200,None,None,{"deleted":False})
+            assert web_lifecycle("DELETE","/v1/drafts/fixture-absent",{"Authorization":"Bearer fictional-readonly"})[0]==403
+            assert preference_post(send,{"enabled":True},200)=={"send_enabled":True}
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):
