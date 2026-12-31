@@ -220,35 +220,46 @@ impl MatrixGapRunner for PinnedSyncRunner {
         {
             return Err(MatrixHttpError::ScopeMismatch);
         }
-        let agent = pinned_sync_agent(self.resolver.clone(), req.timeout);
-        let response = match agent
-            .get(&req.url)
-            .set("Authorization", &format!("Bearer {token}"))
-            .call()
-        {
-            Ok(resp) => resp,
-            Err(ureq::Error::Status(_, resp)) => resp,
-            Err(ureq::Error::Transport(_)) => return Err(MatrixHttpError::Transport),
-        };
-        let status = response.status();
-        if (300..400).contains(&status) {
-            return Err(MatrixHttpError::RedirectRefused);
-        }
-        if !(200..300).contains(&status) {
-            return Err(MatrixHttpError::HttpStatus(status));
-        }
-        let mut body = Vec::new();
-        response
-            .into_reader()
-            .take(MAX_SYNC_BYTES + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| MatrixHttpError::Transport)?;
-        if body.len() as u64 > MAX_SYNC_BYTES {
-            return Err(MatrixHttpError::InvalidPage);
-        }
-        Ok(MatrixHttpResponse { status, body })
+        fetch_pinned_response(&self.resolver, req, token)
     }
 }
+// Private fixed runners validate their exact typed endpoint before using
+// this shared bounded HTTPS read. Neither a generic URL nor a raw token
+// leaves the retained backend source.
+fn fetch_pinned_response(
+    resolver: &PinnedResolver,
+    req: &MatrixHttpRequest,
+    token: &str,
+) -> Result<MatrixHttpResponse, MatrixHttpError> {
+    let agent = pinned_sync_agent(resolver.clone(), req.timeout);
+    let response = match agent
+        .get(&req.url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+    {
+        Ok(resp) => resp,
+        Err(ureq::Error::Status(_, resp)) => resp,
+        Err(ureq::Error::Transport(_)) => return Err(MatrixHttpError::Transport),
+    };
+    let status = response.status();
+    if (300..400).contains(&status) {
+        return Err(MatrixHttpError::RedirectRefused);
+    }
+    if !(200..300).contains(&status) {
+        return Err(MatrixHttpError::HttpStatus(status));
+    }
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_SYNC_BYTES + 1)
+        .read_to_end(&mut body)
+        .map_err(|_| MatrixHttpError::Transport)?;
+    if body.len() as u64 > MAX_SYNC_BYTES {
+        return Err(MatrixHttpError::InvalidPage);
+    }
+    Ok(MatrixHttpResponse { status, body })
+}
+
 struct MissingVerifiedIngressReceipt;
 pub(crate) struct BoundMatrixSyncClient<'a, 'endpoint, 'r, 'owner, 'store> {
     endpoint: &'a RetainedMatrixEndpoint<'endpoint, 'r, 'owner, 'store>,
@@ -318,6 +329,7 @@ fn read_verified_once<T>(
 pub(crate) struct CapturedMatrixSync<'read, 'a, 'endpoint, 'r, 'owner, 'store> {
     binding: &'read BoundMatrixSyncClient<'a, 'endpoint, 'r, 'owner, 'store>,
     response: MatrixSyncReceipt,
+    gap_started: std::time::Instant,
 }
 impl<'a, 'endpoint, 'r, 'owner, 'store> BoundMatrixSyncClient<'a, 'endpoint, 'r, 'owner, 'store> {
     pub(crate) fn read_current_private_sync<'read>(
@@ -325,14 +337,19 @@ impl<'a, 'endpoint, 'r, 'owner, 'store> BoundMatrixSyncClient<'a, 'endpoint, 'r,
     ) -> Result<CapturedMatrixSync<'read, 'a, 'endpoint, 'r, 'owner, 'store>, PrivateMatrixSyncError>
     {
         let endpoint = self.endpoint;
-        let response = read_verified_once(
+        let (response, gap_started) = read_verified_once(
             &mut self.attempted,
             || endpoint.recheck(),
-            || self.client.read(),
+            || {
+                self.client
+                    .read()
+                    .map(|response| (response, std::time::Instant::now()))
+            },
         )?;
         Ok(CapturedMatrixSync {
             binding: self,
             response,
+            gap_started,
         })
     }
 }
@@ -344,6 +361,9 @@ impl CapturedMatrixSync<'_, '_, '_, '_, '_, '_> {
             .map_err(PrivateMatrixSyncError::Proof)
     }
 }
+
+#[path = "configured_matrix_poll_page.rs"]
+mod poll_page;
 
 #[cfg(test)]
 mod tests {

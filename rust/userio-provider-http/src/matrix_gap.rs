@@ -79,7 +79,7 @@ impl MatrixGapRunner for UreqGapRunner {
 }
 
 // Match urllib.parse.quote(..., safe='') and urlencode quote_plus behavior.
-fn encode(value: &str, plus: bool) -> String {
+pub(super) fn encode(value: &str, plus: bool) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::new();
     for b in value.bytes() {
@@ -111,7 +111,7 @@ impl MatrixGapHttpClient {
     ) -> Result<Self, MatrixHttpError> {
         Self::with_runner(config, admitted, Box::new(UreqGapRunner))
     }
-    fn with_runner(
+    pub(super) fn with_runner(
         config: ExistingMatrixReadConfig,
         admitted: ExistingRoomGap,
         runner: Box<dyn MatrixGapRunner>,

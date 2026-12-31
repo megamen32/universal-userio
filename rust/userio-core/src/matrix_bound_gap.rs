@@ -191,6 +191,12 @@ pub fn read_bound_room_gap<C: ExistingMatrixRoomGapClient>(
     }
 }
 
+/// Pure existing ordinary-room projection. The effect caller retains the
+/// actual same-room sync receipt, current account and consumed budget.
+pub fn project_existing_matrix_room(input: &Value) -> Result<Value, &'static str> {
+    crate::matrix_yandex_adapter_commands::matrix_project_room(input)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
