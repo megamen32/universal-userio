@@ -187,7 +187,7 @@ if args[:2] == ['run','-d']:
         assert args[-1] == 'fictional-image'  # no manual native startup command
         mode = 'configured'
         assert 'USERIO_HOST=127.0.0.1' in args and 'USERIO_PORT=18095' in args
-        assert 'USERIO_DB_PATH=/fixture.sqlite' in args and 'USERIO_API_TOKEN=fictional-native-raw' in args
+        assert 'USERIO_DB_PATH=/fixture.sqlite' in args and 'USERIO_API_TOKEN=fictional-service' in args
         assert 'USERIO_INBOUND_CONNECTORS=[]' in args
         mount = args[args.index('--mount')+1]
         assert mount.startswith('type=bind,src=') and mount.endswith(',dst=/fixture.sqlite,readonly')
@@ -217,6 +217,7 @@ if '/bin/sh' in args:
     sys.exit(0)
 assert '/bin/bash' in args
 if args[-2] == port and mode == 'configured':
+    assert 'Authorization: Bearer fictional-service' in args[-4]
     req = json.loads(args[-1])
     assert req['params']['name']=='userio.workspace.triage.get'
     assert req['params']['arguments']['user_id']=='fictional-other-owner'
@@ -230,7 +231,7 @@ else:
     path, auth = args[-2:]
     if path == '/v1/connection-principal':
         assert mode == 'configured'
-        if auth == 'Bearer fictional-native-raw':
+        if auth == 'Bearer fictional-service':
             owner = 'fictional-other-owner' if os.environ.get('FIXTURE_WRONG_OWNER') else 'fictional-configured-owner'
             code,body = 200,{'user_id':owner,'username':'fictional-owner','can_manage':False}
         else:
