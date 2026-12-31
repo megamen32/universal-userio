@@ -172,11 +172,13 @@ _LEGACY_FAULTS = {
 }
 
 
-# Preserve stable attachment codes, not arbitrary provider exception text.
-_PUBLIC_ATTACHMENT_CODES = frozenset({
+# Preserve exact public codes for in-process callers, not arbitrary exception
+# text. HTTP rejects invalid onboarding arguments earlier, using the tool schema.
+_PUBLIC_ERROR_CODES = frozenset({
     "attachment_empty", "invalid_pdf_signature", "invalid_rtf_signature",
     "unsupported_mcp_document_type", "video_media_unavailable",
     "invalid_video_duration", "video_duration_out_of_range",
+    "draft_snapshot_conflict", "unexpected_account_add_arguments", "unsupported_provider",
 })
 
 
@@ -187,7 +189,7 @@ def format_tool_error(error: Exception) -> str:
         return "unknown"
     if not isinstance(error, ToolValidationError):
         raw = str(error).strip("'")
-        if raw == "draft_snapshot_conflict" or raw in _PUBLIC_ATTACHMENT_CODES:
+        if raw in _PUBLIC_ERROR_CODES:
             return raw
         if raw.startswith("invalid token"):
             return "invalid arguments: invalid token"

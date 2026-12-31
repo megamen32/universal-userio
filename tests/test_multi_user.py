@@ -75,7 +75,9 @@ def test_users_with_same_provider_ids_are_isolated_and_approval_is_scoped(tmp_pa
     assert accepted_a is accepted_b is True
     assert chat_a != chat_b
     assert surface.dispatch("userio.channels.list", {}, principal=user_a)["chats"][0]["last_message_snippet"] == "Alice text"
-    assert surface.dispatch("userio.channels.read", {"chat_id": chat_b}, principal=user_a)["error"] == "chat not found"
+    assert surface.dispatch("userio.channels.read", {"chat_id": chat_b}, principal=user_a) == {
+        "ok": False, "error": "field chat_id: expected an accessible ID from userio.channels.list",
+    }
 
     prepared = surface.dispatch(
         "userio.messages.prepare", {"conversation_id": chat_a, "text": "answer", "request_id": "multi-user-fixture-request"}, principal=user_a
@@ -93,7 +95,9 @@ def test_users_with_same_provider_ids_are_isolated_and_approval_is_scoped(tmp_pa
         principal=user_a
     )
 
-    assert denied == {"ok": False, "error": "draft not found"}
+    assert denied == {
+        "ok": False, "error": "field draft_id: expected an accessible ID returned when preparing a draft",
+    }
     assert sent["sent"]
     assert len(outbox.calls) == 1
 

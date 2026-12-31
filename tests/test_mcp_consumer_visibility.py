@@ -69,7 +69,20 @@ def test_consumer_exclusion_covers_all_mcp_read_paths(tmp_path) -> None:
             },
         },
     })
-    assert hidden_read["result"]["structuredContent"] == {"ok": False, "error": "chat not found"}
+    absent_read = json_rpc_response(surface, {
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {
+            "name": "userio.channels.read",
+            "arguments": {
+                "channel": "telegram", "chat_id": "absent-fixture-chat", "ignored_chats": ignored_chats,
+            },
+        },
+    })
+    hidden_result = hidden_read["result"]
+    assert hidden_result["isError"] is True
+    assert hidden_result["structuredContent"] == absent_read["result"]["structuredContent"] == {
+        "ok": False, "error": "field chat_id: expected an accessible ID from userio.channels.list",
+    }
 
     assert {chat["id"] for chat in surface.dispatch(
         "userio.channels.list", {"channel": "telegram"},
