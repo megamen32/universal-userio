@@ -211,7 +211,16 @@ fn actual_bound_max_messenger_history_response_is_canonical_and_safe() {
         "fixtures/max_messenger_history_projection.json"
     ))
     .unwrap();
-    for case in fixture["cases"].as_array().unwrap() {
+    let refusals: Value = serde_json::from_str(include_str!(
+        "fixtures/max_messenger_history_projection_refusals.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(refusals["cases"].as_array().unwrap())
+    {
         let input = &case["scope"];
         let scope = ExistingHistoryScope {
             account_ref: input["account_ref"].as_str().unwrap().into(),
