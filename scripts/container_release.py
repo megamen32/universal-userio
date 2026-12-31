@@ -834,6 +834,19 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/inbound_listener_queue_terminal.sql',
     'rust/userio-read-store/src/native_raw_password_login.rs',
     'rust/userio-read-store/src/native_raw_self_principal.rs',
+    'rust/userio-read-store/src/configured_telegram_inbound_source.rs',
+    'rust/userio-read-store/src/configured_telegram_inbound_source_tests.rs',
+    'rust/userio-read-store/src/native_raw_web_session.rs',
+    'rust/userio-read-store/src/primary_mcp_workspace_claim.rs',
+    'rust/userio-read-store/src/read_staged_direct_metadata.rs',
+    'rust/userio-read-store/src/workspace_automatic_claim.rs',
+    'rust/userio-read-store/src/workspace_automatic_claim_context.rs',
+    'rust/userio-read-store/src/workspace_automatic_coalesce.sql',
+    'rust/userio-read-store/src/workspace_automatic_member.sql',
+    'rust/userio-read-store/src/workspace_automatic_pending.sql',
+    'rust/userio-read-store/src/workspace_claim_acquire.sql',
+    'rust/userio-read-store/src/workspace_claim_context_body.sql',
+    'rust/userio-read-store/src/workspace_claim_context_summary_fence.sql',
 )
 BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/Cargo.toml',
@@ -935,6 +948,8 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/receiver_finally_tests.rs',
     'rust/userio-native-server/src/receiver_write_deadline.rs',
     'rust/userio-native-server/src/receiver_write_deadline_tests.rs',
+    'rust/userio-native-server/src/read_store_startup.rs',
+    'rust/userio-native-server/src/sms_native_provider_selection.rs',
 ) + BACKEND_NATIVE_READ_STORE_HASH_PATHS + BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS + BACKEND_NATIVE_MAX_HASH_PATHS
 BACKEND_NATIVE_CORE_HASH_PATHS = (
     'src/universal_userio/account_connections.py',
@@ -1160,6 +1175,10 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/voice_recording_close.rs',
     'rust/userio-core/src/voice_transcription_claim.rs',
     'rust/userio-core/src/voice_turn_playback_gate.rs',
+    'rust/userio-core-python/src/voice_transcription_chunk_binding.rs',
+    'rust/userio-core-python/src/voice_transcription_segments_binding.rs',
+    'rust/userio-core/src/voice_transcription_chunk.rs',
+    'rust/userio-core/src/voice_transcription_segments.rs',
 )
 
 
@@ -1169,7 +1188,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'messenger_max.py', 'messenger_vk.py', 'scoped_permissions.py',
     'dion_auth.py', 'dion_chat.py', 'dion_calls.py', 'messenger_dion.py', 'source_projection.py',
     'delivery_receipt.py', 'delivery_reconciliation.py', 'provider_readback.py', 'gmail_ingress.py', 'channels/gmail.py', 'gmail_sent_reconciliation.py', 'channels/max_client.py', 'channels/whatsapp.py', 'channels/sms_gateway.py', 'store.py', 'adapters.py', 'inbound_connector.py', 'runtime.py',
-    'voice/agentcall_phone_tts.py', 'messenger_telegram_mirror.py', 'channels/vk_personal.py', 'voice/agentcall_recording.py', 'voice/agentcall_incoming_protocol.py', 'voice/agentcall_realtime_bridge.py', 'voice/agentcall_gateway_lifecycle.py', 'voice/agentcall_prepared_registry.py', 'matrix_call_worker.py', 'telegram_call_worker.py', 'voice/matrix_call_answer_worker.py', 'voice/agentcall_speech_pcm.py', 'voice/agentcall_dot.py', 'voice/agentcall_fixed_assets.py', 'voice/agentcall_recording_close.py', 'voice/agentcall_recording_transcribe.py', 'voice/agentcall_transcription_claim.py', 'voice/agentcall_turn_playback_gate.py', 'voice/agentcall_session_policy.py', 'voice/agentcall_control_protocol.py', 'voice/agentcall_llm_http.py', 'voice/agentcall_voice_tls.py', 'voice/agentcall_voice_http.py', 'voice/agentcall_tts_http.py', 'voice/agentcall_stt_http.py', 'voice/agentcall_recognition_state.py', 'voice/agentcall_incoming_media.py', 'voice/agentcall_playback_transport.py',
+    'voice/agentcall_phone_tts.py', 'messenger_telegram_mirror.py', 'channels/vk_personal.py', 'voice/agentcall_recording.py', 'voice/agentcall_incoming_protocol.py', 'voice/agentcall_realtime_bridge.py', 'voice/agentcall_gateway_lifecycle.py', 'voice/agentcall_prepared_registry.py', 'matrix_call_worker.py', 'telegram_call_worker.py', 'voice/matrix_call_answer_worker.py', 'voice/agentcall_speech_pcm.py', 'voice/agentcall_dot.py', 'voice/agentcall_fixed_assets.py', 'voice/agentcall_recording_close.py', 'voice/agentcall_recording_transcribe.py', 'voice/agentcall_transcription_claim.py', 'voice/agentcall_turn_playback_gate.py', 'voice/agentcall_transcription_chunk.py', 'voice/agentcall_transcription_publication.py', 'voice/agentcall_transcription_segments.py', 'voice/agentcall_transport_frames.py', 'voice/agentcall_session_policy.py', 'voice/agentcall_control_protocol.py', 'voice/agentcall_llm_http.py', 'voice/agentcall_voice_tls.py', 'voice/agentcall_voice_http.py', 'voice/agentcall_tts_http.py', 'voice/agentcall_stt_http.py', 'voice/agentcall_recognition_state.py', 'voice/agentcall_incoming_media.py', 'voice/agentcall_playback_transport.py',
     'relay_account_bridge.py', 'contact_start.py', 'connector_contract.py', 'connector_live_history.py', 'mcp_dispatch.py',
     'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html', 'search.py', 'semantic_index.py')) + tuple(
     'connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'Cargo.lock',
@@ -1389,6 +1408,10 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/voice_recording_close.rs',
     'rust/userio-core/src/voice_transcription_claim.rs',
     'rust/userio-core/src/voice_turn_playback_gate.rs',
+    'rust/userio-core-python/src/voice_transcription_chunk_binding.rs',
+    'rust/userio-core-python/src/voice_transcription_segments_binding.rs',
+    'rust/userio-core/src/voice_transcription_chunk.rs',
+    'rust/userio-core/src/voice_transcription_segments.rs',
 )
 # These existing sources become mandatory provenance checks only in the
 # immutable revisions that introduce their corresponding native capabilities.
@@ -1427,6 +1450,10 @@ BACKEND_EXISTING_HASH_GATES = {
     'src/universal_userio/voice/agentcall_recording_transcribe.py': 'src/universal_userio/voice/agentcall_recording_transcribe.py',
     'src/universal_userio/voice/agentcall_transcription_claim.py': 'src/universal_userio/voice/agentcall_transcription_claim.py',
     'src/universal_userio/voice/agentcall_turn_playback_gate.py': 'src/universal_userio/voice/agentcall_turn_playback_gate.py',
+    'src/universal_userio/voice/agentcall_transcription_chunk.py': 'src/universal_userio/voice/agentcall_transcription_chunk.py',
+    'src/universal_userio/voice/agentcall_transcription_publication.py': 'src/universal_userio/voice/agentcall_transcription_publication.py',
+    'src/universal_userio/voice/agentcall_transcription_segments.py': 'src/universal_userio/voice/agentcall_transcription_segments.py',
+    'src/universal_userio/voice/agentcall_transport_frames.py': 'src/universal_userio/voice/agentcall_transport_frames.py',
     'src/universal_userio/voice/agentcall_session_policy.py': 'src/universal_userio/voice/agentcall_session_policy.py',
     'src/universal_userio/voice/agentcall_control_protocol.py': 'src/universal_userio/voice/agentcall_control_protocol.py',
     'src/universal_userio/voice/agentcall_llm_http.py': 'src/universal_userio/voice/agentcall_llm_http.py',

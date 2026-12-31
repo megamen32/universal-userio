@@ -62,7 +62,7 @@ COPY rust/userio-max-adapter/src /userio-max-adapter/src
 RUN apt-get update && apt-get install -y --no-install-recommends binutils pkg-config && rm -rf /var/lib/apt/lists/*
 ENV LIBSQLITE3_SYS_USE_PKG_CONFIG=0
 RUN test -z "${LIBSQLITE3_FLAGS:-}${SQLITE_MAX_VARIABLE_NUMBER:-}${SQLITE_MAX_EXPR_DEPTH:-}${SQLITE_MAX_COLUMN:-}${CFLAGS:-}${CPPFLAGS:-}"
-RUN cargo build --release --locked --bin userio-native-server --features audited-writer-sqlite,configured-metadata-transport,max-native-provider-config,gmail-native-imap,gmail-native-smtp
+RUN cargo build --release --locked --bin userio-native-server --features audited-writer-sqlite,configured-metadata-transport,max-native-provider-config,gmail-native-imap,gmail-native-smtp,matrix-native-provider-config,whatsapp-native-draft-send,sms-native-draft-send,telegram-native-registry-http,gmail-mailbox-config,sms-native-provider-config,sms-native-history-provider,semantic-provider-endpoint,semantic-qdrant-keyed-reqwest
 # Provenance of this exact built executable, not an attestation of live writer
 # authority or recovery. The diagnostic opens no database or listener.
 RUN set -eu; binary=/build/target/release/userio-native-server; \
