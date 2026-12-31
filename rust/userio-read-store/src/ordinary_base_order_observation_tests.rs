@@ -4,6 +4,7 @@ use rusqlite::Connection;
 const EXPECTED: &[OrdinaryBaseStage] = &[
     OrdinaryBaseStage::Conversations,
     OrdinaryBaseStage::PhoneAliases,
+    OrdinaryBaseStage::ContactAddressAliasesEmpty,
     OrdinaryBaseStage::Messages,
     OrdinaryBaseStage::PollObservations,
     OrdinaryBaseStage::MessageIndexes,
@@ -14,6 +15,9 @@ const EXPECTED: &[OrdinaryBaseStage] = &[
     OrdinaryBaseStage::WorkspacePolicyEmpty,
     OrdinaryBaseStage::ContactDraft,
     OrdinaryBaseStage::ReconciliationEvents,
+    OrdinaryBaseStage::ReconciliationLeaseEmpty,
+    OrdinaryBaseStage::TaskMandateOperationsEmpty,
+    OrdinaryBaseStage::TaskQualificationClaimsEmpty,
     OrdinaryBaseStage::DraftConversationIndex,
     OrdinaryBaseStage::DraftContext,
     OrdinaryBaseStage::IdentityReplyRulesEmpty,
@@ -22,7 +26,63 @@ const EXPECTED: &[OrdinaryBaseStage] = &[
     OrdinaryBaseStage::MessageAttachments,
     OrdinaryBaseStage::AiSearchSettingsEmpty,
     OrdinaryBaseStage::UserPreferences,
+    OrdinaryBaseStage::WebhookSettingsEmpty,
     OrdinaryBaseStage::ConversationSummariesEmpty,
+];
+
+const EXPECTED_OBJECTS: &[&str] = &[
+    "conversations",
+    "phone_conversation_aliases",
+    "contact_address_aliases",
+    "messages",
+    "poll_observations_v1",
+    "messages_conversation_idx",
+    "messages_source_freshness_idx",
+    "workspace_events",
+    "workspace_events_user_seq_idx",
+    "workspace_claims",
+    "workspace_claims_user_status_idx",
+    "workspace_claim_log",
+    "workspace_claim_log_event_idx",
+    "workspace_triage_settings",
+    "workspace_triage",
+    "workspace_triage_status_idx",
+    "conversation_secretary_jobs",
+    "conversation_secretary_jobs_status_idx",
+    "workspace_exclusions",
+    "workspace_exclusions_user_source_idx",
+    "workspace_policy_defaults",
+    "workspace_chat_rules",
+    "contact_names",
+    "drafts",
+    "draft_delivery_reconciliation_events",
+    "draft_delivery_reconciliation_events_idx",
+    "draft_delivery_reconciliation_leases",
+    "task_mandates",
+    "task_mandates_active_idx",
+    "task_mandate_operations",
+    "task_mandate_operations_count_idx",
+    "task_contact_identity_bindings",
+    "task_contact_qualifications",
+    "task_contact_qualification_identity_idx",
+    "task_mandate_qualifications",
+    "task_mandate_draft_claims",
+    "task_mandate_draft_claim_operation_idx",
+    "drafts_conversation_idx",
+    "draft_context_snapshots",
+    "draft_reply_origins",
+    "identities",
+    "reply_rules",
+    "provider_accounts",
+    "legacy_default_account_enrollments",
+    "channel_routes",
+    "message_attachments",
+    "user_ai_settings",
+    "user_search_settings",
+    "user_preferences",
+    "user_webhook_settings",
+    "conversation_summaries",
+    "conversation_summaries_updated_idx",
 ];
 
 fn catalogue(db: &Connection) -> Vec<(String, Option<String>)> {
@@ -45,63 +105,27 @@ fn exists(db: &Connection, name: &str) -> bool {
 }
 
 #[test]
-fn exact_subset_stages_all_expected_objects_without_unported_ones() {
+fn all_52_fixed_base_objects_in_exact_legacy_order_without_later_objects() {
     let mut db = Connection::open_in_memory().unwrap();
     let mut tx = db.transaction().unwrap();
     let (observed, marker) = stage_subset(&mut tx).unwrap();
     assert_eq!(observed.as_slice(), EXPECTED);
     assert_eq!(marker, 0);
-    for name in [
-        "conversations",
-        "phone_conversation_aliases",
-        "messages",
-        "poll_observations_v1",
-        "messages_conversation_idx",
-        "messages_source_freshness_idx",
-        "workspace_events",
-        "workspace_events_user_seq_idx",
-        "workspace_claims",
-        "workspace_claims_user_status_idx",
-        "workspace_claim_log",
-        "workspace_claim_log_event_idx",
-        "workspace_triage_settings",
-        "workspace_triage",
-        "workspace_triage_status_idx",
-        "conversation_secretary_jobs",
-        "conversation_secretary_jobs_status_idx",
-        "workspace_exclusions",
-        "workspace_exclusions_user_source_idx",
-        "workspace_policy_defaults",
-        "workspace_chat_rules",
-        "contact_names",
-        "drafts",
-        "draft_delivery_reconciliation_events",
-        "draft_delivery_reconciliation_events_idx",
-        "drafts_conversation_idx",
-        "draft_context_snapshots",
-        "draft_reply_origins",
-        "identities",
-        "reply_rules",
-        "provider_accounts",
-        "legacy_default_account_enrollments",
-        "channel_routes",
-        "message_attachments",
-        "user_ai_settings",
-        "user_search_settings",
-        "user_preferences",
-        "conversation_summaries",
-        "conversation_summaries_updated_idx",
-    ] {
-        assert!(exists(&tx, name), "{name}");
-    }
-    for name in [
-        "contact_address_aliases",
-        "task_mandates",
-        "user_webhook_settings",
-        "draft_delivery_reconciliation_leases",
-        "telegram_read_state",
-        "search_index_state",
-    ] {
+    let mut statement = tx
+        .prepare(
+            "SELECT name FROM main.sqlite_schema
+        WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid",
+        )
+        .unwrap();
+    let rows = statement.query_map([], |r| r.get::<_, String>(0)).unwrap();
+    let actual = rows.collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(
+        actual.iter().map(String::as_str).collect::<Vec<_>>(),
+        EXPECTED_OBJECTS
+    );
+    assert_eq!(actual.len(), 52);
+    drop(statement);
+    for name in ["telegram_read_state", "search_index_state", "users"] {
         assert!(!exists(&tx, name), "{name}");
     }
     tx.rollback().unwrap();
@@ -234,7 +258,14 @@ fn actual_stage_holds_same_incomplete_transaction_then_explicitly_rolls_back() {
     let tx = db.transaction().unwrap();
     let pending = stage_ordinary_base(tx).unwrap();
     assert_eq!(pending.observed(), EXPECTED);
-    assert_eq!(pending.missing(), MISSING);
+    assert_eq!(
+        pending.missing(),
+        &[
+            MissingBasePhase::AuthOwnerBootstrapAndLegacyProof,
+            MissingBasePhase::RemainingAdditivePolicyAndDerivedSourcePhases,
+            MissingBasePhase::PostBaseConstructorAndWritableCustody
+        ]
+    );
     assert!(!pending.transaction.is_autocommit());
     assert!(exists(
         &pending.transaction,
@@ -244,7 +275,12 @@ fn actual_stage_holds_same_incomplete_transaction_then_explicitly_rolls_back() {
         &pending.transaction,
         "workspace_claim_log_event_idx"
     ));
-    assert!(!exists(&pending.transaction, "contact_address_aliases"));
+    assert!(exists(&pending.transaction, "contact_address_aliases"));
+    assert!(exists(
+        &pending.transaction,
+        "task_mandate_draft_claim_operation_idx"
+    ));
+    assert!(exists(&pending.transaction, "user_webhook_settings"));
     let incomplete = pending.rollback().unwrap();
     assert_eq!(incomplete.unchanged_marker, 7);
     assert_eq!(catalogue(&db), before);

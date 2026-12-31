@@ -11,6 +11,7 @@ RUST = (ROOT / "rust/userio-read-store/src/ordinary_base_order_observation.rs").
 STAGES = [
     ("Conversations", ("conversations",)),
     ("PhoneAliases", ("phone_conversation_aliases",)),
+    ("ContactAddressAliasesEmpty", ("contact_address_aliases",)),
     ("Messages", ("messages",)),
     ("PollObservations", ("poll_observations_v1",)),
     ("MessageIndexes", ("messages_conversation_idx", "messages_source_freshness_idx")),
@@ -21,6 +22,9 @@ STAGES = [
     ("WorkspacePolicyEmpty", ("workspace_exclusions", "workspace_exclusions_user_source_idx", "workspace_policy_defaults", "workspace_chat_rules")),
     ("ContactDraft", ("contact_names", "drafts")),
     ("ReconciliationEvents", ("draft_delivery_reconciliation_events", "draft_delivery_reconciliation_events_idx")),
+    ("ReconciliationLeaseEmpty", ("draft_delivery_reconciliation_leases",)),
+    ("TaskMandateOperationsEmpty", ("task_mandates", "task_mandates_active_idx", "task_mandate_operations", "task_mandate_operations_count_idx")),
+    ("TaskQualificationClaimsEmpty", ("task_contact_identity_bindings", "task_contact_qualifications", "task_contact_qualification_identity_idx", "task_mandate_qualifications", "task_mandate_draft_claims", "task_mandate_draft_claim_operation_idx")),
     ("DraftConversationIndex", ("drafts_conversation_idx",)),
     ("DraftContext", ("draft_context_snapshots", "draft_reply_origins")),
     ("IdentityReplyRulesEmpty", ("identities", "reply_rules")),
@@ -29,6 +33,7 @@ STAGES = [
     ("MessageAttachments", ("message_attachments",)),
     ("AiSearchSettingsEmpty", ("user_ai_settings", "user_search_settings")),
     ("UserPreferences", ("user_preferences",)),
+    ("WebhookSettingsEmpty", ("user_webhook_settings",)),
     ("ConversationSummariesEmpty", ("conversation_summaries", "conversation_summaries_updated_idx")),
 ]
 
@@ -52,13 +57,13 @@ def test_source_stages_match_exact_relative_legacy_order():
     calls=re.findall(r"stage!\s*\(\s*(\w+)\s*,",RUST)
     assert calls==[stage for stage,_ in STAGES]
     expected=[name for _,names in STAGES for name in names]
-    assert [name for name,_ in legacy_statements() if name in expected]==expected
+    assert len(expected)==52
+    assert [name for name,_ in legacy_statements()]==expected
     assert "transaction.rollback()" in "".join(RUST.split())
     assert "stage_telegram_state_schema(" not in RUST
     assert "stage_workspace_policy_base(tx)" in RUST
     assert "WorkspacePolicyExactEmptyDdlOrder" not in RUST
-    for gap in ("AuthOwnerBootstrapAndLegacyProof", "UnportedBaseTablesAndIndexes",
-        "RemainingAdditivePolicyAndDerivedSourcePhases", "PostBaseConstructorAndWritableCustody"):
+    for gap in ("AuthOwnerBootstrapAndLegacyProof", "RemainingAdditivePolicyAndDerivedSourcePhases", "PostBaseConstructorAndWritableCustody"):
         assert "MissingBasePhase::"+gap in RUST
 
 
@@ -73,7 +78,7 @@ def test_exact_legacy_subset_on_empty_fixture_rolls_back():
             db.execute(stmt)
     actual={r[0] for r in db.execute("SELECT name FROM sqlite_schema")}
     assert expected <= actual
-    assert not {"contact_address_aliases","draft_delivery_reconciliation_leases","task_mandates","user_webhook_settings","telegram_read_state","search_index_state"} & actual
+    assert not {"telegram_read_state","search_index_state"} & actual
     for name in ("workspace_exclusions", "workspace_policy_defaults", "workspace_chat_rules"):
         assert db.execute("SELECT count(*) FROM "+name).fetchone()==(0,)
     actual_order=[r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE name IN ("+",".join("?" for _ in expected)+") ORDER BY rowid",tuple(expected))]
@@ -94,4 +99,6 @@ def test_actual_stage_keeps_incomplete_transaction_private_and_rolls_back_on_err
     assert "stage_subset(&muttransaction)" in compact
     assert "transaction.rollback()" in compact
     assert "stage_ordinary_base(transaction)?.rollback()" in compact
-    assert "MissingBasePhase::UnportedBaseTablesAndIndexes" in RUST
+    assert "UnportedBaseTablesAndIndexes" not in RUST
+    for gap in ("AuthOwnerBootstrapAndLegacyProof","RemainingAdditivePolicyAndDerivedSourcePhases","PostBaseConstructorAndWritableCustody"):
+        assert "MissingBasePhase::"+gap in RUST

@@ -1,8 +1,10 @@
-//! Actual staged ordinary _data_schema subset and rollback-only observation.
-//! Never a complete base, writable startup, authority, or marker receipt.
+//! Actual staged all 52 initial ordinary _data_schema CREATE objects.
+//! Complete fixed base definitions are not complete legacy startup,
+//! writable custody, authority, or a marker receipt.
 use crate::{
     account_preference_base_schema::{stage_provider_accounts_base, stage_user_preferences_base},
     ai_search_settings_base_schema::stage_ai_search_settings_base,
+    contact_address_alias_base_schema::stage_contact_address_alias_base,
     contact_draft_base_schema::{create_contact_draft_base, stage_drafts_conversation_index},
     conversation_summary_base_schema::stage_conversation_summary_base,
     draft_context_base_schema::stage_draft_context_base_schema,
@@ -16,9 +18,15 @@ use crate::{
     phone_alias_base_schema::stage_phone_alias_base,
     poll_observation_base_schema::stage_poll_observation_base_schema,
     reconciliation_events_base_schema::create_reconciliation_events_base,
+    reconciliation_lease_base_schema::stage_reconciliation_lease_base,
     secretary_schema_migration::workspace_secretary_base_schema::{
         stage_secretary_jobs_base_schema, stage_workspace_events_base_schema,
     },
+    task_mandate_operations_base_schema::{
+        qualification_claims::stage_task_mandate_qualification_claims_base,
+        stage_task_mandate_operations_base,
+    },
+    webhook_settings_base_schema::stage_webhook_settings_base,
     workspace_claims_base_schema::stage_workspace_claims_base,
     workspace_policy_base_schema::stage_workspace_policy_base,
     workspace_triage_base_schema::stage_workspace_triage_base,
@@ -29,6 +37,7 @@ use rusqlite::Transaction;
 pub(crate) enum OrdinaryBaseStage {
     Conversations,
     PhoneAliases,
+    ContactAddressAliasesEmpty,
     Messages,
     PollObservations,
     MessageIndexes,
@@ -39,6 +48,9 @@ pub(crate) enum OrdinaryBaseStage {
     WorkspacePolicyEmpty,
     ContactDraft,
     ReconciliationEvents,
+    ReconciliationLeaseEmpty,
+    TaskMandateOperationsEmpty,
+    TaskQualificationClaimsEmpty,
     DraftConversationIndex,
     DraftContext,
     IdentityReplyRulesEmpty,
@@ -47,26 +59,24 @@ pub(crate) enum OrdinaryBaseStage {
     MessageAttachments,
     AiSearchSettingsEmpty,
     UserPreferences,
+    WebhookSettingsEmpty,
     ConversationSummariesEmpty,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MissingBasePhase {
     AuthOwnerBootstrapAndLegacyProof,
-    UnportedBaseTablesAndIndexes,
     RemainingAdditivePolicyAndDerivedSourcePhases,
     PostBaseConstructorAndWritableCustody,
 }
 
-// These are intentional gaps, not skipped successes. No owner/bootstrap,
-// contact-address aliases, mandate/lease or webhook settings schema is
-// synthesized here. All currently ported ordinary fixed structures follow
-// exact relative legacy order; policy/rule/enrollment data, grants and
-// eligibility remain outside this stage. Telegram state belongs to the
-// later constructor.
+// All 52 initial fixed _data_schema declarations are staged in exact order.
+// The remaining gaps are outside that fixed base block: owner bootstrap and
+// legacy row migration, later additive/policy/derived phases, and completed
+// constructor/writer custody. No policy/rule/enrollment/mandate data, grants
+// or eligibility is derived. Telegram state belongs to the later constructor.
 const MISSING: &[MissingBasePhase] = &[
     MissingBasePhase::AuthOwnerBootstrapAndLegacyProof,
-    MissingBasePhase::UnportedBaseTablesAndIndexes,
     MissingBasePhase::RemainingAdditivePolicyAndDerivedSourcePhases,
     MissingBasePhase::PostBaseConstructorAndWritableCustody,
 ];
@@ -125,11 +135,14 @@ fn stage_subset(
             completed.push($name);
         }};
     }
-    // Exact relative order of the already ported fixed ordinary objects in
-    // legacy store.py _data_schema, not a claim that the gaps are safe to skip
-    // in the actual constructor.
+    // Exact order of all 52 initial ordinary CREATE objects in legacy
+    // store.py _data_schema. No later migration or constructor proof implied.
     stage!(Conversations, stage_conversations_base(tx)); // 638
     stage!(PhoneAliases, stage_phone_alias_base(tx)); // 644
+    stage!(
+        ContactAddressAliasesEmpty,
+        stage_contact_address_alias_base(tx)
+    ); // 648
     stage!(Messages, stage_messages_base(tx)); // 652
     stage!(PollObservations, stage_poll_observation_base_schema(tx)); // 659
     stage!(MessageIndexes, stage_message_base_indexes(tx)); // 674
@@ -140,6 +153,18 @@ fn stage_subset(
     stage!(WorkspacePolicyEmpty, stage_workspace_policy_base(tx)); // 740-758
     stage!(ContactDraft, create_contact_draft_base(tx)); // 759
     stage!(ReconciliationEvents, create_reconciliation_events_base(tx)); // 776
+    stage!(
+        ReconciliationLeaseEmpty,
+        stage_reconciliation_lease_base(tx)
+    ); // 786
+    stage!(
+        TaskMandateOperationsEmpty,
+        stage_task_mandate_operations_base(tx)
+    ); // 790
+    stage!(
+        TaskQualificationClaimsEmpty,
+        stage_task_mandate_qualification_claims_base(tx)
+    ); // 809
     stage!(DraftConversationIndex, stage_drafts_conversation_index(tx)); // 864
     stage!(DraftContext, stage_draft_context_base_schema(tx)); // 866
     stage!(
@@ -154,6 +179,7 @@ fn stage_subset(
     stage!(MessageAttachments, stage_message_attachments_base(tx)); // 901
     stage!(AiSearchSettingsEmpty, stage_ai_search_settings_base(tx)); // 909
     stage!(UserPreferences, stage_user_preferences_base(tx)); // 930
+    stage!(WebhookSettingsEmpty, stage_webhook_settings_base(tx)); // 937
     stage!(
         ConversationSummariesEmpty,
         stage_conversation_summary_base(tx)
@@ -165,7 +191,7 @@ fn stage_subset(
     Ok((completed, marker))
 }
 
-/// A genuinely staged, but incomplete, base transaction. No commit method,
+/// A staged complete initial base block within an incomplete constructor. No commit method,
 /// raw transaction accessor or readiness claim is exposed. Dropping it
 /// rolls back; a future approved in-module continuation may complete the
 /// remaining exact phases before any outer commit.
@@ -196,7 +222,7 @@ impl PendingOrdinaryBase<'_> {
     }
 }
 
-/// Actual source stage for the exact ported ordinary base schema subset.
+/// Actual source stage for all fixed initial ordinary base definitions.
 /// The caller supplies and transfers one transaction. Failure rolls back
 /// all earlier staged objects; success holds that transaction incomplete,
 /// without granting a committable or ready-state receipt.
