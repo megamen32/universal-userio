@@ -1,4 +1,4 @@
-//! Actual literal SMS/WA/Matrix stored messenger history. Exact static empty
+//! Actual literal SMS/WA/Matrix/DION stored messenger history. Exact static empty
 //! connector registry and non-linked owner are mandatory; no refresh,
 //! provider acknowledgement, selected connector fallback or media bytes.
 use crate::{
@@ -112,7 +112,7 @@ fn observe_chat_shape(
     // SMS/WA here: no provider-specific alias mapping or live refresh.
     // The exact enrolled account, stored literal source and peer checks
     // below remain mandatory.
-    if !matches!(provider.as_str(), "sms" | "whatsapp" | "matrix") {
+    if !matches!(provider.as_str(), "sms" | "whatsapp" | "matrix" | "dion") {
         return Err(Unavailable);
     }
     let chat = lookup_conversation_identity(db, owner, request.conversation_id)?
@@ -226,7 +226,7 @@ fn media_for(
     for (index, row) in rows.enumerate() {
         let (kind, filename, mime, size, idx, attachment) = row?;
         // Never reinterpret another provider's routing metadata in the
-        // literal SMS/WA/Matrix path or disclose its provider_ref.
+        // literal SMS/WA/Matrix/DION path or disclose its provider_ref.
         if index >= 100 || kind == "telegram_routing" {
             return Err(Unavailable);
         }
@@ -250,6 +250,20 @@ fn project_message(
     {
         return Err(Unavailable);
     }
+    // DION stored IDs are canonical account/peer-scoped keys. The legacy
+    // stored projection refuses any mismatch instead of exposing a guessed
+    // provider ID. Other literal providers retain their raw message IDs.
+    let provider_message_id = if chat.provider == "dion" {
+        let prefix = format!("{account}|{}:", chat.peer);
+        message.id.strip_prefix(prefix.as_str())
+            .filter(|id| {
+                (1..=160).contains(&id.len())
+                    && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+            })
+            .ok_or(Unavailable)?
+    } else {
+        message.id.as_str()
+    };
     let routing = Routing::default();
     let author = canonical_author(
         Author {
@@ -272,7 +286,7 @@ fn project_message(
             conversation_kind: &chat.kind,
             channel: &chat.provider,
             message_id: &message.id,
-            provider_message_id: &message.id,
+            provider_message_id,
             direction: &message.direction,
             thread_id: &message.thread,
             reply_to: &message.reply,
