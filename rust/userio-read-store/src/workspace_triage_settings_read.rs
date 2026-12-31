@@ -66,3 +66,6 @@ mod tests;
 
 #[path = "workspace_triage_setting_proposal.rs"]
 pub(crate) mod proposal;
+
+#[path = "workspace_triage_feedback_proposal.rs"]
+pub(crate) mod feedback;

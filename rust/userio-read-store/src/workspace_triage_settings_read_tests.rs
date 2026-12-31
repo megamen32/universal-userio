@@ -174,3 +174,122 @@ fn legacy_setting_proposal_refuses_missing_foreign_disabled_and_invalid() {
         ProposalError::InvalidCurrent
     );
 }
+
+#[test]
+fn feedback_candidate_exact_completed_label_and_pending_readback() {
+    use super::feedback::{propose, ObservedFeedback, PendingContinuation};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let o = ObservedFeedback {
+        owner_id: "a",
+        send_gate: Some(true),
+        event_seq: 1,
+        request_id: "req",
+        status: Some("completed"),
+        actor: Some("mcp:fictional"),
+    };
+    for (label, continuation) in [
+        ("important", PendingContinuation::FeedbackReadback),
+        ("important", PendingContinuation::FeedbackReadback),
+        ("not_important", PendingContinuation::FeedbackReadback),
+        (
+            "ignore_chat",
+            PendingContinuation::FeedbackThenEventAndChatRule,
+        ),
+    ] {
+        let p = propose(
+            &owner,
+            &o,
+            &json!({"event_seq":1,"request_id":" req ","label":label}),
+            123.5,
+            124.5,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                p.owner_id.as_str(),
+                p.event_seq,
+                p.request_id.as_str(),
+                p.label.as_str(),
+                p.actor.as_str()
+            ),
+            ("a", 1, "req", label, "mcp:fictional")
+        );
+        assert_eq!((p.feedback_at, p.updated_at), (123.5, 124.5));
+        assert_eq!(p.pending, continuation);
+    }
+}
+
+#[test]
+fn feedback_candidate_denies_missing_foreign_gate_request_status_and_actor() {
+    use super::feedback::{propose, ObservedFeedback, ProposalError};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let mut o = ObservedFeedback {
+        owner_id: "b",
+        send_gate: Some(true),
+        event_seq: 1,
+        request_id: "req",
+        status: Some("completed"),
+        actor: Some("mcp:fictional"),
+    };
+    let args = json!({"event_seq":1,"request_id":"req","label":"important"});
+    assert_eq!(
+        propose(&owner, &o, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::ForeignObservation
+    );
+    o.owner_id = "a";
+    o.send_gate = Some(false);
+    assert_eq!(
+        propose(&owner, &o, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::SendDisabled
+    );
+    o.send_gate = None;
+    assert_eq!(
+        propose(&owner, &o, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::SendUnverified
+    );
+    o.send_gate = Some(true);
+    o.status = Some("review");
+    assert_eq!(
+        propose(&owner, &o, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::CompletedNotFound
+    );
+    o.status = None;
+    assert_eq!(
+        propose(&owner, &o, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::CompletedNotFound
+    );
+    o.status = Some("completed");
+    o.request_id = "wrong";
+    assert_eq!(
+        propose(&owner, &o, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::CompletedNotFound
+    );
+    o.request_id = "req";
+    o.actor = None;
+    assert_eq!(
+        propose(&owner, &o, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::ActorUnverified
+    );
+    o.actor = Some("unverified");
+    assert_eq!(
+        propose(&owner, &o, &args, 1.0, 2.0).unwrap_err(),
+        ProposalError::ActorUnverified
+    );
+    o.actor = Some("mcp:fictional");
+    for (patch, error) in [
+        (
+            json!({"event_seq":true,"request_id":"req","label":"important"}),
+            ProposalError::Event,
+        ),
+        (
+            json!({"event_seq":1,"request_id":"bad space","label":"important"}),
+            ProposalError::Request,
+        ),
+        (
+            json!({"event_seq":1,"request_id":"req","label":"unknown"}),
+            ProposalError::Label,
+        ),
+    ] {
+        assert_eq!(propose(&owner, &o, &patch, 1.0, 2.0).unwrap_err(), error);
+    }
+}
