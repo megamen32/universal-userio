@@ -20,7 +20,9 @@ use crate::{
     primary_draft_status::{
         apply_primary_configured_status_request, apply_primary_stored_status_request,
     },
-    primary_write_transaction::PrimaryWriteError,
+    primary_write_transaction::{
+        apply_primary_configured_feedback, apply_primary_stored_feedback, PrimaryWriteError,
+    },
     workspace_chat_policy_reader::defaults::proposal::effect::{
         apply_primary_configured_default_request, apply_primary_stored_default_request,
         DefaultEffectError,
@@ -33,6 +35,7 @@ use crate::{
     workspace_chat_policy_reader::mcp_evaluate::proposal::effect::{
         apply_primary_configured_chat_setting, apply_primary_stored_chat_setting, ChatEffectError,
     },
+    workspace_triage_base_schema::settings_read::feedback::store::complete::CompleteFeedbackError,
     workspace_triage_base_schema::settings_read::proposal::effect::{
         apply_primary_configured_triage_request, apply_primary_stored_triage_request,
         TriageEffectError,
@@ -71,6 +74,12 @@ fn exclusion_error(error: ExclusionEffectError) -> WriteRefusal {
     match error {
         ExclusionEffectError::Admission(PrimaryWriteError::SendDisabled)
         | ExclusionEffectError::SendDisabled => Disabled,
+        _ => Unavailable,
+    }
+}
+fn feedback_error(error: CompleteFeedbackError) -> WriteRefusal {
+    match error {
+        CompleteFeedbackError::Admission(PrimaryWriteError::SendDisabled) => Disabled,
         _ => Unavailable,
     }
 }
@@ -132,6 +141,11 @@ pub(super) fn execute(
             apply_primary_stored_triage_request,
             apply_primary_configured_triage_request,
             triage_error
+        ),
+        PrimaryWriteOperation::TriageFeedback => invoke!(
+            apply_primary_stored_feedback,
+            apply_primary_configured_feedback,
+            feedback_error
         ),
         PrimaryWriteOperation::PolicyDefaultSet => invoke!(
             apply_primary_stored_default_request,

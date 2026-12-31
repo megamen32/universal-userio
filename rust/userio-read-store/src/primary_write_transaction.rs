@@ -21,6 +21,7 @@ pub(crate) enum PrimaryWriteOperation {
     PolicyChatSet,
     ExclusionAdd,
     ExclusionRemove,
+    TriageFeedback,
     MessagesPrepare,
     DraftStatus,
     DraftUpdate,
@@ -41,6 +42,7 @@ impl PrimaryWriteOperation {
             Self::PolicyChatSet => "userio.workspace.policy.chats.set",
             Self::ExclusionAdd => "userio.workspace.exclusions.add",
             Self::ExclusionRemove => "userio.workspace.exclusions.remove",
+            Self::TriageFeedback => "userio.workspace.triage.feedback",
             Self::MessagesPrepare => "userio.messages.prepare",
             Self::DraftStatus => "userio.draft.status",
             Self::DraftUpdate => "userio.draft.update",
@@ -288,4 +290,79 @@ where
     };
     tx.commit()?;
     Ok(result)
+}
+
+// Feedback is the one primary mutation whose legacy expiry occurs after
+// the feedback row is staged. Only this fixed operation can construct the
+// exact owner-bound expiry receipt for the complete effect.
+use crate::workspace_triage_base_schema::settings_read::feedback::store::complete::{
+    apply_primary_feedback_in_transaction, parse_feedback, CompleteFeedbackError,
+};
+pub(crate) fn apply_primary_stored_feedback(
+    connection: &mut Connection,
+    bearer: &str,
+    outer: &VerifiedStoredToken<'_>,
+    inner: &VerifiedStoredToken<'_>,
+    args: &serde_json::Value,
+    clock: impl FnMut() -> f64,
+) -> Result<serde_json::Value, CompleteFeedbackError> {
+    parse_feedback(args)?;
+    let actor = format!("mcp:{}", outer.metadata().username());
+    execute_stored_write(
+        connection,
+        bearer,
+        outer,
+        inner,
+        PrimaryWriteOperation::TriageFeedback,
+        clock,
+        |tx, owner, now| {
+            apply_primary_feedback_in_transaction(
+                tx,
+                owner,
+                &AdmittedDraftExpiry { owner },
+                &actor,
+                args,
+                now,
+            )
+        },
+    )
+}
+pub(crate) fn apply_primary_configured_feedback(
+    connection: &mut Connection,
+    policy: &SelectedAuthStartup,
+    authorization: &str,
+    store: &ReadStore,
+    outer: &VerifiedConfiguredOwner<'_>,
+    inner: &VerifiedConfiguredOwner<'_>,
+    args: &serde_json::Value,
+    clock: impl FnMut() -> f64,
+) -> Result<serde_json::Value, CompleteFeedbackError> {
+    parse_feedback(args)?;
+    let actor = format!(
+        "mcp:{}",
+        outer
+            .current_identity(store)
+            .map_err(|_| PrimaryWriteError::ConfiguredAdmission)?
+            .username()
+    );
+    execute_configured_write(
+        connection,
+        policy,
+        authorization,
+        store,
+        outer,
+        inner,
+        PrimaryWriteOperation::TriageFeedback,
+        clock,
+        |tx, owner, now| {
+            apply_primary_feedback_in_transaction(
+                tx,
+                owner,
+                &AdmittedDraftExpiry { owner },
+                &actor,
+                args,
+                now,
+            )
+        },
+    )
 }

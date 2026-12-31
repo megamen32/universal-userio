@@ -22,6 +22,8 @@ mod ignore;
 #[derive(Debug)]
 pub(crate) enum CompleteFeedbackError {
     MissingExpiryAdmission,
+    Admission(crate::primary_write_transaction::PrimaryWriteError),
+    InvalidRequest,
     Feedback(FeedbackStoreError),
     Expiry(DraftExpiryError),
     Projection,
@@ -29,6 +31,11 @@ pub(crate) enum CompleteFeedbackError {
     Storage(rusqlite::Error),
 }
 
+impl From<crate::primary_write_transaction::PrimaryWriteError> for CompleteFeedbackError {
+    fn from(error: crate::primary_write_transaction::PrimaryWriteError) -> Self {
+        Self::Admission(error)
+    }
+}
 impl From<FeedbackStoreError> for CompleteFeedbackError {
     fn from(error: FeedbackStoreError) -> Self {
         Self::Feedback(error)
@@ -119,25 +126,115 @@ pub(crate) fn complete_feedback(
         .filter(|token| token.matches_owner(owner))
         .ok_or(MissingExpiryAdmission)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = complete_feedback_in_transaction(&tx, owner, admitted, expiry, args, times)?;
+    tx.commit()?;
+    Ok(result)
+}
+fn complete_feedback_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    admitted: &ObservedFeedback<'_>,
+    expiry: &AdmittedDraftExpiry<'_>,
+    args: &Value,
+    times: FeedbackTimes,
+) -> Result<Value, CompleteFeedbackError> {
+    if !expiry.matches_owner(owner) {
+        return Err(CompleteFeedbackError::MissingExpiryAdmission);
+    }
     let stored = stage_feedback(
-        &tx,
+        tx,
         owner,
         admitted,
         args,
         times.feedback_at,
         times.updated_at,
     )?;
-    stage_owner_expiry(&tx, expiry, owner, times.expiry_now)?;
-    verify_projection(&tx, &stored)?;
+    stage_owner_expiry(tx, expiry, owner, times.expiry_now)?;
+    verify_projection(tx, &stored)?;
     if stored.pending == PendingContinuation::FeedbackThenEventAndChatRule {
-        ignore::apply_ignore(&tx, &stored, times.rule_now, times.revision_now)?;
+        ignore::apply_ignore(tx, &stored, times.rule_now, times.revision_now)?;
         // Do not assume policy effects left feedback unaltered.
-        verify_projection(&tx, &stored)?;
+        verify_projection(tx, &stored)?;
     }
     let response = json!({"ok":true,"event_seq":stored.event_seq,"request_id":stored.request_id,
         "feedback":{"label":stored.label,"actor":stored.actor,"at":stored.feedback_at}});
-    tx.commit()?;
     Ok(response)
+}
+
+pub(crate) fn parse_feedback(args: &Value) -> Result<(i64, &str), CompleteFeedbackError> {
+    let fields = args
+        .as_object()
+        .ok_or(CompleteFeedbackError::InvalidRequest)?;
+    if fields.len() != 3 {
+        return Err(CompleteFeedbackError::InvalidRequest);
+    }
+    let event = fields
+        .get("event_seq")
+        .and_then(Value::as_i64)
+        .filter(|n| *n > 0)
+        .ok_or(CompleteFeedbackError::InvalidRequest)?;
+    let required = |field: &str| {
+        fields
+            .get(field)
+            .and_then(Value::as_str)
+            .map(|s| {
+                s.trim_matches(|c: char| {
+                    c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c)
+                })
+            })
+            .ok_or(CompleteFeedbackError::InvalidRequest)
+    };
+    let req = required("request_id")?;
+    if !(1..=128).contains(&req.len())
+        || !req
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    {
+        return Err(CompleteFeedbackError::InvalidRequest);
+    }
+    if !matches!(
+        required("label")?,
+        "important" | "not_important" | "ignore_chat"
+    ) {
+        return Err(CompleteFeedbackError::InvalidRequest);
+    }
+    Ok((event, req))
+}
+/// Exact selected feedback operation. Expiry receipt is only constructed by
+/// the shared retained principal write admission; actor comes from that
+/// principal's matched identity, never from request arguments.
+pub(crate) fn apply_primary_feedback_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    expiry: &AdmittedDraftExpiry<'_>,
+    actor: &str,
+    args: &Value,
+    now: f64,
+) -> Result<Value, CompleteFeedbackError> {
+    let (event, req) = parse_feedback(args)?;
+    let row = observe(tx, owner.user_id(), event, req)?.ok_or(CompleteFeedbackError::Projection)?;
+    let admitted = ObservedFeedback {
+        owner_id: owner.user_id(),
+        send_gate: Some(true),
+        event_seq: event,
+        request_id: req,
+        status: Some(row.status.as_str()),
+        actor: Some(actor),
+    };
+    complete_feedback_in_transaction(
+        tx,
+        owner,
+        &admitted,
+        expiry,
+        args,
+        FeedbackTimes {
+            feedback_at: now,
+            updated_at: now,
+            expiry_now: now,
+            rule_now: now,
+            revision_now: now,
+        },
+    )
 }
 
 #[cfg(test)]

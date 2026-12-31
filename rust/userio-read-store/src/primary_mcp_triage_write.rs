@@ -19,6 +19,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
     }
     match request.pointer("/params/name").and_then(Value::as_str)? {
         "userio.workspace.triage.set" => Some(PrimaryWriteOperation::TriageSet),
+        "userio.workspace.triage.feedback" => Some(PrimaryWriteOperation::TriageFeedback),
         "userio.workspace.policy.set_default" => Some(PrimaryWriteOperation::PolicyDefaultSet),
         "userio.workspace.policy.chats.set" => Some(PrimaryWriteOperation::PolicyChatSet),
         "userio.workspace.exclusions.add" => Some(PrimaryWriteOperation::ExclusionAdd),
@@ -116,6 +117,13 @@ pub(super) fn serve_write(
             normalize_patch(request)?,
             "enabled, threshold, min_confidence",
         ),
+        PrimaryWriteOperation::TriageFeedback => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::workspace_triage_base_schema::settings_read::feedback::store::complete::parse_feedback(args).map_err(|_|invalid_frame())?;
+            (args.clone(), "event_seq, request_id, label")
+        }
         PrimaryWriteOperation::PolicyDefaultSet => {
             (normalize_default(request)?, "conversation_kind, enabled")
         }
