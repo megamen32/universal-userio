@@ -198,6 +198,9 @@ pub(super) fn execute(
             apply_primary_configured_mark_seen,
             mark_seen_error
         ),
+        PrimaryWriteOperation::WorkspaceClaim => super::workspace_claim::execute(
+            writer,store,policy,pair,authorization,args,clock
+        ),
         PrimaryWriteOperation::MessagesApprovedReplay => {
             let existing = invoke!(
                 apply_primary_stored_approved_replay,

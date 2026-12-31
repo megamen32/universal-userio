@@ -3235,3 +3235,27 @@ fn configured_automatic_preflight_get_exact_reason_precedence_and_owner_refusal(
     assert_eq!(get("/v1/workspace/preflight/2",&good).body,json!({"needed":false,"reason":"automatic_ai_paused","event_seq":2}));
     drop(transport);
 }
+
+#[test]
+fn actual_primary_automatic_claim_read_gate_and_no_writer_refusal() {
+    let f=Fixture::new();
+    let (transport,path)=fixture(&f);
+    add_primary_fixture(&path);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT OR REPLACE INTO user_preferences VALUES('fictional-other-owner','capability:read','1',0),('fictional-other-owner','capability:send','0',0),('fictional-configured-owner','capability:read','0',0),('fictional-configured-owner','capability:send','1',0);").unwrap();
+    drop(db);
+    let request=|args:serde_json::Value|json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.workspace.claim","arguments":args}});
+    let call=request(json!({"worker_id":"worker"}));
+    let before=fs::read(&path).unwrap();
+    let direct=primary_request(&transport,"Authorization: Bearer fixture-primary-full\r\n",&call,true);
+    assert_eq!(direct.status,503);
+    assert_eq!(direct.body,json!({"error":"primary MCP writer unavailable"}));
+    let configured=primary_request(&transport,&format!("Authorization: {AUTH}\r\n"),&call,true);
+    assert_eq!(configured.status,200);
+    assert_eq!(configured.body["result"]["structuredContent"],json!({"ok":false,"error":"read_capability_disabled"}));
+    let readonly=primary_request(&transport,"Authorization: Bearer fixture-primary-readonly\r\n",&call,false);
+    assert!(matches!(readonly.status,403|503));assert!(readonly.body.get("result").is_none());
+    let invalid=primary_request(&transport,"Authorization: Bearer fixture-primary-full\r\n",&request(json!({"worker_id":"worker","automatic":false})),true);
+    assert_eq!(invalid.status,400);
+    assert_eq!(fs::read(&path).unwrap(),before);
+}

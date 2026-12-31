@@ -30,6 +30,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.draft.update" => Some(PrimaryWriteOperation::DraftUpdate),
         "userio.draft.delete" => Some(PrimaryWriteOperation::DraftDelete),
         "userio.message.mark_seen" => Some(PrimaryWriteOperation::MarkSeen),
+        "userio.workspace.claim" => Some(PrimaryWriteOperation::WorkspaceClaim),
         "userio.messages.send" => Some(PrimaryWriteOperation::MessagesApprovedReplay),
         _ => None,
     }
@@ -99,6 +100,8 @@ fn normalize_patch(request: &Value) -> Result<Value, NativeReadReply> {
 
 #[path = "primary_mcp_activated_effect.rs"]
 mod activated_effect;
+#[path = "primary_mcp_workspace_claim.rs"]
+mod workspace_claim;
 
 pub(super) fn serve_write(
     store: &ReadStore,
@@ -211,6 +214,11 @@ pub(super) fn serve_write(
             crate::local_mark_seen_candidate::store::parse_mark_seen(args)
                 .map_err(|_| invalid_frame())?;
             (args.clone(), "source, message_id")
+        }
+        PrimaryWriteOperation::WorkspaceClaim => {
+            let args=request.pointer("/params/arguments").ok_or_else(invalid_frame)?;
+            workspace_claim::parse_claim(args).map_err(|_|invalid_frame())?;
+            (args.clone(),"worker_id, lease_seconds, after, telegram_direct_only")
         }
         PrimaryWriteOperation::MessagesApprovedReplay => {
             let args = request
