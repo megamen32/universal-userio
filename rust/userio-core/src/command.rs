@@ -102,6 +102,21 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("telemost.plan_archive_resume") => {
+            if !keys(input, &["pending_offset", "total_frames"]) {
+                return error(id, "invalid_request");
+            }
+            let (Some(cursor), Some(frames)) = (
+                input["pending_offset"].as_u64(),
+                input["total_frames"].as_u64(),
+            ) else {
+                return error(id, "invalid_request");
+            };
+            let Some(frame) = crate::telemost_archive_resume::start_frame(cursor, frames) else {
+                return error(id, "invalid_request");
+            };
+            json!({"start_frame":frame})
+        }
         Some("telemost.order_metadata_times") => match crate::telemost_metadata_adapter::order_times_input(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

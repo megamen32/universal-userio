@@ -290,13 +290,29 @@ class Meetings:
             with temp.open('rb') as stream:
                 while data:=stream.read(65536):digest.update(data)
             if digest.hexdigest()!=track['sha256']:raise ValueError('recording SHA mismatch')
-            os.replace(temp,path);track['archived']=True;track.setdefault('transcripts',[])
             try:
-                with wave.open(str(path),'rb') as audio:
+                with wave.open(str(temp),'rb') as audio:
                     if (audio.getnchannels(),audio.getsampwidth(),audio.getframerate())!=(1,2,16000):raise ValueError('invalid recording format')
-                    # Live fragments already shown in the chat are not re-sent;
-                    # the archive continues from the same byte cursor.
+                    # The verified worker cursor is bytes of mono s16 PCM,
+                    # whereas wave.setpos takes frames, not bytes or seconds.
                     cursor=int(track.get('pending_offset',0))
+                    frames=audio.getnframes()
+                    evaluator=configured_read_evaluator()
+                    if evaluator is None:
+                        # Explicit Python rollback only (REMOVE_AFTER 2027-03-14).
+                        if cursor<0 or cursor%2 or cursor//2>frames:raise ValueError('invalid recording cursor')
+                        frame=cursor//2
+                    else:
+                        result=evaluate_result(evaluator,'telemost.plan_archive_resume',
+                                               {'pending_offset':cursor,'total_frames':frames})
+                        frame=result.get('start_frame') if type(result) is dict else None
+                        if (type(result) is not dict or set(result)!={'start_frame'}
+                                or type(frame) is not int or not 0<=frame<=frames or frame*2!=cursor):
+                            raise ValueError('invalid_core_response')
+                    # Seek the already-verified file before publishing or
+                    # transcribing. Refusal cannot overwrite an old archive.
+                    audio.setpos(frame)
+                    os.replace(temp,path);track['archived']=True;track.setdefault('transcripts',[])
                     offset=cursor/BYTES_PER_SECOND
                     while pcm:=audio.readframes(16000*ARCHIVE_CHUNK_SECONDS):
                         data=io.BytesIO()
@@ -323,6 +339,7 @@ class Meetings:
                         offset+=len(pcm)/BYTES_PER_SECOND
                 track['transcription_status']='ready'
             except Exception as error:track.update(transcription_status='failed',transcription_error=type(error).__name__)
+            finally:temp.unlink(missing_ok=True)
             self._save(record)
         voice_tracks=[t for t in record['tracks'] if t.get('bytes',0)>44]
         self._emit(record,'Запись встречи завершена. '+('Расшифровка с метками говорящих — в этом чате выше.' if voice_tracks and all(t.get('transcription_status')=='ready' for t in voice_tracks) else 'Расшифровка пока недоступна.')+'\nОткрыть аудио: /telemost?id='+record['id'],'completed')

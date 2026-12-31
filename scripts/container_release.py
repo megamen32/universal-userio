@@ -761,6 +761,8 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/live_history_row_shape_tests.rs',
     'rust/userio-core/src/voice_incoming_frame.rs',
     'rust/userio-core/src/voice_incoming_frame_tests.rs',
+    'rust/userio-core/src/voice_incoming_receive.rs',
+    'rust/userio-core/src/voice_incoming_receive_tests.rs',
     'rust/userio-core/src/connected_poll_schedule.rs',
     'rust/userio-core/src/named_dot_route.rs',
     'rust/userio-core/src/named_dot_route_tests.rs',
@@ -871,6 +873,7 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/telegram_sdk_read.rs',
     'rust/userio-core/src/telegram_whatsapp_projection_commands.rs',
     'rust/userio-core/src/telegram_whatsapp_sdk.rs',
+    'rust/userio-core/src/telemost_archive_resume.rs',
     'rust/userio-core/src/telemost_metadata_adapter.rs',
     'rust/userio-core/src/telemost_metadata_http_bridge.rs',
     'rust/userio-core/src/telemost_metadata_projection.rs',
@@ -941,6 +944,8 @@ BACKEND_MCP_READ_CATALOG_HASH_ADDITIONS = (
 # replacement always hashes the entire current manifest; recovery selects
 # these additions only when the original immutable Git tree actually has them.
 BACKEND_REVISION_ADDED_SOURCES = (
+    'rust/userio-core/src/voice_incoming_receive.rs',
+    'rust/userio-core/src/voice_incoming_receive_tests.rs',
     'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core/src/live_history_identity_plan.rs',
     'rust/userio-core/src/guarded_delivery_resolution.rs',
@@ -1035,6 +1040,7 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/telegram_sdk_read.rs',
     'rust/userio-core/src/telegram_whatsapp_projection_commands.rs',
     'rust/userio-core/src/telegram_whatsapp_sdk.rs',
+    'rust/userio-core/src/telemost_archive_resume.rs',
     'rust/userio-core/src/telemost_metadata_adapter.rs',
     'rust/userio-core/src/telemost_metadata_http_bridge.rs',
     'rust/userio-core/src/telemost_metadata_projection.rs',

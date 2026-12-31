@@ -173,6 +173,15 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertEqual(actual, listed)
 
 
+    def test_voice_receive_and_telemost_archive_resume_are_provenance_inputs(self):
+        for name in ("voice_incoming_receive.rs", "voice_incoming_receive_tests.rs",
+                     "telemost_archive_resume.rs"):
+            path = "rust/userio-core/src/" + name
+            with self.subTest(path=path):
+                self.assertTrue(runtime_release.native_core_source(path))
+                self.assertEqual(container_release.BACKEND_NATIVE_CORE_HASH_PATHS.count(path), 1)
+                self.assertEqual(container_release.BACKEND_REVISION_ADDED_SOURCES.count(path), 1)
+
     def test_next_adapter_sources_are_revision_added_provenance(self):
         names = (
             'adapter_read_sdk', 'chatgpt_body_projection', 'dion_history_adapter', 'dion_history_connector_v1',
