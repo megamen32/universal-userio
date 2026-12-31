@@ -62,8 +62,14 @@ def selected_factory(monkeypatch, states):
         states.append(state)
         return state
     monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "rust")
+    def control(frame):
+        request=json.loads(frame.decode())
+        action=request.get("action")
+        route=("question" if action in {"question_call","question_call_probe"} else
+               action if action in {"matrix_transport","matrix_answer_transport","telegram_transport","prepare_incoming"} else "prepare")
+        return route,request
     monkeypatch.setitem(sys.modules, "_userio_core", SimpleNamespace(
-        evaluate=lambda _: None, voice_gateway_lifecycle=factory))
+        evaluate=lambda _: None, voice_gateway_lifecycle=factory,voice_control_request=control))
 
 
 def test_selected_lifecycle_controls_real_drain_and_maintenance_socket(monkeypatch, tmp_path):

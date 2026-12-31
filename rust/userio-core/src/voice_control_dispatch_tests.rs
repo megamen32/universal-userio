@@ -1,0 +1,28 @@
+use super::*;
+#[test]
+fn actual_legacy_routes_and_opaque_original_fields() {
+    for (action,route) in [
+        ("question_call",ControlRoute::Question),("question_call_probe",ControlRoute::Question),
+        ("matrix_transport",ControlRoute::MatrixTransport),("matrix_answer_transport",ControlRoute::MatrixAnswerTransport),
+        ("telegram_transport",ControlRoute::TelegramTransport),("prepare_incoming",ControlRoute::PrepareIncoming),
+        ("legacy-other",ControlRoute::Prepare),("",ControlRoute::Prepare),
+    ] {
+        let request=serde_json::json!({"action":action,"call":{"fixture":1},"claimed_owner":true});
+        let line=serde_json::to_string(&request).unwrap()+"\n";
+        let (actual,payload)=decode_control_request(line.as_bytes()).unwrap();
+        assert_eq!(actual,route);
+        assert_eq!(payload,request);
+    }
+    for line in [br#"{"message":"fixture"}"#.as_slice(),br#"{"action":null}"#.as_slice(),
+                 br#"{"action":true}"#.as_slice(),br#"{"action":12}"#.as_slice()] {
+        assert_eq!(decode_control_request(line).unwrap().0,ControlRoute::Prepare);
+    }
+}
+#[test]
+fn malformed_nonobject_unhashable_action_and_framing_refuse() {
+    for line in [b"not json".as_slice(),b"[]".as_slice(),br#"{"action":[]}"#.as_slice(),
+                 br#"{"action":{}}"#.as_slice(),b"{}\n{}\n".as_slice()] {
+        assert!(decode_control_request(line).is_err());
+    }
+    assert!(decode_control_request(&vec![b' ';MAX_LINE+1]).is_err());
+}

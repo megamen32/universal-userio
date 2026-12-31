@@ -3015,20 +3015,21 @@ class CallController:
                 from agentcall_incoming_protocol import decode_incoming_caller
                 response = self.prepare_incoming(decode_incoming_caller(line))
             else:
-                request = json.loads(line.decode())
-                if request.get('action') in {'question_call', 'question_call_probe'}:
+                from universal_userio.voice.agentcall_control_protocol import decode_control_request
+                route,request=decode_control_request(line)
+                if route == 'question':
                     await self._question_calls().serve(request, reader, writer)
                     return
-                if request.get('action') == 'matrix_transport':
+                if route == 'matrix_transport':
                     await self.stream_matrix_transport(request, reader, writer)
                     return
-                if request.get('action') == 'matrix_answer_transport':
+                if route == 'matrix_answer_transport':
                     await self.stream_matrix_answer_transport(request, reader, writer)
                     return
-                if request.get('action') == 'telegram_transport':
+                if route == 'telegram_transport':
                     await self.stream_telegram_transport(request, reader, writer)
                     return
-                if request.get("action") == "prepare_incoming":
+                if route == "prepare_incoming":
                     result = self.prepare_incoming(str(request.get("caller_number") or ""))
                 else:
                     result = await self.prepare(

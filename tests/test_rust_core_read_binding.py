@@ -701,3 +701,18 @@ def test_native_voice_llm_unproven_https_and_invalid_mode_refuse_before_network(
         _userio_core.voice_llm_reply_http("http://fixture.invalid/chat","key","invalid","model",[("user","fixture")],1,"high",1.0)
     with pytest.raises(ValueError):
         _userio_core.voice_llm_warm_http("https://fixture.invalid/generate","model",1.0)
+
+
+def test_native_voice_control_dispatch_preserves_existing_route_and_fields():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    request={"action":"matrix_transport","call":{"fixture":1},"claimed_owner":True}
+    assert _userio_core.voice_control_request(json.dumps(request).encode()+b"\n")==("matrix_transport",request)
+    assert _userio_core.voice_control_request(b'{"message":"fixture"}')==("prepare",{"message":"fixture"})
+    assert _userio_core.voice_control_request(b'{"action":"question_call_probe"}')[0]=="question"
+    with pytest.raises(ValueError):
+        _userio_core.voice_control_request(b'{"action":[]}')
+    with pytest.raises(ValueError):
+        _userio_core.voice_control_request(b"{}\n{}\n")

@@ -1051,6 +1051,15 @@ fn voice_llm_warm_http<'py>(
     Ok((response.status,PyBytes::new(py,&response.body)))
 }
 
+/// Actual admitted private control line, no socket or caller authority.
+#[pyfunction]
+fn voice_control_request<'py>(py:Python<'py>,raw:&Bound<'_,PyBytes>)
+    ->PyResult<(&'static str,Bound<'py,PyAny>)> {
+    let (route,request)=userio_core::decode_control_request(raw.as_bytes())
+        .map_err(|_|PyValueError::new_err("invalid voice control request"))?;
+    Ok((route.as_str(),to_python(py,request)?))
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -1064,6 +1073,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_control_request, module)?)?;
     module.add_class::<NativeVoiceGatewayLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_gateway_lifecycle, module)?)?;
     module.add_function(wrap_pyfunction!(speech_warm_tts_http, module)?)?;

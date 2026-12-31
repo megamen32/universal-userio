@@ -269,6 +269,12 @@ def native_voice_gateway_lifecycle_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_control_request_for(evaluate):
+    """Fixed typed dispatch of the existing admitted private control line."""
+    selected = _native_companion_for(evaluate, "voice_control_request")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_incoming_caller_for(evaluate):
     """Fixed parse of a host listener's observed line; no admission proof."""
     selected = _native_companion_for(evaluate, "voice_incoming_caller")

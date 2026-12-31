@@ -53,6 +53,13 @@ URL/model/credential/timeout; provider routing, status fallback и history
 в исходном одноразовом retry; reset/EOF на connect/write/status/header у ureq
 не различим с legacy URLError/RemoteDisconnected и не повторяется.
 Явный Python rollback сохраняет прежнюю точную retry семантику.
+Фактический admitted private control callback использует typed Rust dispatch
+question/Matrix/Telegram/PSTN/incoming маршрутов после прежнего lifecycle
+admission; исходные account/session проверки и callbacks не заменены.
+Dedicated incoming остаётся отдельной host-only проверкой. Сам host listener
+пока Python: native-server содержит планы выбора/permissions, но не
+доказанный native host admission/listener producer. Новый listener или grant
+не создаётся.
 
 Автоматические звонки:00:00–12:00 Europe/Moscow; все не emergency отменяются
 до резервирования отправки. Уже неизвестные provider outcomes не повторяются.
