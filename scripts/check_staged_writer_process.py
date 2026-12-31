@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 
 
@@ -50,6 +51,40 @@ def check(binary: Path) -> None:
         assert duplicate.returncode != 0 and candidate.read_bytes() == before
         assert hashlib.sha256(backup.read_bytes()).hexdigest() == digest
         assert not (root / "must-not-open.sqlite3").exists()
+
+        # Same actual native process through the existing release operator
+        # entrypoint, with protected historical baseline and pinned digest.
+        receipt_dir, stage2, evidence2 = [root / n for n in ("baseline", "stage2", "evidence2")]
+        for directory in (receipt_dir, stage2, evidence2):
+            directory.mkdir(mode=0o700)
+        backend, voice, revision = "a"*64, "b"*64, "c"*40
+        def container(role, identity):
+            return {"Name":"/"+role,"Id":identity,"Image":"sha256:"+"d"*64,
+                    "State":{"Running":True},
+                    "Mounts":[{"Type":"bind","Source":"/fictional/live-volume",
+                               "Destination":"/var/lib/universal-userio","RW":True}]}
+        manifest = root / "candidate-manifest.txt"
+        binary_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        manifest.write_text("sqlite_binding=libsqlite3-sys@0.35.0\nsqlite_linkage=static\nsqlite_runtime_metadata=compatible\nnative_server_sha256=" + binary_digest + "\n")
+        manifest.chmod(0o600)
+        baseline = receipt_dir / "baseline.json"
+        baseline.write_text(json.dumps({"backend":container("userio-backend",backend),
+            "others":{"userio-voice":container("userio-voice",voice)}}))
+        baseline.chmod(0o600)
+        wrapper = Path(__file__).resolve().with_name("container_release.py")
+        wrapped = subprocess.run([sys.executable, str(wrapper), "native-writer-rehearsal",
+            "--revision", revision, "--expected-container", backend, "--receipt-directory", str(receipt_dir),
+            "--native-binary", str(binary), "--native-binary-manifest", str(manifest),
+            "--native-binary-sha256", binary_digest, "--closed-backup", str(backup),
+            "--closed-backup-sha256", digest, "--stage-directory", str(stage2), "--stage-evidence-directory", str(evidence2)],
+            capture_output=True, text=True, timeout=70, check=False)
+        assert wrapped.returncode == 0, (wrapped.stderr, wrapped.stdout)
+        observed = json.loads(wrapped.stdout)
+        assert observed["runtime_activation"] == "unavailable" and observed["revision"] == revision
+        assert observed["schema_marker"] == 17 and "WritableCustody" in observed["missing"]
+        durable = evidence2 / "rehearsal-receipt.json"
+        assert durable.is_file() and durable.stat().st_mode & 0o777 == 0o600
+        assert json.loads(durable.read_text())["binary_sha256"] == binary_digest
 
 
 if __name__ == "__main__":

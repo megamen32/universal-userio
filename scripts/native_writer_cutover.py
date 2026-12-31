@@ -2,8 +2,10 @@
 
 The existing backend-only replacement keeps Config, mounts and other
 containers unchanged. It cannot grant an exclusive native SQLite writer.
-This module is an operator planning boundary: no Docker/DB effects are
-reachable from the dry-run, simulation output is never a runtime receipt.
+The dry-run remains planning-only and simulation is never a runtime
+receipt. The separate operator rehearsal runs the exact native ELF on a
+new isolated restored backup, records evidence and still never switches
+ingress or grants an active writer.
 
 TODO(native-writer-operator): bind an owner-authorized maintenance lease and
 fresh all-writer inventory to a real exclusive drain, immutable native image
@@ -330,3 +332,130 @@ def restore_drill(backup, isolated_restore_directory):
         return checked
     except OSError as error:
         raise RuntimeError("restore drill unavailable; inspect existing artifacts before retry") from error
+
+
+def _selected_rehearsal_path(raw, live_mount):
+    path = Path(raw)
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise RuntimeError("rehearsal path is not a protected absolute selection")
+    for live in (Path(live_mount), Path(live_mount).resolve(strict=False)):
+        if path.is_relative_to(live) or live.is_relative_to(path):
+            raise RuntimeError("rehearsal selection overlaps live shared storage")
+    return path
+
+
+def _private_directory(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise RuntimeError("rehearsal directory is not private")
+    return info.st_dev, info.st_ino
+
+
+def _private_small_json(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > 8192):
+            raise RuntimeError("native rehearsal receipt is not private")
+        raw = stream.read(8193)
+        if len(raw) > 8192:
+            raise RuntimeError("native rehearsal receipt exceeds bound")
+        return json.loads(raw)
+
+
+def run_staged_writer_rehearsal(plan, *, binary, binary_manifest, binary_sha256, backup, backup_sha256,
+                                stage_directory, evidence_directory):
+    """Actual operator-owned stage only. No live drain, stop, switch or writer grant."""
+    import subprocess
+    try:
+        binary, binary_manifest, backup, stage_directory, evidence_directory = (
+            _selected_rehearsal_path(p, plan.shared_mount)
+            for p in (binary, binary_manifest, backup, stage_directory, evidence_directory)
+        )
+        if not HEX64.fullmatch(binary_sha256) or not HEX64.fullmatch(backup_sha256):
+            raise RuntimeError("exact binary and backup digests required")
+        directories = [_private_directory(p) for p in (backup.parent, stage_directory, evidence_directory)]
+        if len(set(directories)) != 3 or any(stage_directory.iterdir()) or any(evidence_directory.iterdir()):
+            raise RuntimeError("isolated empty stage and evidence directories required")
+        source = _inspect_artifact_shape(backup)
+        if source.digest != backup_sha256 or source.size > 64 * 1024 * 1024:
+            raise RuntimeError("closed backup digest or size mismatch")
+        manifest_fd = os.open(binary_manifest, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(manifest_fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_size > 1024:
+                raise RuntimeError("native build manifest unsafe")
+            raw = stream.read(1025).decode("ascii").splitlines()
+        if raw != ["sqlite_binding=libsqlite3-sys@0.35.0", "sqlite_linkage=static",
+                   "sqlite_runtime_metadata=compatible", f"native_server_sha256={binary_sha256}"]:
+            raise RuntimeError("native build manifest mismatch")
+
+        # Execute the exact already opened, independently pinned ELF; never
+        # run another pathname substituted after the digest check.
+        fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(before.st_mode) or stat.S_IMODE(before.st_mode) != 0o755
+                    or before.st_uid not in (0, os.geteuid()) or before.st_nlink != 1):
+                raise RuntimeError("native binary unsafe")
+            digest = hashlib.sha256()
+            if stream.read(4) != b"\x7fELF":
+                raise RuntimeError("native binary is not ELF")
+            digest.update(b"\x7fELF")
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+            if digest.hexdigest() != binary_sha256:
+                raise RuntimeError("native binary digest mismatch")
+            env = {key: os.environ[key] for key in ("USERIO_SQLITE_BUSY_TIMEOUT_MS", "USERIO_SQLITE_WAL_AUTOCHECKPOINT_PAGES",
+                                                    "USERIO_SQLITE_JOURNAL_SIZE_LIMIT_BYTES") if key in os.environ}
+            result = subprocess.run(
+                [f"/proc/self/fd/{stream.fileno()}", "--rehearse-staged-writer", str(backup), backup_sha256,
+                 str(stage_directory), str(evidence_directory)], env=env, pass_fds=(stream.fileno(),),
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            after = os.fstat(stream.fileno())
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                raise RuntimeError("native binary changed during rehearsal")
+        if result.returncode != 0 or len(result.stdout) > 8192:
+            raise RuntimeError("native rehearsal refused or outcome unknown; preserve artifacts")
+        native = json.loads(result.stdout)
+        if (not isinstance(native, dict) or set(native) != {"status", "writer_activated", "schema_marker", "missing"}
+                or native["status"] != "incomplete" or native["writer_activated"] is not False
+                or type(native["schema_marker"]) is not int or not isinstance(native["missing"], list)
+                or not all(isinstance(item, str) for item in native["missing"])
+                or "WritableCustody" not in native["missing"]):
+            raise RuntimeError("native rehearsal receipt mismatch")
+        if _inspect_artifact_shape(backup) != source:
+            raise RuntimeError("closed source backup changed during rehearsal")
+        staged = _inspect_artifact_shape(stage_directory / "native-writer-restore.sqlite3")
+        staged_backup = _inspect_artifact_shape(evidence_directory / "backup-1.sqlite3")
+        if len({source.file_identity, staged.file_identity, staged_backup.file_identity}) != 3:
+            raise RuntimeError("native rehearsal artifact alias")
+        receipt = _private_small_json(evidence_directory / "receipt-1.json")
+        if (not isinstance(receipt, dict) or receipt.get("version") != 1 or receipt.get("backup") != "backup-1.sqlite3"
+                or receipt.get("backup_sha256") != staged_backup.digest or receipt.get("bytes") != staged_backup.size
+                or receipt.get("quick_check") != ["ok"] or type(receipt.get("page_count")) is not int
+                or type(receipt.get("page_size")) is not int or receipt["page_count"] * receipt["page_size"] != staged_backup.size):
+            raise RuntimeError("native staged backup receipt mismatch")
+        if [_private_directory(p) for p in (backup.parent, stage_directory, evidence_directory)] != directories:
+            raise RuntimeError("rehearsal directory changed")
+        report = {"status": "rehearsed_only", "runtime_activation": "unavailable", "revision": plan.revision,
+                  "binary_sha256": binary_sha256, "source_backup_sha256": backup_sha256,
+                  "stage_backup_sha256": staged_backup.digest, "schema_marker": native["schema_marker"], "missing": native["missing"]}
+        directory_fd = os.open(evidence_directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            fd = os.open("rehearsal-receipt.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         0o600, dir_fd=directory_fd)
+            with os.fdopen(fd, "w") as stream:
+                json.dump({**report, "backend_id": plan.backend_id, "voice_id": plan.voice_id}, stream)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+        return report
+    except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError("native rehearsal refused or outcome unknown; preserve artifacts") from error
