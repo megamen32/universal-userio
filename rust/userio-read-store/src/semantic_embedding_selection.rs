@@ -3,8 +3,8 @@
 //! not socket/peer/task custody. No credential/CA/endpoint access, task send,
 //! provider request, transport receipt, actual fallback or authorization.
 use super::{
-    select_semantic_defaults, BoundQdrantQueryMetadata, SelectedSemanticQueryDefaults,
-    SemanticQueryPreparationError,
+    select_semantic_defaults, BoundQdrantQueryMetadata, ObservedRequestMetadata,
+    SelectedSemanticQueryDefaults, SemanticQueryPreparationError,
 };
 use crate::search_request_params::python_strip;
 use std::ffi::OsString;
@@ -64,7 +64,15 @@ fn select_initial_identity(
     request
         .recheck_with_defaults(&selected.query)
         .map_err(EmbeddingSelectionError::Metadata)?;
-    let observed = &request.observed;
+    project_initial_identity(&request.observed, selected)
+}
+
+// Same selected identity projection from the actual same-store snapshot;
+// not a transport/credential receipt or a provider effect.
+fn project_initial_identity(
+    observed: &ObservedRequestMetadata,
+    selected: &SelectedEmbeddingDefaults,
+) -> Result<SelectedEmbeddingIdentity, EmbeddingSelectionError> {
     let dimensions = observed
         .embedding_dimensions
         .parse::<usize>()
@@ -147,6 +155,9 @@ impl BoundEmbeddingSelection<'_, '_, '_, '_> {
     }
 }
 
+#[path = "semantic_provider_credential_custody.rs"]
+mod provider_credential_custody;
+
 #[cfg(test)]
 mod tests {
     use super::super::super::super::super::tests::{
@@ -158,7 +169,7 @@ mod tests {
     };
     use super::*;
 
-    fn selected(
+    pub(super) fn selected(
         version: &str,
         http: &str,
         mesh: &str,

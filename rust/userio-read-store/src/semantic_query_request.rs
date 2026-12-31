@@ -140,6 +140,42 @@ struct ObservedRequestMetadata {
     embedding_dimensions: String,
 }
 
+// Fixed same retained SQLite snapshot projection, also used by the private
+// backend credential source. Not an arbitrary connection or owner selector.
+fn observe_bound_snapshot(
+    store: &ReadStore,
+    owner: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    parameters: &SemanticMessageParameters,
+    defaults: &SelectedSemanticQueryDefaults,
+    snapshot: &rusqlite::Connection,
+) -> Result<ObservedRequestMetadata, SemanticQueryPreparationError> {
+    use SemanticQueryPreparationError::*;
+    if !std::ptr::eq(&store.connection, snapshot) {
+        return Err(Unavailable);
+    }
+    if !parameters.has_query_terms {
+        return Err(EmptyQuery);
+    }
+    let facts = owner.current_identity(store).map_err(|_| Unavailable)?;
+    let saved = read_saved_fields(store, owner).map_err(|_| Unavailable)?;
+    let enabled = saved_enabled(store, facts.user_id())?;
+    if !truthy(enabled.as_deref().unwrap_or(&defaults.enabled)) {
+        return Err(NotConfigured);
+    }
+    let identity = effective_identity(&saved, &defaults.identity)
+        .map_err(|_| Unavailable)?
+        .ok_or(NotConfigured)?;
+    let origin = observe_snapshot(snapshot, facts.user_id(), &identity).map_err(Namespace)?;
+    let request = metadata(facts.user_id(), &identity, parameters)?;
+    Ok(ObservedRequestMetadata {
+        identity,
+        origin,
+        request,
+        embedding_model: effective_coverage_field(&saved, &defaults.identity, 3).to_owned(),
+        embedding_dimensions: canonical_dimensions(&saved.dimensions, &defaults.identity.values[4]),
+    })
+}
+
 fn observe(
     runtime: &PrivateCombinedReadRuntime,
     bound: &BoundConfiguredSemanticMessage<'_, '_>,
@@ -160,29 +196,7 @@ fn observe(
         .connection
         .unchecked_transaction()
         .map_err(|_| Unavailable)?;
-    let result = (|| {
-        let facts = owner.current_identity(store).map_err(|_| Unavailable)?;
-        let saved = read_saved_fields(store, owner).map_err(|_| Unavailable)?;
-        let enabled = saved_enabled(store, facts.user_id())?;
-        if !truthy(enabled.as_deref().unwrap_or(&defaults.enabled)) {
-            return Err(NotConfigured);
-        }
-        let identity = effective_identity(&saved, &defaults.identity)
-            .map_err(|_| Unavailable)?
-            .ok_or(NotConfigured)?;
-        let origin = observe_snapshot(&snapshot, facts.user_id(), &identity).map_err(Namespace)?;
-        let request = metadata(facts.user_id(), &identity, parameters)?;
-        Ok(ObservedRequestMetadata {
-            identity,
-            origin,
-            request,
-            embedding_model: effective_coverage_field(&saved, &defaults.identity, 3).to_owned(),
-            embedding_dimensions: canonical_dimensions(
-                &saved.dimensions,
-                &defaults.identity.values[4],
-            ),
-        })
-    })();
+    let result = observe_bound_snapshot(store, owner, parameters, defaults, &snapshot);
     snapshot.rollback().map_err(|_| Unavailable)?;
     runtime
         .recheck_private_retained_semantic_message(bound)
