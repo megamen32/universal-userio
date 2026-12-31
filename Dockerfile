@@ -60,7 +60,7 @@ COPY rust/userio-provider-http/src /userio-provider-http/src
 RUN apt-get update && apt-get install -y --no-install-recommends binutils pkg-config && rm -rf /var/lib/apt/lists/*
 ENV LIBSQLITE3_SYS_USE_PKG_CONFIG=0
 RUN test -z "${LIBSQLITE3_FLAGS:-}${SQLITE_MAX_VARIABLE_NUMBER:-}${SQLITE_MAX_EXPR_DEPTH:-}${SQLITE_MAX_COLUMN:-}${CFLAGS:-}${CPPFLAGS:-}"
-RUN cargo build --release --locked --bin userio-native-server --features audited-writer-sqlite
+RUN cargo build --release --locked --bin userio-native-server --features audited-writer-sqlite,configured-metadata-transport
 # Provenance of this exact built executable, not an attestation of live writer
 # authority or recovery. The diagnostic opens no database or listener.
 RUN set -eu; binary=/build/target/release/userio-native-server; \
@@ -71,8 +71,10 @@ RUN set -eu; binary=/build/target/release/userio-native-server; \
     printf '%s\n' sqlite_binding=libsqlite3-sys@0.35.0 sqlite_linkage=static sqlite_runtime_metadata=compatible "native_server_sha256=$digest" > /build/native-writer-sqlite-manifest.txt; \
     rm /tmp/userio-native-dynamic.txt
 
-# Explicit fixture-only native runtime image. Neither the Python backend nor
-# the default final image is changed. The native CLI requires its own port.
+# Explicitly selected native runtime image; the historical Python targets
+# and default final image stay unchanged. Startup requires the existing
+# configured DB/auth environment and binds only the ordinary IPv4 loopback.
+# It cannot claim writer/provider readiness.
 FROM debian:trixie-slim AS native-server
 RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 libatomic1 libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/*
 # Retain the same locked connector built for the existing backend. Presence
@@ -101,6 +103,7 @@ RUN test -x /usr/local/bin/userio-native-server \
     && test -s /opt/universal-userio/native-core-source/native-server-sources.sha256
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/userio-native-server"]
+CMD ["--configured-metadata", "--legacy-loopback-env"]
 
 FROM rust:1.95-trixie AS himalaya-build
 RUN cargo install himalaya --version 2.0.0 --locked --root /out

@@ -15,7 +15,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "dec2b267632aaad950a0ae2751b4c90a3e7dc2af15a5eaaab61256b986b7b407",
+    "Dockerfile": "c2abcb3efc9e299523850facc31c3ae2e13e6d1d2e7ef9eab75166749f37fb08",
     ".dockerignore": "78391316941d54bf4bf02c26298743b23502f9c98d99f5f8b7aec37ee8359ea1",
 }
 
@@ -54,6 +54,10 @@ def affected(path: str) -> tuple[str, ...]:
     # context and backend provenance; native standalone also links this crate.
     if path.startswith("rust/userio-core/tests/fixtures/unicode-15.0.0/"):
         return BACKEND + PORTABLE + ("native-server",)
+    # The selected native image's public smoke consumes these synthetic
+    # fixture inputs on the host; they are not embedded into the image.
+    if path == "rust/userio-read-store/tests/fixtures/core_read_schema.json":
+        return ("native-server",)
     if path.startswith("rust/userio-read-store/"):
         relative = path.removeprefix("rust/userio-read-store/")
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
@@ -85,6 +89,8 @@ def affected(path: str) -> tuple[str, ...]:
             return ALL
     if path == "scripts/check_installed_native_core.py":
         return BACKEND + PORTABLE
+    if path == "scripts/check_native_server_process.py":
+        return PORTABLE + ("native-server",)
     if path.startswith("scripts/"):
         return PORTABLE  # portable image copies all scripts
     if path.startswith(("tests/", "docs/", ".planning/")):

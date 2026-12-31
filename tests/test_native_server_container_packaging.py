@@ -87,7 +87,10 @@ def test_explicit_native_runtime_image_has_no_python_or_implicit_listen():
     assert 'ENTRYPOINT ["/usr/local/bin/userio-native-server"]' in stage
     assert "USER 65532:65532" in stage
     assert "sha256sum" in stage
-    assert not any(line.startswith(("CMD ", "EXPOSE ", "ENV ")) for line in stage.splitlines())
+    assert [line for line in stage.splitlines() if line.startswith("CMD ")] == [
+        'CMD ["--configured-metadata", "--legacy-loopback-env"]'
+    ]
+    assert not any(line.startswith(("EXPOSE ", "ENV ")) for line in stage.splitlines())
     assert "python" not in "\n".join(line for line in stage.splitlines() if not line.startswith("#"))
     assert docker.splitlines()[-1] == 'CMD ["serve"]'  # historical default image unchanged
     smoke = (ROOT / "tests/public_image_smoke.sh").read_text()
@@ -96,6 +99,11 @@ def test_explicit_native_runtime_image_has_no_python_or_implicit_listen():
     assert "native_request 200 /healthz" in smoke
     assert "native_request 503 /readyz" in smoke
     assert "native_request 404 /v1/accounts" in smoke
+    assert 'serves_native_configured' in smoke and 'USERIO_DB_PATH=/fixture.sqlite' in smoke
+    assert 'src=$fixture,dst=/fixture.sqlite,readonly' in smoke
+    assert 'native_configured_primary_read' in smoke
+    assert select_image_targets.select(["scripts/check_native_server_process.py"]) == ("portable-voice", "native-server")
+    assert select_image_targets.select(["rust/userio-read-store/tests/fixtures/core_read_schema.json"]) == ("native-server",)
     for path in SOURCES:
         assert select_image_targets.select([path]) == ("backend", "voice", "native-server")
     assert select_image_targets.select([MARKER]) == ("backend", "voice")
@@ -120,7 +128,7 @@ def test_native_core_path_dependency_and_receipt_closure():
     # The candidate now compiles the reviewed bundled SQLite; the legacy
     # image may still carry system SQLite for its existing Python runtime.
     assert "libsqlite3-dev" not in build and "libsqlite3-0" in target
-    assert "--features audited-writer-sqlite" in build
+    assert "--features audited-writer-sqlite,configured-metadata-transport" in build
     for relative in ("Cargo.toml", "Cargo.lock", "src/lib.rs",
                      "tests/fixtures/unicode-15.0.0/CaseFolding.txt"):
         path = "rust/userio-core/" + relative
@@ -143,7 +151,10 @@ def test_native_image_contains_same_locked_telegram_artifact_without_activation(
     assert "libsqlite3-0 libatomic1 libstdc++6" in target
     assert "USER 65532:65532" in target
     assert 'ENTRYPOINT ["/usr/local/bin/userio-native-server"]' in target
-    assert not any(line.startswith(("ENV ", "CMD ", "EXPOSE ")) for line in target.splitlines())
+    assert [line for line in target.splitlines() if line.startswith("CMD ")] == [
+        'CMD ["--configured-metadata", "--legacy-loopback-env"]'
+    ]
+    assert not any(line.startswith(("ENV ", "EXPOSE ")) for line in target.splitlines())
     assert "telegram-rust.process.example.json" not in target
     assert "connectors/telegram-grammers/target" in (ROOT / ".dockerignore").read_text().splitlines()
     for path in ("Cargo.toml", "Cargo.lock", "src/main.rs", "src/native_http.rs"):
@@ -154,41 +165,84 @@ def test_native_image_contains_same_locked_telegram_artifact_without_activation(
     assert "/opt/userio-telegram-grammers/src/main.rs" in smoke
 
 
-def test_native_image_smoke_controller_accepts_only_the_bootstrap_contract(tmp_path):
+def test_native_image_smoke_controller_accepts_only_the_selected_native_contract(tmp_path):
     # No Docker daemon or sockets: a synthetic CLI fixture returns only
     # the process probes expected from the future hosted image smoke.
     fake = tmp_path / "docker"
     fake.write_text("""#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, sqlite3
 args = sys.argv[1:]
+mode_path = os.environ['FIXTURE_STOPPED'] + '.mode'
 if args[:2] == ['run','--rm']:
     assert '--network' in args and args[args.index('--network')+1] == 'none'
+    assert args[-1] == 'fictional-image'
     sys.exit(2)
 if args[:2] == ['run','-d']:
-    assert '--read-only' in args and '--network' in args and args[args.index('--network')+1] == 'none'
-    assert args[-2:] == ['--port','0']
+    assert '--read-only' in args and args[args.index('--network')+1] == 'none'
+    assert args[args.index('--cap-drop')+1] == 'ALL'
+    assert args[args.index('--security-opt')+1] == 'no-new-privileges'
+    if args[-2:] == ['--port','0']:
+        mode = 'probe'
+    else:
+        assert args[-1] == 'fictional-image'  # no manual native startup command
+        mode = 'configured'
+        assert 'USERIO_HOST=127.0.0.1' in args and 'USERIO_PORT=18095' in args
+        assert 'USERIO_DB_PATH=/fixture.sqlite' in args and 'USERIO_API_TOKEN=fictional-native-raw' in args
+        assert 'USERIO_INBOUND_CONNECTORS=[]' in args
+        mount = args[args.index('--mount')+1]
+        assert mount.startswith('type=bind,src=') and mount.endswith(',dst=/fixture.sqlite,readonly')
+        path = mount.split(',src=',1)[1].split(',dst=',1)[0]
+        with sqlite3.connect("file:"+path+"?mode=ro", uri=True) as db:
+            assert db.execute("SELECT revision FROM workspace_triage_settings WHERE user_id='fictional-configured-owner'").fetchone()==(8,)
+    with open(mode_path,'w') as stream:
+        stream.write(mode)
     print('fixture-container'); sys.exit(0)
+if args[0] == 'rm': sys.exit(0)
+mode = open(mode_path).read()
+port = '12345' if mode == 'probe' else '18095'
 if args[0] == 'logs':
-    print('USERIO_NATIVE_LISTEN=127.0.0.1:12345'); sys.exit(0)
+    print('USERIO_NATIVE_LISTEN=127.0.0.1:'+port); sys.exit(0)
 if args[0] == 'stop':
     assert args[:3] == ['stop','--time','5']
     open(os.environ['FIXTURE_STOPPED'],'w').close(); sys.exit(0)
 if args[0] == 'inspect':
     print('137' if os.environ.get('FIXTURE_FORCED_STOP') else '0'); sys.exit(0)
-if args[0] == 'rm': sys.exit(0)
 assert args[0] == 'exec'
 if '/bin/sh' in args:
-    assert 'readlink /proc/1/exe' in args[-1] and 'sha256sum -c' in args[-1]
-    assert 'test -x /usr/local/bin/userio-telegram-grammers' in args[-1]
-    assert '/opt/userio-telegram-grammers/Cargo.toml' in args[-1]
+    assert 'readlink /proc/1/exe' in args[-1] and '65532' in args[-1]
+    if mode == 'probe':
+        assert 'sha256sum -c' in args[-1]
+        assert 'test -x /usr/local/bin/userio-telegram-grammers' in args[-1]
+        assert '/opt/userio-telegram-grammers/Cargo.toml' in args[-1]
     sys.exit(0)
-assert '/bin/bash' in args and args[-2] == '12345'
-path = args[-1]
-code, body = {'/healthz':(200,{'status':'ok','service':'userio-native-server'}),
-              '/readyz':(503,{'status':'unavailable','error':'dependencies_unavailable'}),
-              '/v1/accounts':(404,{'error':'route_not_available'})}[path]
-if path == '/readyz' and os.environ.get('FIXTURE_WRONG_READY'):
+assert '/bin/bash' in args
+if args[-2] == port and mode == 'configured':
+    req = json.loads(args[-1])
+    assert req['params']['name']=='userio.workspace.triage.get'
+    assert req['params']['arguments']['user_id']=='fictional-other-owner'
     code = 200
+    revision = 99 if os.environ.get('FIXTURE_WRONG_MCP') else 8
+    body = {'jsonrpc':'2.0','id':9,'result':{'structuredContent':{'ok':True,
+        'settings':{'revision':revision,'threshold':0.8},
+        'warnings':['field user_id is unknown and was ignored; known: ']}}}
+else:
+    assert args[-3] == port
+    path, auth = args[-2:]
+    if path == '/v1/connection-principal':
+        assert mode == 'configured'
+        if auth == 'Bearer fictional-native-raw':
+            owner = 'fictional-other-owner' if os.environ.get('FIXTURE_WRONG_OWNER') else 'fictional-configured-owner'
+            code,body = 200,{'user_id':owner,'username':'fictional-owner','can_manage':False}
+        else:
+            assert auth == 'Bearer fictional-wrong'
+            code,body = 503,{'error':'read service unavailable'}
+    else:
+        assert not auth
+        code, body = {'/healthz':(200,{'status':'ok','service':'userio-native-server'}),
+                      '/readyz':(503,{'status':'unavailable','error':'dependencies_unavailable'}),
+                      '/v1/accounts':(404,{'error':'route_not_available'})}[path]
+        if path == '/readyz' and os.environ.get('FIXTURE_WRONG_READY'):
+            code = 200
 raw = json.dumps(body).encode()
 header = 'HTTP/1.1 %d fixture\\r\\nContent-Type: application/json\\r\\nCache-Control: no-store\\r\\nContent-Length: %d\\r\\nConnection: close\\r\\n\\r\\n' % (code,len(raw))
 sys.stdout.buffer.write(header.encode()+raw)
@@ -203,6 +257,9 @@ sys.stdout.buffer.write(header.encode()+raw)
     assert killed.returncode != 0, "forced termination is not graceful"
     failed = subprocess.run(cmd, env=dict(env, FIXTURE_WRONG_READY="1"), capture_output=True, timeout=15)
     assert failed.returncode != 0
+    for name in ("FIXTURE_WRONG_OWNER", "FIXTURE_WRONG_MCP"):
+        failed = subprocess.run(cmd, env=dict(env, **{name:"1"}), capture_output=True, timeout=15)
+        assert failed.returncode != 0, "configured smoke must reject wrong retained owner"
 
 
 def test_marker_gates_historical_manifest_context_and_source_hash_order(tmp_path):
