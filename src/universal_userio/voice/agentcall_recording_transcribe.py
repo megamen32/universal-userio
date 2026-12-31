@@ -25,17 +25,11 @@ from universal_userio.voice.agentcall_transcription_segments import recognized_s
 
 def write_bytes(path, payload):
     from agentcall_recording import archive_guard
-    temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
-    # Account for both the previous result and its atomic replacement.
-    with archive_guard(path.parent.parent,len(payload)):
-        try:
-            fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-            with os.fdopen(fd,'wb') as f:
-                f.write(payload);f.flush();os.fsync(f.fileno())
-            owner=path.parent.stat()
-            if os.geteuid()==0:os.chown(temporary,owner.st_uid,owner.st_gid)
-            os.replace(temporary,path)
-        finally:temporary.unlink(missing_ok=True)
+    from universal_userio.voice.agentcall_transcription_publication import transcription_artifact_writer
+    writer=transcription_artifact_writer()
+    # Existing archive lock accounts for both old and replacement artifact.
+    with archive_guard(path.parent.parent,0) as reserve:
+        _write_owned_bytes_locked(path,payload,reserve,writer)
 
 
 def write_json(path, data):
@@ -82,6 +76,16 @@ def _write_json_locked(path, data, reserve):
     from universal_userio.voice.agentcall_transcription_claim import transcription_job_writer
     writer=transcription_job_writer()
     payload=json.dumps(data,ensure_ascii=False,indent=2).encode()
+    _write_owned_bytes_locked(path,payload,reserve,writer)
+
+
+def _same_open_bytes(fd,payload):
+    view=memoryview(payload)
+    return all(os.pread(fd,min(65536,len(view)-offset),offset)==view[offset:offset+65536]
+               for offset in range(0,len(view),65536))
+
+
+def _write_owned_bytes_locked(path,payload,reserve,writer):
     reserve(len(payload))
     temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     fd=os.open(temporary,os.O_RDWR|os.O_CREAT|os.O_EXCL,0o600)
@@ -93,17 +97,17 @@ def _write_json_locked(path, data, reserve):
                 f.write(payload);f.flush();os.fsync(f.fileno())
             else:
                 got=writer(f,payload)
-                if type(got) is not int or got!=len(payload):raise ValueError('invalid transcription job write readback')
+                if type(got) is not int or got!=len(payload):raise ValueError('invalid transcription write readback')
             observed=os.fstat(f.fileno())
-            if observed.st_size!=len(payload) or os.pread(f.fileno(),len(payload),0)!=payload:
-                raise ValueError('invalid transcription job write readback')
+            if observed.st_size!=len(payload) or not _same_open_bytes(f.fileno(),payload):
+                raise ValueError('invalid transcription write readback')
             candidate=temporary.stat(follow_symlinks=False)
             if (candidate.st_dev,candidate.st_ino)!=(observed.st_dev,observed.st_ino):
-                raise ValueError('invalid transcription job temporary identity')
+                raise ValueError('invalid transcription temporary identity')
             os.replace(temporary,path)
             retained=path.stat(follow_symlinks=False)
-            if (retained.st_dev,retained.st_ino)!=(observed.st_dev,observed.st_ino) or path.read_bytes()!=payload:
-                raise ValueError('invalid transcription job retained readback')
+            if (retained.st_dev,retained.st_ino)!=(observed.st_dev,observed.st_ino) or not _same_open_bytes(f.fileno(),payload):
+                raise ValueError('invalid transcription retained readback')
             directory_fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
             try:os.fsync(directory_fd)
             finally:os.close(directory_fd)
@@ -345,7 +349,8 @@ def transcribe_manifest(value, *, transcribe=None, timeline_revision=False):
     result['timelineStatus']='UNAVAILABLE' if any(s.get('timingSource')!='provider_segment'
         for track in result['tracks'].values() for s in track['segments']) else 'AVAILABLE'
     result['timingGranularity']='provider speech segments; not individual words'
-    write_json(output,result)
+    # Terminal JSON is the durable completion marker. Publish the exact
+    # derived artifacts first; an interruption leaves PROCESSING on disk.
     text=[]
     for role in ('caller','assistant'):
         text.append(result['tracks'][role]['label']+':')
@@ -353,6 +358,7 @@ def transcribe_manifest(value, *, transcribe=None, timeline_revision=False):
         text.append('')
     write_bytes(path.parent/('transcript'+suffix+'.txt'),'\n'.join(text).encode())
     write_timeline(path.parent,result,suffix)
+    write_json(output,result)
     finish_job(claim,result)
     return result
 

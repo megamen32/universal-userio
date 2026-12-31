@@ -69,3 +69,16 @@ fn wrong_empty_capacity_mode_and_links_refuse_without_write() {
     assert_eq!(file.metadata().unwrap().len(), 0);
     assert!(write_manifest(&File::open(&dir.0).unwrap(), b"data").is_err());
 }
+
+#[test]
+fn actual_artifact_can_exceed_manifest_cap_and_is_exact() {
+    let dir = SyntheticDir::new();
+    let mut file = dir.create("artifact.tmp", 0o600);
+    let bytes = vec![b'x'; MAX_MANIFEST_BYTES + 70000];
+    assert!(write_manifest(&file, &bytes).is_err());
+    assert_eq!(write_artifact(&file, &bytes).unwrap(), bytes.len() as u64);
+    assert!(write_artifact(&file, b"wrong").is_err());
+    let mut observed = Vec::new();
+    file.read_to_end(&mut observed).unwrap();
+    assert_eq!(observed, bytes);
+}

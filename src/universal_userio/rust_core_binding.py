@@ -344,6 +344,12 @@ def native_sms_text_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_archive_artifact_writer_for(evaluate):
+    """Fixed local same-open transcription artifact effect under archive quota."""
+    selected = _native_companion_for(evaluate, "archive_artifact_write")
+    return selected[1] if selected is not None else None
+
+
 def native_archive_manifest_writer_for(evaluate):
     """Fixed local same-open manifest temp write under original quota guard."""
     selected = _native_companion_for(evaluate, "archive_manifest_write")

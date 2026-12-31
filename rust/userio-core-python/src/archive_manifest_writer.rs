@@ -27,7 +27,23 @@ fn exclusive_private(metadata: &Metadata, size: u64) -> bool {
 }
 
 pub(crate) fn write_manifest(file: &File, payload: &[u8]) -> io::Result<u64> {
-    if payload.is_empty() || payload.len() > MAX_MANIFEST_BYTES {
+    write_exclusive(file, payload, MAX_MANIFEST_BYTES as u64, false, false)
+}
+
+/// Existing transcription archive has a 5GiB quota, not the tiny manifest
+/// shape. The caller must retain the actual archive lock and quota reservation.
+pub(crate) fn write_artifact(file: &File, payload: &[u8]) -> io::Result<u64> {
+    write_exclusive(file, payload, 5 * 1024u64.pow(3), true, true)
+}
+
+fn write_exclusive(
+    file: &File,
+    payload: &[u8],
+    limit: u64,
+    allow_empty: bool,
+    verify_bytes: bool,
+) -> io::Result<u64> {
+    if (!allow_empty && payload.is_empty()) || payload.len() as u64 > limit {
         return Err(invalid());
     }
     let before = file.metadata()?;
@@ -43,6 +59,16 @@ pub(crate) fn write_manifest(file: &File, payload: &[u8]) -> io::Result<u64> {
         || before.ino() != after.ino()
     {
         return Err(invalid());
+    }
+    if verify_bytes {
+        let mut buffer = [0u8; 65536];
+        for (index, chunk) in payload.chunks(buffer.len()).enumerate() {
+            let observed = &mut buffer[..chunk.len()];
+            file.read_exact_at(observed, (index as u64) * 65536)?;
+            if &*observed != chunk {
+                return Err(invalid());
+            }
+        }
     }
     Ok(size)
 }
