@@ -154,6 +154,10 @@ _LEGACY_FAULTS = {
     "search requires query, conversation_id or message_id": ToolValidationError(
         "arguments", "search requires at least one selector", allowed=("query", "conversation_id", "message_id")),
     "conversation_ids must be a list": ToolValidationError("conversation_ids", "a list of conversation IDs"),
+    "ignored_chats must contain non-empty chat ids": ToolValidationError(
+        "ignored_chats", "an array of non-empty chat IDs"),
+    "ignored_chats must be an array of at most 100 chat ids": ToolValidationError(
+        "ignored_chats", "an array of at most 100 chat IDs"),
     "invalid offset": ToolValidationError("offset", "a non-negative integer"),
     "invalid limit": ToolValidationError("limit", "an integer from 1 to 100"),
     "history pagination requires channel=telegram": ToolValidationError(
