@@ -306,6 +306,78 @@ fn index_exists(db: &Connection, index: &Index) -> Result<bool, OrdinaryMessageB
     Ok(true)
 }
 
+// Per-object stages retain the exact DDL and validators of the grouped
+// helper. The caller owns rollback/commit and chooses the actual legacy
+// order; these stages do not assert completion of any larger schema phase.
+fn stage_one_table(
+    tx: &Transaction<'_>,
+    table: &Table,
+) -> Result<OrdinaryMessageBaseOutcome, OrdinaryMessageBaseError> {
+    require_isolated(tx)?;
+    let exists = table_exists(tx, table)?;
+    if !exists {
+        tx.execute_batch(table.ddl)?;
+    }
+    if !table_exists(tx, table)? {
+        return Err(OrdinaryMessageBaseError::IncompatibleObject(table.name));
+    }
+    Ok(OrdinaryMessageBaseOutcome {
+        tables_created: usize::from(!exists),
+        indexes_created: 0,
+    })
+}
+
+pub(crate) fn stage_conversations_base(
+    tx: &Transaction<'_>,
+) -> Result<OrdinaryMessageBaseOutcome, OrdinaryMessageBaseError> {
+    stage_one_table(tx, &TABLES[0])
+}
+
+pub(crate) fn stage_messages_base(
+    tx: &Transaction<'_>,
+) -> Result<OrdinaryMessageBaseOutcome, OrdinaryMessageBaseError> {
+    stage_one_table(tx, &TABLES[1])
+}
+
+/// The two adjacent legacy indexes follow the poll observation table,
+/// rather than immediately following messages in the full legacy schema.
+pub(crate) fn stage_message_base_indexes(
+    tx: &Transaction<'_>,
+) -> Result<OrdinaryMessageBaseOutcome, OrdinaryMessageBaseError> {
+    require_isolated(tx)?;
+    if !table_exists(tx, &TABLES[1])? {
+        return Err(OrdinaryMessageBaseError::IncompatibleObject(TABLES[1].name));
+    }
+    // Preserve the existing all-index preflight: neither index is created
+    // if the other already conflicts. Caller owns the transaction.
+    let indexes = INDEXES
+        .iter()
+        .map(|index| index_exists(tx, index))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut indexes_created = 0;
+    for (index, exists) in INDEXES.iter().zip(indexes) {
+        if !exists {
+            tx.execute_batch(index.ddl)?;
+            indexes_created += 1;
+        }
+    }
+    for index in INDEXES {
+        if !index_exists(tx, index)? {
+            return Err(OrdinaryMessageBaseError::IncompatibleObject(index.name));
+        }
+    }
+    Ok(OrdinaryMessageBaseOutcome {
+        tables_created: 0,
+        indexes_created,
+    })
+}
+
+pub(crate) fn stage_message_attachments_base(
+    tx: &Transaction<'_>,
+) -> Result<OrdinaryMessageBaseOutcome, OrdinaryMessageBaseError> {
+    stage_one_table(tx, &TABLES[2])
+}
+
 // All existing shapes are checked before any creation. The caller owns
 // rollback/commit. This stage never advances a schema marker or opens storage.
 pub(crate) fn stage_ordinary_message_base(
