@@ -191,6 +191,48 @@ class HostedWorkflowTest(unittest.TestCase):
             self.hosted.media_receipt(b'unsanitized\n' + json.dumps(good).encode())
 
 
+class NativeCoreImageTest(unittest.TestCase):
+    def test_exact_native_wheel_is_packaged_and_checked_before_media(self):
+        repo = ROOT.parents[2]
+        docker = (ROOT / 'Dockerfile').read_text()
+        build = (ROOT / 'build_image.sh').read_text()
+        workflow = (repo / '.github/workflows/isolated-matrix-media.yml').read_text()
+        scenario = (ROOT / 'run.py').read_text()
+        for required in ('--target native-core-wheel', 'org.opencontainers.image.revision',
+                         '/out/userio-wheel/.', '--build-context qa-native-wheel='):
+            self.assertIn(required, build)
+        self.assertIn('tests/manual/isolated_matrix_media/build_image.sh', workflow)
+        self.assertIn('COPY --from=qa-native-wheel / /tmp/userio-wheel/', docker)
+        self.assertIn('pip install --no-deps --no-cache-dir /tmp/userio-wheel/*.whl', docker)
+        self.assertIn('scripts/check_installed_native_core.py', docker)
+        self.assertIn('python -I /opt/qa/check_installed_native_core.py', docker)
+        self.assertNotIn('USERIO_CORE_READ_VALIDATION', docker + build + scenario)
+        self.assertLess(scenario.index("progress.record('not_attempted')"),
+                        scenario.index('require_native_core(sys.executable'))
+        self.assertLess(scenario.index('require_native_core(sys.executable'),
+                        scenario.index("progress.enter('service_readiness')"))
+
+    def test_clean_interpreter_without_actual_abi_is_refused_before_admission(self):
+        import os
+        import runpy
+        import tempfile
+        import venv
+        preflight = runpy.run_path(str(ROOT / 'native_core_preflight.py'))
+        diagnostic = runpy.run_path(str(ROOT / 'qa_diagnostic.py'))
+        with tempfile.TemporaryDirectory() as root:
+            venv.EnvBuilder(with_pip=False).create(root)
+            executable = Path(root) / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+            checker = ROOT.parents[2] / 'scripts/check_installed_native_core.py'
+            with self.assertRaises(RuntimeError) as raised:
+                preflight['require_native_core'](executable, checker)
+        self.assertEqual(raised.exception.args, ('qa_native_core_unavailable',))
+        receipt = diagnostic['failure'](raised.exception, 'native_core_preflight', 'not_attempted')
+        self.assertEqual(receipt['phase'], 'native_core_preflight')
+        self.assertEqual(receipt['failure_code'], 'qa_native_core_unavailable')
+        self.assertFalse(receipt['start_attempted'])
+        self.assertEqual(receipt['admission'], 'not_attempted')
+
+
 class ConstraintsTest(unittest.TestCase):
     def test_extras_removed_only_from_exact_pins_and_markers_preserved(self):
         module_spec = importlib.util.spec_from_file_location('qa_constraints', ROOT / 'constraints.py')

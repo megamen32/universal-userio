@@ -7,6 +7,16 @@ on:
       - 'tests/manual/isolated_matrix_media/**'
       - 'tests/test_isolated_matrix_media.py'
       - 'deploy/containers/requirements.txt'
+      - 'Dockerfile'
+      - 'pyproject.toml'
+      - 'setup.cfg'
+      - 'MANIFEST.in'
+      - 'rust/userio-core/**'
+      - 'rust/userio-core-python/**'
+      - 'rust/userio-provider-http/**'
+      - 'scripts/check_installed_native_core.py'
+      - 'src/universal_userio/connector_contract.py'
+      - 'src/universal_userio/rust_core_binding.py'
       - 'src/universal_userio/matrix_calls.py'
       - 'src/universal_userio/matrix_call_worker.py'
       - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
@@ -43,8 +53,7 @@ jobs:
           mkdir -m 0700 "$RUNNER_TEMP/matrix-qa-image"
           source="$(git rev-parse HEAD)"
           tree="$(git rev-parse HEAD^{tree})"
-          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$source" \
-            -f tests/manual/isolated_matrix_media/Dockerfile -t userio-matrix-media-qa:local .
+          bash tests/manual/isolated_matrix_media/build_image.sh
           image="$(docker image inspect --format '{{.Id}}' userio-matrix-media-qa:local)"
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$source"
