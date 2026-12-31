@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use userio_native_server::{InFlightRequests, Reply};
-use userio_read_store::{NativeConfiguredMetadataTransport, NativeReadReply, NativeWebSessionReply};
+use userio_read_store::{NativeConfiguredMetadataTransport, NativeReadReply, NativeWebSessionReply, NativePhoneAudioReply};
 
 #[path = "receiver_finally.rs"]
 mod receiver_finally;
@@ -158,6 +158,37 @@ fn raw_web_session_response(reply:NativeWebSessionReply)->Vec<u8> {
     }
 }
 
+fn write_phone_audio_reply(mut reply:NativePhoneAudioReply,stream:&mut TcpStream){
+    let Some(deadline)=Instant::now().checked_add(Duration::from_secs(2)) else{return;};
+    let mut write=|bytes:&[u8]|receiver_write_deadline::write_response_before(bytes,deadline,Instant::now,|part,remaining|{
+        stream.set_write_timeout(Some(remaining))?;stream.write(part)
+    });
+    match &mut reply{
+        NativePhoneAudioReply::Json{reply,unsatisfied_size:Some(size)} if reply.status==416=>{
+            let body=reply.body.to_string();
+            let response=format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Range: bytes */{size}\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+            let _=write(response.as_bytes());
+        }
+        NativePhoneAudioReply::Json{reply,..}=>{
+            let response=raw_response(Reply{status:reply.status,body:reply.body.clone()},false);
+            let _=write(&response);
+        }
+        NativePhoneAudioReply::Stream(audio)=>{
+            let reason=if audio.status()==206{"Partial Content"}else{"OK"};
+            let range=audio.content_range().map(|value|format!("Content-Range: {value}\r\n")).unwrap_or_default();
+            let head=format!("HTTP/1.1 {} {reason}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nCache-Control: private, no-store\r\nContent-Disposition: inline; filename=\"{}.wav\"\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{range}\r\n",audio.status(),audio.content_length(),audio.track());
+            if write(head.as_bytes()).is_err(){return;}
+            let mut chunk=[0u8;65536];
+            while !STOP.load(Ordering::Relaxed)&&Instant::now()<deadline{
+                match audio.read_next(&mut chunk){
+                    Ok(0)|Err(_)=>return,
+                    Ok(n)=>{if write(&chunk[..n]).is_err(){return;}}
+                }
+            }
+        }
+    }
+}
+
 fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream) {
     if stream.set_nonblocking(false).is_err() {
         return;
@@ -167,7 +198,11 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
             if STOP.load(Ordering::Relaxed) {
                 return;
             }
-            if request.method()=="POST" && request.raw_target()=="/auth/session" {
+            if request.method()=="GET" && NativeConfiguredMetadataTransport::is_phone_audio_target(request.raw_target()){
+                let reply=runtime.serve_phone_audio_received(request);
+                write_phone_audio_reply(reply,&mut stream);
+                return;
+            } else if request.method()=="POST" && request.raw_target()=="/auth/session" {
                 raw_web_session_response(runtime.serve_web_session_received(request))
             } else if (request.method()=="GET" && request.raw_target().split_once('?').map_or(request.raw_target(),|(path,_)|path)=="/login")
                 || (request.method()=="POST" && request.raw_target()=="/auth/logout") {

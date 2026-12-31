@@ -374,7 +374,8 @@ pub(crate) fn serve_direct_phone_audio(store:&ReadStore,writer:&mut Connection,p
     let prepared=prepare_v1_stream(&tx,&owner,&cid,&live,track,range).map_err(|error|match error{
         AudioStreamError::Unavailable=>unavailable(),
         AudioStreamError::Unsatisfiable(size)=>(NativeReadReply{status:416,body:json!({"error":"unsatisfiable range"})},Some(size)),
-    })?;
+    });
+    if matches!(&prepared,Err((reply,None)) if reply.status==503){return prepared;}
     same_writer_expiring_owner_get_credential(&tx,policy,headers,path,clock()?,&expected).map_err(|r|(r,None))?;
     download(&tx)?;tx.commit().map_err(|_|unavailable())?;
     if credential(clock()?)?!=expected{return Err(unavailable());}
@@ -383,7 +384,7 @@ pub(crate) fn serve_direct_phone_audio(store:&ReadStore,writer:&mut Connection,p
     if observed!=current{return Err(unavailable());}
     let readback=store.connection.query_row("SELECT sender,body,direction,received_at FROM messages WHERE user_id=?1 AND conversation_id=?2 AND source='phone' AND message_id=?3 AND deleted_at IS NULL",rusqlite::params![owner.user_id(),current.id,message],|row|Ok(json!({"source":"phone","message_id":message,"sender":row.get::<_,String>(0)?,"body":row.get::<_,String>(1)?,"direction":row.get::<_,String>(2)?,"received_at":row.get::<_,f64>(3)?}))).map_err(|_|unavailable())?;
     if readback!=live{return Err(unavailable());}
-    Ok(prepared)
+    prepared
 }
 /// Exact legacy HTTP DELETE only (no implicit deletion during GET or POST).
 pub(crate) fn direct_delete_draft_id(raw:&str)->Option<&str>{
