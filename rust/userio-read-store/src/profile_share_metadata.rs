@@ -56,6 +56,68 @@ impl ProfileShareProjection {
 }
 
 impl ReadStore {
+    /// Actual primary MCP full personal profile metadata, not the narrower
+    /// HTTP incoming-only projection below. The caller must retain matching
+    /// verified full-personal receipts and their same read-only snapshot.
+    pub(crate) fn owner_primary_profile_shares_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> rusqlite::Result<Value> {
+        if !std::ptr::eq(&self.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || !self.connection.is_readonly("main")?
+            || !snapshot.query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))?
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        // Exact existing legacy ProfileSharing initializer's table. Never
+        // create it from a read request or select unverified peers/identity.
+        const LEGACY: &str = "CREATE TABLE profile_shares
+            (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, grantee_id TEXT NOT NULL,
+             account_ref TEXT NOT NULL, folder_id INTEGER NOT NULL, peers TEXT NOT NULL,
+             created_at REAL NOT NULL, revoked_at REAL)";
+        let definition: String = snapshot.query_row(
+            "SELECT sql FROM main.sqlite_schema WHERE name='profile_shares' COLLATE BINARY
+             AND type='table' COLLATE BINARY AND tbl_name='profile_shares' COLLATE BINARY",
+            [],
+            |row| row.get(0),
+        )?;
+        let normalized = |sql: &str| {
+            sql.chars()
+                .filter(|ch| !ch.is_ascii_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase()
+        };
+        if normalized(&definition) != normalized(LEGACY) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        // Exact MCP list: all incoming/outgoing grants of this profile,
+        // including revoked; no peer list, credential, or grant activation.
+        let mut statement = snapshot.prepare(
+            "SELECT id,owner_id,grantee_id,account_ref,folder_id,revoked_at
+             FROM main.profile_shares
+             WHERE owner_id=?1 COLLATE BINARY OR grantee_id=?1 COLLATE BINARY
+             ORDER BY created_at",
+        )?;
+        let rows = statement.query_map([owner.user_id()], |row| {
+            let revoked: Option<f64> = row.get(5)?;
+            if revoked.is_some_and(|value| !value.is_finite()) {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            Ok(json!({
+                "id":row.get::<_, String>(0)?,
+                "owner_id":row.get::<_, String>(1)?,
+                "grantee_id":row.get::<_, String>(2)?,
+                "account_ref":row.get::<_, String>(3)?,
+                "folder_id":row.get::<_, i64>(4)?,
+                "revoked_at":revoked,
+            }))
+        })?;
+        let shares = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!({"ok":true,"shares":shares}))
+    }
+
     fn profile_share_metadata(
         &self,
         method: &str,

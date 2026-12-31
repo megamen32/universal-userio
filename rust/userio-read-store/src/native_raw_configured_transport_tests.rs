@@ -2426,3 +2426,87 @@ fn configured_workspace_claim_log_get_uses_verified_owner_and_exact_legacy_body(
     drop(transport);
     assert_eq!(fs::read(path).unwrap(),before);
 }
+
+#[test]
+fn actual_primary_profile_share_list_preserves_full_profile_metadata_scope() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.profile_share.list","arguments":{"user_id":"fictional-configured-owner"}}});
+    let before = fs::read(&path).unwrap();
+    // Legacy lazily creates these tables; the readonly receiver never creates.
+    let absent = primary_request(&transport, good, &call, true);
+    assert_eq!(absent.status, 503);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE profile_shares
+        (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, grantee_id TEXT NOT NULL,
+         account_ref TEXT NOT NULL, folder_id INTEGER NOT NULL, peers TEXT NOT NULL,
+         created_at REAL NOT NULL, revoked_at REAL);
+        INSERT INTO profile_shares VALUES
+        ('incoming','third','fictional-other-owner','telegram:1',2,'never-return-incoming-peers',1,NULL),
+        ('outgoing-revoked','fictional-other-owner','third','telegram:2',3,'never-return-revoked-peers',2,3),
+        ('foreign','fictional-configured-owner','third','telegram:3',4,'never-return-foreign-peers',3,NULL),
+        ('case-mismatch','FICTIONAL-OTHER-OWNER','third','telegram:4',5,'never-return-case-peers',4,NULL);").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call, true);
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body["result"]["structuredContent"],
+        json!({
+            "ok":true,"shares":[
+                {"id":"incoming","owner_id":"third","grantee_id":"fictional-other-owner",
+                "account_ref":"telegram:1","folder_id":2,"revoked_at":null},
+                {"id":"outgoing-revoked","owner_id":"fictional-other-owner","grantee_id":"third",
+                "account_ref":"telegram:2","folder_id":3,"revoked_at":3.0}
+            ],"warnings":["field user_id is unknown and was ignored; known: "]
+        })
+    );
+    assert!(!reply.body.to_string().contains("never-return"));
+    // Legacy full-profile metadata list is independent of the read capability;
+    // this principal may read only their own grant metadata, no peer contents.
+    let own_disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\nSec-Fetch-Site: same-origin\r\n",
+        &call,
+        true,
+    );
+    assert_eq!(own_disabled.status, 200);
+    assert_eq!(
+        own_disabled.body["result"]["structuredContent"]["shares"],
+        json!([
+            {"id":"foreign","owner_id":"fictional-configured-owner","grantee_id":"third",
+            "account_ref":"telegram:3","folder_id":4,"revoked_at":null}
+        ])
+    );
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &call, false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    // A changed schema cannot be used to reinterpret owner/grantee equality.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "ALTER TABLE profile_shares RENAME TO old_shares;
+       CREATE TABLE profile_shares (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL COLLATE NOCASE,
+         grantee_id TEXT NOT NULL, account_ref TEXT NOT NULL, folder_id INTEGER NOT NULL,
+         peers TEXT NOT NULL, created_at REAL NOT NULL, revoked_at REAL);
+       INSERT INTO profile_shares SELECT * FROM old_shares;",
+    )
+    .unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let changed = primary_request(&transport, good, &call, true);
+    assert_eq!(changed.status, 503);
+    assert!(changed.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}

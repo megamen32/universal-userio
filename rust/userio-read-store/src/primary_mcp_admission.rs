@@ -51,6 +51,7 @@ enum PrimaryReadTool {
     WorkspacePoll,
     UnreadResource,
     RecentConversationsResource,
+    ProfileShareList,
 }
 
 impl PrimaryReadTool {
@@ -76,6 +77,7 @@ impl PrimaryReadTool {
             Some("userio.workspace.policy.chats.list") => Ok(Self::WorkspacePolicyChatsList),
             Some("userio.inbox.list_new") => Ok(Self::StoredInbox),
             Some("userio.workspace.poll") => Ok(Self::WorkspacePoll),
+            Some("userio.profile_share.list") => Ok(Self::ProfileShareList),
             _ => Err(forbidden()),
         }
     }
@@ -91,6 +93,7 @@ impl PrimaryReadTool {
             Self::WorkspacePolicyChatsList => "userio.workspace.policy.chats.list",
             Self::StoredInbox => "userio.inbox.list_new",
             Self::WorkspacePoll => "userio.workspace.poll",
+            Self::ProfileShareList => "userio.profile_share.list",
             Self::UnreadResource | Self::RecentConversationsResource => "resources/read",
         }
     }
@@ -108,7 +111,7 @@ impl PrimaryReadTool {
     // choose an owner or widen the selected stored adapter scope.
     fn known_arguments(self) -> &'static str {
         match self {
-            Self::Triage | Self::WorkspaceExclusionsList | Self::WorkspacePolicyGet => "",
+            Self::Triage | Self::WorkspaceExclusionsList | Self::WorkspacePolicyGet | Self::ProfileShareList => "",
             Self::WorkspaceClaimLog => "event_seq",
             Self::WorkspacePolicyEvaluate => "conversation_id",
             Self::WorkspacePolicyChatsList => "source, account_ref, peer_id, conversation_kind, action, query, limit, offset",
@@ -288,8 +291,14 @@ fn read_primary_body(
         let owner =
             AdmittedOwner::from_admission(inner.metadata().owner_id()).ok_or_else(unavailable)?;
         let read = read_gate(&snapshot, owner.user_id())?;
-        let body = if read {
+        // The existing profile-sharing dispatch checks the full profile
+        // before the general read-capability branch and exposes only its
+        // grant metadata. All other reads retain the existing preference gate.
+        let body = if read || matches!(tool, PrimaryReadTool::ProfileShareList) {
             match tool {
+                PrimaryReadTool::ProfileShareList => store
+                    .owner_primary_profile_shares_in_snapshot(&owner, &snapshot)
+                    .map_err(|_| unavailable())?,
                 PrimaryReadTool::Triage => {
                     let settings = store
                         .owner_workspace_triage_settings_in_snapshot(
@@ -726,7 +735,8 @@ impl NativeReadRuntimeHandle {
             (
                 PrimaryReadTool::Triage
                 | PrimaryReadTool::WorkspaceExclusionsList
-                | PrimaryReadTool::WorkspacePolicyGet,
+                | PrimaryReadTool::WorkspacePolicyGet
+                | PrimaryReadTool::ProfileShareList,
                 Some(args),
             ) if args.is_empty() => (),
             (PrimaryReadTool::WorkspaceClaimLog, Some(args))
