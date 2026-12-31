@@ -128,6 +128,17 @@ fn read_leaf(root: File, path: &Path) -> Result<GmailAccountListCustody, Custody
     })
 }
 impl GmailAccountListCustody {
+    pub(super) fn contains_selected_alias(
+        &self,
+        alias: &userio_core::gmail_role_aliases::GmailAlias,
+    ) -> Result<bool, CustodyError> {
+        self.recheck()?;
+        Ok(self
+            .aliases
+            .ordered()
+            .iter()
+            .any(|selected| selected == alias))
+    }
     pub(super) fn select_fixed() -> Result<Self, CustodyError> {
         let root =
             open_path_at(libc::AT_FDCWD, c"/", true).map_err(|_| CustodyError::Unavailable)?;

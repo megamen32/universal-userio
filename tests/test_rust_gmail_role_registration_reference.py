@@ -28,3 +28,35 @@ def test_registered_category_exact_fixed_owner_and_alias_only():
     assert "HIMALAYA_READ_EXECUTABLE" in role and "USERIO_GMAIL_ACCOUNTS_FILE" in role
     custody=(ROOT/"rust/userio-native-server/src/gmail_account_list_custody.rs").read_text()
     assert "libc::O_NOFOLLOW" in custody and "m.nlink() == 1" in custody and "parse_alias_file(&bytes)" in custody
+
+def test_fixed_mailbox_metadata_source_retained_alias_and_no_toml_read():
+    source=(ROOT/"rust/userio-native-server/src/gmail_mailbox_config_custody.rs").read_text()
+    binding=(ROOT/"rust/userio-native-server/src/backend_process_config_custody.rs").read_text()
+    assert all(f'c"{part}"' in source for part in ["home","roomhacker",".config","himalaya","config.toml"])
+    assert "m.nlink() == 1" in source and "MAX_TOML_BYTES" in source
+    assert "open_path_at" in source and "symlink_metadata" in source and "result.recheck()?" in source
+    assert "read_to_end(" not in source and "read_to_string(" not in source
+    assert binding.count("contains_selected_alias(alias)?") == 2
+    assert "GmailMailboxConfigCustody::select_fixed(alias.clone())" in binding
+
+def test_selected_mailbox_legacy_email_precedence_and_no_password_export(tmp_path):
+    import sys
+    if sys.version_info[:2] < (3,11):
+        # The exact legacy implementation uses tomli fallback on Python3.10.
+        import importlib.util
+        if importlib.util.find_spec("tomli") is None:
+            import pytest
+            pytest.skip("legacy TOML fallback not installed")
+    tree=ast.parse((ROOT/"src/universal_userio/channels/gmail.py").read_text())
+    fn=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="himalaya_mailbox_addresses")
+    from email.utils import parseaddr
+    ns={"Path":Path,"parseaddr":parseaddr,"re":re}
+    exec(compile(ast.Module(body=[fn],type_ignores=[]),"<legacy>","exec"),ns)
+    f=tmp_path/"fictional.toml"
+    f.write_text("[accounts.fixture]\nemail=' fixture@example.invalid '\n[accounts.fixture.imap.sasl.plain]\nusername='fallback@example.invalid'\npassword='fictional'\n[accounts.other]\nemail='other@example.invalid'\n")
+    assert ns["himalaya_mailbox_addresses"](f,("fixture","missing"))=={"fixture":"fixture@example.invalid","missing":""}
+    source=(ROOT/"rust/userio-native-server/src/gmail_mailbox_identity.rs").read_text()
+    assert "toml::de::Deserializer::parse" in source and "IgnoredAny" in source
+    assert "canonical_sender_address(trimmed)" in source
+    assert "O_NOFOLLOW" in source and "MAX_TOML_BYTES" in source
+    assert "Command::" not in source and ".spawn(" not in source

@@ -353,7 +353,10 @@ def test_linked_lock_preserves_both_existing_dependency_graphs():
 
     native = records("rust/userio-native-server/Cargo.lock")
     store = records("rust/userio-read-store/Cargo.lock")
-    assert all(native[key] == package for key, package in store.items())
+    for key, package in store.items():
+        if key[:2] == ("hashlink", "0.10.0"):
+            package = package.replace(' "hashbrown",', ' "hashbrown 0.15.5",')
+        assert native[key] == package
     server = next(package for key, package in native.items()
                   if key[0] == "userio-native-server")
     assert '"userio-read-store"' in server
@@ -435,3 +438,10 @@ def test_read_store_provider_features_are_separate_and_default_off():
         assert f'{feature} = ["userio-read-store/{feature}"]' in native
     assert 'userio-provider-http = { path = "../userio-provider-http", optional = true }' in store
     assert not re.search(r'^default\s*=',store,re.M) and not re.search(r'^default\s*=',native,re.M)
+
+def test_optional_mailbox_toml_pinned_and_default_off():
+    manifest=(ROOT/"rust/userio-native-server/Cargo.toml").read_text()
+    lock=(ROOT/"rust/userio-native-server/Cargo.lock").read_text()
+    assert 'gmail-mailbox-config = ["dep:toml"]' in manifest
+    assert 'toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }' in manifest
+    assert 'name = "toml"\nversion = "1.2.3+spec-1.1.0"' in lock

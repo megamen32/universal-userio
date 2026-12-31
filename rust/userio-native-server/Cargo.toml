@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [features]
+gmail-mailbox-config = ["dep:toml"]
 semantic-provider-endpoint = ["userio-read-store/semantic-provider-endpoint"]
 sms-native-provider-config = ["userio-read-store/sms-native-provider-config"]
 sms-native-history-provider = ["dep:userio-provider-http", "dep:subtle"]
@@ -17,6 +18,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 subtle = { version = "=2.6.1", optional = true }
 tiny_http = "=0.12.2"
+toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }
 userio-core = { path = "../userio-core" }
 userio-read-store = { path = "../userio-read-store" }
 userio-provider-http = { path = "../userio-provider-http", optional = true }

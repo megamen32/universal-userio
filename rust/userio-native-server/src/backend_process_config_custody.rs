@@ -15,6 +15,8 @@ use std::{
 mod backend_process_topology;
 #[path = "gmail_account_list_custody.rs"]
 mod gmail_account_list_custody;
+#[path = "gmail_mailbox_config_custody.rs"]
+mod gmail_mailbox_config_custody;
 #[path = "gmail_role_selection.rs"]
 mod gmail_role_selection;
 #[cfg(feature = "sms-native-history-provider")]
@@ -213,6 +215,69 @@ struct ProtectedGmailAliasSelection<'a> {
     role: gmail_role_selection::SelectedGmailRole,
     list: gmail_account_list_custody::GmailAccountListCustody,
     protected: &'a ProtectedBackendRoleSpecs,
+}
+struct ProtectedGmailMailboxSelection<'a, 'p> {
+    aliases: &'a ProtectedGmailAliasSelection<'p>,
+    metadata: gmail_mailbox_config_custody::GmailMailboxConfigCustody,
+    selected_alias: userio_core::gmail_role_aliases::GmailAlias,
+}
+#[cfg(feature = "gmail-mailbox-config")]
+struct ProtectedGmailMailboxIdentity<'a, 'p> {
+    protected: ProtectedGmailMailboxSelection<'a, 'p>,
+    identity: gmail_mailbox_config_custody::MailboxIdentity,
+}
+#[cfg(feature = "gmail-mailbox-config")]
+impl<'a, 'p> ProtectedGmailMailboxSelection<'a, 'p> {
+    fn read_selected_mailbox_identity(
+        self,
+    ) -> Result<ProtectedGmailMailboxIdentity<'a, 'p>, CustodyError> {
+        self.aliases.protected.metadata.recheck()?;
+        if !self
+            .aliases
+            .list
+            .contains_selected_alias(&self.selected_alias)?
+        {
+            return Err(CustodyError::Changed);
+        }
+        let identity = self.metadata.read_selected_mailbox()?;
+        self.aliases.protected.metadata.recheck()?;
+        if !self
+            .aliases
+            .list
+            .contains_selected_alias(&self.selected_alias)?
+        {
+            return Err(CustodyError::Changed);
+        }
+        self.metadata.recheck()?;
+        Ok(ProtectedGmailMailboxIdentity {
+            protected: self,
+            identity,
+        })
+    }
+}
+
+impl<'p> ProtectedGmailAliasSelection<'p> {
+    fn observe_selected_mailbox_config<'a>(
+        &'a self,
+        alias: &userio_core::gmail_role_aliases::GmailAlias,
+    ) -> Result<ProtectedGmailMailboxSelection<'a, 'p>, CustodyError> {
+        self.protected.metadata.recheck()?;
+        if !self.list.contains_selected_alias(alias)? {
+            return Err(CustodyError::InvalidManifest);
+        }
+        let metadata =
+            gmail_mailbox_config_custody::GmailMailboxConfigCustody::select_fixed(alias.clone())?;
+        self.protected.metadata.recheck()?;
+        if !self.list.contains_selected_alias(alias)? {
+            return Err(CustodyError::Changed);
+        }
+        metadata.recheck()?;
+        Ok(ProtectedGmailMailboxSelection {
+            aliases: self,
+            metadata,
+            selected_alias: alias.clone(),
+        })
+    }
 }
 impl ProtectedBackendRoleSpecs {
     fn select_dormant_gmail_aliases(
