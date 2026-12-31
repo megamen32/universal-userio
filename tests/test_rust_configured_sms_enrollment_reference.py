@@ -60,3 +60,15 @@ def test_exact_fixed_legacy_sms_cursor_and_private_read_source():
     assert method.count("observe_cursor(&self.proof)") == 3
     assert "read_native_history(&observed.cursor, timezone)" in method
     assert "set_cursor(" not in source and "send_message(" not in source
+
+def test_actual_legacy_sms_failure_schedule_and_pending_sink_block():
+    tree=ast.parse((ROOT/"src/universal_userio/sms_ingress.py").read_text())
+    main=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="main")
+    delay=next(n.value for n in ast.walk(main) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="delay" for t in n.targets))
+    expression=compile(ast.Expression(delay),"<legacy-delay>","eval")
+    assert [eval(expression,{"interval":5.0,"failures":n}) for n in range(1,8)]==[5,5,8,16,32,60,60]
+    source=(ROOT/"rust/userio-read-store/src/configured_sms_worker_step.rs").read_text()
+    assert "read_current_history(timezone)" in source
+    assert "captured_without_sink()" in source and "MissingVerifiedWriterReceipt" in source
+    assert "self.failures = 0" not in source and "cursor_candidate(" not in source
+    assert "set_cursor(" not in source and "send_message(" not in source
