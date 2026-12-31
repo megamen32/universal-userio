@@ -35,3 +35,34 @@ def test_actual_telegram_passive_new_message_cursor_and_legacy_replay(tmp_path):
         assert "commit_passive_telegram" in source.read_text()
     finally:
         store.close()
+
+
+def test_actual_telegram_passive_read_watermark_and_gap_dedup(tmp_path):
+    from universal_userio.contracts import InboxMessage
+    store=SQLiteUserIOStore(tmp_path/"fictional-telegram-control.db")
+    try:
+        user=store.default_user_id; account="telegram:fixture"; other="telegram:other"
+        service=UserIOService(store,object(),object())
+        for a in (account,other):
+            store.register_account(account_id=a,provider="telegram",display_name=a,can_read=True,can_reply=False,credential_ref="fixture-ref",user_id=user)
+        for a,peer,id,direction in [(account,"88",10,"outgoing"),(account,"88",20,"outgoing"),(account,"88",5,"incoming"),(account,"99",9,"outgoing"),(other,"88",2,"outgoing")]:
+            service.receive(InboxMessage("telegram",f"{a}|{peer}:{id}",peer,"fixture",100.0+id,peer_id=peer,direction=direction),route_id="telegram",user_id=user,account_ref=a,passive=True)
+        store._connection.execute("UPDATE messages SET message_id='88:10' WHERE message_id=?",(account+"|88:10",));store._connection.commit()
+        entry={"user_id":user,"account_ref":account}
+        def event(kind,cursor,**data):
+            return ingest(service,entry,{"route_id":"telegram","account_id":account,"event":{"event_type":kind,"cursor":cursor,**data}},1730000000.0)
+        assert event("message_read","0001",inbox=False,peer_id=88,max_id=10)=={"account_id":account,"cursor":"0001"}
+        assert event("message_read","0002",inbox=False,peer_id=88,max_id=7)=={"account_id":account,"cursor":"0002"}
+        mark=store._connection.execute("SELECT message_id,provider_read FROM messages ORDER BY message_id").fetchall()
+        assert {r[0] for r in mark if r[1]}=={"88:10"}
+        state=store._connection.execute("SELECT inbox_max,outbox_max FROM telegram_read_state WHERE user_id=? AND account_ref=? AND peer_id='88'",(user,account)).fetchone()
+        assert tuple(state)==(0,10)
+        gap=event("gap_detected","0003")
+        assert gap=={"account_id":account,"cursor":"0003","peers":{"88":20,"99":9}}
+        assert event("gap_detected","0003")==gap
+        rows=store._connection.execute("SELECT kind,event_key,origin,received_at FROM telegram_passive_events").fetchall()
+        assert [tuple(r) for r in rows]==[("gap_detected","0003","incomplete",1730000000.0)]
+        source=ROOT/"rust/userio-read-store/src/configured_telegram_passive_control.rs"
+        assert source.is_file() and "stage_control" in source.read_text()
+    finally:
+        store.close()

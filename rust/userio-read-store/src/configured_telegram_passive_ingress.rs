@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use userio_core::telegram_passive_projection::{
-    newer_edit_observed, project_passive_incoming, PassiveTelegramIncoming,
+    newer_edit_observed, project_passive_control, project_passive_incoming, PassiveTelegramIncoming,
 };
 
 type Error = InboundWriteError;
@@ -476,6 +476,27 @@ fn stage_passive(
     phase.commit()?;
     Ok(staged)
 }
+#[path = "configured_telegram_passive_control.rs"]
+mod control;
+enum StagedReceipt {
+    Incoming(StagedPassive),
+    Control(control::StagedControl),
+}
+impl StagedReceipt {
+    fn verify(&self, db: &Connection) -> Result<(), Error> {
+        match self {
+            Self::Incoming(v) => v.verify(db),
+            Self::Control(v) => v.verify(db),
+        }
+    }
+    fn response(&self) -> Value {
+        match self {
+            Self::Incoming(v) => v.response(),
+            Self::Control(v) => v.response(),
+        }
+    }
+}
+
 #[cfg(all(unix, feature = "raw-http-transport"))]
 use crate::{
     auth_startup_config::SelectedAuthStartup,
@@ -512,16 +533,36 @@ pub(crate) fn commit_passive_telegram(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| Error::Scope)?
                 .as_secs_f64();
-            let projected = project_passive_incoming(body, at).map_err(|_| Error::Unsupported)?;
+            let control = project_passive_control(body).map_err(|_| Error::Unsupported)?;
+            let projected = if control.is_none() {
+                Some(project_passive_incoming(body, at).map_err(|_| Error::Unsupported)?)
+            } else {
+                None
+            };
             let (user, account) = auth
                 .checked_writer_scope(store, writer)
                 .map_err(|_| Error::Scope)?;
             let mut tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let staged = match stage_passive(&mut tx, user, account, &projected, at, |db| {
+            let guard = |db: &Connection| {
                 auth.checked_writer_scope(store, db)
                     .map(|_| ())
                     .map_err(|_| Error::Scope)
-            }) {
+            };
+            let result = if let Some(control) = control {
+                control::stage_control(&mut tx, user, account, control, at, guard)
+                    .map(StagedReceipt::Control)
+            } else {
+                stage_passive(
+                    &mut tx,
+                    user,
+                    account,
+                    projected.as_ref().ok_or(Error::Unsupported)?,
+                    at,
+                    guard,
+                )
+                .map(StagedReceipt::Incoming)
+            };
+            let staged = match result {
                 Ok(staged) => staged,
                 Err(error) => {
                     tx.rollback().map_err(|_| Error::Readback)?;

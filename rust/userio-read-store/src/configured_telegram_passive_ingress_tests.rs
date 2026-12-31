@@ -17,9 +17,9 @@ CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx IN
 CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));
 CREATE TABLE identities(user_id TEXT,source TEXT,external_id TEXT,identity_id TEXT,PRIMARY KEY(user_id,source,external_id));
 CREATE TABLE reply_rules(user_id TEXT,identity_id TEXT,source TEXT,route_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,identity_id,source));
-CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id TEXT,PRIMARY KEY(user_id,address));CREATE TABLE search_profiles(user_id TEXT,conversation_id TEXT,username TEXT,first_name TEXT,last_name TEXT,phone TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE telegram_read_state(user_id TEXT,account_ref TEXT,peer_id TEXT,inbox_max INTEGER,PRIMARY KEY(user_id,account_ref,peer_id)); "#).unwrap();
+CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id TEXT,PRIMARY KEY(user_id,address));CREATE TABLE search_profiles(user_id TEXT,conversation_id TEXT,username TEXT,first_name TEXT,last_name TEXT,phone TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE telegram_read_state(user_id TEXT,account_ref TEXT,peer_id TEXT,inbox_max INTEGER,outbox_max INTEGER NOT NULL DEFAULT 0,unread_count INTEGER,unread_observed_at REAL,PRIMARY KEY(user_id,account_ref,peer_id)); "#).unwrap();
     db.execute(
-        "INSERT INTO telegram_read_state VALUES('fixture-owner','telegram:fixture','88',17)",
+        "INSERT INTO telegram_read_state(user_id,account_ref,peer_id,inbox_max) VALUES('fixture-owner','telegram:fixture','88',17)",
         [],
     )
     .unwrap();
@@ -107,4 +107,104 @@ fn actual_passive_message_transaction_replay_and_newer_legacy_version_readback()
         .query_row("SELECT COUNT(*) FROM workspace_events", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 0);
+}
+
+#[test]
+fn actual_passive_control_outbox_watermark_and_gap_same_transaction() {
+    let mut db = fixture();
+    db.execute_batch("INSERT INTO conversations VALUES('fixture-owner','c','telegram','telegram:fixture','88','direct','telegram:telegram:fixture:88','88','telegram',NULL,'approve',0);
+        INSERT INTO conversations VALUES('fixture-owner','other','telegram','telegram:other','88','direct','telegram:telegram:other:88','88','telegram',NULL,'approve',0);
+        INSERT INTO messages VALUES('fixture-owner','telegram','88:10','c','88','out','outgoing',100.0,0,NULL,NULL,'','','',NULL,NULL);
+        INSERT INTO messages VALUES('fixture-owner','telegram','telegram:fixture|88:20','c','88','later','outgoing',101.0,0,NULL,NULL,'','','',NULL,NULL);
+        INSERT INTO messages VALUES('fixture-owner','telegram','telegram:fixture|88:5','c','88','in','incoming',102.0,0,NULL,NULL,'','','',NULL,NULL);
+        INSERT INTO messages VALUES('fixture-owner','telegram','telegram:other|88:2','other','88','foreign','outgoing',103.0,0,NULL,NULL,'','','',NULL,NULL);").unwrap();
+    let read = |max, cursor| {
+        project_passive_control(&json!({"route_id":"telegram","account_id":"telegram:fixture","event":{"event_type":"message_read","cursor":cursor,"inbox":false,"peer_id":88,"max_id":max}})).unwrap().unwrap()
+    };
+    let mut tx = db.transaction().unwrap();
+    assert!(control::stage_control(
+        &mut tx,
+        "fixture-owner",
+        "telegram:fixture",
+        read(10, "0001"),
+        1730000000.0,
+        |_| Err(Error::Scope)
+    )
+    .is_err());
+    let marked: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE provider_read=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(marked, 0);
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let first = control::stage_control(
+        &mut tx,
+        "fixture-owner",
+        "telegram:fixture",
+        read(10, "0001"),
+        1730000000.0,
+        |_| Ok(()),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    first.verify(&db).unwrap();
+    assert_eq!(
+        first.response(),
+        json!({"account_id":"telegram:fixture","cursor":"0001"})
+    );
+    let mut tx = db.transaction().unwrap();
+    let second = control::stage_control(
+        &mut tx,
+        "fixture-owner",
+        "telegram:fixture",
+        read(7, "0002"),
+        1730000001.0,
+        |_| Ok(()),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    second.verify(&db).unwrap();
+    let state:(i64,i64)=db.query_row("SELECT inbox_max,outbox_max FROM telegram_read_state WHERE user_id='fixture-owner' AND account_ref='telegram:fixture' AND peer_id='88'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(state, (17, 10));
+    let marked: String = db
+        .query_row(
+            "SELECT message_id FROM messages WHERE provider_read=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(marked, "88:10");
+    let gap = || {
+        project_passive_control(&json!({"route_id":"telegram","account_id":"telegram:fixture","event":{"event_type":"gap_detected","cursor":"0003"}})).unwrap().unwrap()
+    };
+    for at in [1730000002.0, 1730000003.0] {
+        let mut tx = db.transaction().unwrap();
+        let receipt = control::stage_control(
+            &mut tx,
+            "fixture-owner",
+            "telegram:fixture",
+            gap(),
+            at,
+            |_| Ok(()),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        receipt.verify(&db).unwrap();
+        assert_eq!(
+            receipt.response(),
+            json!({"account_id":"telegram:fixture","cursor":"0003","peers":{"88":20}})
+        );
+    }
+    let event: (String, f64) = db
+        .query_row(
+            "SELECT origin,received_at FROM telegram_passive_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(event, ("incomplete".into(), 1730000002.0));
 }

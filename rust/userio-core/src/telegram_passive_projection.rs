@@ -191,6 +191,55 @@ pub fn newer_edit_observed(
         incoming_edited_at: incoming_edit,
     }) == VersionObservation::NewerEditObserved
 }
+/// Control events from the exact existing passive connector envelope. The
+/// provider cursor is still an untrusted echo, not a local ACK or permission.
+pub enum PassiveTelegramControl {
+    OutboxRead {
+        account: String,
+        cursor: String,
+        peer: String,
+        maximum: Option<i64>,
+    },
+    GapDetected {
+        account: String,
+        cursor: String,
+    },
+}
+pub fn project_passive_control(payload: &Value) -> Result<Option<PassiveTelegramControl>, ()> {
+    if payload.get("event").is_none() {
+        return Ok(None);
+    }
+    let event = telegram_native_event::decode(payload).map_err(|_| ())?;
+    match event.kind {
+        EventShape::OutboxRead { peer_id, max_id } => {
+            let peer = scalar(peer_id)?;
+            if !event.claimed_account.starts_with("telegram:")
+                || !peer
+                    .parse::<i64>()
+                    .is_ok_and(|v| v != 0 && v.to_string() == peer)
+            {
+                return Err(());
+            }
+            let maximum = if max_id.is_null() {
+                None
+            } else {
+                Some(max_id.as_i64().filter(|v| *v >= 0).ok_or(())?)
+            };
+            Ok(Some(PassiveTelegramControl::OutboxRead {
+                account: event.claimed_account.into(),
+                cursor: event.cursor.into(),
+                peer,
+                maximum,
+            }))
+        }
+        EventShape::GapDetected => Ok(Some(PassiveTelegramControl::GapDetected {
+            account: event.claimed_account.into(),
+            cursor: event.cursor.into(),
+        })),
+        EventShape::NewMessage { .. } => Ok(None),
+    }
+}
+
 #[cfg(test)]
 #[path = "telegram_passive_projection_tests.rs"]
 mod tests;

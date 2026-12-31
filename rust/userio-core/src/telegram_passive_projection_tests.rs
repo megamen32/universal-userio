@@ -24,3 +24,23 @@ fn actual_ordinary_telegram_incoming_event_and_direct_plain_frame() {
     assert_eq!(direct.body, row.body);
     assert!(direct.cursor.is_none());
 }
+
+#[test]
+fn actual_passive_read_and_gap_control_shapes() {
+    let read = json!({"route_id":"telegram","account_id":"telegram:fixture","event":{"event_type":"message_read","cursor":"0001","inbox":false,"peer_id":88,"max_id":10}});
+    let control = project_passive_control(&read).unwrap().unwrap();
+    assert!(
+        matches!(control,PassiveTelegramControl::OutboxRead{ref account,ref cursor,ref peer,maximum:Some(10)} if account=="telegram:fixture" && cursor=="0001" && peer=="88")
+    );
+    let mut bad = read.clone();
+    bad["event"]["inbox"] = json!(true);
+    assert!(project_passive_control(&bad).is_err());
+    let mut bad = read.clone();
+    bad["event"]["max_id"] = json!(-1);
+    assert!(project_passive_control(&bad).is_err());
+    let gap = json!({"route_id":"telegram","account_id":"telegram:fixture","event":{"event_type":"gap_detected","cursor":"0002"}});
+    assert!(matches!(
+        project_passive_control(&gap).unwrap(),
+        Some(PassiveTelegramControl::GapDetected { .. })
+    ));
+}
