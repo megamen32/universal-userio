@@ -28,7 +28,7 @@ mod self_principal;
 #[path="native_raw_workspace_claim.rs"]
 mod workspace_claim;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
-pub(crate) use workspace_claim::{read_expiring_owner_get_credential,same_writer_expiring_owner_get_credential};
+pub(crate) use workspace_claim::{read_expiring_owner_get_credential,same_writer_expiring_owner_get_credential,read_delete_draft_credential,same_writer_delete_draft_credential};
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_preferences_write.rs"]
 mod preferences_write;
@@ -423,6 +423,18 @@ impl NativeConfiguredMetadataTransport {
                 let headers:Vec<_>=request.head.header_pairs().collect();
                 return Some(match primary.try_borrow_mut(){
                     Ok(mut stage)=>stage.with_primary(|store,writer|crate::primary_write_transaction::serve_direct_http_expiring_owner_get(store,writer,policy,request.head.raw_target(),&headers)).unwrap_or_else(|_|unavailable()),
+                    Err(_)=>unavailable(),
+                });
+            }
+        }
+        #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+        if request.head.method()=="DELETE" && crate::primary_write_transaction::direct_delete_draft_id(request.head.raw_target()).is_some() {
+            if self.passive_only(){return Some(NativeReadReply{status:403,body:json!({"error":"forbidden"})});}
+            if let TransportRuntime::Staged{primary,policy}=&self.runtime{
+                let unavailable=||NativeReadReply{status:503,body:json!({"error":"draft writer unavailable"})};
+                let headers:Vec<_>=request.head.header_pairs().collect();
+                return Some(match primary.try_borrow_mut(){
+                    Ok(mut stage)=>stage.with_primary(|store,writer|crate::primary_write_transaction::serve_direct_http_delete_draft(store,writer,policy,request.head.raw_target(),&headers)).unwrap_or_else(|_|unavailable()),
                     Err(_)=>unavailable(),
                 });
             }
