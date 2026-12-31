@@ -78,14 +78,13 @@ fn legacy_exact_order_unicode_null_omission_and_budget_link() {
     assert_eq!(result[0].metadata_wire, WIRE);
 }
 #[test]
-fn refuses_missing_foreign_or_noncanonical_timestamp_and_repeated_ordinals() {
+fn accepts_shared_timestamp_and_refuses_foreign_or_noncanonical_observation() {
     let r = row();
     let mut o = obs(&r, &[]);
     o.timestamp_lexeme = None;
-    assert_eq!(
-        context_metadata_wire(&owner(), "fictional-chat", &r, &o),
-        Err(WireError::MissingObservation)
-    );
+    assert!(context_metadata_wire(&owner(), "fictional-chat", &r, &o)
+        .unwrap()
+        .contains("1700000000.125"));
     o.timestamp_lexeme = Some("1700000000.1250");
     assert_eq!(
         context_metadata_wire(&owner(), "fictional-chat", &r, &o),

@@ -4,6 +4,7 @@
 use crate::{
     bounded_context_final_budget::{prefix_chars, trimmed, words},
     bounded_context_metadata_window::ContextMetadataRow,
+    python_float_wire::python_float,
     AdmittedOwner,
 };
 
@@ -31,8 +32,8 @@ pub(crate) struct ContextMetadataObservation<'a> {
     pub(crate) message_id: &'a str,
     pub(crate) direction: &'a str,
     pub(crate) received_at: f64,
-    // Observed Python float lexical form from the same retained timestamp.
-    // Fractional timestamps need this independent evidence; no guessing.
+    // Optional independently observed lexical form, checked against the
+    // existing shared exact finite Python float serializer.
     pub(crate) timestamp_lexeme: Option<&'a str>,
     pub(crate) sender_lexeme: Option<&'a str>,
     // Complete same-message descriptor snapshot in actual idx order.
@@ -40,25 +41,11 @@ pub(crate) struct ContextMetadataObservation<'a> {
 }
 
 fn timestamp(value: f64, observed: Option<&str>) -> Result<String, WireError> {
-    // Python and Rust fixed decimal form agree on exactly representable
-    // integral values in this range, including the sign of negative zero.
-    // Scientific and nonfinite/ambiguous forms deliberately unavailable.
-    if !value.is_finite() || value.abs() >= 1e16 || (value != 0.0 && value.abs() < 1e-4) {
+    let encoded = python_float(value).ok_or(WireError::UnsupportedLexeme)?;
+    if observed.is_some_and(|lexeme| lexeme != encoded) {
         return Err(WireError::UnsupportedLexeme);
     }
-    let fixed = format!("{value:?}");
-    if fixed.contains(['e', 'E']) {
-        return Err(WireError::UnsupportedLexeme);
-    }
-    if value.fract() != 0.0 && observed.is_none() {
-        return Err(WireError::MissingObservation);
-    }
-    if observed.is_some_and(|lexeme| lexeme != fixed)
-        || fixed.parse::<f64>().ok().map(f64::to_bits) != Some(value.to_bits())
-    {
-        return Err(WireError::UnsupportedLexeme);
-    }
-    Ok(fixed)
+    Ok(encoded)
 }
 
 fn quote(value: &str) -> Result<String, WireError> {

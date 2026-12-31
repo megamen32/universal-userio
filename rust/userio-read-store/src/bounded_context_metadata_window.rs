@@ -72,7 +72,7 @@ fn context_row(row: &Row<'_>) -> rusqlite::Result<ContextMetadataRow> {
         received_at: row.get(4)?,
     })
 }
-fn read_snapshot(
+pub(super) fn read_snapshot(
     db: &Connection,
     owner: &AdmittedOwner<'_>,
     selection: BoundedContextSelection<'_>,

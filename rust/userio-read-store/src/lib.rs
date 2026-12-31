@@ -589,3 +589,10 @@ mod bounded_context_final_budget;
 // Private exact body-empty metadata wire from retained observations.
 #[allow(dead_code)]
 mod bounded_context_metadata_wire;
+
+// Shared fixed finite Python float serialization, no new authority.
+mod python_float_wire;
+
+// Private retained context metadata descriptor wire producer.
+#[allow(dead_code)]
+mod bounded_context_descriptor_producer;
