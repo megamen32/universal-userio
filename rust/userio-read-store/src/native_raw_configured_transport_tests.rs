@@ -3370,6 +3370,7 @@ fn raw_primary_exact_combined_search_has_real_coverage_and_no_partial_attachment
     assert_eq!(payload["coverage"]["text"]["conversations"], 1);
     assert_eq!(payload["next_offset"], 1);
     assert_eq!(payload["mode_used"], "text");
+    assert_eq!(payload["scope"],"message");
     assert_eq!(payload["semantic"]["available"], false);
     let rest=|target:&str|transport.serve_received(request(&transport,"GET",target,&headers).unwrap()).unwrap();
     let exact=rest("/v1/search?q=alpha+beta&scope=message&mode=text&match_type=exact");
@@ -3677,4 +3678,74 @@ fn raw_primary_account_onboarding_link_uses_admitted_username_and_fixed_provider
     assert_eq!(db.query_row("SELECT count(*) FROM provider_accounts",[],|row|row.get::<_,i64>(0)).unwrap(),0);
     drop(db);
     assert_eq!(link(json!({}),full).body["result"]["structuredContent"]["error"],"read_capability_disabled");
+}
+
+#[test]
+fn raw_primary_exact_id_search_reads_unindexed_live_rows_and_real_coverage() {
+    let f=Fixture::new();
+    let (transport,path)=fixture(&f);
+    add_primary_fixture(&path);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+        ('fictional-other-owner','capability:read','1',0),('fictional-other-owner','capability:download','0',0)
+        ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
+        CREATE TABLE user_search_settings(user_id TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,qdrant_url TEXT NOT NULL DEFAULT '',qdrant_collection TEXT NOT NULL DEFAULT '',embedding_url TEXT NOT NULL DEFAULT '',embedding_model TEXT NOT NULL DEFAULT '',dimensions INTEGER NOT NULL DEFAULT 2048);
+        INSERT INTO user_search_settings(user_id,enabled) VALUES('fictional-other-owner',0);
+        CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER,kind TEXT,content_type TEXT,filename TEXT,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,PRIMARY KEY(user_id,source,message_id,idx));
+        INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id,conversation_kind) VALUES
+          ('fictional-other-owner','lookup-chat','k','route','sms','fixture sender',1,'sms:fixture','42','direct'),
+          ('fictional-other-owner','other-chat','o','route','whatsapp','other sender',1,'whatsapp:fixture','43','direct'),
+          ('fictional-configured-owner','foreign-chat','f','route','sms','foreign sender',1,'sms:foreign','44','direct');
+        INSERT INTO contact_names(user_id,source,sender,name,is_explicit,updated_at) VALUES
+          ('fictional-other-owner','sms','fixture sender','Fixture display',1,1);
+        INSERT INTO messages(rowid,user_id,source,message_id,conversation_id,body,sender,received_at) VALUES
+          (10,'fictional-other-owner','sms','unindexed-message','lookup-chat','unindexed text','fixture sender',2),
+          (11,'fictional-other-owner','sms','ambiguous','lookup-chat','sms text','fixture sender',1),
+          (12,'fictional-other-owner','whatsapp','ambiguous','other-chat','other text','other sender',3),
+          (13,'fictional-configured-owner','sms','foreign-id','foreign-chat','foreign text','foreign sender',4);
+        INSERT INTO phone_conversation_aliases VALUES('fictional-other-owner','lookup-alias','lookup-chat');").unwrap();
+    drop(db);
+    let full="Authorization: Bearer fixture-primary-full\r\n";
+    let search=|arguments:serde_json::Value|{
+        let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.channels.search","arguments":arguments}});
+        primary_request(&transport,full,&body,true)
+    };
+    let conv=search(json!({"conversation_id":"lookup-alias","scope":"message","offset":7,"limit":1}));
+    assert_eq!(conv.status,200);
+    let conv=&conv.body["result"]["structuredContent"];
+    assert_eq!(conv["ok"],true);
+    assert_eq!(conv["scope"],"conversation");
+    assert_eq!(conv["mode_used"],"exact_id");
+    assert_eq!(conv["next_offset"],8);
+    assert_eq!(conv["semantic"],json!({"available":false,"enabled":false,"model":"","collection":"","dimensions":0}));
+    assert_eq!(conv["coverage"]["text"]["messages"],3);
+    assert_eq!(conv["coverage"]["text"]["conversations"],2);
+    assert_eq!(conv["results"][0]["id"],"lookup-chat");
+    assert_eq!(conv["results"][0]["display_name"],"Fixture display");
+    assert_eq!(conv["results"][0]["match_message_id"],"unindexed-message");
+    assert_eq!(conv["results"][0]["match_body"],"unindexed text");
+    assert_eq!(conv["results"][0]["match_field"],"id");
+    assert_eq!(conv["results"][0]["unread_count"],2);
+    let msg=search(json!({"message_id":"unindexed-message"}));
+    assert_eq!(msg.status,200);
+    let msg=&msg.body["result"]["structuredContent"];
+    assert_eq!(msg["scope"],"message");
+    assert_eq!(msg["mode_used"],"exact_id");
+    assert_eq!(msg["results"][0]["message_id"],"unindexed-message");
+    assert_eq!(msg["results"][0]["snippet"],"unindexed text");
+    assert_eq!(msg["results"][0]["match_type"],"exact");
+    assert_eq!(search(json!({"message_id":"ambiguous"})).body["result"]["structuredContent"]["error"],"message_id is ambiguous; provide channel");
+    assert_eq!(search(json!({"message_id":"ambiguous","channel":"sms"})).body["result"]["structuredContent"]["results"][0]["snippet"],"sms text");
+    for args in [
+        json!({"message_id":"foreign-id"}),
+        json!({"conversation_id":"foreign-chat"}),
+        json!({"conversation_id":"lookup-chat","account_ref":"sms:foreign"}),
+        json!({"message_id":"unindexed-message","channel":"whatsapp"}),
+        json!({"conversation_id":"lookup-alias","ignored_chats":["lookup-chat"]}),
+        json!({"message_id":"unindexed-message","conversation_ids":["other-chat"]}),
+    ] {
+        let reply=search(args);
+        assert_eq!(reply.status,200);
+        assert_eq!(reply.body["result"]["structuredContent"]["results"],json!([]));
+    }
 }
