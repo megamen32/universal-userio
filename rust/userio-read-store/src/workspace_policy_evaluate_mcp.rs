@@ -64,3 +64,6 @@ impl ReadStore {
 #[cfg(test)]
 #[path = "workspace_policy_evaluate_mcp_tests.rs"]
 mod tests;
+
+#[path = "workspace_chat_setting_proposal.rs"]
+pub(crate) mod proposal;

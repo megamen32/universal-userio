@@ -85,3 +85,140 @@ fn required_missing_refusal_and_unverified_before_db() {
         )
         .is_err());
 }
+
+#[test]
+fn exact_chat_setting_candidate_branch_and_negative_retirement() {
+    use super::proposal::{propose, ObservedChat, Step};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let mut observed = ObservedChat {
+        owner_id: "a",
+        send_gate: Some(true),
+        requested_id: "old",
+        canonical_id: "chat",
+        terminal_alias_verified: true,
+        source: "toy",
+        default_enabled: Some(false),
+        revision: Some(3),
+    };
+    for (action, steps) in [
+        (
+            "ignore",
+            vec![
+                Step::UpsertRule,
+                Step::UpsertExclusion,
+                Step::Retire,
+                Step::Bump,
+            ],
+        ),
+        (
+            "allow",
+            vec![Step::UpsertRule, Step::DeleteExclusion, Step::Bump],
+        ),
+        (
+            "inherit",
+            vec![
+                Step::DeleteRule,
+                Step::DeleteExclusion,
+                Step::Retire,
+                Step::Bump,
+            ],
+        ),
+    ] {
+        let p = propose(
+            &owner,
+            &observed,
+            &json!({"conversation_id":" old ","action":action,"reason":" fictional "}),
+            1.0,
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(p.steps, steps);
+        assert_eq!(
+            (
+                p.owner_id.as_str(),
+                p.canonical_id.as_str(),
+                p.source.as_str(),
+                p.reason.as_str()
+            ),
+            ("a", "chat", "toy", "fictional")
+        );
+        assert_eq!((p.prior_revision, p.next_revision), (3, 4));
+    }
+    observed.default_enabled = Some(true);
+    let p = propose(
+        &owner,
+        &observed,
+        &json!({"conversation_id":"old","action":"inherit"}),
+        1.0,
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(
+        p.steps,
+        [Step::DeleteRule, Step::DeleteExclusion, Step::Bump]
+    );
+}
+
+#[test]
+fn chat_setting_candidate_refuses_missing_foreign_alias_gate_and_arguments() {
+    use super::proposal::{propose, ObservedChat, ProposalError};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let p = json!({"conversation_id":"old","action":"inherit"});
+    let mut o = ObservedChat {
+        owner_id: "b",
+        send_gate: Some(true),
+        requested_id: "old",
+        canonical_id: "chat",
+        terminal_alias_verified: true,
+        source: "toy",
+        default_enabled: Some(false),
+        revision: Some(3),
+    };
+    assert_eq!(
+        propose(&owner, &o, &p, 1.0, 2.0).unwrap_err(),
+        ProposalError::ForeignObservation
+    );
+    o.owner_id = "a";
+    o.send_gate = Some(false);
+    assert_eq!(
+        propose(&owner, &o, &p, 1.0, 2.0).unwrap_err(),
+        ProposalError::SendDisabled
+    );
+    o.send_gate = None;
+    assert_eq!(
+        propose(&owner, &o, &p, 1.0, 2.0).unwrap_err(),
+        ProposalError::SendUnverified
+    );
+    o.send_gate = Some(true);
+    o.terminal_alias_verified = false;
+    assert_eq!(
+        propose(&owner, &o, &p, 1.0, 2.0).unwrap_err(),
+        ProposalError::InvalidObservation
+    );
+    o.terminal_alias_verified = true;
+    o.default_enabled = None;
+    assert_eq!(
+        propose(&owner, &o, &p, 1.0, 2.0).unwrap_err(),
+        ProposalError::InvalidObservation
+    );
+    o.default_enabled = Some(false);
+    o.requested_id = "elsewhere";
+    assert_eq!(
+        propose(&owner, &o, &p, 1.0, 2.0).unwrap_err(),
+        ProposalError::InvalidObservation
+    );
+    o.requested_id = "old";
+    for (patch, error) in [
+        (json!({"action":"ignore"}), ProposalError::Conversation),
+        (
+            json!({"conversation_id":"old","action":"wrong"}),
+            ProposalError::Action,
+        ),
+        (
+            json!({"conversation_id":"old","action":"ignore","reason":"x".repeat(501)}),
+            ProposalError::Reason,
+        ),
+    ] {
+        assert_eq!(propose(&owner, &o, &patch, 1.0, 2.0).unwrap_err(), error);
+    }
+}
