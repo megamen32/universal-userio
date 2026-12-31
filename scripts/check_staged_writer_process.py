@@ -325,6 +325,15 @@ def check_activated_primary(binary: Path) -> None:
             assert preference_post(reading,{"auto_read":True},200)=={"auto_read":True}
             assert preference_post(caps,{"capabilities":{"read":True}},200)["capabilities"]["read"] is True
             assert json.loads(web_lifecycle("GET",reading,{"Cookie":value})[3])=={"auto_read":True}
+            ai="/v1/preferences/ai"
+            assert preference_post(ai,{"paused":True},200)=={"paused":True}
+            assert json.loads(web_lifecycle("GET",ai,{"Cookie":value})[3])=={"paused":True}
+            preference_post(ai,{"paused":False},409,{"Authorization":"Bearer fictional-stage-service"})
+            preference_post(ai,{"paused":False},403,{"Authorization":"Bearer fictional-readonly"})
+            preference_post(ai,{"paused":"false"},400)
+            preference_post(ai,{"paused":False,"extra":True},400)
+            assert json.loads(web_lifecycle("GET",ai,{"Cookie":value})[3])=={"paused":True}
+            assert preference_post(ai,{"paused":False},200)=={"paused":False}
             # Actual raw direct ordinary detail (separate from MCP envelope).
             status,loc,ck,body=web_lifecycle("GET","/v1/conversations/nonexistent",{"Cookie":value})
             assert (status,loc,ck,json.loads(body))==(404,None,None,{"error":"conversation not found"})
