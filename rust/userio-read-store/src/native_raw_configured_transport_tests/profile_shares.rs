@@ -147,3 +147,53 @@ fn raw_profile_shares_rest_verifies_full_direct_profile_and_filters_active_incom
     assert_eq!(get("/v1/profile-shares", personal).status, 503);
     assert_eq!(fs::read(&path).unwrap(), malformed);
 }
+
+#[test]
+fn raw_primary_profile_share_audit_checks_owned_grant_without_reading_peers() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |share_id: &str| json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.profile_share.audit","arguments":{"share_id":share_id}}});
+    let before = fs::read(&path).unwrap();
+    // An absent schema must not be initialized by the readonly transport.
+    assert_eq!(primary_request(&transport, good, &call("outgoing-revoked"), true).status, 503);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../../tests/fixtures/profile_share_audit.sql")).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call("outgoing-revoked"), true);
+    assert_eq!(reply.status, 200);
+    let events = (6..=205).rev().map(|i| json!({
+        "actor_id":"third","operation":"fixture-op","outcome":"ok",
+        "action_id":if i==205 {None} else {Some(format!("action-{i}"))},
+        "at": i as f64
+    })).collect::<Vec<_>>();
+    assert_eq!(reply.body["result"]["structuredContent"],json!({"ok":true,"events":events}));
+    let empty = primary_request(&transport, good, &call("own-empty"), true);
+    assert_eq!(empty.body["result"]["structuredContent"],json!({"ok":true,"events":[]}));
+    for share in ["incoming","foreign","case-mismatch","missing"] {
+        let reply = primary_request(&transport,good,&call(share),true);
+        assert_eq!(reply.status,200);
+        assert_eq!(reply.body["result"]["structuredContent"],json!({"ok":false,"error":"share_not_found"}));
+    }
+    let read_disabled = primary_request(&transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\nSec-Fetch-Site: same-origin\r\n",
+        &call("foreign"), true);
+    assert_eq!(read_disabled.body["result"]["structuredContent"],json!({"ok":true,"events":[
+        {"actor_id":"third","operation":"never-return-foreign","outcome":"ok","action_id":null,"at":999.0}
+    ]}));
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+        format!("Authorization: {AUTH}\r\nSec-Fetch-Site: same-origin\r\n"),
+    ] {
+        let reply = primary_request(&transport,&headers,&call("outgoing-revoked"),false);
+        assert!(matches!(reply.status,403|503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(),before);
+}
