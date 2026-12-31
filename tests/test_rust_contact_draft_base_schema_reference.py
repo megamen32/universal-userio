@@ -69,3 +69,23 @@ def test_sqlite_savepoint_rolls_back_first_create():
     assert db.in_transaction
     assert not db.execute("PRAGMA table_info(contact_names)").fetchall()
     assert db.execute("PRAGMA table_info(drafts)").fetchall()
+
+
+def test_exact_separate_legacy_drafts_index_and_key_metadata():
+    sql=fixed_sql("CREATE_DRAFTS_INDEX")
+    assert normalized(sql) in normalized(LEGACY)
+    db=sqlite3.connect(":memory:")
+    db.execute(fixed_sql("CREATE_DRAFTS"))
+    assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='drafts_conversation_idx'").fetchone()
+    db.execute("BEGIN")
+    db.execute("SAVEPOINT phase")
+    db.execute(sql)
+    keys=[(r[2],r[3],r[4]) for r in db.execute("PRAGMA index_xinfo(drafts_conversation_idx)") if r[5]]
+    assert keys==[("user_id",0,"BINARY"),("conversation_id",0,"BINARY"),("created_at",0,"BINARY")]
+    v=db.execute("PRAGMA schema_version").fetchone()
+    db.execute(sql)
+    assert db.execute("PRAGMA schema_version").fetchone()==v
+    db.execute("ROLLBACK TO phase")
+    db.execute("RELEASE phase")
+    assert db.in_transaction
+    assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='drafts_conversation_idx'").fetchone()

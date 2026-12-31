@@ -94,3 +94,73 @@ fn incompatible_existing_contact_refuses_without_drafts_creation() {
     ));
     assert!(columns(&tx, "drafts").unwrap().is_empty());
 }
+
+fn index_exists(db: &Connection) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name=?1)",
+        [DRAFTS_INDEX],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn separate_index_stage_keeps_base_wrapper_and_outer_rollback() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut tx = db.transaction().unwrap();
+    create_contact_draft_base(&mut tx).unwrap();
+    assert!(!index_exists(&tx));
+    stage_drafts_conversation_index(&mut tx).unwrap();
+    validate_drafts_index(&tx).unwrap();
+    let v = version(&tx);
+    stage_drafts_conversation_index(&mut tx).unwrap();
+    assert_eq!(version(&tx), v);
+    tx.rollback().unwrap();
+    assert!(!index_exists(&db));
+    assert!(columns(&db, "drafts").unwrap().is_empty());
+}
+
+#[test]
+fn existing_old_compatible_drafts_shape_is_not_altered() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(OLD_DRAFT).unwrap();
+    let mut tx = db.transaction().unwrap();
+    let v = version(&tx);
+    stage_drafts_conversation_index(&mut tx).unwrap();
+    assert_eq!(version(&tx), v + 1);
+    assert_eq!(columns(&tx, "drafts").unwrap().len(), 8);
+}
+
+#[test]
+fn conflicting_index_wrong_table_key_or_uniqueness_refused() {
+    for conflict in [
+        "CREATE TABLE unrelated_fixture(value TEXT);CREATE INDEX drafts_conversation_idx ON unrelated_fixture(value)",
+        "CREATE INDEX drafts_conversation_idx ON drafts(conversation_id,user_id,created_at)",
+        "CREATE UNIQUE INDEX drafts_conversation_idx ON drafts(user_id,conversation_id,created_at)",
+        "CREATE INDEX drafts_conversation_idx ON drafts(user_id,conversation_id,created_at DESC)",
+        "CREATE INDEX drafts_conversation_idx ON drafts(user_id,conversation_id,created_at) WHERE created_at>0",
+    ] {
+        let mut db=Connection::open_in_memory().unwrap();
+        db.execute_batch(OLD_DRAFT).unwrap();
+        db.execute_batch(conflict).unwrap();
+        let mut tx=db.transaction().unwrap();
+        let v=version(&tx);
+        assert!(matches!(stage_drafts_conversation_index(&mut tx),Err(ContactDraftBaseError::Incompatible(DRAFTS_INDEX))));
+        assert_eq!(version(&tx),v);
+        assert!(index_exists(&tx));
+        assert!(!tx.is_autocommit());
+    }
+}
+
+#[test]
+fn missing_drafts_table_does_not_create_index_or_base() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let v = version(&tx);
+    assert!(matches!(
+        stage_drafts_conversation_index(&mut tx),
+        Err(ContactDraftBaseError::Incompatible("drafts"))
+    ));
+    assert_eq!(version(&tx), v);
+    assert!(!index_exists(&tx));
+}

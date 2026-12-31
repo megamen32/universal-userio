@@ -192,6 +192,59 @@ pub(crate) fn create_contact_draft_base(
     Ok(())
 }
 
+const DRAFTS_INDEX: &str = "drafts_conversation_idx";
+const CREATE_DRAFTS_INDEX: &str = "CREATE INDEX IF NOT EXISTS main.drafts_conversation_idx
+    ON drafts(user_id,conversation_id,created_at)";
+
+fn validate_drafts_index(db: &Connection) -> Result<(), ContactDraftBaseError> {
+    let shape: bool = db.query_row(
+        r#"SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
+            WHERE type='index' AND name=?1 COLLATE BINARY AND tbl_name='drafts' COLLATE BINARY)
+            AND EXISTS(SELECT 1 FROM pragma_index_list('drafts','main')
+            WHERE name=?1 COLLATE BINARY AND "unique"=0 AND origin='c' AND partial=0)"#,
+        [DRAFTS_INDEX],
+        |r| r.get(0),
+    )?;
+    let mut statement = db.prepare(
+        r#"SELECT name,"desc",coll FROM pragma_index_xinfo(?1,'main')
+            WHERE "key"=1 ORDER BY seqno"#,
+    )?;
+    let keys = statement
+        .query_map([DRAFTS_INDEX], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let expected = ["user_id", "conversation_id", "created_at"];
+    if !shape
+        || keys.len() != expected.len()
+        || keys.iter().zip(expected).any(|((name, desc, coll), want)| {
+            name.as_deref() != Some(want) || *desc != 0 || coll.as_deref() != Some("BINARY")
+        })
+    {
+        return Err(ContactDraftBaseError::Incompatible(DRAFTS_INDEX));
+    }
+    Ok(())
+}
+
+/// Separate fixed legacy base index (store.py 864), after the intervening
+/// draft reconciliation/mandate schema phases, not part of earlier CREATEs.
+/// Existing compatible drafts table is validated without reading any row.
+pub(crate) fn stage_drafts_conversation_index(
+    tx: &mut Transaction<'_>,
+) -> Result<(), ContactDraftBaseError> {
+    require_isolated(tx)?;
+    let phase = tx.savepoint()?;
+    validate_drafts(&phase)?;
+    phase.execute_batch(CREATE_DRAFTS_INDEX)?;
+    validate_drafts_index(&phase)?;
+    phase.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "contact_draft_base_schema_tests.rs"]
 mod tests;
