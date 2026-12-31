@@ -19,3 +19,7 @@ const UPDATE_MESSAGE_METADATA: &str =
 #[cfg(test)]
 #[path = "inbound_message_mutation_source_tests.rs"]
 mod tests;
+
+// Pure ordinary metadata merge; no production writer or body access.
+#[path = "inbound_message_metadata_merge.rs"]
+pub(crate) mod metadata_merge;
