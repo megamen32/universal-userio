@@ -79,14 +79,39 @@ impl ReadStore {
             return Err(WorkspaceEventsError::InvalidCursorOrLimit);
         }
         let tx = self.connection.unchecked_transaction()?;
-        let owner = fact.owner.user_id();
+        let page =
+            Self::workspace_events_in_snapshot(fact.owner, fact.read, fact.after, fact.limit, &tx)?;
+        tx.commit()?;
+        Ok(page)
+    }
+
+    fn workspace_events_in_snapshot(
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        after: i64,
+        limit: i64,
+        tx: &rusqlite::Transaction<'_>,
+    ) -> Result<WorkspaceEventsPage, WorkspaceEventsError> {
+        match read {
+            ReadCapabilityFact::Enabled => (),
+            ReadCapabilityFact::Disabled => {
+                return Err(WorkspaceEventsError::ReadCapabilityDisabled)
+            }
+            ReadCapabilityFact::Unverified => {
+                return Err(WorkspaceEventsError::AdmissionUnavailable)
+            }
+        }
+        if after < 0 || !(1..=100).contains(&limit) {
+            return Err(WorkspaceEventsError::InvalidCursorOrLimit);
+        }
+        let owner = owner.user_id();
         let head: i64 =
             tx.query_row(include_str!("workspace_events_head.sql"), [owner], |row| {
                 row.get(0)
             })?;
         let events: Vec<WorkspaceEvent> = {
             let mut stmt = tx.prepare(include_str!("workspace_events_page.sql"))?;
-            let rows = stmt.query_map(params![owner, fact.after, fact.limit], |r| {
+            let rows = stmt.query_map(params![owner, after, limit], |r| {
                 Ok(WorkspaceEvent {
                     seq: r.get(0)?,
                     source: r.get(1)?,
@@ -110,13 +135,38 @@ impl ReadStore {
         if events.iter().any(|e| !e.received_at.is_finite()) {
             return Err(WorkspaceEventsError::InvalidStoredFacts);
         }
-        let cursor = events.last().map(|e| e.seq).unwrap_or(fact.after);
-        tx.commit()?;
+        let cursor = events.last().map(|e| e.seq).unwrap_or(after);
         Ok(WorkspaceEventsPage {
             events,
             cursor,
             head,
         })
+    }
+
+    /// Actual MCP projection differs from HTTP GET: legacy _workspace_event
+    /// truncates only overlong bodies at exactly 4096 Unicode codepoints.
+    pub(crate) fn workspace_events_mcp_in_snapshot(
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        after: i64,
+        limit: i64,
+        tx: &rusqlite::Transaction<'_>,
+    ) -> Result<serde_json::Value, WorkspaceEventsError> {
+        use serde_json::json;
+        let page = Self::workspace_events_in_snapshot(owner, read, after, limit, tx)?;
+        let mut events = Vec::with_capacity(page.events.len());
+        for event in page.events {
+            let mut projected = serde_json::to_value(&event)
+                .map_err(|_| WorkspaceEventsError::InvalidStoredFacts)?;
+            if event.body.chars().take(4097).count() > 4096 {
+                projected["body"] = json!(event.body.chars().take(4096).collect::<String>());
+                projected["body_truncated"] = json!(true);
+            }
+            events.push(projected);
+        }
+        Ok(
+            json!({"ok":true,"schema":"universal.workspace-events.v1","events":events,"cursor":page.cursor,"head":page.head}),
+        )
     }
 }
 

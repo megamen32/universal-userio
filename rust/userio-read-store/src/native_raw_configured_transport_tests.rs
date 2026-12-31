@@ -2104,3 +2104,127 @@ fn actual_raw_context_wire_keeps_same_owned_snapshot_order_or_refuses() {
         assert_eq!(fs::read(&path).unwrap(), before);
     }
 }
+
+#[test]
+fn actual_primary_workspace_poll_owner_cursor_head_and_body_limit() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id,conversation_kind) VALUES
+        ('fictional-other-owner','same','own','route','telegram','Own chat',2,'telegram:10','p1','direct'),
+        ('fictional-other-owner','excluded','excluded','route','telegram','Excluded chat',1,'telegram:10','p2','direct'),
+        ('fictional-configured-owner','same','foreign','route','telegram','Foreign chat',999,'telegram:10','p3','direct');
+        INSERT INTO workspace_exclusions(user_id,conversation_id,source,reason,created_at,updated_at) VALUES
+        ('fictional-other-owner','excluded','telegram','excluded',1,1);
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at) VALUES
+        ('fictional-other-owner','telegram','one','same','sender','Own one',1),
+        ('fictional-other-owner','telegram','three','same','sender','Own three',3),
+        ('fictional-other-owner','telegram','hidden','excluded','sender','Hidden',5),
+        ('fictional-configured-owner','telegram','one','same','foreign','Foreign',99);
+        INSERT INTO workspace_events(seq,user_id,source,message_id,conversation_id,eligible) VALUES
+        (1,'fictional-other-owner','telegram','one','same',1),
+        (3,'fictional-other-owner','telegram','three','same',1),
+        (5,'fictional-other-owner','telegram','hidden','excluded',1),
+        (99,'fictional-configured-owner','telegram','one','same',1);").unwrap();
+    db.execute(
+        "UPDATE messages SET body=?1 WHERE user_id='fictional-other-owner' AND message_id='one'",
+        ["я".repeat(4097)],
+    )
+    .unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |arguments: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.workspace.poll","arguments":arguments}})
+    };
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"after":"0","limit":"1","user_id":"fictional-configured-owner"})),
+        true,
+    );
+    assert_eq!(reply.status, 200);
+    let body = &reply.body["result"]["structuredContent"];
+    assert_eq!(body["schema"], "universal.workspace-events.v1");
+    assert_eq!(body["cursor"], 1);
+    assert_eq!(body["head"], 5);
+    assert_eq!(body["events"].as_array().unwrap().len(), 1);
+    assert_eq!(body["events"][0]["body"], "я".repeat(4096));
+    assert_eq!(body["events"][0]["body_truncated"], true);
+    assert_eq!(body["events"][0]["conversation_id"], "same");
+    assert_eq!(
+        body["warnings"],
+        json!(["field user_id is unknown and was ignored; known: after, limit"])
+    );
+    let reply = primary_request(&transport, good, &call(json!({"after":1})), true);
+    assert_eq!(reply.status, 200);
+    let body = &reply.body["result"]["structuredContent"];
+    assert_eq!(body["cursor"], 3);
+    assert_eq!(body["head"], 5);
+    assert_eq!(body["events"].as_array().unwrap().len(), 1);
+    assert_eq!(body["events"][0]["body"], "Own three");
+    assert!(body["events"][0].get("body_truncated").is_none());
+    let reply = primary_request(&transport, good, &call(json!({"after":3})), true);
+    assert_eq!(
+        reply.body["result"]["structuredContent"],
+        json!({"ok":true,"schema":"universal.workspace-events.v1","events":[],"cursor":3,"head":5})
+    );
+    for (args, error) in [
+        (
+            json!({"after":-1}),
+            "workspace cursor must be a non-negative integer",
+        ),
+        (
+            json!({"after":null}),
+            "workspace cursor must be a non-negative integer",
+        ),
+        (
+            json!({"limit":0}),
+            "workspace limit must be between 1 and 100",
+        ),
+        (
+            json!({"limit":101}),
+            "workspace limit must be between 1 and 100",
+        ),
+    ] {
+        let reply = primary_request(&transport, good, &call(args), true);
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            reply.body["result"]["structuredContent"],
+            json!({"ok":false,"error":error})
+        );
+    }
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &call(json!({})),
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"],
+        json!({"ok":false,"error":"read_capability_disabled"})
+    );
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &call(json!({})), false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE workspace_events RENAME TO old_workspace_events;
+        CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT COLLATE NOCASE NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,conversation_id TEXT NOT NULL,eligible INTEGER NOT NULL DEFAULT 0,reconciled INTEGER NOT NULL DEFAULT 0,UNIQUE(user_id,source,message_id));").unwrap();
+    drop(db);
+    let changed = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call(json!({})), true);
+    assert_eq!(reply.status, 503);
+    assert!(reply.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), changed);
+}

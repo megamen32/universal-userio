@@ -48,6 +48,7 @@ enum PrimaryReadTool {
     WorkspacePolicyEvaluate,
     WorkspacePolicyChatsList,
     StoredInbox,
+    WorkspacePoll,
 }
 
 impl PrimaryReadTool {
@@ -61,6 +62,7 @@ impl PrimaryReadTool {
             Some("userio.workspace.policy.evaluate") => Ok(Self::WorkspacePolicyEvaluate),
             Some("userio.workspace.policy.chats.list") => Ok(Self::WorkspacePolicyChatsList),
             Some("userio.inbox.list_new") => Ok(Self::StoredInbox),
+            Some("userio.workspace.poll") => Ok(Self::WorkspacePoll),
             _ => Err(forbidden()),
         }
     }
@@ -75,6 +77,7 @@ impl PrimaryReadTool {
             Self::WorkspacePolicyEvaluate => "userio.workspace.policy.evaluate",
             Self::WorkspacePolicyChatsList => "userio.workspace.policy.chats.list",
             Self::StoredInbox => "userio.inbox.list_new",
+            Self::WorkspacePoll => "userio.workspace.poll",
         }
     }
 
@@ -88,6 +91,7 @@ impl PrimaryReadTool {
             Self::WorkspacePolicyEvaluate => "conversation_id",
             Self::WorkspacePolicyChatsList => "source, account_ref, peer_id, conversation_kind, action, query, limit, offset",
             Self::StoredInbox => "limit, channel, ignored_chats",
+            Self::WorkspacePoll => "after, limit",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -266,6 +270,40 @@ fn read_primary_body(
                         )
                         .map_err(|_| unavailable())?;
                     json!({"ok":true,"settings":settings})
+                }
+                PrimaryReadTool::WorkspacePoll => {
+                    let bound = |name, default| match arguments.get(name) {
+                        None => Some(default),
+                        Some(value) => value.as_i64(),
+                    };
+                    let after = bound("after", 0).filter(|v| *v >= 0);
+                    let limit = bound("limit", 50).filter(|v| (1..=100).contains(v));
+                    match (after, limit) {
+                        (None, _) => {
+                            json!({"ok":false,"error":"workspace cursor must be a non-negative integer"})
+                        }
+                        (_, None) => {
+                            json!({"ok":false,"error":"workspace limit must be between 1 and 100"})
+                        }
+                        (Some(after), Some(limit)) => {
+                            if !store
+                                .inspect_core_read_schema()
+                                .map_err(|_| unavailable())?
+                                .issues()
+                                .is_empty()
+                            {
+                                return Err(unavailable());
+                            }
+                            ReadStore::workspace_events_mcp_in_snapshot(
+                                &owner,
+                                ReadCapabilityFact::Enabled,
+                                after,
+                                limit,
+                                &snapshot,
+                            )
+                            .map_err(|_| unavailable())?
+                        }
+                    }
                 }
                 PrimaryReadTool::StoredInbox => {
                     match store.owner_primary_mcp_inbox_in_snapshot(
@@ -599,7 +637,8 @@ impl NativeReadRuntimeHandle {
             (
                 PrimaryReadTool::StoredChannelsList
                 | PrimaryReadTool::WorkspacePolicyChatsList
-                | PrimaryReadTool::StoredInbox,
+                | PrimaryReadTool::StoredInbox
+                | PrimaryReadTool::WorkspacePoll,
                 Some(_),
             ) => (),
             _ => return Err(forbidden()),

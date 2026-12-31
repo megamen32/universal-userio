@@ -110,3 +110,21 @@ def test_legacy_workspace_events_get_query_refusal_and_owner_scope():
             assert request(query) == (400,{"error":"invalid workspace event cursor or limit"})
     finally:
         db.close()
+
+
+def test_native_primary_workspace_poll_exact_legacy_body_limit_and_dispatch():
+    from universal_userio.mcp_surface import UserIOMcpSurface,TOOL_SPECS
+    spec=next(s for s in TOOL_SPECS if s.name=="userio.workspace.poll")
+    assert spec.as_dict()["inputSchema"]["properties"]=={"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}
+    import json,re
+    normalizer=(NATIVE.parent/"userio-core/src/primary_mcp_arguments.rs").read_text()
+    descriptors=json.loads(re.search(r'const EXTRA: &str = r#"(.*?)"#;',normalizer,re.S).group(1))
+    assert next(d for d in descriptors if d["name"]==spec.name)==spec.as_dict()
+    assert UserIOMcpSurface._workspace_event({"body":"я"*4097})=={"body":"я"*4096,"body_truncated":True}
+    assert UserIOMcpSurface._workspace_event({"body":"я"*4096})=={"body":"я"*4096}
+    src=(NATIVE/"src/primary_mcp_admission.rs").read_text()
+    assert 'Some("userio.workspace.poll")' in src
+    assert 'Self::WorkspacePoll => "userio.workspace.poll"' in src
+    assert "workspace_events_mcp_in_snapshot(" in src
+    post=src.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
+    assert "PrimaryReadTool::WorkspacePoll" in post
