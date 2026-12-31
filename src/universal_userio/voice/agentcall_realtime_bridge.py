@@ -103,17 +103,17 @@ def pack_audiosocket_frame(kind: int, payload: bytes = b"") -> bytes:
     return bytes((kind,)) + struct.pack("!H", len(payload)) + payload
 
 
-async def read_audiosocket_frame(reader: Any, on_partial_audio=None) -> tuple[int, bytes]:
+async def read_audiosocket_frame(reader: Any, on_partial_audio=None, *, partial_audio_kind=AUDIO_KIND) -> tuple[int, bytes]:
     header = await reader.readexactly(3)
     kind = header[0]
     length = struct.unpack("!H", header[1:])[0]
     try:
         return kind, await reader.readexactly(length)
     except asyncio.IncompleteReadError as error:
-        if kind == AUDIO_KIND and on_partial_audio:on_partial_audio(error.partial)
+        if kind == partial_audio_kind and on_partial_audio:on_partial_audio(error.partial)
         raise
     except asyncio.CancelledError:
-        if kind == AUDIO_KIND and on_partial_audio:on_partial_audio(b'')
+        if kind == partial_audio_kind and on_partial_audio:on_partial_audio(b'')
         raise
 
 
@@ -267,6 +267,7 @@ class BackendConfig:
     stt_model: str = 'whisper-1'
     stt_stream: bool = False
     stt_legacy_socket: str = ''
+    audiosocket_sample_rate: int = 8000
 
     @classmethod
     def from_environment(cls) -> "BackendConfig":
@@ -285,7 +286,11 @@ class BackendConfig:
         deep_effort = os.getenv("AGENTCALL_LLM_REASONING_DEEP_EFFORT", "high")
         if effort not in {"low", "medium", "high", "xhigh", "max"} or deep_effort not in {"low", "medium", "high", "xhigh", "max"}:
             raise ValueError("unsupported MiniMax reasoning effort")
+        media_rate = int(os.getenv('AGENTCALL_AUDIOSOCKET_SAMPLE_RATE', '8000'))
+        if media_rate not in (8000, 16000, 48000):
+            raise ValueError('unsupported configured AudioSocket media rate')
         return cls(
+            audiosocket_sample_rate=media_rate,
             speech_speed=speech_speed,
             peer_account_ref=os.getenv("AGENTCALL_PEER_ACCOUNT_REF", ""),
             fast_agent_provider_chain_enabled=os.getenv("AGENTCALL_FAST_AGENT_PROVIDER_CHAIN_ENABLED", "0") == "1",
@@ -1837,7 +1842,8 @@ class LocalSpeechPipeline:
         # Do not use a volume threshold: quiet varying caller speech is kept.
         if self.is_digital_silence(pcm):
             return ''
-        stt_pcm, _ = resample_pcm16(pcm, 8_000, STT_WAV_SAMPLE_RATE, None)
+        rate = getattr(pcm, 'sample_rate', 8000)
+        stt_pcm, _ = resample_pcm16(pcm, rate, STT_WAV_SAMPLE_RATE, None)
         body, content_type = _multipart(
             {
                 "model": self.config.stt_model,
@@ -2397,7 +2403,8 @@ class CallController:
                 return
             handed_off = True
             await handle_call(reader, writer, self.event_broker, self.config,
-                              self.prepared_calls, first_frame=first_frame)
+                              self.prepared_calls, first_frame=first_frame,
+                              configured_media_rate=self.config.audiosocket_sample_rate)
         finally:
             self.active_audio -= 1
             if not handed_off:
@@ -3261,7 +3268,7 @@ async def pump_audio(
     reader: asyncio.StreamReader,
     queue: asyncio.Queue[bytes | None],
     hung_up: asyncio.Event,
-    *, recorder=None, on_recording_failure=None,
+    *, recorder=None, on_recording_failure=None, media_rate=None, media_ready=None,
 ) -> None:
     import array as _array
     _frames = 0
@@ -3269,6 +3276,17 @@ async def pump_audio(
     input_resample = None
     archive_resample = None
     close_published = False
+    # None preserves historical narrowband transport behavior. Selected media
+    # accepts only the configured frame type, never relabels narrowband PCM.
+    target_rate = 8000 if media_rate is None else media_rate
+    expected_kind = next(k for k,v in AUDIO_RATES.items() if v == target_rate)
+    pending = bytearray()
+    frame_bytes = target_rate * 2 // 50
+    async def publish(pcm):
+        try:
+            await asyncio.wait_for(queue.put(CapturedPCM(pcm,time.monotonic(),target_rate)), timeout=1)
+        except asyncio.TimeoutError:
+            raise RuntimeError('caller audio buffer saturated; speech was not discarded') from None
     def partial_audio(pcm):
         if recorder is not None:
             if len(pcm)>=2:recorder.incoming(pcm[:len(pcm)//2*2])
@@ -3276,17 +3294,27 @@ async def pump_audio(
             if on_recording_failure:on_recording_failure()
     try:
         while True:
-            kind, payload = await read_audiosocket_frame(reader,partial_audio if recorder is not None else None)
+            kind, payload = await read_audiosocket_frame(reader,partial_audio if recorder is not None else None,
+                partial_audio_kind=expected_kind)
             if kind == HANGUP_KIND:
                 # Publish closure immediately so capture/STT can flush packets
                 # already queued; waiting for handle_call's finalizer can lose
                 # the last recognized turn behind the idle timeout.
+                if pending:
+                    await publish(bytes(pending));pending.clear()
                 await bounded_put(queue, None, 'caller audio close', 1)
                 close_published = True
                 break
             rate = AUDIO_RATES.get(kind)
             if rate is None:
                 continue
+            if media_rate is not None and (rate != media_rate or not payload or len(payload) % 2):
+                if recorder is not None:
+                    recorder.fail('media_rate_or_alignment_mismatch')
+                    if on_recording_failure:on_recording_failure()
+                raise ValueError('AudioSocket media rate or sample alignment mismatch')
+            if media_ready is not None:
+                media_ready.set()
             if recorder is not None:
                 archive_pcm=payload
                 archive_rate=getattr(recorder,'sample_rate',8000)
@@ -3294,8 +3322,8 @@ async def pump_audio(
                     archive_pcm,archive_resample=resample_pcm16(payload,rate,archive_rate,archive_resample)
                 recorder.incoming(archive_pcm)
                 if on_recording_failure:on_recording_failure()
-            if rate!=8000:
-                payload,input_resample=resample_pcm16(payload,rate,8000,input_resample)
+            if rate!=target_rate:
+                payload,input_resample=resample_pcm16(payload,rate,target_rate,input_resample)
             _frames += 1
             try:
                 _a = _array.array("h"); _a.frombytes(payload)
@@ -3308,12 +3336,16 @@ async def pump_audio(
                 _log(f"inbound frames={_frames} peak5s={_peak}")
                 _peak = 0
             # Backpressure is bounded and visible. Never delete older speech.
-            try:
-                await asyncio.wait_for(queue.put(CapturedPCM(payload,time.monotonic())), timeout=1)
-            except asyncio.TimeoutError:
-                raise RuntimeError('caller audio buffer saturated; speech was not discarded') from None
+            if media_rate is None:
+                await publish(payload)
+            else:
+                pending.extend(payload)
+                while len(pending) >= frame_bytes:
+                    await publish(bytes(pending[:frame_bytes]))
+                    del pending[:frame_bytes]
     except (asyncio.IncompleteReadError, ConnectionResetError):
-        pass
+        if pending:
+            await publish(bytes(pending));pending.clear()
     finally:
         hung_up.set()
         if not close_published:
@@ -3421,8 +3453,8 @@ async def bounded_put(queue, value, label, timeout=30):
 
 
 class CapturedPCM(bytes):
-    def __new__(cls,value,at):
-        item=super().__new__(cls,value);item.at=at;return item
+    def __new__(cls,value,at,sample_rate=8000):
+        item=super().__new__(cls,value);item.at=at;item.sample_rate=sample_rate;return item
 
 
 class RecognizedSpeech(str):
@@ -3467,13 +3499,18 @@ class TurnPlaybackGate(asyncio.Event):
 async def capture_remote_audio(audio_queue, utterances, detector, *, turn_gate=None):
     """One VAD owner, continuously active during greeting, thinking and speech."""
     last_voice_at=None
+    rate=None
     while True:
         payload = await audio_queue.get()
         if payload is None:
             if detector.started and detector.frames:
-                await bounded_put(utterances,CapturedPCM(b''.join(detector.frames),last_voice_at), 'caller utterance', 1)
+                await bounded_put(utterances,CapturedPCM(b''.join(detector.frames),last_voice_at,rate or 8000), 'caller utterance', 1)
             await bounded_put(utterances, None, 'caller utterance', 1)
             return
+        payload_rate=getattr(payload,'sample_rate',8000)
+        if rate is not None and payload_rate!=rate:
+            raise ValueError('caller media rate changed during capture')
+        rate=payload_rate
         if audioop.rms(payload,2) >= detector.soft_threshold:
             last_voice_at=getattr(payload,'at',time.monotonic())
         started = detector.started
@@ -3481,7 +3518,7 @@ async def capture_remote_audio(audio_queue, utterances, detector, *, turn_gate=N
         if not started and detector.started and turn_gate is not None:
             turn_gate.begin_utterance()
         if pcm:
-            await bounded_put(utterances,CapturedPCM(pcm,last_voice_at), 'caller utterance', 1)
+            await bounded_put(utterances,CapturedPCM(pcm,last_voice_at,rate), 'caller utterance', 1)
             last_voice_at=None
 
 
@@ -3509,6 +3546,7 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
     """Serial STT preserves capture order; it never competes with playback VAD."""
     sequence = 0
     carry = b''
+    rate = None
     termination = 'call_closed'
     ended_at=None;oldest_at=None;stt_seconds=0.0;evidence_sequence=0
     async def incomplete(pcm,reason_code):
@@ -3523,7 +3561,8 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
         await broker.emit(safe_event('error', call_id, reason=reason,
             recoverable=True,
             incompleteReason=reason_code, unrecognizedBytes=len(pcm), retainedAudioRef=evidence,
-            audioFingerprint=hashlib.sha256(pcm).hexdigest(), **peer_fields))
+            audioFingerprint=hashlib.sha256(pcm).hexdigest(),
+            **({'sampleRate':rate} if rate and rate != 8000 else {}), **peer_fields))
     try:
         while True:
             pcm = await utterances.get()
@@ -3536,7 +3575,11 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     # this chunk only, leaving uncertain carry and quiet speech.
                     continue
                 at=getattr(pcm,'at',None)
-                if carry and at is not None and ended_at is not None and at-ended_at-len(pcm)/16000 > 1.5:
+                pcm_rate=getattr(pcm,'sample_rate',8000)
+                if rate is not None and pcm_rate!=rate:
+                    raise ValueError('caller media rate changed during recognition')
+                rate=pcm_rate
+                if carry and at is not None and ended_at is not None and at-ended_at-len(pcm)/(2*rate) > 1.5:
                     # A later utterance must not decode old noise as new speech.
                     # Preserve the rejected audio; never drop it or retry a provider.
                     previous=carry
@@ -3549,7 +3592,7 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     oldest_at=at if oldest_at is None else min(oldest_at,at)
                 stt_started=time.monotonic()
                 try:
-                    text = await asyncio.to_thread(pipeline.transcribe, carry)
+                    text = await asyncio.to_thread(pipeline.transcribe, CapturedPCM(carry,ended_at,rate))
                 except Exception as error:
                     # A failed recognition is not a hangup: the caller's line is
                     # still open and the next utterance must still be answered.
@@ -3561,7 +3604,7 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     continue
                 stt_seconds += time.monotonic()-stt_started
                 if not text:
-                    if len(carry) > 640000:
+                    if len(carry) > 40 * 2 * rate:
                         termination = 'buffer_saturated'
                         raise RuntimeError('unrecognized caller audio buffer saturated')
                     continue
@@ -4147,6 +4190,7 @@ async def handle_call(
     hangup=None,
     answer_gate=None,
     first_frame=None,
+    configured_media_rate=8000,
 ) -> None:
     call_id = uuid.uuid4().hex
     reader_task: asyncio.Task | None = None
@@ -4164,6 +4208,14 @@ async def handle_call(
         if kind != UUID_KIND or len(payload) != 16:
             raise ValueError("AudioSocket did not send a UUID first")
         call_id = str(uuid.UUID(bytes=payload))
+        # RTC adapters already own a declared real transport rate. The
+        # AudioSocket listener alone applies its host-selected configuration.
+        writer_rate=getattr(writer,'sample_rate',8000)
+        if configured_media_rate != 8000:
+            writer.sample_rate=configured_media_rate
+            writer_rate=configured_media_rate
+        media_rate=writer_rate if writer_rate != 8000 else None
+        media_ready=asyncio.Event() if configured_media_rate != 8000 else None
         prepared = (
             prepared_calls.pop(call_id, None)
             if prepared_calls is not None
@@ -4286,7 +4338,8 @@ async def handle_call(
                     reason='Не удалось сохранить или распознать речь собеседника: ' + str(error), **peer_fields))
                 hung_up.set()
         reader_task = asyncio.create_task(monitored(pump_audio(reader, audio_queue, hung_up,
-            recorder=recording,on_recording_failure=recording_failed)))
+            recorder=recording,on_recording_failure=recording_failed,
+            media_rate=media_rate,media_ready=media_ready)))
         capture_task = asyncio.create_task(monitored(capture_remote_audio(
             audio_queue, utterances, build_turn_detector(config), turn_gate=stop_playback)))
         recognition_task = asyncio.create_task(monitored(recognize_remote_audio(
@@ -4332,6 +4385,18 @@ async def handle_call(
             _log(f"call={call_id} audio_gate={_audible} held={time.monotonic() - _gate0:.1f}s")
             if hung_up.is_set():
                 return
+        if media_ready is not None:
+            # Do not send wideband traffic to a legacy 8k peer. Wait for
+            # actual matching received PCM after the existing answer gate.
+            ready_task=asyncio.create_task(media_ready.wait())
+            close_task=asyncio.create_task(hung_up.wait())
+            try:
+                await asyncio.wait((ready_task,close_task),timeout=5,return_when=asyncio.FIRST_COMPLETED)
+                if not media_ready.is_set() or hung_up.is_set():
+                    raise ValueError('configured AudioSocket media rate was not confirmed')
+            finally:
+                for task in (ready_task,close_task):task.cancel()
+                await asyncio.gather(ready_task,close_task,return_exceptions=True)
         await broker.emit(safe_event("transcript_final", call_id, speaker="agent", text=greeting_text, **peer_fields))
         _log(f"call={call_id} playing greeting bytes={len(greeting_pcm)}")
         # 2026-09-26: the greeting plays to the end uncut — echo and ringback
