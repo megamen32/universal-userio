@@ -734,6 +734,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/workspace_exclusion_effect_revision.sql',
     'rust/userio-read-store/src/workspace_exclusion_effect_rule.sql',
     'rust/userio-read-store/src/workspace_exclusion_effect_target.sql',
+    'rust/userio-read-store/src/workspace_exclusion_effect_tests.rs',
     'rust/userio-read-store/src/workspace_feedback_ignore.rs',
     'rust/userio-read-store/src/workspace_feedback_ignore_exclusion.sql',
     'rust/userio-read-store/src/workspace_feedback_ignore_retire.sql',
