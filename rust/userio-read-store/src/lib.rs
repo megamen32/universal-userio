@@ -581,3 +581,7 @@ mod owner_messages_after_metadata;
 // Private pre-token bounded context metadata window, no body or model.
 #[allow(dead_code)]
 mod bounded_context_metadata_window;
+
+// Private final context budget over observed lexical metadata; no content access.
+#[allow(dead_code)]
+mod bounded_context_final_budget;

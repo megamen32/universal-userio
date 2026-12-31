@@ -85,7 +85,7 @@ mod telegram_replay_prior;
 pub mod contact_projection;
 mod context_budget;
 // Existing pure token-prefix calculation for private repository planning.
-pub use context_budget::prefix_for_tokens;
+pub use context_budget::{allocate_tokens, estimated_tokens, prefix_for_tokens, select_suffix};
 mod draft_formatting;
 // Next-release ordinary adapter modules: compiled, not selected by a route.
 #[allow(dead_code)]
