@@ -1884,7 +1884,15 @@ class LocalSpeechPipeline:
         # Do not use a volume threshold: quiet varying caller speech is kept.
         if self.is_digital_silence(pcm):
             return ''
+        from universal_userio.voice.agentcall_stt_http import selected_stt_http, submit_stt_http
+        if on_delta and not self.config.stt_stream:
+            raise ValueError('streaming STT not enabled')
+        native_post=selected_stt_http(self.config)
         stt_pcm, _ = resample_pcm16(pcm, 8_000, STT_WAV_SAMPLE_RATE, None)
+        if native_post is not None:
+            raw=submit_stt_http(native_post,self.config,pcm_to_wav(stt_pcm,STT_WAV_SAMPLE_RATE))
+            answer=json.loads(raw)
+            return HeardText(str(answer.get("text", "")).strip(),rough=heard_by_small_model(answer))
         body, content_type = _multipart(
             {
                 "model": self.config.stt_model,
@@ -1901,8 +1909,6 @@ class LocalSpeechPipeline:
         headers = {"Content-Type": content_type}
         if self.config.stt_api_key:
             headers["Authorization"] = f"Bearer {self.config.stt_api_key}"
-        if on_delta and not self.config.stt_stream:
-            raise ValueError('streaming STT not enabled')
         if self.config.stt_stream:
             request = urllib.request.Request(self.config.stt_url, data=body, headers=headers)
             with urllib.request.urlopen(request, timeout=self.config.request_timeout) as response:

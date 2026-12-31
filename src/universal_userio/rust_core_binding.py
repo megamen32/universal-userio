@@ -185,6 +185,12 @@ def native_speech_pcm_quality_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_speech_stt_http_for(evaluate):
+    """Fixed direct nonstreaming STT POST from existing voice configuration."""
+    selected = _native_companion_for(evaluate, "speech_stt_http")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_recognition_state_for(evaluate):
     """Fixed per-call serial recognition state, no provider access."""
     selected = _native_companion_for(evaluate, "voice_recognition_state")

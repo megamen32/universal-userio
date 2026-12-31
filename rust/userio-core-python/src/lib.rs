@@ -905,6 +905,23 @@ fn sms_text_send<'py>(
     to_python(py, value)
 }
 
+/// Fixed direct non-streaming voice STT POST selected by existing BackendConfig.
+#[pyfunction]
+fn speech_stt_http<'py>(
+    py: Python<'py>,url:&str,key:&str,model:&str,language:&str,boundary:&str,
+    wav:&Bound<'_,PyBytes>,timeout:f64,
+)->PyResult<(u16,Bound<'py,PyBytes>)> {
+    use userio_provider_http::voice_stt_http::{post_stt_http,SttHttpError};
+    let audio=wav.as_bytes();
+    let result=py.detach(||post_stt_http(url,key,model,language,boundary,audio,timeout))
+        .map_err(|error|match error {
+            SttHttpError::InvalidRoute|SttHttpError::InvalidRequest=>PyValueError::new_err("native STT route or request unavailable"),
+            SttHttpError::Timeout=>pyo3::exceptions::PyTimeoutError::new_err("native STT transport timeout"),
+            SttHttpError::Transport|SttHttpError::ResponseLimit=>pyo3::exceptions::PyOSError::new_err("native STT transport failed"),
+        })?;
+    Ok((result.status,PyBytes::new(py,&result.body)))
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -920,6 +937,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_class::<NativeVoiceGatewayLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_gateway_lifecycle, module)?)?;
+    module.add_function(wrap_pyfunction!(speech_stt_http, module)?)?;
     module.add_class::<NativeRecognitionState>()?;
     module.add_function(wrap_pyfunction!(voice_recognition_state, module)?)?;
     module.add_class::<NativeIncomingMedia>()?;
