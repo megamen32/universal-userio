@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_question_custody_binding;
+use voice_question_custody_binding::{voice_question_custody,NativeVoiceQuestionCustody};
 mod voice_terminal_plan_binding;
 use voice_terminal_plan_binding::voice_terminal_plan;
 mod voice_event_subscribers_binding;
@@ -1175,6 +1177,8 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
     module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
+    module.add_class::<NativeVoiceQuestionCustody>()?;
+    module.add_function(wrap_pyfunction!(voice_question_custody, module)?)?;
     module.add_function(wrap_pyfunction!(voice_terminal_plan, module)?)?;
     module.add_class::<NativeVoiceEventSubscribers>()?;
     module.add_function(wrap_pyfunction!(voice_event_subscribers, module)?)?;
