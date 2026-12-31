@@ -422,6 +422,10 @@ class Messenger:
             result = registry.history(self.user, account_ref, {'conversation_id': conv['id'],
                                                                 'limit': limit, 'cursor': cursor})
             if result is not None:
+                if conv['source']=='telegram':
+                    from .poll_history_storage import attach_retained_polls
+                    result = {**result, 'messages':attach_retained_polls(
+                        self.store,self.user,account_ref,conv,result['messages'])}
                 return result
         return self._stored_history(account_ref, conv, limit=limit, cursor=cursor)
 
@@ -450,8 +454,12 @@ class Messenger:
             last = page[-1]
             next_cursor = base64.urlsafe_b64encode(canonical({'account_ref':account_ref,
                 'conversation_id':conv['id'], 'at':last['received_at'], 'rowid':last['_rowid']})).decode()
+        messages = [self._project(conv,dict(row),read_projection=True) for row in reversed(page)]
+        if conv['source']=='telegram':
+            from .poll_history_storage import attach_retained_polls
+            messages = attach_retained_polls(self.store,self.user,account_ref,conv,messages)
         return {'schema':SCHEMA,'account_ref':account_ref,'conversation_id':conv['id'],
-                'messages':[self._project(conv,dict(row),read_projection=True) for row in reversed(page)],
+                'messages':messages,
                 'next_cursor':next_cursor,'partial':True,'fresh':False,'mode':'stored',
                 'more_stored':bool(next_cursor)}
 

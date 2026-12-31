@@ -88,18 +88,39 @@ def test_selected_poll_survives_passive_history_and_scoped_cached_read(monkeypat
         with pytest.raises(ValueError):
             api.history(a, chats[a], limit=1, refresh=True)
         assert api.history(a, chats[a], limit=1)["messages"][0]["poll"] == POLL
+
+        # The poll write is part of the actual same passive message transaction.
+        with store._connection:
+            store._connection.execute("CREATE TRIGGER reject_poll BEFORE INSERT ON poll_observations_v1 "
+                "WHEN NEW.account_ref='telegram:fixture-b' BEGIN SELECT RAISE(ABORT,'fixture poll failure'); END")
+        states.update(account=b, poll=NEWER, time=320.0)
+        import sqlite3
+        with pytest.raises(sqlite3.IntegrityError, match="fixture poll failure"):
+            api.history(b, chats[b], limit=1, refresh=True)
+        assert store.message(f"{b}|{peer}:77",source="telegram",user_id=owner.user_id) is None
+        with store._connection:
+            store._connection.execute("DROP TRIGGER reject_poll")
+        assert api.history(b, chats[b], limit=1, refresh=True)["messages"][0]["poll"] == NEWER
+        assert api.history(b, chats[b], limit=1)["messages"][0]["poll"] == NEWER
+        assert api.history(a, chats[a], limit=1)["messages"][0]["poll"] == POLL
+
         states.update(account=a, poll=NEWER, time=400.0)
         api.history(a, chats[a], limit=1, refresh=True)
         assert api.history(a, chats[a], limit=1)["messages"][0]["poll"] == NEWER
         states.update(poll=POLL, time=350.0)
         # An older provider response must not overwrite the retained observation.
-        api.history(a, chats[a], limit=1, refresh=True)
+        assert api.history(a, chats[a], limit=1, refresh=True)["messages"][0]["poll"] == NEWER
         assert api.history(a, chats[a], limit=1)["messages"][0]["poll"] == NEWER
         retained = api.history(a, chats[a], limit=1)
         cache = copy.deepcopy(retained)
         cache["messages"][0]["poll"] = copy.deepcopy(POLL)
         states["cache"] = cache
         assert api.history(a, chats[a], limit=1)["messages"][0]["poll"] == NEWER
+        wrong_cache = copy.deepcopy(cache)
+        wrong_cache["messages"][0]["source"]["peer_id"] = "999"
+        states["cache"] = wrong_cache
+        assert "poll" not in api.history(a, chats[a], limit=1)["messages"][0]
+        states["cache"] = cache
         # Deleted rows no longer disclose retained aggregate even from cache.
         store._connection.execute("UPDATE messages SET deleted_at=500 WHERE user_id=? AND source='telegram' AND message_id=?",
                                   (owner.user_id, f"{a}|{peer}:77"))

@@ -96,9 +96,13 @@ def run_page(*, selected=True, alter=None, reply=None, shape_reply=None, alter_p
         events.append("canonical_projection")
         return {"source": {**SOURCE}}
 
+    def ingest(values, **kwargs):
+        imported.extend(values)
+        return {observation[0]:observation[4] for observation in kwargs.get("poll_observations", ())}
+
     store = SimpleNamespace(_core_read_evaluator=evaluate if selected else None,
                             message=lambda *a, **k: None,
-                            ingest_history_page=lambda values, **k: imported.extend(values))
+                            ingest_history_page=ingest)
     api = SimpleNamespace(user=OWNER, store=store, _project=project)
     refresh = load_entry(clock)
     try:

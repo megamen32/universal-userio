@@ -2925,9 +2925,14 @@ class SQLiteUserIOStore:
                         )
         return inserted
 
-    def ingest_history_page(self, messages, *, conversation, user_id, account_ref):
+    def ingest_history_page(self, messages, *, conversation, user_id, account_ref,
+                            poll_observations=(), poll_evaluator=None):
         """Commit a validated reconciliation page as one passive transaction."""
         with self._lock, self._connection:
+            # An entirely duplicate page can perform no message DML. Polls
+            # still need one transaction before reading their scoped rows.
+            if poll_observations and not self._connection.in_transaction:
+                self._connection.execute("BEGIN IMMEDIATE")
             for message in messages:
                 existing = self._connection.execute(
                     'SELECT conversation_id FROM messages WHERE user_id=? AND source=? AND message_id=?',
@@ -2941,6 +2946,10 @@ class SQLiteUserIOStore:
                     user_id=user_id, conversation_key=peer_conversation_key(message.source, account_ref,
                         message.peer_id, message.sender,evaluator=store_read_evaluator(self)),
                     account_ref=account_ref, passive=True, _in_transaction=True)
+            if poll_observations:
+                from .poll_history_storage import persist_selected_polls
+                return persist_selected_polls(self,user_id,account_ref,conversation,messages,
+                                              poll_observations,poll_evaluator)
 
     def telegram_mirror_state(
         self, *, account_ref: str, peer_id: str, user_id: str,

@@ -164,6 +164,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
                                    evaluator=evaluator):
         raise ValueError('invalid_provider_history')
     prepared = []
+    poll_observations = []
     projected_messages = []
     for item in messages:
         if not isinstance(item, dict) or not isinstance(item.get('source'), dict) or not isinstance(item.get('author'), dict):
@@ -225,6 +226,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             except (CoreBindingError, TypeError, ValueError):
                 raise ValueError('invalid_provider_history') from None
             item = {**item, 'poll': result['poll']}
+            poll_observations.append((mid,provider_id,item['at'],observed_at,result['poll']))
         projected_messages.append(item)
         prepared.append(connector.prepare_projection(item, conv) if relay else inbox_message_from_envelope({'schema':'universal.inbox.message.v1',
             'source':conv['source'], 'message_id':mid, 'sender':author['id'],
@@ -237,7 +239,16 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'reconciliation':True}, received_at=item['at']))
     page = {**page, 'messages': projected_messages}
     if not mirror:
-        api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
+        if poll_observations:
+            retained = api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user,
+                account_ref=account_ref, poll_observations=poll_observations, poll_evaluator=evaluator)
+            # If a newer observation already won, fresh and retained views
+            # both show that canonical snapshot rather than the stale result.
+            for item in projected_messages:
+                if 'poll' in item:
+                    item['poll'] = retained[item['source']['message_id']]
+        else:
+            api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
     if relay or mirror:
         page = {key:value for key,value in page.items() if key not in {'more_stored','page_limit'}}
     return {'schema':'userio.messenger.v1', 'account_ref':account_ref, 'conversation_id':conv['id'],
