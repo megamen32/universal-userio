@@ -564,3 +564,28 @@ def test_native_incoming_media_keeps_independent_states_and_redaction():
     assert media.recognition(clean,48000)==bytes(2)
     assert media.partial(b"abc",True)==bytes(2)
     assert media.partial(b"abc",False)==b"ab"
+
+
+def test_native_origin_receipt_requires_watched_actual_consume():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    registry=_userio_core.voice_prepared_registry()
+    key="11111111-2222-4333-8444-555555555555"
+    peer=("fixture-account","fixture-peer","fixture-label")
+    route=("session","codex","owner",None,None,False,False,"a"*64)
+    payload=object()
+    registry.put(key,1000.,peer,route,payload)
+    registry.begin_origin(key)
+    assert registry.pop(key) == (1000.,peer,route,payload)
+    assert registry.poll_origin(key)==2
+    registry.end_origin(key)
+    registry.put(key,1000.,peer,route,payload)
+    registry.begin_origin(key)
+    for _ in range(70):
+        assert registry.poll_origin(key)==0
+    assert registry.consume(key)==(1000.,peer,route,payload)
+    assert registry.consume(key) is None
+    assert registry.poll_origin(key)==1
+    registry.end_origin(key)

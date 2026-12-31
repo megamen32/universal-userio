@@ -2406,7 +2406,9 @@ class CallController:
         event_broker: EventBroker | None = None,
     ) -> None:
         self.config = config
-        self.prepared_calls = create_prepared_call_registry() if prepared_calls is None else prepared_calls
+        from universal_userio.voice.agentcall_prepared_registry import retain_prepared_registry
+        self.prepared_calls = (create_prepared_call_registry() if prepared_calls is None
+                               else retain_prepared_registry(prepared_calls))
         self.synthesize = synthesize or LocalSpeechPipeline(config).synthesize
         self.primary_voice_slot = threading.BoundedSemaphore(1)
         self.generate_opening = generate_opening or LocalSpeechPipeline(config).opening
@@ -2908,7 +2910,10 @@ class CallController:
             outbound_target=target,
             peer_label=peer_label,
         )
+        watching = False
         try:
+            self.prepared_calls.begin_origin(call_id)
+            watching = True
             await self.originate(call_id)
             # 2026-09-27: originate exiting 0 does not mean a session opened;
             # if the S21 peer died mid-dial the Local channel never reaches
@@ -2916,18 +2921,22 @@ class CallController:
             # if it never does, fail loudly so the delivery is not 'sent'.
             # Normal ringing can exceed fifteen seconds. Keep the prepared
             # incident until the gateway's 60-second dial window has closed.
-            for _ in range(70):
-                if call_id not in self.prepared_calls:
+            while True:
+                observed = self.prepared_calls.poll_origin(call_id)
+                if observed == 1:  # actual AudioSocket consumption, not generic absence
                     break
+                if observed != 0:
+                    raise RuntimeError(
+                        "originate produced no AudioSocket session "
+                        "(S21 peer window closed mid-dial)"
+                    )
                 await asyncio.sleep(1.0)
-            if call_id in self.prepared_calls:
-                raise RuntimeError(
-                    "originate produced no AudioSocket session "
-                    "(S21 peer window closed mid-dial)"
-                )
         except Exception:
             self.prepared_calls.pop(call_id, None)
             raise
+        finally:
+            if watching:
+                self.prepared_calls.end_origin(call_id)
         return {"ok": True, "receipt_id": call_id, "call_id": call_id}
 
     async def accept(
@@ -4354,8 +4363,9 @@ async def handle_call(
         if kind != UUID_KIND or len(payload) != 16:
             raise ValueError("AudioSocket did not send a UUID first")
         call_id = str(uuid.UUID(bytes=payload))
+        from universal_userio.voice.agentcall_prepared_registry import consume_prepared_call
         prepared = (
-            prepared_calls.pop(call_id, None)
+            consume_prepared_call(prepared_calls,call_id)
             if prepared_calls is not None
             else None
         )

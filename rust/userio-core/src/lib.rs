@@ -122,7 +122,7 @@ pub use voice_speech_pcm::quality as voice_pcm_quality;
 mod voice_speech_wav;
 pub use voice_speech_wav::{decode_wave as decode_speech_wav, WavError as VoiceWavError};
 
-pub use voice_prepared_registry::{PreparedCallMetadata, PreparedCallRegistry, PreparedEntry, PreparedPeer, PreparedRegistryError, PreparedRoute};
+pub use voice_prepared_registry::{OriginPoll, PreparedCallMetadata, PreparedCallRegistry, PreparedEntry, PreparedPeer, PreparedRegistryError, PreparedRoute};
 pub use voice_gateway_lifecycle::{VoiceGatewayLifecycle, VoiceLifecycleError, VoiceLifecycleStatus};
 pub use voice_incoming_frame::{decode_observed_incoming_caller, FrameError as VoiceIncomingFrameError};
 pub mod matrix_connected_ingress;

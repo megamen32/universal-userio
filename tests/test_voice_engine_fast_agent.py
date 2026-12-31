@@ -793,7 +793,8 @@ class CallPeerSnapshotTests(unittest.IsolatedAsyncioTestCase):
         async def originate(call_id):
             snapshots.append(prepared[call_id])
             await controller._originate(call_id)
-            prepared.pop(call_id)
+            from universal_userio.voice.agentcall_prepared_registry import consume_prepared_call
+            consume_prepared_call(controller.prepared_calls, call_id)
         async def process(*args, **kwargs):
             commands.append(args)
             return types.SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b'', b'')))

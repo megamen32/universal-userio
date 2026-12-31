@@ -11,6 +11,7 @@ pub enum PreparedRegistryError {
     InvalidClock,
     InvalidMetadata,
     ChangedBinding,
+    InvalidOriginWatch,
 }
 
 pub struct PreparedPeer {
@@ -42,8 +43,18 @@ pub struct PreparedEntry<T> {
     pub payload: T,
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OriginPoll { Waiting=0, Consumed=1, Failed=2 }
+
+struct OriginWatch {
+    remaining: u8,
+    status: OriginPoll,
+}
+
 pub struct PreparedCallRegistry<T> {
     entries: HashMap<String, PreparedEntry<T>>,
+    origins: HashMap<String,OriginWatch>,
 }
 
 fn canonical_call_id(id: &str) -> bool {
@@ -61,6 +72,7 @@ impl<T> PreparedCallRegistry<T> {
     pub fn new() -> Self {
         Self {
             entries: HashMap::new(),
+            origins: HashMap::new(),
         }
     }
 
@@ -88,6 +100,9 @@ impl<T> PreparedCallRegistry<T> {
         {
             return Err(PreparedRegistryError::InvalidMetadata);
         }
+        if self.origins.contains_key(&call_id) && !self.entries.contains_key(&call_id) {
+            return Err(PreparedRegistryError::ChangedBinding);
+        }
         if let Some(previous) = self.entries.get(&call_id) {
             if previous.metadata.created_at != metadata.created_at
                 || previous.metadata.route != metadata.route
@@ -106,6 +121,43 @@ impl<T> PreparedCallRegistry<T> {
 
     pub fn pop(&mut self, call_id: &str) -> Option<PreparedEntry<T>> {
         self.entries.remove(call_id)
+    }
+
+    /// Only the existing AudioSocket consumer may record attachment. Generic
+    /// removal/pruning is not delivery evidence.
+    pub fn consume(&mut self, call_id: &str) -> Option<PreparedEntry<T>> {
+        let entry=self.entries.remove(call_id)?;
+        if let Some(watch)=self.origins.get_mut(call_id) {
+            if watch.status==OriginPoll::Waiting {
+                watch.status=OriginPoll::Consumed;
+            }
+        }
+        Some(entry)
+    }
+
+    pub fn begin_origin(&mut self,call_id:&str)->Result<(),PreparedRegistryError> {
+        if !self.entries.contains_key(call_id) || self.origins.contains_key(call_id) {
+            return Err(PreparedRegistryError::InvalidOriginWatch);
+        }
+        self.origins.insert(call_id.to_owned(),OriginWatch { remaining:70, status:OriginPoll::Waiting });
+        Ok(())
+    }
+
+    pub fn poll_origin(&mut self,call_id:&str)->Result<OriginPoll,PreparedRegistryError> {
+        let watch=self.origins.get_mut(call_id).ok_or(PreparedRegistryError::InvalidOriginWatch)?;
+        if watch.status!=OriginPoll::Waiting {
+            return Ok(watch.status);
+        }
+        if !self.entries.contains_key(call_id) || watch.remaining==0 {
+            watch.status=OriginPoll::Failed;
+            return Ok(OriginPoll::Failed);
+        }
+        watch.remaining-=1;
+        Ok(OriginPoll::Waiting)
+    }
+
+    pub fn end_origin(&mut self,call_id:&str)->Result<(),PreparedRegistryError> {
+        self.origins.remove(call_id).map(|_|()).ok_or(PreparedRegistryError::InvalidOriginWatch)
     }
 
     pub fn contains(&self, call_id: &str) -> bool {

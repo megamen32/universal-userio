@@ -32,6 +32,9 @@ class TrackingRegistry:
         entry = self.entries.pop(call_id, None)
         return entry
 
+    def consume(self, call_id):
+        return self.pop(call_id)
+
     def contains(self, call_id):
         return call_id in self.entries
 

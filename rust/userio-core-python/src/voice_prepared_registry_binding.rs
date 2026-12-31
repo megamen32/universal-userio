@@ -95,6 +95,19 @@ impl NativeVoicePreparedRegistry {
         self.state.pop(call_id).map(|entry| output(py, &entry))
     }
 
+    fn consume(&mut self,py:Python<'_>,call_id:&str)->Option<Record> {
+        self.state.consume(call_id).map(|entry|output(py,&entry))
+    }
+    fn begin_origin(&mut self,call_id:&str)->PyResult<()> {
+        self.state.begin_origin(call_id).map_err(|_|invalid())
+    }
+    fn poll_origin(&mut self,call_id:&str)->PyResult<u8> {
+        self.state.poll_origin(call_id).map(|state|state as u8).map_err(|_|invalid())
+    }
+    fn end_origin(&mut self,call_id:&str)->PyResult<()> {
+        self.state.end_origin(call_id).map_err(|_|invalid())
+    }
+
     fn contains(&self, call_id: &str) -> bool {
         self.state.contains(call_id)
     }

@@ -116,3 +116,52 @@ fn existing_peer_refinement_never_replaces_route_or_refreshes_creation() {
     );
     assert_eq!(registry.len(), 1);
 }
+
+
+#[test]
+fn origin_receipt_requires_actual_consumption_and_exact_poll_budget() {
+    let mut registry = PreparedCallRegistry::new();
+    let first = "11111111-2222-4333-8444-555555555555";
+    let second = "aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee";
+    registry.put(first.into(),metadata(1000.,"first","session"),1).unwrap();
+    registry.put(second.into(),metadata(1000.,"second","session"),2).unwrap();
+    registry.begin_origin(first).unwrap();
+    assert!(registry.begin_origin(first).is_err());
+    assert_eq!(registry.poll_origin(first),Ok(OriginPoll::Waiting));
+    assert!(registry.consume(second).is_some());
+    assert_eq!(registry.poll_origin(first),Ok(OriginPoll::Waiting));
+    assert!(registry.pop(first).is_some());
+    assert_eq!(registry.poll_origin(first),Ok(OriginPoll::Failed));
+    assert!(registry.put(first.into(),metadata(1000.,"first","session"),1).is_err());
+    registry.end_origin(first).unwrap();
+    registry.put(first.into(),metadata(1000.,"first","session"),1).unwrap();
+    registry.begin_origin(first).unwrap();
+    for _ in 0..70 {
+        assert_eq!(registry.poll_origin(first),Ok(OriginPoll::Waiting));
+    }
+    assert!(registry.consume(first).is_some());
+    assert!(registry.consume(first).is_none());
+    assert_eq!(registry.poll_origin(first),Ok(OriginPoll::Consumed));
+    registry.end_origin(first).unwrap();
+    assert!(registry.poll_origin(first).is_err());
+}
+
+#[test]
+fn origin_prune_and_timeout_never_prove_attachment() {
+    let key="11111111-2222-4333-8444-555555555555";
+    let mut registry=PreparedCallRegistry::new();
+    registry.put(key.into(),metadata(1000.,"peer","session"),1).unwrap();
+    registry.begin_origin(key).unwrap();
+    registry.prune(1301.).unwrap();
+    assert_eq!(registry.poll_origin(key),Ok(OriginPoll::Failed));
+    registry.end_origin(key).unwrap();
+    registry.put(key.into(),metadata(1000.,"peer","session"),1).unwrap();
+    registry.begin_origin(key).unwrap();
+    for _ in 0..70 {
+        assert_eq!(registry.poll_origin(key),Ok(OriginPoll::Waiting));
+    }
+    assert_eq!(registry.poll_origin(key),Ok(OriginPoll::Failed));
+    assert!(registry.consume(key).is_some());
+    assert_eq!(registry.poll_origin(key),Ok(OriginPoll::Failed));
+    registry.end_origin(key).unwrap();
+}
