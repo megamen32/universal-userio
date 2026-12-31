@@ -13,7 +13,11 @@ pub(crate) fn ordinary_rest_conversation_id(raw: &str) -> Option<&str> {
             && !matches!(*id, "." | "..")
     })
 }
-pub(crate) fn serve_direct_http_conversation_detail(
+pub(crate) fn expiring_owner_get_target(raw: &str) -> bool {
+    raw.split_once('?').map_or(raw, |(path, _)| path) == "/v1/drafts/pending"
+        || ordinary_rest_conversation_id(raw).is_some()
+}
+pub(crate) fn serve_direct_http_expiring_owner_get(
     store: &ReadStore,
     writer: &mut Connection,
     policy: &SelectedAuthStartup,
@@ -21,7 +25,8 @@ pub(crate) fn serve_direct_http_conversation_detail(
     headers: &[(&str, &str)],
 ) -> crate::NativeReadReply {
     use crate::{
-        read_conversation_credential, same_writer_conversation_credential, NativeReadReply,
+        read_expiring_owner_get_credential, same_writer_expiring_owner_get_credential,
+        NativeReadReply,
     };
     use serde_json::json;
     let refusal = |status, error: &str| NativeReadReply {
@@ -30,8 +35,10 @@ pub(crate) fn serve_direct_http_conversation_detail(
     };
     let unavailable = || refusal(503, "conversation detail unavailable");
     let mut run = || -> Result<NativeReadReply, NativeReadReply> {
-        let id = ordinary_rest_conversation_id(raw)
-            .ok_or_else(|| refusal(404, "conversation not found"))?;
+        if !expiring_owner_get_target(raw) {
+            return Err(refusal(404, "not found"));
+        }
+        let id = ordinary_rest_conversation_id(raw);
         let path = raw.split_once('?').map_or(raw, |(path, _)| path);
         let witness = policy
             .empty_inbound_registration_witness()
@@ -69,8 +76,8 @@ pub(crate) fn serve_direct_http_conversation_detail(
                 .map_err(|_| unavailable())
         };
         let started = clock()?;
-        let expected = read_conversation_credential(store, policy, headers, path, started)?;
-        if read_conversation_credential(store, policy, headers, path, started)? != expected {
+        let expected = read_expiring_owner_get_credential(store, policy, headers, path, started)?;
+        if read_expiring_owner_get_credential(store, policy, headers, path, started)? != expected {
             return Err(unavailable());
         }
         let owner = AdmittedOwner::from_admission(expected.user()).ok_or_else(unavailable)?;
@@ -94,21 +101,24 @@ pub(crate) fn serve_direct_http_conversation_detail(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| unavailable())?;
         let now = clock()?;
-        same_writer_conversation_credential(&tx, policy, headers, path, now, &expected)?;
+        same_writer_expiring_owner_get_credential(&tx, policy, headers, path, now, &expected)?;
         read(&tx)?;
         // Actual direct GET owner-wide legacy expiry, on the same already
         // admitted transaction. No fabricated MCP credential or tool receipt.
         stage_owner_expiry(&tx, &AdmittedDraftExpiry { owner: &owner }, &owner, now)
             .map_err(|_| unavailable())?;
-        same_writer_conversation_credential(&tx, policy, headers, path, clock()?, &expected)?;
+        same_writer_expiring_owner_get_credential(&tx, policy, headers, path, clock()?, &expected)?;
         read(&tx)?;
         tx.commit().map_err(|_| unavailable())?;
-        if read_conversation_credential(store, policy, headers, path, clock()?)? != expected {
+        if read_expiring_owner_get_credential(store, policy, headers, path, clock()?)? != expected {
             return Err(unavailable());
         }
         read(&store.connection)?;
-        let body=crate::ordinary_stored_history::enrichment::completion::direct_http_ordinary_projection(store,&owner,id).map_err(|_|unavailable())?;
-        if read_conversation_credential(store, policy, headers, path, clock()?)? != expected {
+        let body=match id{
+            Some(id)=>crate::ordinary_stored_history::enrichment::completion::direct_http_ordinary_projection(store,&owner,id).map_err(|_|unavailable())?,
+            None=>Some(crate::pending_draft_list::direct_http_pending_projection(store,&owner,raw).map_err(|_|unavailable())?),
+        };
+        if read_expiring_owner_get_credential(store, policy, headers, path, clock()?)? != expected {
             return Err(unavailable());
         }
         read(&store.connection)?;

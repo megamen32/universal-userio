@@ -58,8 +58,8 @@ fn stored_gate(token:&VerifiedStoredToken<'_>,db:&Connection,path:&str,now:f64,g
 pub(super) fn read_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
     read_credential_for(store,policy,headers,path,now,false)
 }
-pub(crate) fn read_conversation_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
-    if crate::primary_write_transaction::ordinary_rest_conversation_id(path).is_none(){return Err(unavailable());}
+pub(crate) fn read_expiring_owner_get_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
+    if !crate::primary_write_transaction::expiring_owner_get_target(path){return Err(unavailable());}
     read_credential_for(store,policy,headers,path,now,true)
 }
 fn read_credential_for(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,get:bool)->Result<DirectCredential,NativeReadReply>{
@@ -81,8 +81,8 @@ fn read_credential_for(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&
 pub(super) fn same_writer_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
     same_writer_credential_for(tx,policy,headers,path,now,expected,false)
 }
-pub(crate) fn same_writer_conversation_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
-    if crate::primary_write_transaction::ordinary_rest_conversation_id(path).is_none(){return Err(unavailable());}
+pub(crate) fn same_writer_expiring_owner_get_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
+    if !crate::primary_write_transaction::expiring_owner_get_target(path){return Err(unavailable());}
     same_writer_credential_for(tx,policy,headers,path,now,expected,true)
 }
 fn same_writer_credential_for(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential,get:bool)->Result<(),NativeReadReply>{
