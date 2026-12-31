@@ -60,3 +60,22 @@ def test_selected_mailbox_legacy_email_precedence_and_no_password_export(tmp_pat
     assert "canonical_sender_address(trimmed)" in source
     assert "O_NOFOLLOW" in source and "MAX_TOML_BYTES" in source
     assert "Command::" not in source and ".spawn(" not in source
+
+def test_actual_legacy_expected_mailbox_display_relation_without_binding():
+    from email.utils import parseaddr
+    legacy=(ROOT/"src/universal_userio/runtime.py").read_text()
+    assert "parseaddr(account['display_name'])[1]==addresses[alias]" in legacy
+    source=(ROOT/"rust/userio-read-store/src/configured_gmail_reader_spec.rs").read_text()
+    sql=re.search(r'const EXPECTED_MAILBOX_QUERY: &str = "(.*?)";',source,re.S)[1]
+    con=sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,display_name TEXT,can_read INTEGER,enabled INTEGER,credential_ref TEXT)")
+    con.executemany("INSERT INTO provider_accounts VALUES (?,?,?,?,?,?,?)",[
+        ("owner","account","gmail","Fixture <fixture@example.invalid>",1,1,"himalaya:fixture"),
+        ("other","account","gmail","other@example.invalid",1,1,"himalaya:fixture")])
+    result=con.execute(sql,("owner","account","fixture")).fetchone()
+    assert result[:2]==("owner","account") and parseaddr(result[2])[1]=="fixture@example.invalid"
+    assert con.execute(sql,("owner","account","other")).fetchall()==[]
+    assert "canonical_sender_address(&display)" in source
+    assert 'ConfiguredHimalayaProcess::from_existing_config(self.alias.as_str(), "Inbox")' in source
+    assert "MissingProtectedMailboxSource" in source and "MissingExactChildConfiguration" in source
+    assert "NativeHimalayaRead::from_existing_binding" not in source and ".spawn(" not in source

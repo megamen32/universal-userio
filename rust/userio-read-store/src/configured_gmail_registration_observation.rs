@@ -127,3 +127,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(unix)]
+#[path = "configured_gmail_reader_spec.rs"]
+mod reader_spec;
