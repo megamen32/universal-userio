@@ -1,8 +1,10 @@
 //! Exact existing metadata route classifier, separate from credential
 //! verification and response dispatch. This module selects no owner/grant.
 use super::is_conversation_secretary_path;
-use crate::{owner_read_router::is_analysis_policy_path,
-    private_read_target::ParsedReadTarget,verified_read_admission::VerifiedOwnerTarget};
+use crate::{
+    owner_read_router::is_analysis_policy_path, private_read_target::ParsedReadTarget,
+    verified_read_admission::VerifiedOwnerTarget,
+};
 
 /// Closed origin-form metadata and conversation resource targets. Resource
 /// reads bind ordered query pairs, never a caller-selected owner.
@@ -26,6 +28,7 @@ pub(super) enum ConfiguredMetadataTarget {
     AutoReplyRules,
     ProfileShares,
     DiagnosticChat,
+    SourceUploadStatus,
     WorkspacePreflight,
     Inbox,
     SourceCursor,
@@ -77,6 +80,12 @@ impl ConfiguredMetadataTarget {
             _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs/") => {
                 Some(Self::SecretaryJob)
             }
+            _ if is_source_upload_status_path(
+                raw_target.split('?').next().unwrap_or(raw_target),
+            ) =>
+            {
+                Some(Self::SourceUploadStatus)
+            }
             _ if is_conversation_secretary_path(
                 raw_target.split('?').next().unwrap_or(raw_target),
             ) =>
@@ -110,6 +119,7 @@ impl ConfiguredMetadataTarget {
             Self::AutoReplyRules => "/v1/auto-replies",
             Self::ProfileShares => "/v1/profile-shares",
             Self::DiagnosticChat => "/v1/diagnostic/chat",
+            Self::SourceUploadStatus => "/uploads",
             Self::SourceCursor => "/v1/source-cursors/",
             Self::Accounts => "/v1/accounts",
             Self::Runtime => "/v1/runtime",
@@ -130,6 +140,9 @@ impl ConfiguredMetadataTarget {
                 | Self::SourceCursor
         ) {
             return parsed.path.starts_with(self.raw_target());
+        }
+        if self == Self::SourceUploadStatus {
+            return is_source_upload_status_path(parsed.path);
         }
         if self == Self::ConversationSecretary {
             return is_conversation_secretary_path(parsed.path);
@@ -189,6 +202,7 @@ impl ConfiguredMetadataTarget {
             | Self::AutoReplyRules
             | Self::ProfileShares
             | Self::DiagnosticChat
+            | Self::SourceUploadStatus
             | Self::SourceCursor
             | Self::SecretaryJob
             | Self::SecretaryJobs => None,
@@ -223,6 +237,7 @@ pub(super) fn supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::AutoReplyRules
             | ConfiguredMetadataTarget::ProfileShares
             | ConfiguredMetadataTarget::DiagnosticChat
+            | ConfiguredMetadataTarget::SourceUploadStatus
             | ConfiguredMetadataTarget::SourceCursor
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::SecretaryJob
@@ -233,3 +248,6 @@ pub(super) fn supported(raw_target: &str) -> bool {
     }
 }
 
+fn is_source_upload_status_path(path: &str) -> bool {
+    path.starts_with("/v1/conversations/") && path.ends_with("/uploads")
+}

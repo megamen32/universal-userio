@@ -152,6 +152,11 @@ impl NativeReadRuntimeHandle {
             snapshot.commit().map_err(|_| unavailable())?;
             return Ok(reply.into());
         }
+        if selected_target == ConfiguredMetadataTarget::SourceUploadStatus {
+            return Ok(source_upload_status_http::serve_source_upload_status(
+                self.service.store(),owner,capabilities.send,parsed
+            ).into());
+        }
         if selected_target == ConfiguredMetadataTarget::DiagnosticChat {
             if !capabilities.read {
                 return Ok(NativeReadReply { status: 403, body: json!({"error":"read_capability_disabled"}) }.into());
@@ -334,3 +339,6 @@ impl NativeReadRuntimeHandle {
         Ok(reply.into())
     }
 }
+
+#[path = "source_upload_status_http.rs"]
+mod source_upload_status_http;

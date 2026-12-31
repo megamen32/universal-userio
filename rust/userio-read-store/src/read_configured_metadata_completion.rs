@@ -44,6 +44,9 @@ impl NativeReadRuntimeHandle {
         // Self-display reports this exact verified identity but cannot
         // manage connections, irrespective of the observed read setting.
         // It never constructs an admitted resource-owner capability.
+        if bound.target == ConfiguredMetadataTarget::SourceUploadStatus {
+            return Ok(NativeReadReply {status:403,body:json!({"error":"send_capability_disabled"})}.into());
+        }
         if bound.target == ConfiguredMetadataTarget::ProfileShares {
             return Ok(NativeReadReply {
                 status: 403,
