@@ -4407,7 +4407,7 @@ async def handle_call(
     capture_task = recognition_task = None
     fast_agent = pipeline = None
     recording = recording_writer = None
-    recording_failure_reported=False
+    recording_close=None
     recording_reports=[]
     warm_tasks = []
     loading = []  # recognition being loaded; a hangup does not wait for it
@@ -4496,10 +4496,10 @@ async def handle_call(
                 if time.monotonic() - asked > 90 and recognition_ready.is_set():  # unloaded during a long talk
                     loading.append(asyncio.create_task(load_recognition()))
                     await asyncio.sleep(0)
+        from universal_userio.voice.agentcall_recording_close import create_recording_close
+        recording_close=create_recording_close()
         def recording_failed():
-            nonlocal recording_failure_reported
-            if recording is None or not recording.failure or recording_failure_reported:return
-            recording_failure_reported=True
+            if recording is None or not recording_close.report_failure(bool(recording.failure)):return
             recording_reports.append(asyncio.create_task(broker.emit(safe_event('error',call_id,
                 reason='Не удалось полностью записать звонок. Разговор продолжается; неполная запись отмечена для проверки.',
                 recordingFailure=recording.failure,**peer_fields))))
@@ -4874,20 +4874,30 @@ async def handle_call(
             await asyncio.gather(reader_task, return_exceptions=True)
         if recording is not None:
             try:
+                if not recording_close.begin_finalize():
+                    raise RuntimeError('recording finalization not admitted; no replay')
                 if recording_writer is not None:recording_writer.finish()
                 manifest=await asyncio.to_thread(recording.finish)
                 recording_failed()
             except Exception as error:
                 recording.fail(error);recording_failed();manifest=None
                 _log(f'call={call_id} recording finalization failed={type(error).__name__}')
+            recording_close.finish_manifest(manifest is not None)
             if manifest is not None:
+                receipt_observed=False
                 try:
+                    if not recording_close.begin_submission():
+                        raise RuntimeError('transcription job not admitted; no replay')
                     from agentcall_recording_transcribe import submit_transcription
                     receipt=await asyncio.to_thread(submit_transcription,manifest)
-                    if not isinstance(receipt,dict) or receipt.get('status') not in {'QUEUED','PROCESSING','COMPLETE','INCOMPLETE'}:
+                    status=receipt.get('status') if isinstance(receipt,dict) else None
+                    accepted=recording_close.observe_receipt(status if isinstance(status,str) else None)
+                    receipt_observed=True
+                    if not accepted:
                         raise RuntimeError('transcription job not admitted; no replay')
-                    _log(f'call={call_id} recording finalized; transcription status={receipt["status"]}')
+                    _log(f'call={call_id} recording finalized; transcription status={status}')
                 except Exception as error:
+                    if not receipt_observed:recording_close.observe_receipt(None)
                     _log(f'call={call_id} transcription submission failed={type(error).__name__}')
                     await broker.emit(safe_event('error',call_id,
                         reason='Запись звонка сохранена, но её расшифровка пока не запущена.',**peer_fields))

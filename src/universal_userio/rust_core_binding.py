@@ -269,6 +269,12 @@ def native_voice_gateway_lifecycle_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_recording_close_for(evaluate):
+    """Fixed per-call recorder finalization and transcription custody."""
+    selected = _native_companion_for(evaluate, "voice_recording_close")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_turn_playback_gate_for(evaluate):
     """Fixed per-call pending and confirmed-stop state factory."""
     selected = _native_companion_for(evaluate, "voice_turn_playback_gate")
