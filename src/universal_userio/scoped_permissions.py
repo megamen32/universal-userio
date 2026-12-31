@@ -246,6 +246,10 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
         scoped = []
         owned = {account['id']:account for account in store.accounts(user_id=principal.user_id)}
         for grant in principal.messenger_grants:
+            # Empty explicit chat scope means no chats. An empty search
+            # conversation_ids list means unrestricted, so never pass it on.
+            if grant['chats'] is not None and not grant['chats']:
+                continue
             if arguments.get('account_ref') and arguments['account_ref'] != grant['account_ref']:
                 continue
             account = owned.get(grant['account_ref'])
@@ -298,6 +302,10 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
         owned = {account['id']: account for account in store.accounts(user_id=principal.user_id)}
         scoped = []
         for grant in principal.messenger_grants:
+            # Empty explicit chat scope means no chats. An empty search
+            # conversation_ids list means unrestricted, so never pass it on.
+            if grant['chats'] is not None and not grant['chats']:
+                continue
             if arguments.get('account_ref') and arguments['account_ref'] != grant['account_ref']:
                 continue
             account = owned.get(grant['account_ref'])
