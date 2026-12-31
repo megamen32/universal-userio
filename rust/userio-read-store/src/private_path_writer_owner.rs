@@ -122,7 +122,7 @@ unsafe fn recheck_main_file(
 /// Its path/size are rechecked before and after the documented xRead.
 /// Called on an exclusive single-thread connection before any SQL and after
 /// all statements finish. No raw pointer escapes or becomes an owner proof.
-fn read_existing_header(
+fn read_retained_header(
     db: &Connection,
     size: u64,
 ) -> Result<[u8; 100], ExistingOwnerPreflightError> {
@@ -175,9 +175,12 @@ fn read_existing_header(
         }
         recheck_main_file(handle, file, size)?;
     }
-    if !valid_rollback_header(&header, size) {
-        return Err(HeaderUnsupported);
-    }
+    Ok(header)
+}
+
+fn read_existing_header(db: &Connection, size: u64) -> Result<[u8;100], ExistingOwnerPreflightError> {
+    let header=read_retained_header(db,size)?;
+    if !valid_rollback_header(&header,size) { return Err(ExistingOwnerPreflightError::HeaderUnsupported); }
     Ok(header)
 }
 

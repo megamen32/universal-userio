@@ -173,7 +173,7 @@ fn ensure_no_sidecars(path: &Path) -> Result<(), PrivatePathWriterError> {
     Ok(())
 }
 
-fn inspect_private_path(
+fn inspect_private_main(
     selected: &SelectedWriterStartup,
 ) -> Result<PrivatePathFacts, PrivatePathWriterError> {
     use PrivatePathWriterError::*;
@@ -228,12 +228,17 @@ fn inspect_private_path(
     {
         return Err(UnsafePath);
     }
-    ensure_no_sidecars(&selected.absolute)?;
     Ok(PrivatePathFacts {
         chain,
         file_size,
         file_links,
     })
+}
+
+fn inspect_private_path(selected: &SelectedWriterStartup) -> Result<PrivatePathFacts, PrivatePathWriterError> {
+    let facts = inspect_private_main(selected)?;
+    ensure_no_sidecars(&selected.absolute)?;
+    Ok(facts)
 }
 
 // Verify own procfs identity and protected process facts. No fd target is

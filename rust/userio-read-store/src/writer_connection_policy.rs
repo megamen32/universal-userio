@@ -19,6 +19,12 @@ pub(crate) struct SelectedPolicy {
     journal_size_limit_bytes: i64,
 }
 
+impl SelectedPolicy {
+    pub(crate) fn selected_values(self) -> (i64,i64,i64) {
+        (self.busy_timeout_ms, self.wal_autocheckpoint_pages, self.journal_size_limit_bytes)
+    }
+}
+
 // Python 3.12 default int(str) syntax and conversion digit bound. Saturate
 // magnitude at the selected maximum while validating the entire input.
 fn clamped(raw: Option<&str>, (default, minimum, maximum): (i64, i64, i64)) -> i64 {
