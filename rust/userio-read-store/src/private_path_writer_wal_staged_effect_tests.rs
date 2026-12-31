@@ -947,7 +947,7 @@ fn raw_selected_stage_exact_conversation_search_ranks_current_complete_contacts_
         INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');").unwrap();
     let mut primary=stage_fixture_wal(db,&path,&backup.0,123,select(Some("9_991"),None,None))
         .unwrap().activate_selected().unwrap().attach_read_store().unwrap();
-    primary.with_primary(|_,writer|writer.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+    primary.with_primary(|_,writer|{writer.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
           ('fictional-owner','capability:read','1',0),('fictional-owner','capability:download','1',0)
           ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
           INSERT INTO user_search_settings(user_id,enabled,updated_at) VALUES('fictional-owner',0,1);
@@ -969,18 +969,23 @@ fn raw_selected_stage_exact_conversation_search_ranks_current_complete_contacts_
           INSERT INTO attachment_search_revision(user_id,source,message_id,idx,revision) VALUES('fictional-owner','sms','attachment-message',0,0);
           INSERT INTO attachment_search_text(user_id,source,message_id,idx,text) VALUES('fictional-owner','sms','attachment-message',0,'alpha beta');
           UPDATE search_documents SET text='stale token' WHERE user_id='fictional-owner' AND conversation_id='stale-chat' AND kind='contact';
-    ").unwrap()).unwrap();
+    ").unwrap();
+        writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope) VALUES('fixture-list-full','fictional-owner',?1,1,'personal','access','full_access')",
+            [crate::private_token_digest::credential_digest("fictional-list-full").as_slice()]).unwrap();
+    }).unwrap();
     let policy=crate::auth_startup_config::fictional_auth_startup("fictional-conversation-search","").unwrap();
     let transport=NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
-    let search=|arguments:Value|{
-        let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.channels.search","arguments":arguments}}).to_string();
+    let call=|tool:&str,arguments:Value,auth:&str|{
+        let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":tool,"arguments":arguments}}).to_string();
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let addr=listener.local_addr().unwrap();
         let mut client=TcpStream::connect(addr).unwrap();
-        write!(client,"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer fictional-conversation-search\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        write!(client,"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {auth}\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
         let (mut stream,_)=listener.accept().unwrap();
         match transport.receive_dispatch_request(&mut stream) {Ok(req)=>transport.serve_dispatch_received(req).unwrap(),Err(reply)=>reply}
     };
+    let search=|args|call("userio.channels.search",args,"fictional-conversation-search");
+    let list=|args|call("userio.channels.list",args,"fictional-list-full");
     let args=json!({"query":"alpha beta","scope":"conversation","mode":"text","match_type":"exact","limit":10});
     let first=search(args.clone());
     assert_eq!(first.status,200);
@@ -1007,6 +1012,26 @@ fn raw_selected_stage_exact_conversation_search_ranks_current_complete_contacts_
     let mut all=args.clone();all["match_type"]=json!("all");all["limit"]=json!(1);
     assert_eq!(search(all.clone()).body["result"]["structuredContent"]["results"][0]["id"],"contact-chat");
     all["limit"]=json!(10);assert_eq!(search(all).status,503);
+    let list_args=json!({"search":"alpha beta","scope":"conversation","mode":"text","match_type":"exact","limit":10});
+    let listed=list(list_args.clone());
+    assert_eq!(listed.status,200);
+    let listed=&listed.body["result"]["structuredContent"];
+    assert_eq!(listed["results"],first["results"]);
+    assert_eq!(listed["chats"].as_array().unwrap().len(),3);
+    assert_eq!(listed["chats"][0]["id"],"contact-chat");
+    assert_eq!(listed["chats"][0]["channel"],"sms");
+    assert_eq!(listed["chats"][0]["title"],"Alpha Beta Person");
+    assert_eq!(listed["chats"][0]["last_message_snippet"],"latest context");
+    assert_eq!(listed["chats"][0]["unread"],1);
+    let message_list=list(json!({"search":"alpha beta","scope":"message","mode":"text","match_type":"exact","limit":10}));
+    assert_eq!(message_list.status,200);
+    assert_eq!(message_list.body["result"]["structuredContent"]["scope"],"message");
+    assert!(message_list.body["result"]["structuredContent"].get("chats").is_none());
+    let plain=list(json!({"channel":"sms","limit":10}));
+    assert_eq!(plain.status,200);
+    assert!(plain.body["result"]["structuredContent"]["chats"].as_array().is_some());
+    assert!(plain.body["result"]["structuredContent"].get("results").is_none());
+    assert_ne!(call("userio.channels.list",list_args,"fictional-conversation-search").body["result"]["structuredContent"]["ok"],true);
     let mut stale=args;stale["query"]=json!("stale token");
     assert_eq!(search(stale).status,503);
 }
