@@ -116,6 +116,11 @@ channel paths remain in place until their individual cutovers are verified.
 - **Matrix:** [`matrix_calls.py`](../src/universal_userio/matrix_calls.py) implements
   separate MatrixRTC calls and durable receipts. Linking a read-only Matrix inbox
   does not automatically provision the RTC backend, joined room or call consent.
+  An inbound Matrix contact can bind one exact managed account and authenticated
+  caller to a Dot. UserIO owns the call and media; its shared voice engine
+  passes recognized turns to an isolated Agent Herder reply chain. Herder owns
+  the Dot and retains the text. This path does not dial out, forward to a phone,
+  or change Notice Place policy. See the [operator runbook](operations/matrix-herder-dot.md).
 - **Telemost:** [meeting documentation](telemost.md) describes the implemented
   join/record/stop flow and its visible participant. Meeting recording is not the
   same capability as dialing an arbitrary person or publishing two-way AI audio.

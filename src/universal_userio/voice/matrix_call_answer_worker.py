@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from typing import Any, Mapping
+from universal_userio.matrix_dot_route import MatrixDotRoute
 from universal_userio.matrix_voice_recipient import recipient_context
 
 try:  # the voice host runs the bridge as a script, not as a package
@@ -40,6 +41,7 @@ try:  # the voice host runs the bridge as a script, not as a package
         pack_audiosocket_frame,
         text_for_speech,
     )
+    from .agentcall_bridge.herder_dot import HerderDotBrain
     from .noticeplace_voice_context import trusted_owners
 except ImportError:  # pragma: no cover - the flat runtime layout
     from agentcall_realtime_bridge import (
@@ -55,6 +57,7 @@ except ImportError:  # pragma: no cover - the flat runtime layout
         pack_audiosocket_frame,
         text_for_speech,
     )
+    from agentcall_bridge.herder_dot import HerderDotBrain
     from noticeplace_voice_context import trusted_owners
 
 MEMBER = "org.matrix.msc3401.call.member"
@@ -135,7 +138,7 @@ class _ControlBroker:
     """
 
     def __init__(self, inner: EventBroker, writer: asyncio.StreamWriter, *,
-                 call_id: str | None = None) -> None:
+                 call_id: str | None = None, private_transcript: bool = False) -> None:
         self.inner = inner
         self.writer = writer
         self.call_id = call_id
@@ -144,6 +147,7 @@ class _ControlBroker:
         self.pending_text = ""
         self.failed = False
         self.ended = False
+        self.private_transcript = private_transcript
 
     async def accept(self, reader, writer) -> None:
         await self.inner.accept(reader, writer)
@@ -162,7 +166,8 @@ class _ControlBroker:
             elif payload.get("event") == "ended":
                 self.ended = True
                 self.pending_text = ""
-        await self.inner.emit(payload)
+        if not (self.private_transcript and payload.get("event") == "transcript_final"):
+            await self.inner.emit(payload)
 
     def acknowledge_pcm(self, pcm: bytes) -> None:
         # A successful local SDK capture after the announced phrase is
@@ -269,6 +274,10 @@ class _RtcWriter:
     def is_closing(self) -> bool:
         return self.closed
 
+    async def finish_audio(self, *, should_stop) -> None:
+        from universal_userio.matrix_call_worker import finish_rtc_audio
+        await finish_rtc_audio(self.source, should_stop)
+
     async def wait_closed(self) -> None:
         return None
 
@@ -299,7 +308,8 @@ def transport_receipt(broker: "_ControlBroker", person: str, call_id: str, *,
     return {
         "type": "receipt",
         "state": "answered" if speech_ack else "unknown" if broker.spoken or broker.failed else "unanswered",
-        "text": " ".join(broker.captured),
+        "text": ("[текст сохранён в личной цепочке]" if broker.captured else "")
+                if broker.private_transcript else " ".join(broker.captured),
         "person": person,
         "callId": call_id,
         "turns": len(broker.captured),
@@ -334,6 +344,23 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
     server = str(account.get("homeserver") or "")
     token = str(account["access_token"])
     own_user_id = str(account.get("matrix_user_id") or "")
+    account_ref = str(account.get("id") or "")
+    route = MatrixDotRoute.from_env(os.environ)
+    dot_contact = route is not None and route.selects(account_ref, own_user_id)
+    if dot_contact and not route.permits(account_ref, own_user_id, caller):
+        raise PermissionError("Matrix Dot caller or account not authorized")
+    engine_call_id = str(uuid.UUID(str(call.get("engine_call_id") or uuid.uuid4())))
+    brain = None
+    if dot_contact:
+        brain = HerderDotBrain(
+            target=os.environ.get("AGENTCALL_MATRIX_DOT_TARGET", ""),
+            url=os.environ.get("AGENTCALL_MATRIX_DOT_MCP_URL", ""),
+            token=private_file("AGENTCALL_MATRIX_DOT_TOKEN_FILE", os.environ),
+            call_ref=engine_call_id,
+        )
+        who = await asyncio.to_thread(_request, server, token, "GET", "/_matrix/client/v3/account/whoami")
+        if not isinstance(who, Mapping) or who.get("user_id") != own_user_id:
+            raise PermissionError("Matrix Dot token is not bound to the called account")
     device = str(identity.get("device_id") or "")
     if not device:
         devices = await asyncio.to_thread(_request, server, token, "GET", "/_matrix/client/v3/devices")
@@ -427,8 +454,8 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
     room.on("disconnected")(hang_up)
 
     # The engine expects the call id as the first audio frame.
-    engine_call_id = str(call.get("engine_call_id") or uuid.uuid4())
-    control_broker = _ControlBroker(broker, writer, call_id=engine_call_id)
+    control_broker = _ControlBroker(broker, writer, call_id=engine_call_id,
+                                    private_transcript=brain is not None)
     max_seconds = int(call.get("max_seconds") or 120)
     if not 30 <= max_seconds <= 600:
         max_seconds = 120
@@ -458,7 +485,8 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         except asyncio.TimeoutError:
             pass
         await asyncio.sleep(MEDIA_SETTLES if crypto is None else KEY_ARRIVES)
-        greeting = OWNER_GREETING if owner else "Здравствуйте. Я голосовой секретарь. Слушаю вас."
+        greeting = ("Привет! Это Гоша. Слушаю." if brain is not None else
+                    OWNER_GREETING if owner else "Здравствуйте. Я голосовой секретарь. Слушаю вас.")
         greeting_pcm = READY_SPEECH.get(text_for_speech(greeting)) or await asyncio.to_thread(
             LocalSpeechPipeline(config).synthesize, greeting)
         try:
@@ -474,7 +502,8 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             account_ref=str(account.get("id") or ""), peer_ref=room_id, peer_label=caller,
             host_answered_incoming=True,
             matrix_inbound_transport=True,
-            dot=matrix_dot(caller, own_user_id),
+            dot=matrix_dot(caller, own_user_id) if brain is None else None,
+            brain=brain,
         )
         media_tasks.add(asyncio.create_task(watch_call(room, caller, hang_up, writer)))
         audio_reader.feed_data(pack_audiosocket_frame(UUID_KIND, uuid.UUID(engine_call_id).bytes))
@@ -514,5 +543,10 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             pass
     if crypto and crypto.failure:
         raise RuntimeError("Matrix media key lifecycle failed")
-    return transport_receipt(control_broker, person, engine_call_id,
-                             cleanup_acknowledged=membership_clear_ack and disconnected and source_closed)
+    if brain is not None and not brain.cleanup_acknowledged:
+        control_broker.failed = True
+    return transport_receipt(
+        control_broker, person, engine_call_id,
+        cleanup_acknowledged=(membership_clear_ack and disconnected and source_closed
+                              and (brain is None or brain.cleanup_acknowledged)),
+    )

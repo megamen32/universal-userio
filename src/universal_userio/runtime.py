@@ -396,10 +396,12 @@ def main() -> None:
         item.strip() for item in
         (environment.get("USERIO_MATRIX_INBOUND_ACCOUNTS", "") or "").split(",") if item.strip())
     if voice_plan.matrix_inbound:
+        from .matrix_dot_route import MatrixDotRoute
         from .matrix_inbound_calls import MatrixInboundCallWorker
         inbound_calls = MatrixInboundCallWorker(
             service,
             allowed_accounts=allowed_accounts,
+            dot_route=MatrixDotRoute.from_env(environment),
             rtc_auth_url=environment.get("USERIO_MATRIX_RTC_AUTH_URL", ""),
             call_root=environment.get("USERIO_MATRIX_INBOUND_CALL_ROOT", "/var/lib/universal-userio/matrix-calls"),
         )
