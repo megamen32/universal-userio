@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import shutil
 import sys
 import tempfile
 
@@ -63,8 +64,14 @@ def check(binary: Path) -> None:
                     "State":{"Running":True},
                     "Mounts":[{"Type":"bind","Source":"/fictional/live-volume",
                                "Destination":"/var/lib/universal-userio","RW":True}]}
+        # Cargo's debug executable may be hard-linked to its dep artifact.
+        # The installed candidate contract requires a private single-link ELF.
+        candidate_binary = root / "candidate-elf"
+        shutil.copyfile(binary, candidate_binary)
+        candidate_binary.chmod(0o755)
         manifest = root / "candidate-manifest.txt"
         binary_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        assert hashlib.sha256(candidate_binary.read_bytes()).hexdigest() == binary_digest
         manifest.write_text("sqlite_binding=libsqlite3-sys@0.35.0\nsqlite_linkage=static\nsqlite_runtime_metadata=compatible\nnative_server_sha256=" + binary_digest + "\n")
         manifest.chmod(0o600)
         baseline = receipt_dir / "baseline.json"
@@ -74,7 +81,7 @@ def check(binary: Path) -> None:
         wrapper = Path(__file__).resolve().with_name("container_release.py")
         wrapped = subprocess.run([sys.executable, str(wrapper), "native-writer-rehearsal",
             "--revision", revision, "--expected-container", backend, "--receipt-directory", str(receipt_dir),
-            "--native-binary", str(binary), "--native-binary-manifest", str(manifest),
+            "--native-binary", str(candidate_binary), "--native-binary-manifest", str(manifest),
             "--native-binary-sha256", binary_digest, "--closed-backup", str(backup),
             "--closed-backup-sha256", digest, "--stage-directory", str(stage2), "--stage-evidence-directory", str(evidence2)],
             capture_output=True, text=True, timeout=70, check=False)

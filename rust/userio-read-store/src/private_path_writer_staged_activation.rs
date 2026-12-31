@@ -6,7 +6,7 @@ use super::super::super::super::super::super::{observe_owner, OwnerFacts};
 use super::super::check_snapshot_integrity;
 use super::{
     absent, basic_selected_source, constructor::prepare_constructor, inspect_private_main,
-    matching_inode_descriptors, observe_main_database_descriptor, observe_sidecar,
+    matching_inode_descriptors, observe_main_database_descriptor,
     observe_sidecar_roles, read_retained_header, suffix_path, ObservedSidecar, PrivatePathFacts,
     RetainedDatabaseDescriptor, StagedRehearsalError, StagedWal,
 };
