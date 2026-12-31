@@ -524,3 +524,7 @@ mod phone_key_fallback_selection;
 // Private exact contact-address alias metadata; admitted ingress caller missing.
 #[allow(dead_code)]
 mod contact_address_alias_read;
+
+// Private inbound observation ordering; no identity creation or routing.
+#[allow(dead_code)]
+mod inbound_conversation_resolution;
