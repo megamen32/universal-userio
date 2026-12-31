@@ -218,3 +218,65 @@ def test_operator_stage_rehearsal_requires_real_closed_backup_binary_and_receipt
     with pytest.raises(RuntimeError):
         mod.run_staged_writer_rehearsal(plan, **kwargs)
     assert len(called) == 1
+
+
+def test_activation_requires_exact_prior_rehearsal_before_fresh_stage(tmp_path, monkeypatch):
+    import hashlib
+    mod = load_module()
+    for name in ("source", "prior", "stage", "evidence", "binary"):
+        (tmp_path / name).mkdir(mode=0o700)
+    backup = tmp_path / "source" / "fictional.sqlite"
+    with sqlite3.connect(backup) as db:
+        db.execute("CREATE TABLE fixture_only(id INTEGER PRIMARY KEY)")
+    db.close()
+    backup.chmod(0o600)
+    digest = hashlib.sha256(backup.read_bytes()).hexdigest()
+    prior = tmp_path / "prior"
+    checked = prior / "backup-1.sqlite3"
+    shutil.copyfile(backup, checked)
+    checked.chmod(0o600)
+    binary = tmp_path / "binary" / "native"
+    binary.write_bytes(b"\x7fELFfictional")
+    binary.chmod(0o755)
+    binary_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    manifest = tmp_path / "binary" / "manifest.txt"
+    manifest.write_text("sqlite_binding=libsqlite3-sys@0.35.0\nsqlite_linkage=static\nsqlite_runtime_metadata=compatible\nnative_server_sha256=" + binary_digest + "\n")
+    manifest.chmod(0o600)
+    receipt = prior / "rehearsal-receipt.json"
+    old = {"status":"rehearsed_only","runtime_activation":"unavailable","revision":REVISION,
+           "binary_sha256":binary_digest,"source_backup_sha256":digest,"stage_backup_sha256":digest,
+           "schema_marker":0,"missing":["OwnerBootstrapAndLegacyConversion","WritableCustody"],
+           "backend_id":BACKEND,"voice_id":VOICE}
+    receipt.write_text(json.dumps(old))
+    receipt.chmod(0o600)
+    plan = mod.plan_from_baseline(baseline(), expected_container=BACKEND,target_revision=REVISION)
+    called=[]
+    def fixture_exec(fd,args,env):
+        called.append(args)
+        assert isinstance(fd,int)
+        assert args[1]=="--serve-staged-writer"
+        assert env["USERIO_API_TOKEN"]=="fictional-stage-service"
+        assert "USERIO_DB_PATH" not in env
+        raise RuntimeError("fixture exec")
+    monkeypatch.setattr(os,"execve",fixture_exec)
+    monkeypatch.setenv("USERIO_API_TOKEN","fictional-stage-service")
+    kwargs = dict(binary=binary,binary_manifest=manifest,binary_sha256=binary_digest,backup=backup,
+                  backup_sha256=digest,stage_directory=tmp_path/"stage",evidence_directory=tmp_path/"evidence",
+                  rehearsal_evidence_directory=prior,port=0)
+    with pytest.raises(RuntimeError):
+        mod.activate_staged_writer_from_rehearsal(plan,**kwargs)
+    assert not called and not list((tmp_path/"evidence").iterdir())
+    old["missing"]=["WritableCustody"]
+    receipt.write_text(json.dumps(old))
+    with pytest.raises(RuntimeError,match="fixture exec"):
+        mod.activate_staged_writer_from_rehearsal(plan,**kwargs)
+    assert len(called)==1
+    intent=tmp_path/"evidence"/"activation-intent.json"
+    assert intent.stat().st_mode & 0o777==0o600
+    intent_body=json.loads(intent.read_text())
+    assert intent_body["runtime_activation"]=="stage_only"
+    assert intent_body["rehearsal_sha256"]==hashlib.sha256(receipt.read_bytes()).hexdigest()
+    assert called[0][-3]==hashlib.sha256(intent.read_bytes()).hexdigest()
+    with pytest.raises(RuntimeError):
+        mod.activate_staged_writer_from_rehearsal(plan,**kwargs)
+    assert len(called)==1
