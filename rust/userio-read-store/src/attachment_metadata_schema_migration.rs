@@ -163,7 +163,9 @@ pub(crate) fn stage_attachment_metadata_schema(
         transaction.query_row("SELECT count(*) FROM pragma_database_list", [], |r| {
             r.get(0)
         })?;
-    if transaction.is_autocommit() || owned != 1 || total != 1 {
+    if transaction.is_autocommit()
+        || ((owned != 1 || total != 1) && !crate::migration_stage_file_matches(transaction))
+    {
         return Err(AttachmentMetadataSchemaError::NotIsolatedTransaction);
     }
     let phase = transaction.savepoint()?;

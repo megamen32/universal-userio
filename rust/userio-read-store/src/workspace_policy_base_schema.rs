@@ -89,6 +89,9 @@ const INDEX_DDL: &str = r#"CREATE INDEX IF NOT EXISTS main.workspace_exclusions_
 const INDEX_KEYS: &[&str] = &["user_id", "source", "conversation_id"];
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), WorkspacePolicyBaseError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(());
+    }
     let owned: i64 = tx.query_row(
         "SELECT count(*) FROM pragma_database_list
        WHERE name='main' AND file=''",

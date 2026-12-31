@@ -1,0 +1,143 @@
+use super::super::super::super::super::super::super::super::{
+    begin_staged_migration, main_or_empty_temp,
+};
+use super::super::{check_snapshot_integrity, copy_snapshot_into, MAX_SNAPSHOT_BYTES};
+use super::{basic_selected_source, verify_wal_shape, StagedWal};
+use crate::auth_base_schema::{stage_auth_schema, AuthBaseSchemaError};
+use crate::ordinary_base_order_observation::{
+    postbase::IncompletePostBase, stage_ordinary_base, OrdinaryBaseObservationError,
+};
+use rusqlite::{Connection, Transaction};
+
+/// An actual rollback-only constructor rehearsal from the retained stage.
+/// Retained file scope or exact isolated snapshot; no constructor marker,
+/// activation or write capability.
+#[derive(Debug)]
+pub(in super::super) enum StagedRehearsalError {
+    StageChanged,
+    Snapshot,
+    Auth(AuthBaseSchemaError),
+    Ordinary(OrdinaryBaseObservationError),
+}
+impl StagedWal {
+    fn recheck_pristine(&self) -> Result<(), StagedRehearsalError> {
+        if !basic_selected_source(&self.connection, &self.selected) {
+            return Err(StagedRehearsalError::StageChanged);
+        }
+        if !main_or_empty_temp(&self.connection) {
+            return Err(StagedRehearsalError::StageChanged);
+        }
+        verify_wal_shape(
+            &self.connection,
+            &self.selected,
+            &self.before,
+            &self.descriptor,
+            &self.header,
+            &self.expected,
+        )
+        .map_err(|_| StagedRehearsalError::StageChanged)
+    }
+
+    pub(in super::super) fn rehearse_constructor(
+        &self,
+    ) -> Result<IncompletePostBase, StagedRehearsalError> {
+        use StagedRehearsalError::*;
+        self.recheck_pristine()?;
+        let mut copy = Connection::open_in_memory().map_err(|_| Snapshot)?;
+        copy_snapshot_into(&self.connection, &mut copy, MAX_SNAPSHOT_BYTES)
+            .map_err(|_| Snapshot)?;
+        self.recheck_pristine()?;
+        let marker = |db: &Connection| {
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .map_err(|_| Snapshot)
+        };
+        let source_marker = marker(&self.connection)?;
+        if marker(&copy)? != source_marker {
+            return Err(Snapshot);
+        }
+        let before = schema_catalogue(&copy)?;
+        if schema_catalogue(&self.connection)? != before {
+            return Err(Snapshot);
+        }
+        let tx = copy
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Snapshot)?;
+        let result = run_constructor(tx)?;
+        check_snapshot_integrity(&copy).map_err(|_| Snapshot)?;
+        if schema_catalogue(&copy)? != before || marker(&copy)? != source_marker {
+            return Err(Snapshot);
+        }
+        self.recheck_pristine()?;
+        if schema_catalogue(&self.connection)? != before
+            || marker(&self.connection)? != source_marker
+        {
+            return Err(StageChanged);
+        }
+        Ok(result)
+    }
+}
+
+fn schema_catalogue(
+    db: &Connection,
+) -> Result<Vec<(String, String, String, Option<String>)>, StagedRehearsalError> {
+    use StagedRehearsalError::Snapshot;
+    let mut query = db
+        .prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY type,name")
+        .map_err(|_| Snapshot)?;
+    let rows = query
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .map_err(|_| Snapshot)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| Snapshot)
+}
+
+fn run_constructor(mut tx: Transaction<'_>) -> Result<IncompletePostBase, StagedRehearsalError> {
+    use StagedRehearsalError::*;
+    tx.set_drop_behavior(rusqlite::DropBehavior::Rollback);
+    if let Err(e) = stage_auth_schema(&mut tx) {
+        tx.rollback()
+            .map_err(|e| Ordinary(OrdinaryBaseObservationError::RollbackFailed(e)))?;
+        return Err(Auth(e));
+    }
+    stage_ordinary_base(tx)
+        .map_err(Ordinary)?
+        .stage_additives()
+        .map_err(Ordinary)?
+        .stage_postbase_fixed()
+        .map_err(Ordinary)?
+        .rollback()
+        .map_err(Ordinary)
+}
+impl StagedWal {
+    // Execute the same fixed real migration on exactly the retained selected
+    // disposable file, not a copy. Until remaining phases and owner custody
+    // exist the transaction is strictly noncommittable.
+    pub(in super::super) fn stage_file_constructor(
+        &mut self,
+    ) -> Result<IncompletePostBase, StagedRehearsalError> {
+        use StagedRehearsalError::*;
+        self.recheck_pristine()?;
+        let marker = self
+            .connection
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .map_err(|_| Snapshot)?;
+        let before = schema_catalogue(&self.connection)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| StageChanged)?;
+        let scope = begin_staged_migration(&tx).ok_or(StageChanged)?;
+        let result = run_constructor(tx);
+        drop(scope);
+        self.recheck_pristine()?;
+        check_snapshot_integrity(&self.connection).map_err(|_| Snapshot)?;
+        let after = self
+            .connection
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .map_err(|_| Snapshot)?;
+        if after != marker || schema_catalogue(&self.connection)? != before {
+            return Err(StageChanged);
+        }
+        result
+    }
+}

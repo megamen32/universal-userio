@@ -468,6 +468,9 @@ pub(crate) fn migrate_secretary_schema(
 }
 
 fn require_isolated_transaction(tx: &Transaction<'_>) -> Result<(), SecretaryMigrationError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(());
+    }
     if tx.is_autocommit() {
         return Err(SecretaryMigrationError::NotIsolatedTransaction);
     }

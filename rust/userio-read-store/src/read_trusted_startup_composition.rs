@@ -565,6 +565,7 @@ fn compose_read_runtime(
 #[allow(dead_code)]
 #[path = "writer_startup_descriptor.rs"]
 mod writer_startup_descriptor;
+pub(crate) use writer_startup_descriptor::migration_stage_file_matches;
 #[cfg(all(
     target_os = "linux",
     target_pointer_width = "64",

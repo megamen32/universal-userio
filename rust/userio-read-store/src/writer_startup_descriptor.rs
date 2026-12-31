@@ -290,3 +290,66 @@ mod private_path_writer;
     feature = "audited-writer-sqlite"
 ))]
 pub(crate) use private_path_writer::audited_writer_sqlite_compiled_check;
+
+// Scoped only by the private retained staged WAL transaction. The token is
+// the actual SQLite handle of that already held transaction, never a path.
+std::thread_local! {
+    static STAGED_MIGRATION_HANDLE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+struct StagedMigrationScope(std::marker::PhantomData<std::rc::Rc<()>>);
+impl Drop for StagedMigrationScope {
+    fn drop(&mut self) {
+        STAGED_MIGRATION_HANDLE.with(|slot| slot.set(None));
+    }
+}
+fn begin_staged_migration(tx: &rusqlite::Transaction<'_>) -> Option<StagedMigrationScope> {
+    if tx.is_autocommit() {
+        return None;
+    }
+    let handle = unsafe { tx.handle() } as usize;
+    STAGED_MIGRATION_HANDLE.with(|slot| {
+        if slot.get().is_some() {
+            return None;
+        }
+        slot.set(Some(handle));
+        Some(StagedMigrationScope(std::marker::PhantomData))
+    })
+}
+pub(crate) fn migration_stage_file_matches(db: &rusqlite::Connection) -> bool {
+    if db.is_autocommit()
+        || !STAGED_MIGRATION_HANDLE.with(|slot| slot.get() == Some(unsafe { db.handle() } as usize))
+    {
+        return false;
+    }
+    main_or_empty_temp(db)
+}
+
+fn main_or_empty_temp(db: &rusqlite::Connection) -> bool {
+    // A selected stage may have SQLite's internal empty TEMP after ALTER
+    // TABLE. Never allow an attachment or user-defined TEMP object.
+    let check = || -> rusqlite::Result<bool> {
+        let mut statement = db.prepare("PRAGMA database_list")?;
+        let mut rows = statement.query([])?;
+        let Some(main) = rows.next()? else {
+            return Ok(false);
+        };
+        if main.get::<_, String>(1)? != "main" || main.get::<_, String>(2)?.is_empty() {
+            return Ok(false);
+        }
+        if let Some(temp) = rows.next()? {
+            if temp.get::<_, String>(1)? != "temp"
+                || !temp.get::<_, String>(2)?.is_empty()
+                || rows.next()?.is_some()
+            {
+                return Ok(false);
+            }
+            return db.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM temp.sqlite_schema)",
+                [],
+                |r| r.get(0),
+            );
+        }
+        Ok(true)
+    };
+    check().unwrap_or(false)
+}

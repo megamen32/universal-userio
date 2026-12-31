@@ -72,6 +72,9 @@ const TABLES: &[(&str, &str, &[ColumnSpec])] = &[
 ];
 
 fn require_isolated(transaction: &Transaction<'_>) -> Result<(), SearchRelationalBaseError> {
+    if crate::migration_stage_file_matches(transaction) {
+        return Ok(());
+    }
     if transaction.is_autocommit() {
         return Err(SearchRelationalBaseError::NotIsolatedTransaction);
     }

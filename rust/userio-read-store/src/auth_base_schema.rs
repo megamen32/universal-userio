@@ -204,6 +204,9 @@ const OBJECTS: &[Object] = &[
 ];
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), AuthBaseSchemaError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(());
+    }
     let owned: i64 = tx.query_row(
         "SELECT count(*) FROM pragma_database_list
        WHERE name='main' AND file=''",

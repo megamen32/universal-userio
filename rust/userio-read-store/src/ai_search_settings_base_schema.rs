@@ -141,6 +141,9 @@ fn validate(db: &Connection, name: &'static str) -> Result<(), SettingsBaseSchem
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), SettingsBaseSchemaError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(());
+    }
     if tx.is_autocommit() {
         return Err(SettingsBaseSchemaError::NotIsolated);
     }

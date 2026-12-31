@@ -59,6 +59,9 @@ const HISTORY_COLUMNS: &[ReadColumnSpec] = &[
 fn require_isolated_transaction(
     transaction: &Transaction<'_>,
 ) -> Result<(), MessageHistoryMetadataError> {
+    if crate::migration_stage_file_matches(transaction) {
+        return Ok(());
+    }
     use MessageHistoryMetadataError::NotIsolatedTransaction;
     if transaction.is_autocommit() {
         return Err(NotIsolatedTransaction);

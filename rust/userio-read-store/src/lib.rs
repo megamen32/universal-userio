@@ -624,3 +624,17 @@ mod python_float_wire;
 // Private retained context metadata descriptor wire producer.
 #[allow(dead_code)]
 mod bounded_context_descriptor_producer;
+
+// Fixed migration helpers may recognize only the scope produced by the
+// private retained staged WAL transaction. No public writer access.
+fn migration_stage_file_matches(db: &Connection) -> bool {
+    #[cfg(unix)]
+    {
+        read_process_startup::trusted_composition::migration_stage_file_matches(db)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = db;
+        false
+    }
+}

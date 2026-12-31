@@ -148,6 +148,9 @@ fn ensure_column(
 fn require_isolated_transaction(
     transaction: &Transaction<'_>,
 ) -> Result<(), ConversationSchemaMigrationError> {
+    if crate::migration_stage_file_matches(transaction) {
+        return Ok(());
+    }
     use ConversationSchemaMigrationError::NotIsolatedTransaction;
     if transaction.is_autocommit() {
         return Err(NotIsolatedTransaction);

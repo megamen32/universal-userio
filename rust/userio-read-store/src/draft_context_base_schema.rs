@@ -92,6 +92,9 @@ fn validate(
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), DraftContextBaseError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(());
+    }
     if tx.is_autocommit() {
         return Err(DraftContextBaseError::NotIsolated);
     }

@@ -122,6 +122,9 @@ impl From<rusqlite::Error> for OrdinaryBaseObservationError {
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), OrdinaryBaseObservationError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(());
+    }
     if tx.is_autocommit() {
         return Err(OrdinaryBaseObservationError::NotIsolated);
     }

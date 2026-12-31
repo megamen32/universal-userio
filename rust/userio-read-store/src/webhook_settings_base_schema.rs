@@ -97,6 +97,9 @@ fn validate(db: &Connection) -> Result<(), WebhookSettingsBaseError> {
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), WebhookSettingsBaseError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(());
+    }
     if tx.is_autocommit() {
         return Err(WebhookSettingsBaseError::NotIsolated);
     }

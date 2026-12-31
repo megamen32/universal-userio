@@ -36,6 +36,9 @@ struct Column {
 }
 
 fn require_isolated_transaction(transaction: &Transaction<'_>) -> Result<(), AdditiveFlagsError> {
+    if crate::migration_stage_file_matches(transaction) {
+        return Ok(());
+    }
     use AdditiveFlagsError::*;
     if transaction.is_autocommit() {
         return Err(NotIsolatedTransaction);

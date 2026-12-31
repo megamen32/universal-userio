@@ -143,6 +143,9 @@ fn compatible_exists(
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), WorkspaceBatchesBaseError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(());
+    }
     if tx.is_autocommit() {
         return Err(WorkspaceBatchesBaseError::NotIsolated);
     }

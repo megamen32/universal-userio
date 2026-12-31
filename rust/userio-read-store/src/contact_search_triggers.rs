@@ -220,6 +220,9 @@ fn validate_catalogue(db: &Connection) -> Result<bool, ContactSearchTriggerError
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), ContactSearchTriggerError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(());
+    }
     if tx.is_autocommit() {
         return Err(ContactSearchTriggerError::NotIsolated);
     }
