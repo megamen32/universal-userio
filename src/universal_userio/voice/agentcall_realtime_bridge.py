@@ -1286,11 +1286,9 @@ class SpeechPCM(bytes):
 
 
 def wav_to_native_pcm(content: bytes) -> SpeechPCM:
-    with wave.open(io.BytesIO(content), "rb") as wav:
-        channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
-        pcm = wav.readframes(wav.getnframes())
-    from universal_userio.voice.agentcall_speech_pcm import convert_speech_pcm
-    return SpeechPCM(convert_speech_pcm(pcm, width, channels),rate)
+    from universal_userio.voice.agentcall_speech_pcm import decode_speech_wav
+    pcm,rate=decode_speech_wav(content)
+    return SpeechPCM(pcm,rate)
 
 
 def wav_to_pcm8k(content: bytes) -> bytes:

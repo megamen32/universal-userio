@@ -451,11 +451,20 @@ def test_native_voice_speech_pcm_actual_abi():
     if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
         pytest.skip("native extension build gate not requested")
     import _userio_core
-    assert _userio_core.speech_pcm_convert(bytes([128,255,0,127]),1,1) == struct.pack("<hhhh",-32768,-256,0,32512)
+    def chunk(tag, payload):
+        return tag+len(payload).to_bytes(4,"little")+payload+bytes(len(payload)%2)
+    def riff(*chunks):
+        payload=b"WAVE"+b"".join(chunks)
+        return b"RIFF"+len(payload).to_bytes(4,"little")+payload
+    fmt=struct.pack("<HHIIHH",1,1,8000,8000,1,8)
+    content=riff(chunk(b"JUNK",b"x"),chunk(b"fmt ",fmt),chunk(b"data",bytes([128,255,0,127])))
+    assert _userio_core.speech_wav_decode(content)==(struct.pack("<hhhh",-32768,-256,0,32512),8000)
     stereo=struct.pack("<hhhh",-1,0,32767,-32768)
-    assert _userio_core.speech_pcm_convert(stereo,2,2) == struct.pack("<hh",-1,-1)
+    fmt=struct.pack("<HHIIHH",1,2,12000,48000,4,16)
+    content=riff(chunk(b"fmt ",fmt),chunk(b"data",stereo))
+    assert _userio_core.speech_wav_decode(content)==(struct.pack("<hh",-1,-1),12000)
     with pytest.raises(ValueError):
-        _userio_core.speech_pcm_convert(b"x",2,1)
+        _userio_core.speech_wav_decode(content[:-1])
     checked=struct.pack("<h",200)*1600
     assert _userio_core.speech_pcm_quality(len(checked),checked,1) == (0,3200)
     assert _userio_core.speech_pcm_quality(len(checked)+1,checked,1) == (2,3200)

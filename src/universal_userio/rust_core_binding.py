@@ -167,9 +167,9 @@ def native_matrix_text_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
-def native_speech_pcm_convert_for(evaluate):
-    """Fixed conversion of already decoded speech PCM."""
-    selected = _native_companion_for(evaluate, "speech_pcm_convert")
+def native_speech_wav_decode_for(evaluate):
+    """Fixed decode of already loaded speech WAV bytes."""
+    selected = _native_companion_for(evaluate, "speech_wav_decode")
     return selected[1] if selected is not None else None
 
 

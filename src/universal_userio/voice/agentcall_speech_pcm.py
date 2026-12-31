@@ -1,28 +1,36 @@
-"""Selected preparation of already decoded PCM; no provider or path access."""
+"""Selected speech WAV decode and PCM readiness; no provider or path access."""
 import audioop
+import io
+import wave
 from universal_userio.rust_core_binding import (
     CoreBindingError, configured_read_evaluator,
-    native_speech_pcm_convert_for, native_speech_pcm_quality_for,
+    native_speech_wav_decode_for, native_speech_pcm_quality_for,
 )
 
 
-def convert_speech_pcm(pcm, width, channels):
+def decode_speech_wav(content):
     evaluate = configured_read_evaluator()
     if evaluate is None:  # explicit Python rollback
+        with wave.open(io.BytesIO(content), "rb") as wav:
+            channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
+            pcm = wav.readframes(wav.getnframes())
         if width != 2:
             pcm = audioop.lin2lin(pcm, width, 2)
         if channels == 2:
             pcm = audioop.tomono(pcm, 2, 0.5, 0.5)
         elif channels != 1:
             raise ValueError(f"unsupported WAV channel count: {channels}")
-        return pcm
-    convert = native_speech_pcm_convert_for(evaluate)
-    if convert is None:
+        return pcm, rate
+    decode = native_speech_wav_decode_for(evaluate)
+    if decode is None:
         raise CoreBindingError()
-    converted = convert(pcm, width, channels)
-    if type(converted) is not bytes:
+    raw = content if isinstance(content, bytes) else bytes(memoryview(content))
+    result = decode(raw)
+    if (type(result) is not tuple or len(result) != 2
+            or type(result[0]) is not bytes or type(result[1]) is not int
+            or not 1 <= result[1] <= 192000):
         raise CoreBindingError()
-    return converted
+    return result
 
 
 def speech_pcm_quality(native_len, checked, text_len):

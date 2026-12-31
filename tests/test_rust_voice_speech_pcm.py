@@ -36,21 +36,40 @@ def samples():
     yield bytes([0, 0, 0, 128, 255, 255, 255, 255, 0, 0, 1, 0, 255, 255, 255, 127]), 4, 1
 
 
-def test_actual_selected_wav_conversion_uses_decoded_samples_and_keeps_real_rate(monkeypatch):
+def chunk(tag, payload):
+    return tag + len(payload).to_bytes(4, "little") + payload + bytes(len(payload) % 2)
+
+
+def riff(*chunks):
+    payload = b"WAVE" + b"".join(chunks)
+    return b"RIFF" + len(payload).to_bytes(4, "little") + payload
+
+
+def test_actual_selected_wav_decode_uses_original_content_and_keeps_real_rate(monkeypatch):
     bridge = fixtures.bridge
     seen = []
-    def convert(pcm, width, channels):
-        seen.append((pcm, width, channels))
-        return reference_convert(pcm, width, channels)
+    def decode(content):
+        seen.append(content)
+        with wave.open(io.BytesIO(content), "rb") as wav:
+            pcm = wav.readframes(wav.getnframes())
+            return reference_convert(pcm, wav.getsampwidth(), wav.getnchannels()), wav.getframerate()
     monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "rust")
     monkeypatch.setitem(sys.modules, "_userio_core", types.SimpleNamespace(
-        evaluate=lambda _: None, speech_pcm_convert=convert))
+        evaluate=lambda _: None, speech_wav_decode=decode))
+    expected = []
     for pcm, width, channels in samples():
-        speech = bridge.wav_to_native_pcm(wav_bytes(pcm, width, channels))
+        content = wav_bytes(pcm, width, channels)
+        expected.append(content)
+        speech = bridge.wav_to_native_pcm(content)
         assert bytes(speech) == reference_convert(pcm, width, channels)
         assert speech.sample_rate == 12000
         assert speech.applied_speed is None
-    assert seen == list(samples())
+    fmt = struct.pack("<HHIIHH", 1, 1, 8000, 16000, 2, 16)
+    content = riff(chunk(b"JUNK", b"x"), chunk(b"fmt ",fmt), chunk(b"data", b"ab"))
+    expected.append(content)
+    speech = bridge.wav_to_native_pcm(content)
+    assert (bytes(speech), speech.sample_rate) == (b"ab",8000)
+    assert seen == expected
 
 
 def test_actual_selected_readiness_uses_existing_validation_copy_and_preserves_original(monkeypatch):

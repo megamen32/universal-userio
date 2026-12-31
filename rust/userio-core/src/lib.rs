@@ -108,7 +108,10 @@ mod voice_incoming_frame;
 mod voice_gateway_lifecycle;
 mod voice_prepared_registry;
 mod voice_speech_pcm;
-pub use voice_speech_pcm::{convert_pcm as convert_voice_pcm, quality as voice_pcm_quality, PcmError as VoicePcmError};
+pub use voice_speech_pcm::quality as voice_pcm_quality;
+mod voice_speech_wav;
+pub use voice_speech_wav::{decode_wave as decode_speech_wav, WavError as VoiceWavError};
+
 pub use voice_prepared_registry::{PreparedCallMetadata, PreparedCallRegistry, PreparedEntry, PreparedPeer, PreparedRegistryError, PreparedRoute};
 pub use voice_gateway_lifecycle::{VoiceGatewayLifecycle, VoiceLifecycleError, VoiceLifecycleStatus};
 pub use voice_incoming_frame::{decode_observed_incoming_caller, FrameError as VoiceIncomingFrameError};

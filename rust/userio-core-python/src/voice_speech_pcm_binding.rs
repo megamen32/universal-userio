@@ -1,25 +1,27 @@
 //! Fixed selected speech PCM companions; no asset path or provider authority.
 use pyo3::{prelude::*, types::PyBytes};
-use userio_core::{convert_voice_pcm, voice_pcm_quality, VoicePcmError};
+use userio_core::{decode_speech_wav, voice_pcm_quality, VoiceWavError};
 
 #[pyfunction]
-pub(super) fn speech_pcm_convert<'py>(
+pub(super) fn speech_wav_decode<'py>(
     py: Python<'py>,
-    pcm: &Bound<'_, PyBytes>,
-    width: u8,
-    channels: u8,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let converted = convert_voice_pcm(pcm.as_bytes(), width, channels).map_err(|error| {
+    content: &Bound<'_, PyBytes>,
+) -> PyResult<(Bound<'py, PyBytes>, u32)> {
+    let (pcm, rate) = decode_speech_wav(content.as_bytes()).map_err(|error| {
         let message = match error {
-            VoicePcmError::UnsupportedChannels => {
-                format!("unsupported WAV channel count: {channels}")
-            }
-            VoicePcmError::UnsupportedWidth => "unsupported WAV sample width".into(),
-            VoicePcmError::InvalidSamples => "invalid WAV PCM samples".into(),
+            VoiceWavError::InvalidHeader => "invalid WAV header",
+            VoiceWavError::MissingFormatOrData => "fmt chunk and/or data chunk missing",
+            VoiceWavError::DataBeforeFormat => "data chunk before fmt chunk",
+            VoiceWavError::UnsupportedFormat => "unsupported WAV encoding",
+            VoiceWavError::InvalidChannels => "unsupported WAV channel count",
+            VoiceWavError::InvalidRate => "invalid speech PCM rate/processing metadata",
+            VoiceWavError::InvalidWidth => "unsupported WAV sample width",
+            VoiceWavError::Truncated => "truncated WAV chunk",
+            VoiceWavError::InvalidSamples => "invalid WAV PCM samples",
         };
         pyo3::exceptions::PyValueError::new_err(message)
     })?;
-    Ok(PyBytes::new(py, &converted))
+    Ok((PyBytes::new(py, &pcm), rate))
 }
 
 #[pyfunction]
