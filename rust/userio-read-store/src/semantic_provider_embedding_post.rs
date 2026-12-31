@@ -278,6 +278,86 @@ impl BoundEmbeddingPostReceipt<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
     }
 }
 
+// This dormant entry is intentionally kept inside the verified configured
+// search subtree. No route dispatch or external caller can reach it.
+// The only possible success is the actual same-request provider receipt
+// consumed with its scoped coverage and original hybrid selection.
+use super::super::super::super::super::super::InitialEmbeddingLeg;
+use crate::{
+    read_process_startup::{
+        combined_selection::combined_runtime::PrivateCombinedReadRuntime,
+        trusted_composition::{
+            configured_search_admission::{
+                configured_semantic_admission::BoundConfiguredSemanticMessage, refused,
+            },
+            NativeReadReply,
+        },
+    },
+    search_request_params::SemanticMessageMode,
+};
+
+impl PrivateCombinedReadRuntime {
+    pub(in crate::read_process_startup::trusted_composition::configured_search_admission) fn execute_private_retained_semantic_response(
+        &self,
+        bound: &BoundConfiguredSemanticMessage<'_, '_>,
+    ) -> Result<NativeReadReply, NativeReadReply> {
+        // Refuse unsupported/default-all/fuzzy/empty requests before any
+        // new config selection, SQL coverage or provider work.
+        bound.require_private_exact_response_mode(self)?;
+        // Any missing configuration, namespace or coverage proof is not a
+        // successful empty provider result or an authorized text fallback.
+        let query = self
+            .prepare_private_semantic_query_metadata(bound)
+            .map_err(|_| refused(503, "search unavailable"))?;
+        let coverage = query
+            .observe_private_semantic_response_coverage()
+            .map_err(|_| refused(503, "search unavailable"))?;
+        let (_, parameters) = bound.rechecked_metadata_inputs(self)?;
+        let hybrid_exact = match parameters.mode {
+            SemanticMessageMode::Semantic => None,
+            SemanticMessageMode::Hybrid => Some(bound.select_private_hybrid_exact_rowids(self)?),
+        };
+        let embedding = query
+            .observe_initial_embedding_selection()
+            .map_err(|_| refused(503, "search unavailable"))?;
+        // Never skip the required mesh attempt or read provider token fields
+        // when there is no actual supported transport for this selection.
+        if embedding.selected.leg != InitialEmbeddingLeg::DirectHttp {
+            return Err(refused(503, "search unavailable"));
+        }
+        let credentials = embedding
+            .select_private_provider_credentials()
+            .map_err(|_| refused(503, "search unavailable"))?;
+        // Known unsupported keyed Qdrant must refuse even before embedding
+        // POST. The existing final Qdrant method independently rechecks it.
+        qdrant_post::require_safe_production_api_key(&credentials.selected.qdrant)
+            .map_err(|_| refused(503, "search unavailable"))?;
+        let spec = credentials
+            .select_private_provider_client_spec()
+            .map_err(|_| refused(503, "search unavailable"))?;
+        let tls = spec
+            .select_private_provider_tls_context()
+            .map_err(|_| refused(503, "search unavailable"))?;
+        let agents = tls
+            .construct_private_semantic_http_agents()
+            .map_err(|_| refused(503, "search unavailable"))?;
+        let request = agents
+            .prepare_private_embedding_request_shape()
+            .map_err(|_| refused(503, "search unavailable"))?;
+        // Each effect has its own full identity/config/token/CA/request
+        // recheck bracket, one-attempt guard and bounded response validator.
+        let receipt = request
+            .execute_private_embedding_post()
+            .map_err(|_| refused(503, "search unavailable"))?;
+        let response = receipt
+            .execute_private_qdrant_post()
+            .map_err(|_| refused(503, "search unavailable"))?;
+        response
+            .finish_private_semantic_response(hybrid_exact, coverage)
+            .map_err(|_| refused(503, "search unavailable"))
+    }
+}
+
 #[path = "semantic_provider_qdrant_post.rs"]
 mod qdrant_post;
 
@@ -331,6 +411,42 @@ mod tests {
             decode_semantic_http_response(input.endpoint, self.status, Cursor::new(response))
                 .map_err(EmbeddingPostError::Http)
         }
+    }
+
+    #[test]
+    fn actual_orchestrator_refuses_unsupported_request_and_foreign_runtime_before_effects() {
+        let fixture = Fixture::new();
+        let db_path = configured_fixture(&fixture, "orchestration-refusal.sqlite");
+        let other_path = configured_fixture(&fixture, "orchestration-other.sqlite");
+        setup_with_token_columns(&db_path);
+        setup_with_token_columns(&other_path);
+        let runtime = retained(&db_path);
+        let other = retained(&other_path);
+        // No selected semantic configuration or provider agent exists.
+        for route in [
+            "/v1/search?q=fixture&scope=message&mode=semantic",
+            "/v1/search?q=fixture&scope=message&mode=hybrid&match_type=fuzzy",
+            "/v1/search?q=&scope=message&mode=semantic&match_type=exact",
+        ] {
+            let bound = runtime
+                .verify_private_retained_semantic_message("GET", route, &HEADERS)
+                .unwrap();
+            let refused = runtime
+                .execute_private_retained_semantic_response(&bound)
+                .err()
+                .unwrap();
+            assert_eq!(refused.status, 503);
+        }
+        let bound = runtime
+            .verify_private_retained_semantic_message(
+                "GET",
+                "/v1/search?q=fixture&scope=message&mode=semantic&match_type=exact",
+                &HEADERS,
+            )
+            .unwrap();
+        assert!(other
+            .execute_private_retained_semantic_response(&bound)
+            .is_err());
     }
 
     #[test]

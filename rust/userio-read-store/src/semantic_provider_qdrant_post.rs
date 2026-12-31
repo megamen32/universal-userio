@@ -72,7 +72,7 @@ struct UreqQdrantPostRunner<'a> {
 // cannot guarantee redaction of this header in logs, so only absent/empty
 // value is executable in this dormant source. Never silently omit a
 // configured nonempty key or replace it with a different auth scheme.
-fn require_safe_production_api_key(api_key: &str) -> Result<(), QdrantPostError> {
+pub(super) fn require_safe_production_api_key(api_key: &str) -> Result<(), QdrantPostError> {
     if !api_key.is_empty() {
         return Err(QdrantPostError::ApiKeyRedactionUnavailable);
     }
