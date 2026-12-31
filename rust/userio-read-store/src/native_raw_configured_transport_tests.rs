@@ -3371,6 +3371,25 @@ fn raw_primary_exact_combined_search_has_real_coverage_and_no_partial_attachment
     assert_eq!(payload["next_offset"], 1);
     assert_eq!(payload["mode_used"], "text");
     assert_eq!(payload["semantic"]["available"], false);
+    let rest=|target:&str|transport.serve_received(request(&transport,"GET",target,&headers).unwrap()).unwrap();
+    let exact=rest("/v1/search?q=alpha+beta&scope=message&mode=text&match_type=exact");
+    assert_eq!(exact.status,200);assert_eq!(exact.body["scope"],"message");
+    assert_eq!(exact.body["results"][0]["message_id"],"owned-hit");
+    assert_eq!(exact.body["results"][0]["analysis_policy"]["conversation_id"],"search-chat");
+    assert_eq!(exact.body["coverage"]["text"]["messages"],2);
+    assert_eq!(exact.body["semantic"],json!({"available":false,"reason":"not_requested"}));
+    let hybrid=rest("/v1/search?q=alpha+beta&scope=message&mode=hybrid&match_type=exact");
+    assert_eq!(hybrid.status,200);assert_eq!(hybrid.body["mode_used"],"text");
+    assert_eq!(hybrid.body["semantic"],json!({"available":false,"reason":"not_configured"}));
+    assert_eq!(rest("/v1/search?q=omega+attachment&scope=message&mode=text&match_type=exact").status,503);
+    assert_eq!(rest("/v1/search?q=alpha+beta&scope=message&mode=text&match_type=all&limit=1").status,200);
+    assert_eq!(rest("/v1/search?q=alpha+beta&scope=message&mode=text&match_type=all&limit=10").status,503);
+    let empty=rest("/v1/search?scope=message&mode=hybrid&match_type=exact");
+    assert_eq!(empty.status,200);assert_eq!(empty.body["mode_used"],"none");assert_eq!(empty.body["results"],json!([]));
+    let TransportRuntime::Read(runtime)=&transport.runtime else{panic!("fixture reader")};
+    let (runtime,policy)=runtime.retained_pair();
+    let own=runtime.serve_stage_raw_request(policy,"GET","/v1/search?q=alpha+beta&scope=message&mode=text&match_type=exact",&[("Authorization","Bearer fixture-primary-full"),("Host","127.0.0.1:8123")]);
+    assert_eq!(own.status,200);assert_eq!(own.body["results"][0]["message_id"],"foreign-hit");
     assert_eq!(
         primary_request(&transport, &headers, &search("omega attachment"), true).status,
         503
