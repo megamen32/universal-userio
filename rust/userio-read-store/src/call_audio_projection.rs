@@ -62,6 +62,49 @@ pub(crate) fn eligible_message(source: &str, message: &Value) -> bool {
         })
 }
 
+/// Before any archive effect, omit only messages that the legacy recorder
+/// cannot possibly resolve. Python UUID strips these decorations then requires
+/// exactly 32 codepoints accepted by int(..., 16). For noncanonical or Unicode
+/// spellings keep any plausible UUID on the existing strict archive path:
+/// this negative-only filter must never manufacture recording absence.
+fn legacy_uuid_may_resolve(sender: &str) -> bool {
+    let stripped = sender.replace("urn:", "").replace("uuid:", "");
+    let digits = stripped.trim_matches(|c| matches!(c, '{' | '}'));
+    let mut count = 0;
+    for c in digits.chars().filter(|c| *c != '-') {
+        if c.is_ascii()
+            && !c.is_ascii_hexdigit()
+            && !matches!(c, '+' | '_' | 'x' | 'X')
+            && !c.is_ascii_whitespace()
+            && !c.is_ascii_control()
+        {
+            return false;
+        }
+        count += 1;
+    }
+    count == 32
+}
+
+/// The stored history caller has already selected the owner, conversation and
+/// message. Do not query archives for an impossible historical message; all
+/// plausible identities still invoke the existing verified effect, preserving
+/// its success or refusal unchanged. This is not a download authorization.
+pub(crate) fn read_history_recording_if_possible<T, E>(
+    source: &str,
+    message: &Value,
+    read: impl FnOnce() -> Result<T, E>,
+) -> Result<Option<T>, E> {
+    if !eligible_message(source, message) || message["source"].as_str() != Some(source) {
+        return Ok(None);
+    }
+    match message.get("sender") {
+        Some(Value::String(sender)) if !legacy_uuid_may_resolve(sender) => Ok(None),
+        None | Some(Value::Null) => Ok(None),
+        // A malformed non-string stored value cannot prove absence.
+        _ => read().map(Some),
+    }
+}
+
 /// Python urllib.parse.quote(value, safe='') for synthetic relative route
 /// segments. Unreserved ASCII survives; other UTF-8 bytes percent-encode.
 /// This creates only the same relative presentation string, not an actual
@@ -292,3 +335,7 @@ mod tests {
             .is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "call_audio_history_candidate_tests.rs"]
+mod history_candidate_tests;
