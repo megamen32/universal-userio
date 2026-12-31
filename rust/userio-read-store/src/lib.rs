@@ -24,6 +24,9 @@ mod workspace_policy_negative_migration;
 // Unactivated exact legacy workspace eligibility calculation candidate.
 #[allow(dead_code)]
 mod workspace_eligibility_candidate;
+// Unactivated composition of exact legacy workspace policy proposals.
+#[allow(dead_code)]
+mod workspace_policy_proposal_compose;
 // Unactivated exact initial Telegram peer recovery proposal.
 #[allow(dead_code)]
 mod legacy_telegram_peer_recovery;
