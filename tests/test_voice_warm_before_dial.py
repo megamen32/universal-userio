@@ -4,6 +4,7 @@ First real call, 2026-12-27: ffmpeg started cold inside the call and hit its
 eight-second limit, and the recognition model needed two minutes to load. The
 owner picked up and heard nothing.
 """
+import time
 import asyncio
 import importlib.util
 import struct
@@ -13,6 +14,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+
+from universal_userio.voice.agentcall_bridge import call_speech, controller as control, tempo as tempo_runtime
 
 PATH = Path(__file__).resolve().parents[1] / "src/universal_userio/voice/agentcall_realtime_bridge.py"
 spec = importlib.util.spec_from_file_location("voice_warm_bridge", PATH)
@@ -42,10 +45,10 @@ def run(monkeypatch, *, transcribe, tempo=None, limit="30"):
     controller = bridge.CallController(
         bridge.BackendConfig.from_environment(), prepared, transcribe=heard, originate=originate,
         generate_opening=lambda message, _context: message)
-    with patch.object(bridge, "load_wait_prompts", return_value=(("Жду.", PCM),)), \
+    with patch.object(control, "load_wait_prompts", return_value=(("Жду.", PCM),)), \
          patch.object(controller, "_synthesize_with_fallback", new=AsyncMock(return_value=PCM)), \
-         patch.object(bridge, "tempo_pcm", side_effect=render), \
-         patch.object(bridge.time, "sleep"):
+         patch.object(call_speech, "tempo_pcm", side_effect=render), \
+         patch.object(time, "sleep"):
         try:
             asyncio.run(controller.prepare("Проверка", repeat=1))
         except Exception as error:
@@ -109,5 +112,5 @@ def test_a_cold_ffmpeg_does_not_stop_the_warm_loop(monkeypatch):
             await asyncio.sleep(0.01)
         task.cancel()
 
-    monkeypatch.setattr(bridge, "tempo_pcm", tempo)
+    monkeypatch.setattr(tempo_runtime, "tempo_pcm", tempo)
     asyncio.run(asyncio.wait_for(scenario(), 5))

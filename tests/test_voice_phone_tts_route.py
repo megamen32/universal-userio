@@ -4,6 +4,7 @@ The S21 tunnel ends on the host that owns the phone. A mesh node has no local
 tunnel, so without the configured jump the synthesis fails with "Android TTS
 engine failed" and the call falls back to the local engine.
 """
+import subprocess
 import importlib.util
 from pathlib import Path
 import sys
@@ -42,7 +43,7 @@ def test_synthesis_command_carries_the_route(monkeypatch):
         seen['argv'] = list(args)
         return type('Run', (), {'returncode': 0, 'stdout': ''})()
 
-    monkeypatch.setattr(bridge.subprocess, 'run', fake_run)
+    monkeypatch.setattr(subprocess, 'run', fake_run)
     try:
         bridge.synthesize_phone_android('проверка')
     except Exception:

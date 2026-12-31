@@ -17,6 +17,8 @@ import uuid
 import wave
 from unittest.mock import patch
 
+from universal_userio.voice.agentcall_bridge import session, speech_pipeline, tempo
+
 ROOT=Path(__file__).resolve().parents[1]/'src/universal_userio/voice'
 sys.path.insert(0,str(ROOT))
 recording=importlib.import_module('agentcall_recording')
@@ -110,8 +112,8 @@ class SpeechPipelineTests(unittest.TestCase):
             return original(samples,sample_rate)
         config=replace(bridge.BackendConfig.from_environment(),
             stt_url='https://stt.example/v1/audio/transcriptions',stt_api_key='test-stt-key')
-        with patch.object(bridge,'pcm_to_wav',side_effect=inspect_wav), \
-             patch.object(bridge,'_request',return_value=('{"text":"проверка"}'.encode(),'application/json')) as request:
+        with patch.object(speech_pipeline, 'pcm_to_wav',side_effect=inspect_wav), \
+             patch.object(speech_pipeline, '_request',return_value=('{"text":"проверка"}'.encode(),'application/json')) as request:
             result=bridge.LocalSpeechPipeline(config).transcribe(pcm)
         self.assertEqual('проверка',result)
         self.assertEqual(48000,captured['sample_rate'])
@@ -147,8 +149,8 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         async def ready(*args):return True
         async def hangup(value):hangups.append(value)
         with patch.object(recording,'CallRecorder',side_effect=PermissionError('fixture directory denied')), \
-             patch.object(bridge,'LocalSpeechPipeline',Pipeline),patch.object(bridge,'CallController',Speech), \
-             patch.object(bridge,'wait_for_sip_answer',side_effect=ready):
+             patch.object(session, 'LocalSpeechPipeline',Pipeline),patch.object(session, 'CallSpeech',Speech), \
+             patch.object(session, 'wait_for_sip_answer',side_effect=ready):
             await asyncio.wait_for(bridge.handle_call(reader,Writer(),Broker(),config,{str(call):prepared},hangup=hangup),4)
         self.assertEqual(['Спасибо, пока.'],[e['text'] for e in events if e.get('speaker')=='remote'])
         self.assertTrue(any('Не удалось начать полную запись' in e.get('reason','') for e in events))
@@ -202,7 +204,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             async def drain(self):pass
         writer=recording.RecordingWriter(Writer(),Sink())
         transformed=b'\x02\x02'*160
-        with patch.object(bridge,'tempo_pcm',return_value=transformed):
+        with patch.object(tempo, 'tempo_pcm',return_value=transformed):
             await bridge.send_pcm_stream(writer,iter((b'\x01\x01'*1600,)),asyncio.Event(),speed=1.5)
         self.assertEqual([transformed],seen)
         self.assertEqual([bridge.pack_audiosocket_frame(bridge.AUDIO_KIND,transformed)],sent)

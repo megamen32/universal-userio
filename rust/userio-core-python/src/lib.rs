@@ -7,6 +7,7 @@ use pyo3::{
 };
 use serde_json::{Map, Number, Value};
 mod message_projection;
+mod voice_audio;
 use message_projection::evaluate_message_pairs;
 
 // A bounded batch of the existing v1 envelopes, not a new domain command.
@@ -359,6 +360,8 @@ fn evaluate_batch<'py>(
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_audio::voice_resample_pcm16, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_audio::voice_pcm16_levels, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;

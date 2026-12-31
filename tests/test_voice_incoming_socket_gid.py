@@ -1,4 +1,6 @@
 """Host Asterisk numeric GID is explicit; no calls or providers."""
+import os
+import grp
 import importlib.util
 import sys
 from pathlib import Path
@@ -14,7 +16,7 @@ def test_incoming_socket_explicit_host_gid_preserves_private_mode(tmp_path,monke
     path=tmp_path/'incoming.sock';path.touch();changes=[]
     monkeypatch.setenv('AGENTCALL_INCOMING_SOCKET_GID','147')
     config=bridge.BackendConfig.from_environment()
-    monkeypatch.setattr(bridge.os,'chown',lambda path,uid,gid:changes.append((uid,gid)))
+    monkeypatch.setattr(os,'chown',lambda path,uid,gid:changes.append((uid,gid)))
     bridge.set_incoming_socket_permissions(path,config.incoming_socket_gid)
     assert changes==[(-1,147)] and path.stat().st_mode&0o777==0o660
 
@@ -28,8 +30,8 @@ def test_invalid_incoming_gid_rejected_before_listening(value,monkeypatch):
 def test_legacy_group_default_preserved(tmp_path,monkeypatch):
     monkeypatch.delenv('AGENTCALL_INCOMING_SOCKET_GID',raising=False)
     path=tmp_path/'incoming.sock';path.touch();changes=[]
-    monkeypatch.setattr(bridge.grp,'getgrnam',lambda name:SimpleNamespace(gr_gid=163))
-    monkeypatch.setattr(bridge.os,'chown',lambda path,uid,gid:changes.append((uid,gid)))
+    monkeypatch.setattr(grp,'getgrnam',lambda name:SimpleNamespace(gr_gid=163))
+    monkeypatch.setattr(os,'chown',lambda path,uid,gid:changes.append((uid,gid)))
     config=bridge.BackendConfig.from_environment()
     bridge.set_incoming_socket_permissions(path,config.incoming_socket_gid)
     assert changes==[(-1,163)]

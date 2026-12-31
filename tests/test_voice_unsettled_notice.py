@@ -9,6 +9,8 @@ import pytest
 
 import test_voice_answer_first as fixtures
 
+from universal_userio.voice.agentcall_bridge import session, voice_turn
+
 voice_env = fixtures.voice_env
 
 
@@ -71,7 +73,7 @@ def test_unsettled_turn_keeps_the_same_call_open_for_a_new_question(voice_env):
             agent_context={'session_id': 'bound-session'}, reply=local_reply,
         )
 
-    with patch.object(bridge, 'FastAgentIncidentBrain', UnavailableNativeBrain):
+    with patch.object(session, 'FastAgentIncidentBrain', UnavailableNativeBrain):
         sent, events = asyncio.run(scenario())
     spoken = fixtures.agent_turns(events)
     assert fixtures.ANSWER_TEXT in spoken, spoken
@@ -119,7 +121,7 @@ def test_noticeplace_call_reports_bound_investigation_without_the_sdk(voice_env)
         def reply_stream(self, _text, _on_phrase):
             raise AssertionError('A bound incident status request must not go to the SDK')
 
-    with patch.object(fixtures.bridge, 'FastAgentIncidentBrain', UnavailableNativeBrain), \
+    with patch.object(session, 'FastAgentIncidentBrain', UnavailableNativeBrain), \
          patch.object(NoticePlaceVoiceStore, 'incident', return_value={'id': case_id, 'has_session': True}) as read:
         sent, events = asyncio.run(fixtures.run_prepared_call(
             lambda pcm: question, [fixtures.VOICE * 20], agent_context=binding,
@@ -157,8 +159,8 @@ def test_cleanup_deadline_leaves_audio_open_while_native_worker_finishes(voice_e
         speech = SimpleNamespace(
             _synthesize_with_fallback=AsyncMock(side_effect=RuntimeError('TTS unavailable'))
         )
-        with patch.object(bridge.asyncio, 'wait', side_effect=expire_cleanup), \
-             patch.object(bridge, '_log', side_effect=log):
+        with patch.object(asyncio, 'wait', side_effect=expire_cleanup), \
+             patch.object(voice_turn, '_log', side_effect=log):
             try:
                 with pytest.raises(bridge.NativeTurnUnsettled, match='cleanup deadline'):
                     await bridge.stream_voice_turn(
