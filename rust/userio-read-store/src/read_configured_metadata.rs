@@ -1,4 +1,4 @@
-//! Private proof for four existing configured-service ordinary owner metadata
+//! Private proof for five existing configured-service ordinary owner metadata
 //! GET paths only. No public receiver, other target, or fallback principal.
 //! The request proof is minted by actual verification, not by caller identity,
 //! inferred scope, or lack of a refusal.
@@ -23,6 +23,7 @@ enum ConfiguredMetadataTarget {
     Ai,
     Capabilities,
     Send,
+    Context,
 }
 
 impl ConfiguredMetadataTarget {
@@ -32,6 +33,7 @@ impl ConfiguredMetadataTarget {
             "/v1/preferences/ai" => Some(Self::Ai),
             "/v1/preferences/capabilities" => Some(Self::Capabilities),
             "/v1/preferences/send" => Some(Self::Send),
+            "/v1/preferences/context" => Some(Self::Context),
             _ => None,
         }
     }
@@ -42,6 +44,7 @@ impl ConfiguredMetadataTarget {
             Self::Ai => "/v1/preferences/ai",
             Self::Capabilities => "/v1/preferences/capabilities",
             Self::Send => "/v1/preferences/send",
+            Self::Context => "/v1/preferences/context",
         }
     }
 
@@ -51,14 +54,24 @@ impl ConfiguredMetadataTarget {
             Self::Ai => VerifiedOwnerTarget::AiPreference { query: &[] },
             Self::Capabilities => VerifiedOwnerTarget::CapabilityPreferences { query: &[] },
             Self::Send => VerifiedOwnerTarget::SendPreference { query: &[] },
+            Self::Context => VerifiedOwnerTarget::ContextPreference { query: &[] },
         }
     }
 }
 
-// Exact route identification only; no identity or permission.
+// Raw transport remains restricted to its four existing routes. The private
+// Context metadata proof is not exposed by this transport allowlist.
 #[cfg(feature = "raw-http-transport")]
 pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
-    ConfiguredMetadataTarget::from_raw(raw_target).is_some()
+    match ConfiguredMetadataTarget::from_raw(raw_target) {
+        Some(
+            ConfiguredMetadataTarget::Reading
+            | ConfiguredMetadataTarget::Ai
+            | ConfiguredMetadataTarget::Capabilities
+            | ConfiguredMetadataTarget::Send,
+        ) => true,
+        Some(ConfiguredMetadataTarget::Context) | None => false,
+    }
 }
 
 #[derive(Eq, PartialEq)]
@@ -249,7 +262,7 @@ impl NativeReadRuntimeHandle {
 
         // Positive same-store configured verification, observed capability
         // facts, and exact target are all required before creating the
-        // existing crate-private admitted owner. Only these four exact
+        // existing crate-private admitted owner. Only these five exact private
         // existing metadata routes preserve the legacy read-disabled
         // response; no other route can reuse the bound target or substitute
         // another owner/mask.
