@@ -562,3 +562,6 @@ mod tests;
 
 #[path = "workspace_secretary_base_schema.rs"]
 pub(crate) mod workspace_secretary_base_schema;
+
+#[path = "secretary_metadata_additive.rs"]
+pub(crate) mod secretary_metadata_additive;
