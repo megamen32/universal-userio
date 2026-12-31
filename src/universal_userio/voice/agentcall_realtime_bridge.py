@@ -4833,22 +4833,31 @@ async def handle_call(
         if phone_keys is not None:phone_keys.close()
         if warm_tasks:await asyncio.gather(*warm_tasks,return_exceptions=True)
         _log(f"call={call_id} session ended")
-        ended_fields = {'reason':termination_reason}
-        if termination_reason == 'no_recognized_speech_timeout':
-            ended_fields['reasonText']='Звонок завершён после переспроса: речь собеседника не удалось распознать.'
-        elif termination_reason == 'outgoing_quiet_timeout':
-            ended_fields['reasonText']='Собеседник замолчал: помощник спросил, здесь ли он, попрощался и завершил звонок.'
-        await broker.emit(safe_event("ended", call_id, **ended_fields, **peer_fields))
-        writer.close()
+        from universal_userio.voice.agentcall_terminal_effect import terminal_plan, authorized_close_action
+        # The already-established callback/provenance owns cleanup even if
+        # selected terminal projection or event delivery itself fails.
+        close_action = authorized_close_action(host_answered_incoming, hangup is not None)
         try:
-            await writer.wait_closed()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+            reason_text, close_action = terminal_plan(
+                termination_reason, host_answered_incoming, hangup is not None)
+            ended_fields = {'reason': termination_reason}
+            if reason_text is not None:
+                ended_fields['reasonText'] = reason_text
+            await broker.emit(safe_event("ended", call_id, **ended_fields, **peer_fields))
         finally:
-            # Host gateway-incoming returns from AudioSocket to Hangup when this
-            # stream closes. No container CLI or host control grant is necessary.
-            if hangup is not None or host_answered_incoming is False:
-                await (hangup or request_asterisk_hangup)(call_id)
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                # The host answered path returns from AudioSocket to Hangup;
+                # a missing policy never creates local CLI authority.
+                if close_action == 'explicit':
+                    await hangup(call_id)
+                elif close_action == 'local':
+                    await request_asterisk_hangup(call_id)
+
 
 
 async def ask_for_code(access, entry, say, hung_up, *, wait: float = 25) -> bool:
