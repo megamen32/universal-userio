@@ -1,4 +1,4 @@
-//! Actual literal SMS/WA/Matrix/DION stored messenger history. Exact static empty
+//! Actual literal SMS/WA/Matrix/DION/VK stored messenger history. Exact static empty
 //! connector registry and non-linked owner are mandatory; no refresh,
 //! provider acknowledgement, selected connector fallback or media bytes.
 use crate::{
@@ -112,7 +112,7 @@ fn observe_chat_shape(
     // SMS/WA here: no provider-specific alias mapping or live refresh.
     // The exact enrolled account, stored literal source and peer checks
     // below remain mandatory.
-    if !matches!(provider.as_str(), "sms" | "whatsapp" | "matrix" | "dion") {
+    if !matches!(provider.as_str(), "sms" | "whatsapp" | "matrix" | "dion" | "vk") {
         return Err(Unavailable);
     }
     let chat = lookup_conversation_identity(db, owner, request.conversation_id)?
@@ -226,7 +226,7 @@ fn media_for(
     for (index, row) in rows.enumerate() {
         let (kind, filename, mime, size, idx, attachment) = row?;
         // Never reinterpret another provider's routing metadata in the
-        // literal SMS/WA/Matrix/DION path or disclose its provider_ref.
+        // literal SMS/WA/Matrix/DION/VK path or disclose its provider_ref.
         if index >= 100 || kind == "telegram_routing" {
             return Err(Unavailable);
         }
@@ -259,6 +259,18 @@ fn project_message(
             .filter(|id| {
                 (1..=160).contains(&id.len())
                     && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+            })
+            .ok_or(Unavailable)?
+    } else if chat.provider == "vk" {
+        // VK uses the same scoped prefix but the provider's id is an exact
+        // positive ASCII decimal string (no leading zero or sign).
+        let prefix = format!("{account}|{}:", chat.peer);
+        message
+            .id
+            .strip_prefix(prefix.as_str())
+            .filter(|id| {
+                id.as_bytes().first().is_some_and(|b| matches!(*b, b'1'..=b'9'))
+                    && id.bytes().all(|b| b.is_ascii_digit())
             })
             .ok_or(Unavailable)?
     } else {
