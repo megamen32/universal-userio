@@ -55,9 +55,10 @@ def _native_inbound_rows(messages, evaluator):
 
 class AndroidSmsGatewayClient:
     def __init__(self, url: str, token: str, *, runner: Any = urllib.request.urlopen,
-                 projection_evaluator=_CONFIGURED_INBOUND_PROJECTION) -> None:
+                 projection_evaluator=_CONFIGURED_INBOUND_PROJECTION, original_status_reader=None) -> None:
         self._url, self._token, self._runner = url.rstrip('/'), token, runner
         self._projection_evaluator = projection_evaluator
+        self._original_status_reader = original_status_reader
     def inbound(self, *, device_id: str = '') -> list[SmsInboundMessage]:
         result=self._request('GET','/v1/inbound'+('?device_id='+urllib.parse.quote(device_id,safe='') if device_id else '')); messages=result.get('messages')
         if not isinstance(messages,list): raise RuntimeError('Android SMS Gateway returned invalid inbound messages')
@@ -127,18 +128,30 @@ class AndroidSmsGatewayClient:
         if (not all(isinstance(v, str) for v in (to, body, idempotency_key, device_id))
                 or not to or not body.strip() or not idempotency_key):
             raise ValueError('Exact original SMS attempt required')
-        query = urllib.parse.urlencode({
-            'recipient_sha256': hashlib.sha256(to.encode()).hexdigest(),
-            'body_sha256': hashlib.sha256(body.strip().encode()).hexdigest(),
-            **({'device_id': device_id} if device_id else {}),
-        })
-        try:
-            row = self._request('GET', '/v1/original-send?' + query,
-                                idempotency_key=idempotency_key)
-        except RuntimeError as error:
-            if str(error) == 'Android SMS Gateway returned HTTP 404':
+        recipient_hash = hashlib.sha256(to.encode()).hexdigest()
+        body_hash = hashlib.sha256(body.strip().encode()).hexdigest()
+        if self._original_status_reader is not None:
+            try:
+                row = self._original_status_reader(self._url, self._token, recipient_hash,
+                    body_hash, idempotency_key, device_id)
+            except Exception:
+                raise RuntimeError('native SMS original journal unavailable') from None
+            if row is None:
                 return None
-            raise
+        else:
+            # REMOVE_AFTER 2027-03-31: explicit Python runtime rollback.
+            query = urllib.parse.urlencode({
+                'recipient_sha256': recipient_hash,
+                'body_sha256': body_hash,
+                **({'device_id': device_id} if device_id else {}),
+            })
+            try:
+                row = self._request('GET', '/v1/original-send?' + query,
+                                    idempotency_key=idempotency_key)
+            except RuntimeError as error:
+                if str(error) == 'Android SMS Gateway returned HTTP 404':
+                    return None
+                raise
         if not isinstance(row, dict) or row.get('id') is None:
             raise RuntimeError('SMS original status response is invalid')
         if device_id and row.get('device_id') != device_id:

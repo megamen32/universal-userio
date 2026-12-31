@@ -378,10 +378,32 @@ fn whatsapp_original_status<'py>(
     to_python(py, result.unwrap_or(Value::Null))
 }
 
+/// Existing SMS gateway original-status GET: hashes only, never raw SMS body.
+#[pyfunction]
+fn sms_original_status<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    recipient_hash: &str,
+    body_hash: &str,
+    key: &str,
+    device_id: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let result = py
+        .detach(|| {
+            userio_provider_http::sms_original_status::read_original_status(
+                base, token, recipient_hash, body_hash, key, device_id,
+            )
+        })
+        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_original_status_unavailable"))?;
+    to_python(py, result.unwrap_or(Value::Null))
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
+    module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;
