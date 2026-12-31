@@ -63,10 +63,13 @@ COPY src/universal_userio/static/index.html src/universal_userio/static/landing.
 COPY src/universal_userio/static/connect-accounts.html src/universal_userio/static/docs.html src/universal_userio/static/connect-mcp.html src/universal_userio/static/connect-phone.html /src/universal_userio/static/
 COPY src/universal_userio/static/assets/userio-onboarding.css src/universal_userio/static/assets/userio-onboarding-theme.js src/universal_userio/static/assets/index-BxuAv54N.js src/universal_userio/static/assets/index-DClPV7ZK.css src/universal_userio/static/assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2 src/universal_userio/static/assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2 src/universal_userio/static/assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2 src/universal_userio/static/assets/geist-latin-wght-normal-BgDaEnEv.woff2 src/universal_userio/static/assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2 /src/universal_userio/static/assets/
 # The standalone candidate uses the exact audited bundled SQLite source in
-# Cargo.lock. No system SQLite fallback or environment-supplied SQLite flags.
+# Cargo.lock. No system SQLite fallback or ambient SQLite compiler flags.
 RUN apt-get update && apt-get install -y --no-install-recommends binutils pkg-config && rm -rf /var/lib/apt/lists/*
 ENV LIBSQLITE3_SYS_USE_PKG_CONFIG=0
 RUN test -z "${LIBSQLITE3_FLAGS:-}${SQLITE_MAX_VARIABLE_NUMBER:-}${SQLITE_MAX_EXPR_DEPTH:-}${SQLITE_MAX_COLUMN:-}${CFLAGS:-}${CPPFLAGS:-}"
+# SQLite defaults to 0 later in its Unix VFS implementation, after the
+# compile-options table. Make that same reviewed value visible to diagnostics.
+ENV LIBSQLITE3_FLAGS=SQLITE_ENABLE_LOCKING_STYLE=0
 RUN cargo build --release --locked --bin userio-native-server --features audited-writer-sqlite,configured-metadata-transport,max-native-provider-config,gmail-native-imap,gmail-native-smtp,matrix-native-provider-config,vk-native-provider-config,yandex-native-provider-config,whatsapp-native-draft-send,sms-native-draft-send,telegram-native-registry-http,gmail-mailbox-config,sms-native-provider-config,sms-native-history-provider,semantic-provider-endpoint,semantic-qdrant-keyed-reqwest
 # Provenance of this exact built executable, not an attestation of live writer
 # authority or recovery. The diagnostic opens no database or listener.

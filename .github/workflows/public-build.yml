@@ -136,6 +136,10 @@ jobs:
       - name: Test standalone scoped Rust SQLite read-store slice
         run: |
           set -euo pipefail
+          # Match the audited bundled build; refuse unreviewed ambient compiler inputs.
+          test -z "${LIBSQLITE3_FLAGS:-}${SQLITE_MAX_VARIABLE_NUMBER:-}${SQLITE_MAX_EXPR_DEPTH:-}${SQLITE_MAX_COLUMN:-}${CFLAGS:-}${CPPFLAGS:-}"
+          export LIBSQLITE3_SYS_USE_PKG_CONFIG=0
+          export LIBSQLITE3_FLAGS=SQLITE_ENABLE_LOCKING_STYLE=0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           rustc +1.95.0 -vV
           pkg-config --modversion sqlite3
@@ -177,6 +181,10 @@ jobs:
       - name: Test native standalone loopback process
         run: |
           set -euo pipefail
+          # Match the audited bundled build; refuse unreviewed ambient compiler inputs.
+          test -z "${LIBSQLITE3_FLAGS:-}${SQLITE_MAX_VARIABLE_NUMBER:-}${SQLITE_MAX_EXPR_DEPTH:-}${SQLITE_MAX_COLUMN:-}${CFLAGS:-}${CPPFLAGS:-}"
+          export LIBSQLITE3_SYS_USE_PKG_CONFIG=0
+          export LIBSQLITE3_FLAGS=SQLITE_ENABLE_LOCKING_STYLE=0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           rustc +1.95.0 -vV
           command -v strace
