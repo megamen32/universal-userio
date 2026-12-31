@@ -12,6 +12,7 @@ pub mod owned_child;
 mod startup_effects;
 pub mod worker_lifecycle;
 mod connected_poll_schedule;
+mod connected_poll_retry;
 
 #[derive(Debug, PartialEq)]
 pub struct Reply {
