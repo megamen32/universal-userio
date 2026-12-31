@@ -334,7 +334,7 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
         .ok_or_else(unavailable)?;
     Ok(
         serde_json::json!({"ok":true,"results":page.results,"offset":page.offset,"limit":page.limit,
-        "next_offset":next,"mode_used":"text","semantic":{"available":false,"reason":"not_requested"},"coverage":coverage}),
+        "next_offset":next,"mode_used":"text","semantic":{"available":false,"reason":page.semantic_reason},"coverage":coverage}),
     )
 }
 

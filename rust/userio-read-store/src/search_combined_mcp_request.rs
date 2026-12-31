@@ -234,6 +234,20 @@ impl McpSearchOptions {
         page: &CombinedPrivatePage<'_, '_, '_, '_>,
         observed_ignored: &BTreeSet<String>,
     ) -> bool {
+        self.mode == "text"
+            && self.match_type == "exact"
+            && self.matches_exact_candidate_fact(store, fact, page, observed_ignored)
+    }
+
+    /// The exact candidate subplan is identical for the legacy text and
+    /// unconfigured hybrid branches before any fuzzy/semantic work.
+    fn matches_exact_candidate_fact(
+        &self,
+        store: &ReadStore,
+        fact: &VerifiedAttachmentRead<'_, '_>,
+        page: &CombinedPrivatePage<'_, '_, '_, '_>,
+        observed_ignored: &BTreeSet<String>,
+    ) -> bool {
         let ids = if self.conversation_ids.is_empty() {
             None
         } else {
@@ -248,8 +262,6 @@ impl McpSearchOptions {
             && fact.capabilities.read
             && fact.capabilities.download
             && self.scope == "message"
-            && self.mode == "text"
-            && self.match_type == "exact"
             && self.message_id.is_empty()
             && self.conversation_id.is_empty()
             && !self.text.is_empty()
@@ -270,6 +282,7 @@ pub(crate) struct PrimaryExactPage {
     pub(crate) offset: i64,
     pub(crate) limit: i64,
     pub(crate) scope: Vec<String>,
+    pub(crate) semantic_reason: &'static str,
 }
 
 pub(crate) fn primary_exact_page(
@@ -280,8 +293,8 @@ pub(crate) fn primary_exact_page(
 ) -> Result<PrimaryExactPage, ()> {
     let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
     if opts.scope != "message"
-        || opts.mode != "text"
-        || opts.match_type != "exact"
+        || !matches!(opts.mode.as_str(), "text" | "hybrid")
+        || !matches!(opts.match_type.as_str(), "exact" | "all")
         || !opts.message_id.is_empty()
         || !opts.conversation_id.is_empty()
         || opts.text.is_empty()
@@ -311,11 +324,22 @@ pub(crate) fn primary_exact_page(
     let page = store
         .complete_private_combined_exact_page(&fact)
         .map_err(|_| ())?;
-    if !opts.matches_combined_fact(store, &fact, &page, &opts.ignored) {
+    if !opts.matches_exact_candidate_fact(store, &fact, &page, &opts.ignored) {
         return Err(());
     }
     let super::CombinedPageOutcome::Complete { results, .. } = page.outcome() else {
         return Err(());
+    };
+    // The existing legacy branch skips fuzzy only when the exact page is
+    // full, before applying ignored chats. Never call a partial exact page
+    // a completed all-mode search.
+    if opts.match_type == "all" && results.len() as i64 != opts.limit {
+        return Err(());
+    }
+    let semantic_reason = if opts.mode == "hybrid" {
+        "not_configured"
+    } else {
+        "not_requested"
     };
     let results = results
         .iter()
@@ -331,6 +355,7 @@ pub(crate) fn primary_exact_page(
         offset: opts.offset,
         limit: opts.limit,
         scope: opts.conversation_ids.clone(),
+        semantic_reason,
     })
 }
 
