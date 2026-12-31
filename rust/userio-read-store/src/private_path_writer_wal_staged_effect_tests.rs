@@ -396,6 +396,21 @@ fn existing_owner_selected_stage_commits_exact_native_constructor_only() {
         stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
     let activated = staged.activate_selected().unwrap();
     assert_eq!(activated.marker(), 1);
+    #[cfg(feature = "raw-http-transport")]
+    {
+        let mut primary = activated.attach_read_store().unwrap();
+        primary.with_connected_owner(|store, owner, writer| {
+            assert_eq!(owner.current_identity(store).unwrap().user_id(), "fictional-owner");
+            assert!(!owner.matches_presented_authorization("Bearer fictional-owner"));
+            assert!(!owner.matches_presented_authorization(""));
+            let second = crate::ReadStore { connection: Connection::open_in_memory().unwrap() };
+            assert!(owner.current_identity(&second).is_err());
+            assert!(!writer.is_readonly("main").unwrap());
+            assert_eq!(writer.query_row("SELECT value FROM settings WHERE key='service_owner_user_id'", [], |r| r.get::<_, String>(0)).unwrap(), "fictional-owner");
+        }).unwrap();
+        drop(primary);
+    }
+    #[cfg(not(feature = "raw-http-transport"))]
     drop(activated);
     let read = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     assert_eq!(
