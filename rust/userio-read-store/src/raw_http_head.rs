@@ -216,6 +216,7 @@ fn parse_head_for(
                 }
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
+                    BodyPolicy::PersonalSend if normalized=="0" && draft_approve_target(target) => 0,
                     BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
@@ -254,6 +255,7 @@ fn parse_head_for(
         }
         let body_len = match (policy, body_len) {
             (BodyPolicy::Empty, None) => 0,
+            (BodyPolicy::PersonalSend,None) if draft_approve_target(target)=>0,
             (_, Some(length)) => length,
             (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend, None) => return Err(UnsupportedBody),
         };
@@ -529,7 +531,12 @@ fn draft_patch_request_line(head:&[u8])->bool{
     let mut fields=line.split(' ');
     fields.next()==Some("PATCH")&&fields.next().is_some_and(draft_patch_target)&&matches!(fields.next(),Some("HTTP/1.1"|"HTTP/1.0"))&&fields.next().is_none()
 }
+fn draft_approve_target(target:&str)->bool{
+    let path=target.split_once('?').map_or(target,|(path,_)|path);
+    path.strip_prefix("/v1/drafts/").and_then(|path|path.strip_suffix("/approve")).map(|id|id.trim_matches('/')).is_some_and(|id|!id.is_empty()&&id.len()<=512&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%".contains(&b)))
+}
 fn personal_send_target(target:&str)->bool{
+    if draft_approve_target(target){return true;}
     let path=target.split_once('?').map_or(target,|(path,_)|path);
     path.strip_prefix("/v1/conversations/").and_then(|path|path.strip_suffix("/send")).map(|id|id.trim_matches('/')).is_some_and(|id|!id.is_empty()&&id.len()<=512&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%/".contains(&b)))
 }

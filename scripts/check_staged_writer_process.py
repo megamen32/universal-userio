@@ -371,6 +371,18 @@ def check_activated_primary(binary: Path) -> None:
             assert draft["ok"] and draft["body"]=="fictional compose" and draft["status"]=="proposed" and draft["approval_required"] is True
             assert draft["draft_id"]=="draft_web_"+hashlib.sha256(("fictional-owner:"+request_id).encode()).hexdigest()
             assert prepare(payload,202)==draft
+            def approve(headers,expected,body="{}"):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    connection.request("POST","/v1/drafts/"+draft["draft_id"]+"/approve",body,{"Content-Type":"application/json",**headers})
+                    r=connection.getresponse(); result=json.loads(r.read())
+                    assert r.status==expected
+                    return result
+                finally: connection.close()
+            approve({"Authorization":"Bearer fictional-readonly"},403)
+            approve({"Cookie":value},400,'{"body":"unreviewed"}')
+            approve({"Cookie":value},503) # no selected SMS gateway in this staged fixture
+            assert prepare(payload,202)==draft
             assert prepare(dict(payload,text="other body"),400)["error"]
             prepare(dict(payload,conversation_id="foreign-chat"),400)
             prepare(dict(payload,account_ref="foreign-account"),400)

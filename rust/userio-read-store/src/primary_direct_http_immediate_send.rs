@@ -22,6 +22,12 @@ pub(crate) fn personal_send_chat_id(raw: &str) -> Option<String> {
     let id = crate::private_read_target::decode_path(encoded);
     (!id.is_empty() && !id.chars().any(char::is_control)).then_some(id)
 }
+pub(crate) fn direct_approve_draft_id(raw: &str) -> Option<String> {
+    let path = raw.split_once('?').map_or(raw, |(path, _)| path);
+    super::direct_delete_draft_id(path.strip_suffix("/approve")?)
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+        .map(str::to_owned)
+}
 enum Plan {
     #[cfg(feature = "whatsapp-native-draft-send")]
     Whatsapp(crate::primary_whatsapp_send::DirectWhatsappPlan),
@@ -93,8 +99,11 @@ pub(crate) fn direct_immediate_send_with_clock(
         body: json!({"error":"delivery_outcome_unknown","code":"delivery_outcome_unknown","retry_allowed":false}),
     };
     let run = || -> Result<NativeReadReply, NativeReadReply> {
-        let id =
-            personal_send_chat_id(raw).ok_or_else(|| refusal(404, "conversation not found"))?;
+        let approval = direct_approve_draft_id(raw);
+        let immediate = personal_send_chat_id(raw);
+        if approval.is_none() && immediate.is_none() {
+            return Err(refusal(404, "conversation or draft not found"));
+        }
         let path = raw.split_once('?').map_or(raw, |(path, _)| path);
         let witness = policy
             .empty_inbound_registration_witness()
@@ -130,7 +139,7 @@ pub(crate) fn direct_immediate_send_with_clock(
             return Err(unavailable());
         }
         let expected = read_personal_send_credential(store, policy, headers, path, started)?;
-        if !expected.is_personal() {
+        if approval.is_none() && !expected.is_personal() {
             return Err(refusal(
                 403,
                 "Используйте явное подтверждение черновика для автоматической отправки",
@@ -157,33 +166,42 @@ pub(crate) fn direct_immediate_send_with_clock(
         };
         send(&store.connection)?;
         let raw_body = read_body()?;
-        let payload: Value =
-            serde_json::from_slice(&raw_body).map_err(|_| refusal(400, "invalid JSON"))?;
+        let payload: Value = if approval.is_some() && raw_body.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&raw_body).map_err(|_| refusal(400, "invalid JSON"))?
+        };
         let fields = payload
             .as_object()
             .ok_or_else(|| refusal(400, "JSON object required"))?;
-        if fields.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "body" | "request_id" | "upload_id" | "source_message_id"
+        let prepare_args = if approval.is_some() {
+            if !fields.is_empty() {
+                return Err(refusal(400, "approval uses existing draft"));
+            }
+            None
+        } else {
+            if fields.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "body" | "request_id" | "upload_id" | "source_message_id"
+                )
+            }) || fields.get("upload_id").is_some_and(|v| {
+                !v.is_null() && v.as_str() != Some("") && v.as_bool() != Some(false)
+            }) {
+                return Err(refusal(409, "file_upload_not_supported"));
+            }
+            let text = fields
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or_else(|| refusal(400, "Сообщение не может быть пустым"))?;
+            let request_id = fields
+                .get("request_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| refusal(400, "request_id is required"))?;
+            Some(
+                json!({"conversation_id":immediate.as_ref().ok_or_else(unavailable)?,"text":text,"request_id":request_id}),
             )
-        }) || fields
-            .get("upload_id")
-            .is_some_and(|v| !v.is_null() && v.as_str() != Some("") && v.as_bool() != Some(false))
-        {
-            return Err(refusal(409, "file_upload_not_supported"));
-        }
-        let text = fields
-            .get("body")
-            .and_then(Value::as_str)
-            .ok_or_else(|| refusal(400, "Сообщение не может быть пустым"))?;
-        let request_id = fields
-            .get("request_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| refusal(400, "request_id is required"))?;
-        let args = json!({"conversation_id":id,"text":text,"request_id":request_id});
-        let request =
-            parse_known_text_prepare(&args).map_err(|_| refusal(400, "invalid_prepare_request"))?;
+        };
         let tx = writer
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| unavailable())?;
@@ -193,7 +211,22 @@ pub(crate) fn direct_immediate_send_with_clock(
         }
         same_writer_personal_send_credential(&tx, policy, headers, path, now, &expected)?;
         send(&tx)?;
-        let chat = lookup_conversation_identity(&tx, &owner, &id)
+        stage_owner_expiry(&tx, &AdmittedDraftExpiry { owner: &owner }, &owner, now)
+            .map_err(|_| unavailable())?;
+        let existing = match approval.as_ref() {
+            Some(id) => Some(
+                read_existing(&tx, &owner, id)
+                    .map_err(|_| unavailable())?
+                    .ok_or_else(|| refusal(404, "draft not found"))?,
+            ),
+            None => None,
+        };
+        let id = existing
+            .as_ref()
+            .map(|d| d.conversation.as_str())
+            .or(immediate.as_deref())
+            .ok_or_else(unavailable)?;
+        let chat = lookup_conversation_identity(&tx, &owner, id)
             .map_err(|_| unavailable())?
             .ok_or_else(|| refusal(400, "conversation not found"))?;
         if chat.id != id {
@@ -218,24 +251,33 @@ pub(crate) fn direct_immediate_send_with_clock(
         if !selected {
             return Err(unavailable());
         }
-        stage_owner_expiry(&tx, &AdmittedDraftExpiry { owner: &owner }, &owner, now)
-            .map_err(|_| unavailable())?;
-        let draft =
+        let draft = if let Some(draft) = existing {
+            if !crate::primary_draft_status::read_upload_ids(&tx, &owner, &draft)
+                .map_err(|_| unavailable())?
+                .is_empty()
+            {
+                return Err(refusal(409, "file_upload_not_supported"));
+            }
+            json!({"draft_id":draft.id,"body":draft.body,"conversation_id":draft.conversation,"expected_attachments":[]})
+        } else {
+            let args = prepare_args.as_ref().ok_or_else(unavailable)?;
+            let request = parse_known_text_prepare(args)
+                .map_err(|_| refusal(400, "invalid_prepare_request"))?;
             apply_admitted_prepare(&tx, &owner, &request, now).map_err(|error| match error {
                 PrepareTextError::RequestConflict | PrepareTextError::MediaConflict => {
                     refusal(400, "Этот запрос уже относится к другому сообщению")
                 }
                 PrepareTextError::InFlight => uncertain(),
                 _ => unavailable(),
-            })?;
+            })?
+        };
         let draft_id = draft["draft_id"].as_str().ok_or_else(unavailable)?;
         let body = draft["body"].as_str().ok_or_else(unavailable)?;
         if draft["conversation_id"] != chat.id || draft["expected_attachments"] != json!([]) {
             return Err(unavailable());
         }
-        // The existing personal immediate send is the explicit send action;
-        // reviewed snapshot comes from the actual prepared draft, not request
-        // invented claim state or a fabricated MCP confirmation.
+        // Both existing direct explicit send actions use the retained
+        // draft snapshot, not invented claim state or MCP confirmation.
         let approved = ApprovedReplayRequest {
             draft_id,
             body,
@@ -299,8 +341,12 @@ pub(crate) fn direct_immediate_send_with_clock(
             return Err(uncertain());
         }
         Ok(NativeReadReply {
-            status: 200,
-            body: json!({"id":draft_id,"status":"approved","receipt":receipt}),
+            status: if approval.is_some() { 202 } else { 200 },
+            body: if approval.is_some() {
+                json!({"id":draft_id,"status":"approved"})
+            } else {
+                json!({"id":draft_id,"status":"approved","receipt":receipt})
+            },
         })
     };
     run().unwrap_or_else(|r| r)

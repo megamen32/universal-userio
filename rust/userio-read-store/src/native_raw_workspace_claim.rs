@@ -78,7 +78,7 @@ pub(crate) fn read_prepare_credential(store:&ReadStore,policy:&SelectedAuthStart
     read_credential_for(store,policy,headers,path,now,DirectStage::Post)
 }
 pub(crate) fn read_personal_send_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
-    if crate::primary_write_transaction::personal_send_chat_id(path).is_none(){return Err(unavailable());}
+    if crate::primary_write_transaction::personal_send_chat_id(path).is_none()&&crate::primary_write_transaction::direct_approve_draft_id(path).is_none(){return Err(unavailable());}
     read_credential_for(store,policy,headers,path,now,DirectStage::Post)
 }
 fn read_credential_for(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,stage:DirectStage)->Result<DirectCredential,NativeReadReply>{
@@ -117,7 +117,7 @@ pub(crate) fn same_writer_prepare_credential(tx:&Transaction<'_>,policy:&Selecte
     same_writer_credential_for(tx,policy,headers,path,now,expected,DirectStage::Post)
 }
 pub(crate) fn same_writer_personal_send_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
-    if crate::primary_write_transaction::personal_send_chat_id(path).is_none()||!expected.is_personal(){return Err(unavailable());}
+    if crate::primary_write_transaction::direct_approve_draft_id(path).is_none()&&(crate::primary_write_transaction::personal_send_chat_id(path).is_none()||!expected.is_personal()){return Err(unavailable());}
     same_writer_credential_for(tx,policy,headers,path,now,expected,DirectStage::Post)
 }
 fn same_writer_credential_for(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential,stage:DirectStage)->Result<(),NativeReadReply>{
