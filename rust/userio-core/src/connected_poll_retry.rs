@@ -30,7 +30,7 @@ pub(crate) struct IncoherentFacts;
 #[derive(Default, Debug)]
 pub(crate) struct ConnectedPollRetry {
     // The legacy key is EXACTLY (user_id,id), not account id alone.
-    retry_after: BTreeMap<String, BTreeMap<String, f64>>,
+    pub(super) retry_after: BTreeMap<String, BTreeMap<String, f64>>,
 }
 
 fn valid_key(key: &PollSnapshotKey<'_>) -> Result<(), IncoherentFacts> {
