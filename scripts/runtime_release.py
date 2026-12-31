@@ -102,7 +102,8 @@ NATIVE_MAX_FACTORY_MARKER = "rust/userio-read-store/src/configured_max_poll_sour
 
 def native_read_store_source(path: str) -> bool:
     relative = path.removeprefix("rust/userio-read-store/")
-    return path != relative and (relative in ("Cargo.toml", "Cargo.lock") or
+    return path != relative and (relative in ("Cargo.toml", "Cargo.lock",
+        "src/native_raw_configured_transport_tests/personal_tokens_fixture.json") or
         (relative.startswith("src/") and relative.endswith((".rs", ".sql"))))
 
 
