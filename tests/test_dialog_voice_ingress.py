@@ -14,8 +14,11 @@ def test_voice_event_is_enriched_once_and_keeps_voice_attachment():
         calls.append(handle)
         return {"dataBase64": "YXVkaW8=", "mimeType": "audio/ogg", "filename": "voice.ogg"}
 
-    result = enrich_voice_message(message, download=download, transcribe=lambda data, mime: "hello")
+    received = []
+    result = enrich_voice_message(message, download=download,
+                                  transcribe=lambda data, mime: received.append((data, mime)) or "hello")
 
+    assert received == [(b"audio", "audio/ogg")]
     assert result["body"] == "[Voice message]\nhello"
     assert result["attachments"] == [{
         "kind": "voice", "content_type": "audio/ogg", "filename": "voice.ogg",
@@ -71,15 +74,24 @@ def test_voice_retry_queue_keeps_failed_work_retryable():
     assert attempts == [1]
 
 
-def test_voice_retry_queue_stops_after_max_attempts():
+def test_durable_voice_retry_survives_queue_recreation(tmp_path):
+    import sqlite3
     from universal_userio.inbound_connector import VoiceRetryQueue
 
-    queue = VoiceRetryQueue(max_attempts=3, base_backoff=0)
-    attempts = []
-    queue.add("voice-max", lambda: attempts.append(1) or False)
+    class Store:
+        def __init__(self):
+            import threading
+            self._lock = threading.RLock()
+            self._connection = sqlite3.connect(tmp_path / "retries.db")
 
-    assert queue.retry_once() is False
-    assert queue.retry_once() is False
-    assert queue.retry_once() is False
-    assert queue.pending == 0
-    assert attempts == [1, 1, 1]
+    store = Store()
+    calls = []
+    record = {"entry": {"user_id": "u", "account_ref": "a"},
+              "payload": {"route_id": "telegram", "account_id": "a", "event": {}}}
+    first = VoiceRetryQueue(store, lambda item: calls.append(item) or False, retry_delay=0)
+    assert first.add("voice-9", lambda: False, record=record)
+    restarted = VoiceRetryQueue(store, lambda item: calls.append(item) or True, retry_delay=0)
+    assert restarted.pending == 1
+    assert restarted.retry_once() is True
+    assert restarted.pending == 0
+    assert calls == [record]

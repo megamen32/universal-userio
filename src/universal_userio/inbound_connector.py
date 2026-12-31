@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -79,24 +80,52 @@ def _superseded_native_delivery(prior, message, original_at):
 
 
 class VoiceRetryQueue:
-    """Deduplicated background retries with bounded exponential backoff."""
+    """Durable, deduplicated retries with background execution and bounded backoff."""
 
-    def __init__(self, *, max_attempts=5, base_backoff=5.0, start_worker=False):
+    def __init__(self, store=None, work_factory=None, *, retry_delay=5.0,
+                 max_attempts=5, start_worker=False):
+        self._store = store
+        self._work_factory = work_factory
+        self._retry_delay = retry_delay
+        self._max_attempts = max_attempts
         self._items = {}
         self._lock = threading.Condition()
-        self._max_attempts = max_attempts
-        self._base_backoff = base_backoff
-        self._worker = None
+        if store is not None:
+            with store._lock:
+                with store._connection:
+                    store._connection.execute("""CREATE TABLE IF NOT EXISTS voice_transcription_retries(
+                        retry_key TEXT PRIMARY KEY, entry_json TEXT NOT NULL,
+                        payload_json TEXT NOT NULL, next_attempt REAL NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0)""")
+                    columns = {row[1] for row in store._connection.execute(
+                        "PRAGMA table_info(voice_transcription_retries)")}
+                    if "attempts" not in columns:
+                        store._connection.execute(
+                            "ALTER TABLE voice_transcription_retries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         if start_worker:
-            self._worker = threading.Thread(target=self._run, name="userio-voice-retry", daemon=True)
-            self._worker.start()
+            threading.Thread(target=self._run, name="userio-voice-retry", daemon=True).start()
 
     @property
     def pending(self):
+        if self._store is not None:
+            with self._store._lock:
+                return self._store._connection.execute(
+                    "SELECT COUNT(*) FROM voice_transcription_retries").fetchone()[0]
         with self._lock:
             return len(self._items)
 
-    def add(self, key, work):
+    def add(self, key, work, record=None):
+        if self._store is not None:
+            if record is None:
+                raise ValueError("durable voice retry requires a record")
+            with self._store._lock:
+                with self._store._connection:
+                    inserted = self._store._connection.execute(
+                        """INSERT OR IGNORE INTO voice_transcription_retries
+                           VALUES(?,?,?,?,?)""",
+                        (key, json.dumps(record["entry"]), json.dumps(record["payload"]),
+                         time.time(), 0)).rowcount
+            return bool(inserted)
         with self._lock:
             if key in self._items:
                 return False
@@ -104,66 +133,75 @@ class VoiceRetryQueue:
             self._lock.notify_all()
             return True
 
-    def _take_due(self):
-        now = __import__("time").monotonic()
-        due = [(key, item) for key, item in self._items.items()
-               if item["next_at"] <= now]
-        if not due:
-            return None
-        key, item = due[0]
-        return key, item["work"], item["attempts"]
-
     def retry_once(self):
-        with self._lock:
-            picked = self._take_due()
-            if picked is None:
-                return False
-            key, work, attempts = picked
+        if self._store is None:
+            with self._lock:
+                due = [item for item in self._items.items() if item[1]["next_at"] <= time.monotonic()]
+                if not due:
+                    return False
+                key, item = due[0]
+            try:
+                succeeded = bool(item["work"]())
+            except Exception:
+                succeeded = False
+            with self._lock:
+                if succeeded or item["attempts"] + 1 >= self._max_attempts:
+                    self._items.pop(key, None)
+                else:
+                    item["attempts"] += 1
+                    item["next_at"] = time.monotonic() + self._retry_delay * (2 ** (item["attempts"] - 1))
+            return succeeded
+
+        with self._store._lock:
+            row = self._store._connection.execute(
+                """SELECT retry_key,entry_json,payload_json,attempts
+                   FROM voice_transcription_retries
+                   WHERE next_attempt <= ? ORDER BY next_attempt LIMIT 1""",
+                (time.time(),)).fetchone()
+        if row is None:
+            return False
+        key, entry_json, payload_json, attempts = row
+        record = {"entry": json.loads(entry_json), "payload": json.loads(payload_json)}
         try:
-            succeeded = bool(work())
+            succeeded = bool(self._work_factory(record))
         except Exception:
             succeeded = False
-        with self._lock:
-            if succeeded or attempts + 1 >= self._max_attempts:
-                self._items.pop(key, None)
-                return succeeded
-            item = self._items.get(key)
-            if item is not None:
-                item["attempts"] = attempts + 1
-                item["next_at"] = __import__("time").monotonic() + self._base_backoff * (2 ** attempts)
-                self._lock.notify_all()
-        return False
+        with self._store._lock:
+            with self._store._connection:
+                if succeeded or attempts + 1 >= self._max_attempts:
+                    self._store._connection.execute(
+                        "DELETE FROM voice_transcription_retries WHERE retry_key=?", (key,))
+                else:
+                    self._store._connection.execute(
+                        """UPDATE voice_transcription_retries
+                           SET next_attempt=?, attempts=? WHERE retry_key=?""",
+                        (time.time() + self._retry_delay * (2 ** attempts), attempts + 1, key))
+        return succeeded
 
     def _run(self):
         while True:
-            with self._lock:
-                picked = self._take_due()
-                if picked is None:
-                    self._lock.wait(timeout=1.0)
-                    continue
-            self.retry_once()
+            if not self.retry_once():
+                time.sleep(0.25)
+
+
+
+def _retry_voice_record(service, record):
+    entry, original = record["entry"], record["payload"]
+    refreshed, failed = _prepare_voice_event(service, entry, original)
+    if failed is not None:
+        return False
+    with service._store._lock:
+        _event(service, entry, refreshed, time.time())
+    return True
 
 
 def _voice_retry_queue(service):
     queue = getattr(service, 'voice_retry_queue', None)
     if queue is None:
-        queue = VoiceRetryQueue(start_worker=True)
+        queue = VoiceRetryQueue(service._store, lambda record: _retry_voice_record(service, record), start_worker=True)
         service.voice_retry_queue = queue
     return queue
 
-
-
-def _voice_placeholder_event(payload):
-    event = payload["event"]
-    message = event["message"]
-    media = message["media"]
-    placeholder = dict(message, body="[Voice message]", attachments=[{
-        "kind": "voice",
-        "content_type": str(media.get("mime_type") or media.get("content_type") or "audio/ogg"),
-        "provider_ref": media["media_handle"],
-        "transcription_status": "retryable",
-    }])
-    return dict(payload, event=dict(event, message=placeholder))
 
 def _prepare_voice_event(service, entry, payload):
     if not isinstance(payload, dict) or set(payload) != {'route_id', 'account_id', 'event'}:
@@ -195,6 +233,19 @@ def _prepare_voice_event(service, entry, payload):
     return prepared, message if enriched.get('body') == '[Voice message]' else None
 
 
+
+def _voice_placeholder_event(payload):
+    event = payload["event"]
+    message = event["message"]
+    media = message["media"]
+    placeholder = dict(message, body="[Voice message]", attachments=[{
+        "kind": "voice",
+        "content_type": str(media.get("mime_type") or media.get("content_type") or "audio/ogg"),
+        "provider_ref": media["media_handle"],
+        "transcription_status": "retryable",
+    }])
+    return dict(payload, event=dict(event, message=placeholder))
+
 def ingest(service, entry, payload, now):
     # Admit voice immediately. Download and Whisper run only in the retry worker.
     is_voice = (isinstance(payload, dict) and set(payload) == {"route_id", "account_id", "event"}
@@ -210,19 +261,10 @@ def ingest(service, entry, payload, now):
         else:
             result = _ingest_locked(service, entry, prepared, now)
     if is_voice:
-        original = payload
-        msg = original["event"]["message"]
+        msg = payload["event"]["message"]
         key = f"{entry['account_ref']}|{msg.get('peer_id')}:{msg.get('id')}"
-
-        def retry():
-            refreshed, failed = _prepare_voice_event(service, entry, original)
-            if failed is not None:
-                return False
-            with service._store._lock:
-                _event(service, entry, refreshed, now)
-            return True
-
-        _voice_retry_queue(service).add(key, retry)
+        _voice_retry_queue(service).add(
+            key, lambda: False, record={"entry": entry, "payload": payload})
     return result
 
 def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
