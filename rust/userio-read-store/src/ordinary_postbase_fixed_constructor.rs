@@ -29,7 +29,7 @@ use crate::{
 };
 use rusqlite::Transaction;
 #[path="summary_maintenance_effect.rs"]
-mod summary_maintenance_effect;
+pub(crate) mod summary_maintenance_effect;
 use summary_maintenance_effect::{stage_isolated_summary_maintenance,SummaryEffectError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

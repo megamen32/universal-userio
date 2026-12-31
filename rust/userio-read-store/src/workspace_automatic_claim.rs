@@ -9,10 +9,12 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD,Engine};
 use ring::rand::{SecureRandom,SystemRandom};
 use rusqlite::{params,Connection,OptionalExtension,Transaction};
 use sha2::{Digest,Sha256};
+use super::automatic_claim_context::{stage_claim_context,verify_claim_context};
+use serde_json::Value;
 
 #[derive(Debug)]
 pub(crate) enum AutomaticClaimError {
-    InvalidInput,ReadDenied,Preflight,Readback,Entropy,Storage(rusqlite::Error),
+    InvalidInput,ReadDenied,Preflight,Readback,Context,Entropy,Storage(rusqlite::Error),
 }
 impl From<rusqlite::Error> for AutomaticClaimError {
     fn from(error:rusqlite::Error)->Self{Self::Storage(error)}
@@ -25,7 +27,7 @@ struct Lease {
 }
 pub(crate) struct StagedAutomaticClaim {
     writer:usize,reader:usize,user:String,retired:Vec<i64>,batch:Vec<i64>,leader:Option<i64>,
-    coalesced:Vec<i64>,now:f64,lease:Option<Lease>,
+    coalesced:Vec<i64>,now:f64,lease:Option<Lease>,context:Option<Value>,
 }
 pub(crate) struct DurableAutomaticClaim {
     pub(crate) event_seq:i64,
@@ -33,6 +35,7 @@ pub(crate) struct DurableAutomaticClaim {
     pub(crate) lease_token:String,
     pub(crate) expires_at:f64,
     pub(crate) attempts:i64,
+    pub(crate) event:Value,
 }
 
 fn read_enabled(tx:&Transaction<'_>,owner:&AdmittedOwner<'_>,read:ReadCapabilityFact)->Result<(),AutomaticClaimError>{
@@ -135,9 +138,10 @@ pub(crate) fn stage_automatic_claim(tx:&Transaction<'_>,reader:&Connection,owner
     if !reader.is_autocommit()||!reader.is_readonly("main")?{return Err(AutomaticClaimError::ReadDenied);}
     read_enabled(tx,owner,read)?;
     validate_workspace(tx).map_err(|_|AutomaticClaimError::Preflight)?;
-    let mut staged=StagedAutomaticClaim{writer:&**tx as *const Connection as usize,reader:reader as *const Connection as usize,user:owner.user_id().into(),retired:vec![],batch:vec![],leader:None,coalesced:vec![],now,lease:None};
+    let mut staged=StagedAutomaticClaim{writer:&**tx as *const Connection as usize,reader:reader as *const Connection as usize,user:owner.user_id().into(),retired:vec![],batch:vec![],leader:None,coalesced:vec![],now,lease:None,context:None};
     if let Some(selected)=prepare_batch(tx,owner,read,after,direct_only,now,&mut staged)? {
         staged.lease=Some(acquire(tx,owner.user_id(),&selected,worker,lease_seconds,now)?);
+        staged.context=Some(stage_claim_context(tx,owner,read,selected.seq,now).map_err(|_|AutomaticClaimError::Context)?);
     }
     staged.recheck(tx,owner.user_id())?;
     Ok(staged)
@@ -165,9 +169,21 @@ impl StagedAutomaticClaim {
     }
     pub(crate) fn verify_committed(self,writer:&Connection,reader:&Connection,owner:&AdmittedOwner<'_>)->Result<Option<DurableAutomaticClaim>,AutomaticClaimError>{
         if !writer.is_autocommit()||!reader.is_autocommit()||writer as *const Connection as usize!=self.writer||reader as *const Connection as usize!=self.reader{return Err(AutomaticClaimError::Readback);}
-        self.recheck(writer,owner.user_id())?;
-        self.recheck(reader,owner.user_id())?;
-        Ok(self.lease.map(|lease|DurableAutomaticClaim{event_seq:lease.seq,worker_id:lease.worker,lease_token:lease.token,expires_at:lease.expires,attempts:lease.attempts}))
+        for connection in [writer,reader] {
+            let snapshot=connection.unchecked_transaction()?;
+            read_enabled(&snapshot,owner,ReadCapabilityFact::Enabled)?;
+            self.recheck(&snapshot,owner.user_id())?;
+            if let (Some(lease),Some(context))=(&self.lease,&self.context){
+                verify_claim_context(&snapshot,owner,ReadCapabilityFact::Enabled,lease.seq,context)
+                    .map_err(|_|AutomaticClaimError::Context)?;
+            }
+            snapshot.commit()?;
+        }
+        match (self.lease,self.context){
+            (Some(lease),Some(event))=>Ok(Some(DurableAutomaticClaim{event_seq:lease.seq,worker_id:lease.worker,lease_token:lease.token,expires_at:lease.expires,attempts:lease.attempts,event})),
+            (None,None)=>Ok(None),
+            _=>Err(AutomaticClaimError::Context),
+        }
     }
 }
 
@@ -181,7 +197,7 @@ mod tests {
         db.execute_batch("CREATE TABLE IF NOT EXISTS workspace_claims(user_id TEXT,event_seq INTEGER,worker_id TEXT,lease_token_hash TEXT,status TEXT,lease_expires_at REAL,attempts INTEGER,claimed_at REAL,updated_at REAL,completed_at REAL,last_error TEXT,PRIMARY KEY(user_id,event_seq));CREATE TABLE IF NOT EXISTS workspace_claim_log(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,event_seq INTEGER,worker_id TEXT,action TEXT,at REAL,detail TEXT);CREATE TABLE workspace_batches(user_id TEXT,leader_seq INTEGER,event_seq INTEGER,PRIMARY KEY(user_id,event_seq));CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY,user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,eligible INTEGER,reconciled INTEGER,queued_at REAL);CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,body TEXT,direction TEXT,received_at REAL,sender_is_bot INTEGER,deleted_at REAL,seen_at REAL,provider_read INTEGER,PRIMARY KEY(user_id,source,message_id));INSERT INTO conversations VALUES('owner','c','max','max:10','20','sender','direct',1),('other','c','max','max:10','20','sender','direct',1);INSERT INTO workspace_events VALUES(1,'owner','max','a','c',1,0,1),(2,'owner','max','b','c',1,0,350),(3,'owner','max','bot','c',1,0,2),(4,'other','max','a','c',1,0,1);INSERT INTO messages VALUES('owner','max','a','c','body','incoming',1,0,NULL,NULL,NULL),('owner','max','b','c','body','incoming',2,0,NULL,NULL,NULL),('owner','max','bot','c','body','incoming',3,1,NULL,NULL,NULL),('other','max','a','c','body','incoming',1,0,NULL,NULL,NULL)").unwrap();
         let owner=AdmittedOwner::from_admission("owner").unwrap();
         let tx=db.transaction().unwrap();
-        let mut evidence=StagedAutomaticClaim{writer:&*tx as *const Connection as usize,reader:0,user:"owner".into(),retired:vec![],batch:vec![],leader:None,coalesced:vec![],now:400.,lease:None};
+        let mut evidence=StagedAutomaticClaim{writer:&*tx as *const Connection as usize,reader:0,user:"owner".into(),retired:vec![],batch:vec![],leader:None,coalesced:vec![],now:400.,lease:None,context:None};
         let picked=prepare_batch(&tx,&owner,ReadCapabilityFact::Enabled,0,false,400.,&mut evidence).unwrap().unwrap();
         assert_eq!(picked.seq,2);
         assert_eq!(evidence.retired,vec![3]);assert_eq!(evidence.batch,vec![1,2]);assert_eq!(evidence.coalesced,vec![1]);

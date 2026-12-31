@@ -200,10 +200,7 @@ pub(crate) fn project_summary_settings(
     )
 }
 
-fn project_context(
-    raw: &Preferences,
-    models: &PublicContextModelLabels,
-) -> Result<Value, ContextPreferenceError> {
+fn project_context_policy(raw: &Preferences) -> Result<Value, ContextPreferenceError> {
     let ProjectedContextWindowLimits {
         count,
         tokens,
@@ -213,7 +210,6 @@ fn project_context(
     let settings = project_summary_settings(raw)?;
     let summary = &settings["context"];
     Ok(json!({
-        "context": {
             "message_count": count,
             "max_message_count": max_count,
             "token_budget": tokens,
@@ -222,12 +218,19 @@ fn project_context(
             "summary_retention_days": summary["summary_retention_days"],
             "cache_channels": summary["cache_channels"],
             "cache_conversation_kinds": summary["cache_conversation_kinds"],
-            "models": {
-                "text": models.text(),
-                "image": models.image(),
-            },
-        },
     }))
+}
+
+fn project_context(raw:&Preferences,models:&PublicContextModelLabels)->Result<Value,ContextPreferenceError>{
+    let mut policy=project_context_policy(raw)?;
+    policy["models"]=json!({"text":models.text(),"image":models.image()});
+    Ok(json!({"context":policy}))
+}
+
+/// Actual legacy claim context_policy excludes runtime model labels and is
+/// selected from the same admitted writer transaction as the event and lease.
+pub(crate) fn read_owner_context_policy(db:&rusqlite::Connection,owner:&AdmittedOwner<'_>)->Result<Value,ContextPreferenceError>{
+    project_context_policy(&read_context_rows_from_connection(db,owner)?)
 }
 
 impl ReadStore {
@@ -258,7 +261,12 @@ impl ReadStore {
         &self,
         owner: &AdmittedOwner<'_>,
     ) -> Result<Preferences, ContextPreferenceError> {
-        let mut stmt = self.connection.prepare(
+        read_context_rows_from_connection(&self.connection,owner)
+    }
+}
+
+fn read_context_rows_from_connection(db:&rusqlite::Connection,owner:&AdmittedOwner<'_>)->Result<Preferences,ContextPreferenceError>{
+        let mut stmt = db.prepare(
             "SELECT key,value FROM user_preferences WHERE user_id=?1 AND key IN (
                 'context_message_count','context_token_budget','context_max_message_count',
                 'context_max_token_budget','summary_token_budget','summary_retention_days',
@@ -274,7 +282,6 @@ impl ReadStore {
             raw.insert(key, value);
         }
         Ok(raw)
-    }
 }
 
 #[cfg(test)]

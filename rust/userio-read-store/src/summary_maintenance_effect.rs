@@ -30,9 +30,9 @@ struct SummaryRow {
     through_id: String,
     count: i64,
 }
-fn snapshot(tx: &Transaction<'_>) -> Result<Vec<SummaryRow>, SummaryEffectError> {
-    let mut stmt=tx.prepare("SELECT user_id,conversation_id,summary,updated_at,through_message_rowid,through_message_id,summarized_message_count FROM main.conversation_summaries ORDER BY user_id,conversation_id")?;
-    let rows = stmt.query_map([], |r| {
+fn snapshot(tx: &Transaction<'_>,owner:Option<&str>) -> Result<Vec<SummaryRow>, SummaryEffectError> {
+    let mut stmt=tx.prepare("SELECT user_id,conversation_id,summary,updated_at,through_message_rowid,through_message_id,summarized_message_count FROM main.conversation_summaries WHERE (?1 IS NULL OR user_id=?1 COLLATE BINARY) ORDER BY user_id,conversation_id")?;
+    let rows = stmt.query_map([owner], |r| {
         Ok(SummaryRow {
             owner: r.get(0)?,
             conversation: r.get(1)?,
@@ -68,22 +68,15 @@ fn conversations(
     let rows = stmt.query_map([owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
-pub(crate) fn stage_isolated_summary_maintenance(
-    tx: &Transaction<'_>,
-    mut clock: impl FnMut() -> Result<f64, SummaryEffectError>,
-) -> Result<(), SummaryEffectError> {
+fn stage_owner_summary_rows(tx:&Transaction<'_>,owner:&str,before:&[SummaryRow],config:serde_json::Value,now:f64)->Result<Vec<SummaryRow>,SummaryEffectError>{
     use SummaryEffectError::Incoherent;
-    require_isolated(tx).map_err(|_| SummaryEffectError::Isolation)?;
-    let before = snapshot(tx)?;
-    let owners: BTreeSet<&str> = before.iter().map(|r| r.owner.as_str()).collect();
-    let mut expected = Vec::new();
-    for owner in owners {
-        let config = project_summary_settings(&preferences(tx, owner)?).map_err(|_| Incoherent)?;
+    if before.iter().any(|r|r.owner!=owner)||!now.is_finite(){return Err(Incoherent);}
+    let mut expected=Vec::new();
         let ctx = &config["context"];
         let limit = ctx["summary_token_budget"].as_u64().ok_or(Incoherent)? as usize;
         let retention = ctx["summary_retention_days"].as_u64().ok_or(Incoherent)?;
-        let now = if retention > 0 { clock()? } else { 0.0 };
-        let owned: Vec<&SummaryRow> = before.iter().filter(|r| r.owner == owner).collect();
+        let now = if retention > 0 { now } else { 0.0 };
+        let owned: Vec<&SummaryRow> = before.iter().collect();
         let metadata: Vec<_> = owned
             .iter()
             .map(|r| SummaryMetadata {
@@ -143,10 +136,39 @@ pub(crate) fn stage_isolated_summary_maintenance(
                 expected.push(row)
             }
         }
+
+    if snapshot(tx,Some(owner))?!=expected{return Err(Incoherent);}
+    Ok(expected)
+}
+
+pub(crate) fn stage_isolated_summary_maintenance(
+    tx:&Transaction<'_>,mut clock:impl FnMut()->Result<f64,SummaryEffectError>,
+)->Result<(),SummaryEffectError>{
+    use SummaryEffectError::Incoherent;
+    require_isolated(tx).map_err(|_|SummaryEffectError::Isolation)?;
+    let before=snapshot(tx,None)?;
+    let owners:BTreeSet<&str>=before.iter().map(|r|r.owner.as_str()).collect();
+    let mut expected=Vec::new();
+    for owner in owners {
+        let config=project_summary_settings(&preferences(tx,owner)?).map_err(|_|Incoherent)?;
+        let retention=config["context"]["summary_retention_days"].as_u64().ok_or(Incoherent)?;
+        let now=if retention>0{clock()?}else{0.};
+        let owned:Vec<_>=before.iter().filter(|r|r.owner==owner).cloned().collect();
+        expected.extend(stage_owner_summary_rows(tx,owner,&owned,config,now)?);
     }
-    if snapshot(tx)? != expected {
-        return Err(Incoherent);
-    }
+    if snapshot(tx,None)?!=expected{return Err(Incoherent);}
+    Ok(())
+}
+
+/// Existing per-user summary maintenance as part of the actual selected
+/// workspace claim response transaction, never a global startup sweep.
+pub(crate) fn stage_selected_summary_maintenance(tx:&Transaction<'_>,owner:&crate::AdmittedOwner<'_>,now:f64)->Result<(),SummaryEffectError>{
+    use SummaryEffectError::Incoherent;
+    if tx.is_autocommit(){return Err(Incoherent);}
+    let user=owner.user_id();
+    let before=snapshot(tx,Some(user))?;
+    let config=project_summary_settings(&preferences(tx,user)?).map_err(|_|Incoherent)?;
+    stage_owner_summary_rows(tx,user,&before,config,now)?;
     Ok(())
 }
 #[cfg(test)]
