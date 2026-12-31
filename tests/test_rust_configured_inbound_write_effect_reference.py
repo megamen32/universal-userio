@@ -28,7 +28,8 @@ def test_exact_existing_insert_sql_distinguishes_foreign_scope_and_duplicate():
 
 def test_modern_gmail_exact_email_label_and_selected_recheck_inside_savepoint():
     source=(RUST/"configured_inbound_write.rs").read_text()
-    assert re.search(r'Self::Gmail\s*\{\s*\.\.\s*\}\s*=>\s*"email"', source)
+    scope=(RUST/"configured_inbound_account_scope.rs").read_text()
+    assert re.search(r'Self::Gmail\s*\{\s*\.\.\s*\}\s*=>\s*"email"', scope)
     body=source.split("fn stage_message_ingress_checked",1)[1]
     assert body.index("savepoint()")<body.index("after(&phase)")<body.index("phase.commit()")
 

@@ -790,6 +790,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/configured_gmail_connected_vault.rs',
     'rust/userio-read-store/src/configured_gmail_connected_vault_tests.rs',
     'rust/userio-read-store/src/configured_inbound_write.rs',
+    'rust/userio-read-store/src/configured_inbound_account_scope.rs',
     'rust/userio-read-store/src/configured_inbound_write_tests.rs',
     'rust/userio-read-store/src/gmail_connected_mime.rs',
     'rust/userio-read-store/src/gmail_connected_mime_tests.rs',

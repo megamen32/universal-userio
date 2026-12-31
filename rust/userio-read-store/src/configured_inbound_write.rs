@@ -30,148 +30,10 @@ impl From<rusqlite::Error> for InboundWriteError {
     }
 }
 
-/// Private provider modules pass their retained, rechecked account row.
-/// This is not a provider credential, selected writer or grant.
-#[derive(Clone, Copy)]
-pub(super) enum SelectedIngressAccount<'a> {
-    Max {
-        account_ref: &'a str,
-        credential_ref: &'a str,
-        peer_id: &'a str,
-    },
-    Gmail {
-        account_ref: &'a str,
-        credential_ref: &'a str,
-    },
-    Matrix {
-        account_ref: &'a str,
-        credential_ref: &'a str,
-        own_user: &'a str,
-    },
-    Sms,
-    Vk{account_ref:&'a str,credential_ref:&'a str,peer_id:&'a str},
-    Yandex{account_ref:&'a str,credential_ref:&'a str,peer_id:&'a str,own_guid:&'a str},
-}
-impl SelectedIngressAccount<'_> {
-    fn account_ref(&self) -> &str {
-        match self {
-            Self::Max { account_ref, .. }
-            | Self::Gmail { account_ref, .. }
-            | Self::Matrix { account_ref, .. } | Self::Vk{account_ref,..} | Self::Yandex{account_ref,..} => account_ref,
-            Self::Sms => "sms",
-        }
-    }
-    fn credential_ref(&self) -> &str {
-        match self {
-            Self::Max { credential_ref, .. }
-            | Self::Gmail { credential_ref, .. }
-            | Self::Matrix { credential_ref, .. } | Self::Vk{credential_ref,..} | Self::Yandex{credential_ref,..} => credential_ref,
-            Self::Sms => "sms-native:default",
-        }
-    }
-    fn provider(&self) -> &str {
-        match self {
-            Self::Max { .. } => "max",
-            Self::Gmail { .. } => "email",
-            Self::Matrix { .. } => "matrix",
-            Self::Sms => "sms",
-            Self::Vk{..}=>"vk",
-            Self::Yandex{..}=>"yandex",
-        }
-    }
-    fn source(&self) -> &str {
-        match self {
-            Self::Max { .. } => "max",
-            Self::Sms => "sms",
-            Self::Vk{..}=>"vk",
-            Self::Yandex{..}=>"yandex",
-            Self::Gmail { account_ref, .. } | Self::Matrix { account_ref, .. } => account_ref,
-        }
-    }
-    fn valid_key(&self, peer: &str, id: &str) -> bool {
-        match self {
-            Self::Yandex{account_ref,peer_id,own_guid,..}=>account_ref.strip_prefix("yandex:").is_some_and(canonical_positive)
-                && peer==*peer_id && yandex_identity(peer) && yandex_identity(own_guid)
-                && id.strip_prefix(&format!("{account_ref}|{peer}:")).is_some_and(canonical_positive),
-            Self::Vk{account_ref,peer_id,..}=>account_ref.strip_prefix("vk:").is_some_and(canonical_positive)
-                && peer==*peer_id && vk_peer(peer)
-                && id.strip_prefix(&format!("{account_ref}|{peer}:")).is_some_and(canonical_positive),
-            Self::Sms => !peer.is_empty() && peer.len()<=1024 && !peer.chars().any(char::is_control)
-                && id.strip_prefix("sms-native:").is_some_and(canonical_positive),
-            Self::Max {
-                account_ref,
-                peer_id,
-                ..
-            } => {
-                let account_valid = account_ref
-                    .strip_prefix("max:")
-                    .is_some_and(|s| canonical_positive(s));
-                let prefix = format!("{account_ref}|{peer_id}:");
-                account_valid
-                    && canonical_peer(peer_id)
-                    && peer == *peer_id
-                    && id.strip_prefix(&prefix).is_some_and(canonical_positive)
-            }
-            Self::Matrix {
-                account_ref,
-                own_user,
-                ..
-            } => {
-                let valid = account_ref.strip_prefix("matrix:").is_some_and(|v| {
-                    v.len() == 28
-                        && v.bytes()
-                            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-                });
-                valid
-                    && canonical_matrix_user(own_user)
-                    && canonical_matrix_room(peer)
-                    && id
-                        .strip_prefix(&format!("{peer}:"))
-                        .is_some_and(|event| matrix_lexeme(event, '$'))
-            }
-            Self::Gmail { account_ref, .. } => {
-                let valid = account_ref.strip_prefix("email:").is_some_and(|v| {
-                    v.len() == 28
-                        && v.bytes()
-                            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-                });
-                let prefix = format!("{account_ref}:");
-                valid
-                    && !peer.is_empty()
-                    && id
-                        .strip_prefix(&prefix)
-                        .and_then(|v| v.split_once(':'))
-                        .is_some_and(|(validity, uid)| {
-                            canonical_positive(validity) && canonical_positive(uid)
-                        })
-            }
-        }
-    }
-}
-fn vk_peer(raw:&str)->bool{raw.parse::<i64>().is_ok_and(|v|v!=0&&v.to_string()==raw)}
-fn canonical_positive(raw: &str) -> bool {
-    raw.parse::<u64>()
-        .is_ok_and(|v| v > 0 && v.to_string() == raw)
-}
-fn canonical_peer(raw: &str) -> bool {
-    raw.parse::<i64>().is_ok_and(|v| v.to_string() == raw)
-}
-
-fn matrix_lexeme(raw: &str, prefix: char) -> bool {
-    raw.len() > 1
-        && raw.len() <= 1024
-        && raw.starts_with(prefix)
-        && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
-}
-fn canonical_matrix_room(raw: &str) -> bool {
-    matrix_lexeme(raw, '!')
-}
-fn canonical_matrix_user(raw: &str) -> bool {
-    matrix_lexeme(raw, '@')
-        && raw
-            .split_once(':')
-            .is_some_and(|(local, server)| local.len() > 1 && !server.is_empty())
-}
+#[path = "configured_inbound_account_scope.rs"]
+mod account_scope;
+use account_scope::{canonical_matrix_room, canonical_matrix_user, canonical_peer, vk_peer};
+pub(super) use account_scope::{yandex_identity, SelectedIngressAccount};
 
 /// Normalized text row from actual selected provider observation. Attachment
 /// presence must not be discarded by its producer; unsupported rows refuse.
@@ -219,11 +81,13 @@ pub(super) fn account_current(
     {
         return Err(InboundWriteError::Scope);
     }
-    if matches!(account,SelectedIngressAccount::Sms) {
+    if matches!(account, SelectedIngressAccount::Sms) {
         let enrollment:i64=db.query_row("SELECT COUNT(*) FROM main.legacy_default_account_enrollments WHERE user_id=?1 COLLATE BINARY AND provider='sms' COLLATE BINARY",params![owner],|r|r.get(0))?;
         let native_readable:i64=db.query_row("SELECT COUNT(*) FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND provider='sms' COLLATE BINARY AND enabled=1 AND can_read=1 AND credential_ref='sms-native:default' COLLATE BINARY",params![owner],|r|r.get(0))?;
         let reply:i64=db.query_row("SELECT can_reply FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id='sms' COLLATE BINARY",params![owner],|r|r.get(0))?;
-        if enrollment!=1 || native_readable!=1 || reply!=1 {return Err(InboundWriteError::Scope);}
+        if enrollment != 1 || native_readable != 1 || reply != 1 {
+            return Err(InboundWriteError::Scope);
+        }
     }
     if let SelectedIngressAccount::Matrix { own_user, .. } = account {
         let display: String = db.query_row("SELECT display_name FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY", params![owner, account.account_ref()], |r|r.get(0))?;
@@ -308,9 +172,6 @@ struct RowEffect {
     state: MessageState,
     body_changed: bool,
 }
-pub(super) fn yandex_identity(value:&str)->bool{
-    !value.is_empty()&&value.len()<=200&&value.bytes().all(|b|b.is_ascii_graphic()&&b!=b'|')
-}
 fn apply_row(
     db: &Connection,
     owner: &str,
@@ -326,18 +187,28 @@ fn apply_row(
     if matches!(account, SelectedIngressAccount::Gmail { .. }) && row.sender != row.peer_id {
         return Err(Scope);
     }
-    if matches!(account,SelectedIngressAccount::Sms) &&
-        (row.sender!=row.peer_id || row.attachments_present || row.sender_is_bot ||
-         row.edited_at.is_some() || !row.provider_reply_to.is_empty() || !row.provider_thread_id.is_empty()) {
+    if matches!(account, SelectedIngressAccount::Sms)
+        && (row.sender != row.peer_id
+            || row.attachments_present
+            || row.sender_is_bot
+            || row.edited_at.is_some()
+            || !row.provider_reply_to.is_empty()
+            || !row.provider_thread_id.is_empty())
+    {
         return Err(Scope);
     }
 
-    if matches!(account,SelectedIngressAccount::Vk{..}) && !vk_peer(row.sender) {
+    if matches!(account, SelectedIngressAccount::Vk { .. }) && !vk_peer(row.sender) {
         return Err(Scope);
     }
-    if let SelectedIngressAccount::Yandex{own_guid,..}=account{
-        if !yandex_identity(row.sender)||(row.direction=="outgoing")!=(row.sender==own_guid)
-            ||row.attachments_present||row.provider_read.is_some()||!row.provider_reply_to.is_empty()||!row.provider_thread_id.is_empty(){
+    if let SelectedIngressAccount::Yandex { own_guid, .. } = account {
+        if !yandex_identity(row.sender)
+            || (row.direction == "outgoing") != (row.sender == own_guid)
+            || row.attachments_present
+            || row.provider_read.is_some()
+            || !row.provider_reply_to.is_empty()
+            || !row.provider_thread_id.is_empty()
+        {
             return Err(Scope);
         }
     }
@@ -360,8 +231,12 @@ fn apply_row(
     }
     let source = account.source();
     let cid = conversation(db, owner, account, row.peer_id)?;
-    if matches!(account,SelectedIngressAccount::Sms) &&
-        message(db,owner,source,row.message_id)?.is_some_and(|prior|prior.direction!=row.direction || (row.direction=="incoming" && !prior.outbox_receipt.is_empty())) {
+    if matches!(account, SelectedIngressAccount::Sms)
+        && message(db, owner, source, row.message_id)?.is_some_and(|prior| {
+            prior.direction != row.direction
+                || (row.direction == "incoming" && !prior.outbox_receipt.is_empty())
+        })
+    {
         return Err(Scope);
     }
     let effect = apply_bound_row(
@@ -399,7 +274,10 @@ fn apply_bound_row(
     let expected = if let Some(old) = before {
         if old.conversation != cid
             || old.sender != row.sender
-            || (matches!(body_policy, BodyPolicy::RequireUnchanged | BodyPolicy::VkObservedHistory) && old.body != row.body)
+            || (matches!(
+                body_policy,
+                BodyPolicy::RequireUnchanged | BodyPolicy::VkObservedHistory
+            ) && old.body != row.body)
             || old.deleted_at.is_some()
         {
             return Err(Conflict);
