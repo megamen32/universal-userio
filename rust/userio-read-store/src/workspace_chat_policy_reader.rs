@@ -190,7 +190,7 @@ impl ReadStore {
     }
 }
 
-fn require_verified_read(read: ReadCapabilityFact) -> Result<(), WorkspacePolicyReadError> {
+pub(crate) fn require_verified_read(read: ReadCapabilityFact) -> Result<(), WorkspacePolicyReadError> {
     match read {
         ReadCapabilityFact::Enabled => Ok(()),
         ReadCapabilityFact::Disabled => Err(WorkspaceProjectionError::ReadCapabilityDisabled.into()),

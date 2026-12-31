@@ -174,3 +174,8 @@ pub(crate) fn stage_workspace_triage_base(
 #[cfg(test)]
 #[path = "workspace_triage_base_schema_tests.rs"]
 mod tests;
+
+// Private existing workspace.triage.get read-only metadata.
+#[allow(dead_code)]
+#[path = "workspace_triage_settings_read.rs"]
+pub(crate) mod settings_read;
