@@ -873,6 +873,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/secretary_worker_progress.rs',
     'rust/userio-read-store/src/secretary_worker_progress_tests.rs',
     'rust/userio-read-store/src/configured_vk_personal_source.rs',
+    'rust/userio-read-store/src/configured_vk_personal_history.rs',
+    'rust/userio-read-store/src/configured_vk_personal_durable.rs',
     'rust/userio-read-store/src/mcp_literal_contact.rs',
     'rust/userio-read-store/src/native_raw_analysis_policy_write.rs',
     'rust/userio-read-store/src/native_raw_conversation_account_pin.rs',

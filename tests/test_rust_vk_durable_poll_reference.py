@@ -37,8 +37,9 @@ def test_actual_vk_text_history_and_dialog_cursor(monkeypatch,tmp_path):
         with pytest.raises(RuntimeError,match="catch-up"):
             poller.poll_vk_personal(secret)
         assert store.user_preference("vk-personal:message-cursor:vk:42:111",user_id=user)=="12"
-        source=(ROOT/"rust/userio-read-store/src/configured_vk_personal_source.rs").read_text()
-        assert "run_selected_vk_slot" in source and "rotate_dialog_cursor" in source and "assemble_history" in source
+        source=(ROOT/"rust/userio-read-store/src/configured_vk_personal_durable.rs").read_text()
+        history=(ROOT/"rust/userio-read-store/src/configured_vk_personal_history.rs").read_text()
+        assert "run_selected_vk_slot" in source and "rotate_dialog_cursor" in source and "assemble_history" in history
     finally:
         store.close()
 
@@ -63,7 +64,7 @@ def test_actual_vk_photo_document_metadata_and_cursor(monkeypatch,tmp_path):
             (0,"image","image/jpeg","photo-2.jpg",None,"https://fixture.userapi.com/large.jpg","photo-7_2_synthetic_key","photo-7_2_synthetic_key"),
             (1,"doc","application/pdf","fixture.pdf",123,"https://fixture.vk.com/file.pdf","doc111_3","doc111_3")]
         assert store.user_preference("vk-personal:message-cursor:vk:42:111",user_id=user)=="21"
-        source=(ROOT/"rust/userio-read-store/src/configured_vk_personal_source.rs").read_text()
+        source=(ROOT/"rust/userio-read-store/src/configured_vk_personal_history.rs").read_text()
         storage=(ROOT/"rust/userio-read-store/src/configured_inbound_attachment.rs").read_text()
         assert "project_vk_attachment" in source and "vk_attachment_reference" in storage
         cursor=(ROOT/"rust/userio-read-store/src/configured_inbound_cursor.rs").read_text().split("SelectedPageCursor::Vk{prior,candidate}",1)[1].split("\n        }",1)[0]
