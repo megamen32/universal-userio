@@ -177,7 +177,15 @@ mod tests {
         ));
         let dir = root.join("var/lib/universal-userio");
         fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        // Fictional protected chain must not depend on the host's umask.
+        for path in [
+            root.clone(),
+            root.join("var"),
+            root.join("var/lib"),
+            dir.clone(),
+        ] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let file = dir.join("gmail-accounts.txt");
         fs::write(&file, b"# fixture\nother\ngmail\n").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();

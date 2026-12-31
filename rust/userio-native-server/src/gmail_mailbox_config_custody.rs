@@ -136,7 +136,14 @@ mod tests {
         ));
         let dir = root.join("home/roomhacker/.config/himalaya");
         fs::create_dir_all(&dir).unwrap();
-        for path in [&dir, dir.parent().unwrap()] {
+        // Fictional protected chain must not depend on the host's umask.
+        for path in [
+            root.clone(),
+            root.join("home"),
+            root.join("home/roomhacker"),
+            root.join("home/roomhacker/.config"),
+            dir.clone(),
+        ] {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let file = dir.join("config.toml");

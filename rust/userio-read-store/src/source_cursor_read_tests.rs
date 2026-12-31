@@ -7,7 +7,7 @@ fn fixture() -> ReadStore {
         "CREATE TABLE conversations(user_id TEXT,id TEXT,conversation_key TEXT,route_id TEXT,source TEXT,sender TEXT,updated_at REAL,PRIMARY KEY(user_id,id));
          CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,canonical_id TEXT,PRIMARY KEY(user_id,old_id));
          CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,seen_at REAL,deleted_at REAL,PRIMARY KEY(user_id,source,message_id));
-         CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
+         CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,key));
          CREATE INDEX messages_conversation_idx ON messages(user_id,conversation_id,received_at);
          CREATE INDEX messages_source_freshness_idx ON messages(user_id,source,received_at DESC,conversation_id);",
     ).unwrap();
