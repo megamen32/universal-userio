@@ -129,9 +129,15 @@ def drain_at_start(route) -> None:
 
 def install(service, env=os.environ):
     """Wire the gateway adapter when the question route is enabled; drain once."""
-    from .question_call_core import config_from_env
+    from .question_call_core import config_from_env, config_ready
     from .question_phone_route import route_for
-    if not config_from_env(env).enabled:
+    config = config_from_env(env)
+    if not config.enabled:
+        return None
+    if not config_ready(config):
+        # Incomplete configuration: close what cannot be dialled any more, dial nothing.
+        route = route_for(service, env)
+        threading.Thread(target=route.close_unservable, name='question-phone-start', daemon=True).start()
         return None
     adapter = GatewayAdapter(str(env.get('USERIO_QUESTION_PHONE_GATEWAY_SOCKET') or DEFAULT_SOCKET))
     service._question_phone_adapter = adapter
