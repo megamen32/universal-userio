@@ -490,7 +490,8 @@ fn actual_context_preference_post_retains_bounded_exact_route(){
     for path in ["/v1/preferences/context/","/v1/preferences/context?owner=foreign"]{
         let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
         assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::ContextPreferenceWrite).is_err());
-
+    }
+}
 
 #[test]
 fn actual_local_conversation_create_post_uses_exact_finite_route(){
