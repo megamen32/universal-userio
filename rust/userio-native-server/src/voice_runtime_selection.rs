@@ -65,6 +65,9 @@ pub(crate) fn voice_runtime_plan(input: &ExplicitSelection<'_>) -> VoiceRuntimeP
     }
 }
 
+#[path = "voice_incoming_socket_plan.rs"]
+pub(crate) mod incoming_socket_plan;
+
 #[cfg(test)]
 #[path = "voice_runtime_selection_tests.rs"]
 mod tests;
