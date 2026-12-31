@@ -552,3 +552,7 @@ mod inbound_message_key_occupancy;
 // Private attachment upsert statement and metadata proposal, no writer.
 #[allow(dead_code)]
 mod attachment_upsert_source;
+
+// Private post-ingest presentation/time proposal; no writer or body access.
+#[allow(dead_code)]
+mod conversation_refresh_proposal;
