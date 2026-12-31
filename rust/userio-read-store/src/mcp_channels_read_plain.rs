@@ -326,10 +326,11 @@ impl ReadStore {
             .map(strip)
             .filter(|s| !s.is_empty());
         // UnifiedChannels(None) inherits StoredChannelAdapter::read.
-        // Telegram, MAX and ChatGPT select overrides; never bypass them.
+        // Yandex also inherits the stored single-message path. Telegram, MAX
+        // and ChatGPT select overrides; never bypass them.
         if !matches!(
             channel,
-            None | Some("mail" | "whatsapp" | "matrix" | "vk" | "sms" | "dion")
+            None | Some("mail" | "whatsapp" | "matrix" | "vk" | "sms" | "yandex" | "dion")
         ) {
             return Err(Unsupported);
         }

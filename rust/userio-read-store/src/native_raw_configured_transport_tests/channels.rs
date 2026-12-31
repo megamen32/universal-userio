@@ -305,3 +305,84 @@ fn actual_primary_profile_share_list_preserves_full_profile_metadata_scope() {
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+
+#[test]
+fn actual_primary_literal_yandex_message_reads_only_exact_retained_source() {
+    for registry in [Some("[]"),Some("[{}]"),None] {
+        let f=Fixture::new();
+        let path=configured_fixture(&f,"native-yandex-literal-message.sqlite");
+        let read=select_startup(|name|match name{
+            "USERIO_DB_PATH"=>Some(path.as_os_str().to_owned()),
+            "USERIO_RELEASE_FILE"|"USERIO_AI_MODEL"|"USERIO_AI_IMAGE_MODEL"=>None,
+            _=>panic!("unexpected fictional selector"),
+        }).unwrap();
+        let auth=crate::auth_startup_config::fictional_auth_startup_with_messenger_registry("fictional-native-raw",registry).unwrap();
+        let runtime=fictional_pair(read,auth).unwrap().open_combined_read_runtime().unwrap();
+        let transport=NativeConfiguredMetadataTransport{runtime:TransportRuntime::Read(runtime)};
+        let linked=add_primary_fixture(&path);
+        let db=rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE message_attachments (
+            user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,
+            idx INTEGER NOT NULL,kind TEXT NOT NULL,content_type TEXT NOT NULL,
+            filename TEXT NOT NULL,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,
+            transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,
+            PRIMARY KEY(user_id,source,message_id,idx));
+            INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+            ('fictional-other-owner','fixture-chat','own-yandex','route','yandex','fixture-sender',2,'yandex:fixture','fixture-peer'),
+            ('fictional-configured-owner','other-chat','foreign-yandex','route','yandex','fixture-other',999,'yandex:other','foreign-peer'),
+            ('fictional-other-owner','sms-chat','own-sms','route','sms','fixture-sms',2,'sms:fixture','sms-peer');
+            INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,seen_at,provider_reply_to,provider_thread_id,provider_read,direction) VALUES
+            ('fictional-other-owner','yandex','same','fixture-chat','fixture-sender','owner Yandex message',1.25,NULL,'','',0,'incoming'),
+            ('fictional-configured-owner','yandex','same','other-chat','fixture-other','other Yandex message',99,NULL,'','',0,'incoming'),
+            ('fictional-other-owner','sms','same','sms-chat','fixture-sms','owner SMS same ID',2,NULL,'','',0,'incoming'),
+            ('fictional-other-owner','sms','wrong-source','sms-chat','fixture-sms','wrong source',3,NULL,'','',0,'incoming'),
+            ('fictional-configured-owner','yandex','foreign-only','other-chat','fixture-other','foreign only',4,NULL,'','',0,'incoming'),
+            ('fictional-other-owner','yandex','out','fixture-chat','fixture-sender','owner outbound',5,4,'opaque-reply','fixture-thread',1,'outgoing');
+            INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename)
+            VALUES('fictional-configured-owner','yandex','same',0,'image','image/png','foreign-fixture');").unwrap();
+        drop(db);
+        let before=fs::read(&path).unwrap();
+        let good="Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+        let call=|args:serde_json::Value|json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+            "params":{"name":"userio.channels.read","arguments":args}});
+        let cases:serde_json::Value=serde_json::from_str(include_str!("../../tests/fixtures/yandex_literal_message_read_v1.json")).unwrap();
+        for case in cases.as_array().unwrap(){
+            let headers=if case["owner"]=="fictional-disabled"{
+                "Authorization: Bearer fixture-primary-read-disabled\r\nSec-Fetch-Site: same-origin\r\n"
+            }else{good};
+            let reply=primary_request(&transport,headers,&call(case["arguments"].clone()),true);
+            if registry!=Some("[]") && case["owner"]!="fictional-disabled" {
+                assert_ne!(reply.body["result"]["structuredContent"]["ok"],true);
+                assert!(reply.body["result"]["structuredContent"]["message"].is_null());
+                continue;
+            }
+            assert_eq!(reply.status,200);
+            let actual=&reply.body["result"]["structuredContent"];
+            let expected=&case["expected"];
+            assert_eq!(actual["ok"],expected["ok"]);
+            if expected["ok"]==true {
+                assert_eq!(actual["message"],expected["message"]);
+                assert_eq!(actual["media_delivery"],json!([]));
+            }else{
+                // Preserve the existing native plain-message error envelope;
+                // the legacy outer next_step advice is not a content grant.
+                assert_eq!(actual["error"],expected["error"]);
+                assert!(actual["message"].is_null());
+            }
+        }
+        let chat=primary_request(&transport,good,&call(json!({"channel":"yandex","chat_id":"fixture-chat","include_images":false})),true);
+        assert!(matches!(chat.status,403|503));
+        for headers in [
+            format!("Authorization: Bearer {linked}\r\n"),
+            "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+            "Authorization: Bearer fictional-native-raw\r\n".to_owned(),
+        ]{
+            let reply=primary_request(&transport,&headers,&call(json!({"channel":"yandex","message_id":"same","include_images":false})),true);
+            assert!(matches!(reply.status,403|503));
+            assert!(reply.body.get("result").is_none());
+        }
+        drop(transport);
+        assert_eq!(fs::read(&path).unwrap(),before);
+    }
+}

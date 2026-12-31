@@ -343,6 +343,14 @@ pub(super) fn read_primary_body(
                     .owner_primary_literal_contact_in_snapshot(&owner, arguments, &snapshot)
                     .map_err(|_| unavailable())?,
                 PrimaryReadTool::StoredChannelRead => {
+                    // For the new literal Yandex path, prove the exact legacy
+                    // local adapter fallback. A configured connector could
+                    // select its own read; never substitute retained content.
+                    if arguments.get("channel").and_then(Value::as_str) == Some("yandex")
+                        && !policy.proves_empty_messenger_registry()
+                    {
+                        return Err(unavailable());
+                    }
                     match store
                         .owner_primary_channel_message_in_snapshot(&owner, arguments, &snapshot)
                     {
