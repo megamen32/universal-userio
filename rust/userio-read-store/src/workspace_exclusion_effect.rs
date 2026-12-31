@@ -1,0 +1,378 @@
+//! Execute only the already admitted legacy exclusion add/remove operation.
+//! Recheck the observed owner, actual send preference, alias, source and
+//! revision under a single immediate transaction. No credential, grant,
+//! generic policy writer or public route is introduced.
+use super::{propose, ObservedExclusion, Operation, ProposalError, Step};
+use crate::{owner_read_router::project_capability_status, AdmittedOwner};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde_json::{json, Value};
+
+#[derive(Debug)]
+pub(crate) enum ExclusionEffectError {
+    Proposal(ProposalError),
+    SendDisabled,
+    StaleObservation,
+    UnexpectedReadback,
+    Storage(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for ExclusionEffectError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+impl From<ProposalError> for ExclusionEffectError {
+    fn from(error: ProposalError) -> Self {
+        Self::Proposal(error)
+    }
+}
+
+type Metadata = (String, String, f64, f64);
+type Revision = (String, f64);
+
+fn metadata(
+    tx: &Transaction<'_>,
+    sql: &str,
+    owner: &str,
+    chat: &str,
+) -> Result<Option<Metadata>, ExclusionEffectError> {
+    let value = tx
+        .query_row(sql, params![owner, chat], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+    if let Some((_, _, created, updated)) = &value {
+        if !f64::is_finite(*created) || !f64::is_finite(*updated) {
+            return Err(ExclusionEffectError::UnexpectedReadback);
+        }
+    }
+    Ok(value)
+}
+fn revision(tx: &Transaction<'_>, owner: &str) -> Result<Option<Revision>, ExclusionEffectError> {
+    Ok(tx
+        .query_row(
+            include_str!("workspace_exclusion_effect_revision.sql"),
+            [owner],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+fn revision_number(value: Option<&Revision>) -> Result<i64, ExclusionEffectError> {
+    let Some((raw, updated)) = value else {
+        return Ok(0);
+    };
+    if !updated.is_finite() {
+        return Err(ExclusionEffectError::StaleObservation);
+    }
+    // Readback must agree with the exact legacy SQLite numeric value. Refuse
+    // malformed or noncanonical prior revision rather than repair policy.
+    let number = raw
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n >= 0 && n.to_string() == *raw)
+        .ok_or(ExclusionEffectError::StaleObservation)?;
+    Ok(number)
+}
+fn alias(
+    tx: &Transaction<'_>,
+    owner: &str,
+    chat: &str,
+) -> Result<Option<String>, ExclusionEffectError> {
+    Ok(tx
+        .query_row(
+            include_str!("conversation_delete_local_alias.sql"),
+            params![owner, chat],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+pub(crate) fn apply_exclusion(
+    connection: &mut Connection,
+    owner: &AdmittedOwner<'_>,
+    observed: &ObservedExclusion<'_>,
+    operation: Operation,
+    args: &Value,
+    now: f64,
+    revision_now: f64,
+) -> Result<Value, ExclusionEffectError> {
+    use ExclusionEffectError::*;
+    let plan = propose(owner, observed, operation, args, now, revision_now)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let user = owner.user_id();
+    let gate: Option<String> = tx
+        .query_row(
+            include_str!("owner_send_preference_value.sql"),
+            [user],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if !project_capability_status(gate.as_deref()) {
+        return Err(SendDisabled);
+    }
+    let canonical = alias(&tx, user, observed.requested_id)?
+        .unwrap_or_else(|| observed.requested_id.to_owned());
+    if canonical != plan.resolved_id {
+        return Err(StaleObservation);
+    }
+    let chat = canonical.as_str();
+    if operation == Operation::Add && alias(&tx, user, chat)?.is_some() {
+        return Err(StaleObservation);
+    }
+    let conversation: Option<(String, Option<String>)> = tx
+        .query_row(
+            include_str!("workspace_exclusion_effect_conversation.sql"),
+            params![user, chat],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if conversation.as_ref().map(|(s, _)| s.as_str()) != observed.source {
+        return Err(StaleObservation);
+    }
+    let previous_revision = revision(&tx, user)?;
+    if observed.revision != Some(revision_number(previous_revision.as_ref())?) {
+        return Err(StaleObservation);
+    }
+    let target_sql = include_str!("workspace_exclusion_effect_target.sql");
+    let rule_sql = include_str!("workspace_exclusion_effect_rule.sql");
+    let prior = metadata(&tx, target_sql, user, chat)?;
+    let previous_rule = metadata(&tx, rule_sql, user, chat)?;
+    if observed
+        .exclusion_present
+        .is_some_and(|present| present != prior.is_some())
+    {
+        return Err(StaleObservation);
+    }
+    let bump = |expected: &mut Option<Revision>| -> Result<(), ExclusionEffectError> {
+        if plan.steps.contains(&Step::Bump) {
+            let next = plan.next_revision.ok_or(StaleObservation)?;
+            if tx.execute(Step::Bump.sql(), params![user, revision_now])? != 1 {
+                return Err(UnexpectedReadback);
+            }
+            *expected = Some((next.to_string(), revision_now));
+        }
+        Ok(())
+    };
+    let mut expected_revision = previous_revision;
+    let result = match operation {
+        Operation::Add => {
+            let Some((source, chat_name)) = conversation.clone() else {
+                return Err(StaleObservation);
+            };
+            let created = prior.as_ref().map(|r| r.2).unwrap_or(now);
+            let rule_created = previous_rule.as_ref().map(|r| r.2).unwrap_or(now);
+            if tx.execute(
+                Step::RefreshExclusion.sql(),
+                params![user, chat, source, plan.reason, now, now],
+            )? != 1
+                || tx.execute(
+                    Step::IgnoreRule.sql(),
+                    params![user, chat, plan.reason, now, now],
+                )? != 1
+            {
+                return Err(UnexpectedReadback);
+            }
+            tx.execute(Step::Retire.sql(), params![user, chat])?;
+            bump(&mut expected_revision)?;
+            if tx
+                .query_row(
+                    include_str!("workspace_exclusion_effect_remaining_eligible.sql"),
+                    params![user, chat],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some()
+            {
+                return Err(UnexpectedReadback);
+            }
+            if metadata(&tx, target_sql, user, chat)?
+                != Some((source.clone(), plan.reason.clone(), created, now))
+                || metadata(&tx, rule_sql, user, chat)?
+                    != Some(("ignore".to_owned(), plan.reason.clone(), rule_created, now))
+            {
+                return Err(UnexpectedReadback);
+            }
+            json!({"ok":true,"exclusion":{"conversation_id":chat,"source":source,"chat_name":chat_name,
+                "reason":plan.reason,"created_at":created,"updated_at":now}})
+        }
+        Operation::Remove => {
+            let removed = tx.execute(Step::DeleteExclusion.sql(), params![user, chat])?;
+            let rule_removed = tx.execute(Step::DeleteIgnoreRule.sql(), params![user, chat])?;
+            bump(&mut expected_revision)?;
+            let mut expected_rule = previous_rule;
+            let ignored = expected_rule.as_ref().is_some_and(|r| r.0 == "ignore");
+            if ignored {
+                expected_rule = None;
+            }
+            if removed != prior.is_some() as usize
+                || rule_removed != ignored as usize
+                || plan.expected_removal != Some(removed == 1)
+                || metadata(&tx, target_sql, user, chat)?.is_some()
+                || metadata(&tx, rule_sql, user, chat)? != expected_rule
+            {
+                return Err(UnexpectedReadback);
+            }
+            json!({"ok":true,"removed":removed==1})
+        }
+    };
+    let final_conversation: Option<(String, Option<String>)> = tx
+        .query_row(
+            include_str!("workspace_exclusion_effect_conversation.sql"),
+            params![user, chat],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if final_conversation != conversation
+        || alias(&tx, user, observed.requested_id)?
+            .unwrap_or_else(|| observed.requested_id.to_owned())
+            != canonical
+        || revision(&tx, user)? != expected_revision
+    {
+        return Err(UnexpectedReadback);
+    }
+    // Keep removal/readback, and all add policy effects in this transaction;
+    // a failed confirmation never leaves partly updated workspace policy.
+    tx.commit()?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../fixtures/workspace_exclusion_effect.sql"))
+            .unwrap();
+        db
+    }
+    fn obs<'a>(
+        requested: &'a str,
+        resolved: &'a str,
+        source: Option<&'a str>,
+        present: bool,
+        revision: i64,
+    ) -> ObservedExclusion<'a> {
+        ObservedExclusion {
+            owner_id: "a",
+            send_gate: Some(true),
+            requested_id: requested,
+            resolved_id: resolved,
+            terminal_alias_verified: true,
+            source,
+            exclusion_present: Some(present),
+            revision: Some(revision),
+        }
+    }
+    #[test]
+    fn add_alias_and_remove_only_local_ignore() {
+        let mut db = fixture();
+        let owner = AdmittedOwner::from_admission("a").unwrap();
+        let answer = apply_exclusion(
+            &mut db,
+            &owner,
+            &obs("alias", "chat", Some("phone"), false, 0),
+            Operation::Add,
+            &json!({"conversation_id":"alias","reason":"new"}),
+            10.,
+            10.,
+        )
+        .unwrap();
+        assert_eq!(
+            answer,
+            json!({"ok":true,"exclusion":{"conversation_id":"chat","source":"phone","chat_name":"A","reason":"new","created_at":10.,"updated_at":10.}})
+        );
+        assert_eq!(
+            apply_exclusion(
+                &mut db,
+                &owner,
+                &obs("chat", "chat", Some("phone"), true, 1),
+                Operation::Remove,
+                &json!({"conversation_id":"chat"}),
+                11.,
+                11.
+            )
+            .unwrap(),
+            json!({"ok":true,"removed":true})
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT eligible FROM workspace_events WHERE user_id='b'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM workspace_chat_rules WHERE user_id='b'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+    #[test]
+    fn removal_orphan_and_absent_ignore_do_not_reenable_old_events() {
+        let mut db = fixture();
+        let owner = AdmittedOwner::from_admission("a").unwrap();
+        for (chat, present, rev) in [("orphan", true, 0), ("absent", false, 1)] {
+            assert_eq!(
+                apply_exclusion(
+                    &mut db,
+                    &owner,
+                    &obs(chat, chat, None, present, rev),
+                    Operation::Remove,
+                    &json!({"conversation_id":chat}),
+                    10.,
+                    10.
+                )
+                .unwrap(),
+                json!({"ok":true,"removed":present})
+            );
+        }
+        assert_eq!(db.query_row("SELECT value FROM user_preferences WHERE user_id='a' AND key='workspace_policy_revision'",[],|r|r.get::<_,String>(0)).unwrap(),"1");
+    }
+    #[test]
+    fn stale_and_trigger_failure_roll_back() {
+        let mut db = fixture();
+        let owner = AdmittedOwner::from_admission("a").unwrap();
+        let args = json!({"conversation_id":"chat"});
+        assert!(matches!(
+            apply_exclusion(
+                &mut db,
+                &owner,
+                &obs("chat", "chat", Some("phone"), false, 9),
+                Operation::Add,
+                &args,
+                10.,
+                10.
+            ),
+            Err(ExclusionEffectError::StaleObservation)
+        ));
+        db.execute_batch("CREATE TRIGGER sabotage BEFORE UPDATE ON workspace_events BEGIN SELECT RAISE(IGNORE); END").unwrap();
+        assert!(matches!(
+            apply_exclusion(
+                &mut db,
+                &owner,
+                &obs("chat", "chat", Some("phone"), false, 0),
+                Operation::Add,
+                &args,
+                10.,
+                10.
+            ),
+            Err(ExclusionEffectError::UnexpectedReadback)
+        ));
+        assert_eq!(db.query_row("SELECT action FROM workspace_chat_rules WHERE user_id='a' AND conversation_id='chat'",[],|r|r.get::<_,String>(0)).unwrap(),"allow");
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM workspace_exclusions WHERE user_id='a'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+}

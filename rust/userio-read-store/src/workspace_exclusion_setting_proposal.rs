@@ -185,3 +185,7 @@ pub(crate) fn propose(
         steps,
     })
 }
+
+#[allow(dead_code)]
+#[path = "workspace_exclusion_effect.rs"]
+pub(crate) mod effect;
