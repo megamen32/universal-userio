@@ -36,6 +36,12 @@ pub(crate) fn write_artifact(file: &File, payload: &[u8]) -> io::Result<u64> {
     write_exclusive(file, payload, 5 * 1024u64.pow(3), true, true)
 }
 
+/// Existing SDK private turn history is limited to 8MiB by its own IPC
+/// contract. This accepts only the caller-reserved temp descriptor.
+pub(crate) fn write_sdk_history(file: &File, payload: &[u8]) -> io::Result<u64> {
+    write_exclusive(file, payload, 8 * 1024u64.pow(2), false, true)
+}
+
 fn write_exclusive(
     file: &File,
     payload: &[u8],

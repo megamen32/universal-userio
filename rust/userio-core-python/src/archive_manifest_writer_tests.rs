@@ -82,3 +82,18 @@ fn actual_artifact_can_exceed_manifest_cap_and_is_exact() {
     file.read_to_end(&mut observed).unwrap();
     assert_eq!(observed, bytes);
 }
+
+#[test]
+fn sdk_history_uses_existing_private_bound_and_exact_bytes() {
+    let dir = SyntheticDir::new();
+    let mut file = dir.create("sdk.tmp", 0o600);
+    let bytes = vec![b'x'; MAX_MANIFEST_BYTES + 10];
+    assert_eq!(
+        write_sdk_history(&file, &bytes).unwrap(),
+        bytes.len() as u64
+    );
+    assert!(write_sdk_history(&file, b"wrong").is_err());
+    let mut observed = Vec::new();
+    file.read_to_end(&mut observed).unwrap();
+    assert_eq!(observed, bytes);
+}

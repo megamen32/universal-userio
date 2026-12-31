@@ -275,39 +275,41 @@ async def serve(wire):
             prompt = private_path(request['prompt'])
             stream = private_path(request['stream'])
             result = private_path(request['result'])
-            os.environ['AGENTCALL_STREAM_PATH'] = str(stream)
-            agent = app[request['agent']]
-            if boot.get('provider_chain'):agent.llm.begin_turn()
-            messages = load_messages(str(prompt))
-            # Match the old fresh-CLI prompt-file semantics. Native call history
-            # comes from the parent export, never another SDK/global session.
-            agent.load_message_history([])
-            lean = request['agent'] == 'voice_status'
-            error = None;answer = ''
-            try:
-                response = await asyncio.wait_for(agent.generate(messages[-1:] if lean else messages,
-                    RequestParams(max_tokens=256) if lean else None),request['timeout'])
-                answer = response.last_text() or ''
-            except Exception as failure:
-                error = type(failure).__name__
-                for cause in walk_exception_chain(failure):
-                    status=getattr(cause,'status_code',None)
-                    if status in (429,500,502,503,504,529):
-                        error += f' HTTP status {status}'
-                        break
-            finally:
-                history = list(agent.message_history)
-                # A read-only status pass does not discard prior native tool
-                # receipts. Only its current input/answer are appended.
-                if lean and request.get('heard_fact'):
-                    from fast_agent.types import PromptMessageExtended
-                    from mcp.types import TextContent
-                    fact=PromptMessageExtended(role='assistant',content=[TextContent(type='text',text=request['heard_fact'])])
-                    history=messages+[fact]+history[1:]
-                elif lean:history=messages[:-1]+history
-                result.write_bytes(to_json_bytes(history))
-            emit({'event':'result','turn':request['turn'],'answer':answer,'error':error,
-                  'model_route':agent.llm.model_route if boot.get('provider_chain') else []})
+            from universal_userio.voice.agentcall_sdk_history import SdkHistoryTarget
+            with SdkHistoryTarget(result) as target:
+                os.environ['AGENTCALL_STREAM_PATH'] = str(stream)
+                agent = app[request['agent']]
+                if boot.get('provider_chain'):agent.llm.begin_turn()
+                messages = load_messages(str(prompt))
+                # Match the old fresh-CLI prompt-file semantics. Native call history
+                # comes from the parent export, never another SDK/global session.
+                agent.load_message_history([])
+                lean = request['agent'] == 'voice_status'
+                error = None;answer = ''
+                try:
+                    response = await asyncio.wait_for(agent.generate(messages[-1:] if lean else messages,
+                        RequestParams(max_tokens=256) if lean else None),request['timeout'])
+                    answer = response.last_text() or ''
+                except Exception as failure:
+                    error = type(failure).__name__
+                    for cause in walk_exception_chain(failure):
+                        status=getattr(cause,'status_code',None)
+                        if status in (429,500,502,503,504,529):
+                            error += f' HTTP status {status}'
+                            break
+                finally:
+                    history = list(agent.message_history)
+                    # A read-only status pass does not discard prior native tool
+                    # receipts. Only its current input/answer are appended.
+                    if lean and request.get('heard_fact'):
+                        from fast_agent.types import PromptMessageExtended
+                        from mcp.types import TextContent
+                        fact=PromptMessageExtended(role='assistant',content=[TextContent(type='text',text=request['heard_fact'])])
+                        history=messages+[fact]+history[1:]
+                    elif lean:history=messages[:-1]+history
+                    target.publish(to_json_bytes(history))
+                emit({'event':'result','turn':request['turn'],'answer':answer,'error':error,
+                      'model_route':agent.llm.model_route if boot.get('provider_chain') else []})
             count += 1
 
 

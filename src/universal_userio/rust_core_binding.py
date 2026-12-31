@@ -370,6 +370,11 @@ def native_sms_text_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_sdk_history_writer_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_sdk_history_write")
+    return selected[1] if selected is not None else None
+
+
 def native_archive_artifact_writer_for(evaluate):
     """Fixed local same-open transcription artifact effect under archive quota."""
     selected = _native_companion_for(evaluate, "archive_artifact_write")

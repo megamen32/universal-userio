@@ -17,7 +17,7 @@ mod archive_manifest_writer;
 #[cfg(unix)]
 mod archive_manifest_writer_binding;
 #[cfg(unix)]
-use archive_manifest_writer_binding::{archive_artifact_write,archive_manifest_write};
+use archive_manifest_writer_binding::{archive_artifact_write,archive_manifest_write,voice_sdk_history_write};
 #[path = "archive_recording_packets.rs"]
 mod archive_recording_packet_core;
 mod archive_recording_packets_binding;
@@ -1141,6 +1141,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_function(wrap_pyfunction!(archive_track_reserve, module)?)?;
         module.add_function(wrap_pyfunction!(archive_manifest_write, module)?)?;
         module.add_function(wrap_pyfunction!(archive_artifact_write, module)?)?;
+        module.add_function(wrap_pyfunction!(voice_sdk_history_write, module)?)?;
     }
     module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;

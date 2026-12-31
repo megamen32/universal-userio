@@ -26,3 +26,15 @@ pub(super) fn archive_artifact_write(
     let file = duplicate_writable_archive_fileio(py, stream)?.ok_or_else(unavailable)?;
     archive_manifest_writer::write_artifact(&file, payload.as_bytes()).map_err(|_| unavailable())
 }
+
+#[pyfunction]
+pub(super) fn voice_sdk_history_write(
+    py: Python<'_>,
+    stream: &Bound<'_, PyAny>,
+    payload: &Bound<'_, PyBytes>,
+) -> PyResult<u64> {
+    let unavailable =
+        || pyo3::exceptions::PyRuntimeError::new_err("native_sdk_history_write_failed");
+    let file = duplicate_writable_archive_fileio(py, stream)?.ok_or_else(unavailable)?;
+    archive_manifest_writer::write_sdk_history(&file, payload.as_bytes()).map_err(|_| unavailable())
+}
