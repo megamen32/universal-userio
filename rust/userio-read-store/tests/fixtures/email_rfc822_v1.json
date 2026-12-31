@@ -194,5 +194,103 @@
         }
       ]
     }
+  },
+  {
+    "name": "ordinary_filename_first_quoted",
+    "raw": "From: fixture@example.invalid\r\nContent-Type: multipart/mixed; boundary=fixture-mail-boundary\r\n\r\n--fixture-mail-boundary\r\nContent-Type: text/plain\r\n\r\nbody\r\n--fixture-mail-boundary\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"first;quoted\\\"name.txt\"; Filename=\"second.txt\"\r\n\r\nattachment\r\n--fixture-mail-boundary--\r\n",
+    "expected": {
+      "uid": 15,
+      "sender": "fixture@example.invalid",
+      "body": "body",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": [
+        {
+          "filename": "first;quoted\"name.txt",
+          "media_type": "application/octet-stream"
+        }
+      ]
+    }
+  },
+  {
+    "name": "ordinary_content_type_name_first",
+    "raw": "From: fixture@example.invalid\r\nContent-Type: multipart/mixed; boundary=fixture-mail-boundary\r\n\r\n--fixture-mail-boundary\r\nContent-Type: text/plain\r\n\r\nbody\r\n--fixture-mail-boundary\r\nContent-Type: application/octet-stream; name=\"first.txt\"; NAME=\"second.txt\"\r\n\r\nattachment\r\n--fixture-mail-boundary--\r\n",
+    "expected": {
+      "uid": 16,
+      "sender": "fixture@example.invalid",
+      "body": "body",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": [
+        {
+          "filename": "first.txt",
+          "media_type": "application/octet-stream"
+        }
+      ]
+    }
+  },
+  {
+    "name": "ordinary_filename_first_empty",
+    "raw": "From: fixture@example.invalid\r\nContent-Type: multipart/mixed; boundary=fixture-mail-boundary\r\n\r\n--fixture-mail-boundary\r\nContent-Type: text/plain\r\n\r\nbody\r\n--fixture-mail-boundary\r\nContent-Type: application/octet-stream; name=fallback.txt\r\nContent-Disposition: attachment; filename=\"\"; filename=second.txt\r\n\r\nattachment\r\n--fixture-mail-boundary--\r\n",
+    "expected": {
+      "uid": 17,
+      "sender": "fixture@example.invalid",
+      "body": "body",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": []
+    }
+  },
+  {
+    "name": "ordinary_filename_first_bare",
+    "raw": "From: fixture@example.invalid\r\nContent-Type: multipart/mixed; boundary=fixture-mail-boundary\r\n\r\n--fixture-mail-boundary\r\nContent-Type: text/plain\r\n\r\nbody\r\n--fixture-mail-boundary\r\nContent-Type: application/octet-stream; name=fallback.txt\r\nContent-Disposition: attachment; filename; filename=second.txt\r\n\r\nattachment\r\n--fixture-mail-boundary--\r\n",
+    "expected": {
+      "uid": 18,
+      "sender": "fixture@example.invalid",
+      "body": "body",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": []
+    }
+  },
+  {
+    "name": "extended_filename_python_whitespace",
+    "raw": "From: fixture@example.invalid\r\nContent-Type: multipart/mixed; boundary=fixture-mail-boundary\r\n\r\n--fixture-mail-boundary\r\nContent-Type: text/plain\r\n\r\nbody\r\n--fixture-mail-boundary\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=utf-8''%1Cname.txt%1F\r\n\r\nattachment\r\n--fixture-mail-boundary--\r\n",
+    "expected": {
+      "uid": 19,
+      "sender": "fixture@example.invalid",
+      "body": "body",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": [
+        {
+          "filename": "name.txt",
+          "media_type": "application/octet-stream"
+        }
+      ]
+    }
+  },
+  {
+    "name": "ordinary_filename_precedes_extended",
+    "raw": "From: fixture@example.invalid\r\nContent-Type: multipart/mixed; boundary=fixture-mail-boundary\r\n\r\n--fixture-mail-boundary\r\nContent-Type: text/plain\r\n\r\nbody\r\n--fixture-mail-boundary\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=utf-8''extended.txt; filename=plain.txt\r\n\r\nattachment\r\n--fixture-mail-boundary--\r\n",
+    "expected": {
+      "uid": 20,
+      "sender": "fixture@example.invalid",
+      "body": "body",
+      "message_id": "",
+      "reply_to_message_id": null,
+      "date": null,
+      "attachments": [
+        {
+          "filename": "plain.txt",
+          "media_type": "application/octet-stream"
+        }
+      ]
+    }
   }
 ]
