@@ -6,6 +6,9 @@ use crate::max_wire::{decode, encode, Frame, WireValue as V};
 #[path = "max_original_readback.rs"]
 mod original_readback;
 pub use original_readback::original_cid_for_draft;
+#[path = "max_personal_poll.rs"]
+mod personal_poll;
+pub use personal_poll::{ObservedPersonalPeer, PersonalPoll};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -305,12 +308,24 @@ impl<'a, C: ConnectSocket> MaxSession<'a, C> {
     }
 
     fn read_once_with_retry(&mut self, opcode: i16, payload: V) -> Result<V, SessionError> {
-        // Only the two ordinary existing read operations call this function;
-        // mutation exchanges never reconnect/replay here.
+        self.read_once_with_retry_checked(opcode, payload, &mut || Ok(()))
+    }
+
+    fn read_once_with_retry_checked(
+        &mut self,
+        opcode: i16,
+        payload: V,
+        verify: &mut impl FnMut() -> Result<(), SessionError>,
+    ) -> Result<V, SessionError> {
+        // Only existing read operations call this function; mutation
+        // exchanges never reconnect/replay here. Recheck retained scope
+        // before any reconnect/repeated request in selected poll sources.
         for attempt in 0..2 {
-            let result = self
-                .connect()
-                .and_then(|_| self.exchange(opcode, payload.clone()));
+            verify()?;
+            let result = self.connect().and_then(|_| {
+                verify()?;
+                self.exchange(opcode, payload.clone())
+            });
             match result {
                 Err(
                     error @ (SessionError::Link(LinkError::Closed | LinkError::Transport)
@@ -321,7 +336,10 @@ impl<'a, C: ConnectSocket> MaxSession<'a, C> {
                         return Err(error);
                     }
                 }
-                other => return other,
+                other => {
+                    verify()?;
+                    return other;
+                }
             }
         }
         Err(SessionError::Timeout)
@@ -333,7 +351,16 @@ impl<'a, C: ConnectSocket> MaxSession<'a, C> {
         backward: i64,
         before: i64,
     ) -> Result<Vec<V>, SessionError> {
-        let payload = self.read_once_with_retry(
+        self.history_checked(peer, backward, before, &mut || Ok(()))
+    }
+    fn history_checked(
+        &mut self,
+        peer: i64,
+        backward: i64,
+        before: i64,
+        verify: &mut impl FnMut() -> Result<(), SessionError>,
+    ) -> Result<Vec<V>, SessionError> {
+        let payload = self.read_once_with_retry_checked(
             HISTORY,
             map(vec![
                 ("chatId", V::Integer(i128::from(peer))),
@@ -341,6 +368,7 @@ impl<'a, C: ConnectSocket> MaxSession<'a, C> {
                 ("backward", V::Integer(i128::from(backward.clamp(1, 100)))),
                 ("forward", V::Integer(0)),
             ]),
+            verify,
         )?;
         match field(&payload, "messages") {
             Some(V::Array(items)) => Ok(items.clone()),

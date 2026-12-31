@@ -128,3 +128,17 @@ context with only the selected roots and hostname validation. No real
 credential/CA file, provider, or production worker has been accessed or
 activated in fixture tests. No active caller or ingress/durable receipt
 has been introduced yet.
+
+The selected personal history read source now performs the existing OP53
+catalog (100 chats, actual marker) and OP49 history (100 rows per page,
+existing 25-second poll budget and seven additional catch-up pages).
+It holds one authenticated native session, checks scope before and after
+reads/reconnect retries, consumes only a catalog-selected peer, and reads
+the exact same-owner `max-personal:<account>:<peer>` preference twice.
+Existing catch-up state produces the stable timestamp order and a
+candidate cursor only when its legacy boundary is reached. The handle
+returns a single provider observation, not an ingress receipt or cursor
+write; a changed scope or cursor invalidates the run. The actual legacy
+mock-socket oracle covers initial, catch-up, incomplete and foreign-login
+cases with exact outgoing binary frames. No active scheduler, ingestion,
+message dispatch or cursor advancement is added.

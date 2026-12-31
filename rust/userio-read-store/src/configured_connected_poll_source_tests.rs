@@ -134,3 +134,36 @@ fn max_retained_selection_rejects_foreign_and_rotated_rows() {
     one.connection.execute_batch("PRAGMA query_only=OFF; UPDATE provider_accounts SET credential_ref='connector:ddddddddeeeeeeeeffffffff' WHERE user_id='fictional-owner' AND id='max:77'; PRAGMA query_only=ON;").unwrap();
     assert!(retained.recheck().is_err());
 }
+
+#[test]
+fn max_personal_cursor_is_exact_selected_owner_account_and_peer() {
+    use super::super::configured_max_poll_source::retain_selected_max;
+    let store = fixture();
+    store.connection.execute_batch("PRAGMA query_only=OFF;
+        INSERT INTO provider_accounts VALUES('fictional-owner','max:77','max','fictional',1,1,'connector:aaaaaaaabbbbbbbbcccccccc');
+        INSERT INTO user_preferences VALUES
+          ('fictional-owner','max-personal:max:77:9','100',0),
+          ('other','max-personal:max:77:9','900',0),
+          ('fictional-owner','max-personal:max:78:9','800',0),
+          ('fictional-owner','max-personal:max:77:10','',0);
+        PRAGMA query_only=ON;").unwrap();
+    let owner = owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut cursor = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut cursor).unwrap();
+    let retained =
+        retain_selected_max(&store, &owner, batch.max_slot(13).unwrap().unwrap()).unwrap();
+    assert_eq!(
+        retained.read_personal_cursor(9).unwrap().as_deref(),
+        Some("100")
+    );
+    assert_eq!(
+        retained.read_personal_cursor(10).unwrap().as_deref(),
+        Some("")
+    );
+    assert_eq!(retained.read_personal_cursor(11).unwrap(), None);
+    store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE provider_accounts SET can_read=0 WHERE user_id='fictional-owner' AND id='max:77'; PRAGMA query_only=ON;").unwrap();
+    assert!(retained.read_personal_cursor(9).is_err());
+}

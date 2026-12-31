@@ -98,6 +98,28 @@ pub(crate) fn retain_selected_max<'a, 'owner, 'store>(
     })
 }
 impl RetainedMaxPoll<'_, '_, '_> {
+    /// Exact existing personal poll preference; no cursor update or grant.
+    pub(crate) fn read_personal_cursor(&self, peer: i64) -> Result<Option<String>, Error> {
+        self.recheck()?;
+        let key = format!("max-personal:{}:{}", self.row.account_id, peer);
+        let mut statement=self.store.connection.prepare("SELECT value FROM main.user_preferences WHERE user_id=?1 COLLATE BINARY AND key=?2 COLLATE BINARY LIMIT 2").map_err(|_|Error::MissingBinding)?;
+        let mut rows = statement
+            .query(params![self.row.user_id, key])
+            .map_err(|_| Error::MissingBinding)?;
+        let first = rows
+            .next()
+            .map_err(|_| Error::Changed)?
+            .map(|row| row.get::<_, String>(0).map_err(|_| Error::Incompatible))
+            .transpose()?;
+        if rows.next().map_err(|_| Error::Changed)?.is_some() {
+            return Err(Error::Incompatible);
+        }
+        drop(rows);
+        drop(statement);
+        self.recheck()?;
+        Ok(first)
+    }
+
     pub(crate) fn recheck(&self) -> Result<(), Error> {
         if observe(self.store, self.owner, &self.slot)? != self.row {
             return Err(Error::Changed);

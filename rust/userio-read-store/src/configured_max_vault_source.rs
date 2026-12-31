@@ -19,7 +19,9 @@ use std::{
 mod configured_max_tls_source;
 use configured_max_tls_source::RetainedTlsPolicy;
 use subtle::ConstantTimeEq;
-use userio_max_adapter::max_session::{ConnectSocket, MaxSession, SelectedIdentity};
+use userio_max_adapter::max_session::{
+    ConnectSocket, MaxSession, ObservedPersonalPeer, PersonalPoll, SelectedIdentity, SessionError,
+};
 use userio_max_adapter::max_web_socket::MaxWebConnector;
 
 const ROOT: &str = "/var/lib/universal-userio/connected-secrets";
@@ -283,7 +285,50 @@ impl<'p, 'a, 'owner, 'store> PreparedMaxPoll<'p, 'a, 'owner, 'store> {
         self.recheck()?;
         make_session(&self.record, connector)
     }
+
+    /// Actual selected native read source, still no production worker or
+    /// durable ingress receipt. The handle can observe one catalog peer at
+    /// a time, never an arbitrary peer/cursor supplied by its caller.
+    fn begin_personal_poll<'s>(
+        &'s self,
+    ) -> Result<SelectedMaxPersonalPoll<'s, 'p, 'a, 'owner, 'store>, Error> {
+        let mut verify = || self.recheck().map_err(|_| SessionError::Configuration);
+        let poll = self
+            .selected_session()?
+            .start_personal_poll(unix_ms, &mut verify)
+            .map_err(|_| Error::MissingBinding)?;
+        Ok(SelectedMaxPersonalPoll {
+            prepared: self,
+            poll,
+        })
+    }
 }
+fn unix_ms() -> Result<i64, SessionError> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| SessionError::Configuration)?;
+    i64::try_from(elapsed.as_millis()).map_err(|_| SessionError::Configuration)
+}
+struct SelectedMaxPersonalPoll<'s, 'p, 'a, 'owner, 'store> {
+    prepared: &'s PreparedMaxPoll<'p, 'a, 'owner, 'store>,
+    poll: PersonalPoll<'s, MaxWebConnector>,
+}
+impl SelectedMaxPersonalPoll<'_, '_, '_, '_, '_> {
+    fn next(&mut self) -> Result<Option<ObservedPersonalPeer>, Error> {
+        let prepared = self.prepared;
+        let mut verify = || prepared.recheck().map_err(|_| SessionError::Configuration);
+        let mut cursor = |peer| {
+            prepared
+                .source
+                .read_personal_cursor(peer)
+                .map_err(|_| SessionError::Configuration)
+        };
+        self.poll
+            .next(unix_ms, &mut verify, &mut cursor)
+            .map_err(|_| Error::MissingBinding)
+    }
+}
+
 fn make_session<C: ConnectSocket>(
     record: &VaultRecord,
     connector: C,
