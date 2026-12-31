@@ -315,6 +315,11 @@ def native_voice_session_policy_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_reasoning_mode_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_reasoning_mode")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_recognition_batch_for(evaluate):
     selected = _native_companion_for(evaluate, "voice_recognition_batch")
     return selected[1] if selected is not None else None
