@@ -27,3 +27,4 @@ pub mod matrix_text_send;
 
 pub mod sms_text_send;
 pub mod voice_stt_http;
+pub mod voice_tts_http;

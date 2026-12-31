@@ -962,6 +962,21 @@ fn speech_stt_http_stream(
     Ok((response.status,stream))
 }
 
+/// Existing direct qwen-warm TTS form POST; no account or credential lookup.
+#[pyfunction]
+fn speech_qwen_warm_http<'py>(
+    py:Python<'py>,url:&str,text:&str,engine:&str,timeout:f64,
+)->PyResult<(u16,Bound<'py,PyBytes>)> {
+    use userio_provider_http::{voice_tts_http::post_qwen_warm_http,voice_stt_http::SttHttpError};
+    let response=py.detach(||post_qwen_warm_http(url,text,engine,timeout))
+        .map_err(|error|match error {
+            SttHttpError::InvalidRoute|SttHttpError::InvalidRequest=>PyValueError::new_err("native TTS route or request unavailable"),
+            SttHttpError::Timeout=>pyo3::exceptions::PyTimeoutError::new_err("native TTS transport timeout"),
+            _=>pyo3::exceptions::PyOSError::new_err("native TTS transport failed"),
+        })?;
+    Ok((response.status,PyBytes::new(py,&response.body)))
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -977,6 +992,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_class::<NativeVoiceGatewayLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_gateway_lifecycle, module)?)?;
+    module.add_function(wrap_pyfunction!(speech_qwen_warm_http, module)?)?;
     module.add_function(wrap_pyfunction!(speech_stt_http, module)?)?;
     module.add_class::<NativeSttStream>()?;
     module.add_function(wrap_pyfunction!(speech_stt_http_stream, module)?)?;

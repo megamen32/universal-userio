@@ -12,18 +12,18 @@ pub enum SttHttpError { InvalidRoute, InvalidRequest, Timeout, Transport, Respon
 
 pub struct SttResponse { pub status:u16, pub body:Vec<u8> }
 
-struct FixedRequest<'a> {
-    url:&'a str,
-    key:&'a str,
-    content_type:String,
-    body:Vec<u8>,
-    timeout:Duration,
+pub(crate) struct FixedRequest<'a> {
+    pub(crate) url:&'a str,
+    pub(crate) key:&'a str,
+    pub(crate) content_type:String,
+    pub(crate) body:Vec<u8>,
+    pub(crate) timeout:Duration,
 }
 trait Runner {
     fn post(&mut self,req:FixedRequest<'_>)->Result<SttResponse,SttHttpError>;
 }
 
-fn direct_http(raw:&str)->bool {
+pub(crate) fn direct_http(raw:&str)->bool {
     let Some(rest)=raw.strip_prefix("http://") else { return false };
     if raw.chars().any(|c|c.is_control()||c.is_whitespace()) || raw.contains('\\') || raw.contains('#') {
         return false;
@@ -81,7 +81,7 @@ fn post_with(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],
     runner.post(make_request(url,key,model,language,boundary,wav,timeout,false)?)
 }
 
-fn failure(error:&(dyn Error+'static))->SttHttpError {
+pub(crate) fn failure(error:&(dyn Error+'static))->SttHttpError {
     let mut current=Some(error);
     while let Some(cause)=current {
         if cause.downcast_ref::<io::Error>().is_some_and(|e|
@@ -94,7 +94,7 @@ fn failure(error:&(dyn Error+'static))->SttHttpError {
 }
 
 struct DirectRunner;
-fn send_direct(req:FixedRequest<'_>)->Result<Result<ureq::Response,u16>,SttHttpError> {
+pub(crate) fn send_direct(req:FixedRequest<'_>)->Result<Result<ureq::Response,u16>,SttHttpError> {
         // Legacy urllib timeout applies to socket operations, not a new
         // overall call deadline. Fresh non-pooled request cannot be retried.
         let agent=ureq::AgentBuilder::new()

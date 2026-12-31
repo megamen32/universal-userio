@@ -2103,6 +2103,11 @@ class LocalSpeechPipeline:
             if not audio_hex:
                 raise RuntimeError("MiniMax TTS returned empty audio")
             return wav_to_pcm8k(bytes.fromhex(audio_hex))
+        if self.config.tts_provider == "qwen-warm":
+            from universal_userio.voice.agentcall_tts_http import selected_qwen_warm_http, submit_qwen_warm_http
+            native_post=selected_qwen_warm_http(self.config)
+            if native_post is not None:
+                return wav_to_native_pcm(submit_qwen_warm_http(native_post,self.config,text))
         body = urllib.parse.urlencode(
             {"text": text, "language": "Russian", "engine": self.config.tts_engine}
         ).encode()

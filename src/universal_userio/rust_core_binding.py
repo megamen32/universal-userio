@@ -185,6 +185,12 @@ def native_speech_pcm_quality_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_speech_qwen_warm_http_for(evaluate):
+    """Fixed direct qwen-warm synthesis POST from existing voice configuration."""
+    selected = _native_companion_for(evaluate, "speech_qwen_warm_http")
+    return selected[1] if selected is not None else None
+
+
 def native_speech_stt_http_stream_for(evaluate):
     """Fixed direct incremental STT stream from existing voice configuration."""
     selected = _native_companion_for(evaluate, "speech_stt_http_stream")
