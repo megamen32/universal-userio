@@ -106,6 +106,8 @@ mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
 mod voice_incoming_media;
+mod voice_recognition_state;
+pub use voice_recognition_state::RecognitionState;
 pub use voice_incoming_media::IncomingMedia;
 mod voice_gateway_lifecycle;
 mod voice_prepared_registry;

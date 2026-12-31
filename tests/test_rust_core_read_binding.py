@@ -589,3 +589,27 @@ def test_native_origin_receipt_requires_watched_actual_consume():
     assert registry.consume(key) is None
     assert registry.poll_origin(key)==1
     registry.end_origin(key)
+
+
+def test_native_recognition_state_serial_carry_and_evidence():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    state=_userio_core.voice_recognition_state()
+    assert state.append(b"ab",1.0)==b"ab"
+    state.elapsed(0.25)
+    assert state.separate(2.5,0) is None
+    assert state.append(b"cd",1.1)==b"abcd"
+    state.elapsed(0.5)
+    assert state.next_utterance()==1
+    assert state.take_recognized()==(1.1,0.75,1.0)
+    assert state.snapshot()==b""
+    state.append(b"ef",3.0)
+    assert state.separate(4.50001,0)==b"ef"
+    assert state.next_evidence()==0
+    assert state.next_evidence()==1
+    state.append(bytes(640000),None)
+    assert not state.saturated()
+    state.append(b"xx",None)
+    assert state.saturated()

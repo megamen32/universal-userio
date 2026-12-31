@@ -185,6 +185,12 @@ def native_speech_pcm_quality_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_recognition_state_for(evaluate):
+    """Fixed per-call serial recognition state, no provider access."""
+    selected = _native_companion_for(evaluate, "voice_recognition_state")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_incoming_media_for(evaluate):
     """Fixed per-call incoming media classifier and redaction/resampling state."""
     selected = _native_companion_for(evaluate, "voice_incoming_media")

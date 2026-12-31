@@ -3676,19 +3676,17 @@ def retain_unrecognized_audio(pcm, call_id, sequence):
 async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_id, peer_fields, stop_playback, *, interrupt_on_speech=False,
                                  ready=None):
     """Serial STT preserves capture order; it never competes with playback VAD."""
-    sequence = 0
-    carry = b''
+    from universal_userio.voice.agentcall_recognition_state import create_recognition_state
+    state = create_recognition_state()
     termination = 'call_closed'
-    ended_at=None;oldest_at=None;stt_seconds=0.0;evidence_sequence=0
     async def incomplete(pcm,reason_code):
-        nonlocal evidence_sequence
+        evidence_sequence = state.next_evidence()
         evidence = ''
         reason = 'Не удалось распознать часть речи; аудио сохранено для проверки.'
         try:
             evidence = retain_unrecognized_audio(pcm, call_id, evidence_sequence)
         except Exception:
             reason = 'Не удалось распознать часть речи, и защищённый буфер её сохранения недоступен.'
-        evidence_sequence+=1
         await broker.emit(safe_event('error', call_id, reason=reason,
             recoverable=True,
             incompleteReason=reason_code, unrecognizedBytes=len(pcm), retainedAudioRef=evidence,
@@ -3705,17 +3703,13 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     # this chunk only, leaving uncertain carry and quiet speech.
                     continue
                 at=getattr(pcm,'at',None)
-                if carry and at is not None and ended_at is not None and at-ended_at-len(pcm)/16000 > 1.5:
+                previous=state.separate(at,len(pcm))
+                if previous is not None:
                     # A later utterance must not decode old noise as new speech.
                     # Preserve the rejected audio; never drop it or retry a provider.
-                    previous=carry
-                    carry=b'';ended_at=oldest_at=None;stt_seconds=0.0
                     await incomplete(previous,'separated_utterance')
                 # Own the current audio before cancellable STT work or limits.
-                carry += pcm
-                if at is not None:
-                    ended_at=at if ended_at is None else max(ended_at,at)
-                    oldest_at=at if oldest_at is None else min(oldest_at,at)
+                carry=state.append(pcm,at)
                 if ready is not None:
                     await ready.wait()  # what he says while the model loads is kept and answered later
                 stt_started=time.monotonic()
@@ -3728,11 +3722,11 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     # recognizing instead of tearing the whole call down.
                     _log(f'call={call_id} recognition failed={type(error).__name__}')
                     await incomplete(carry,'recognition_failed')
-                    carry=b'';ended_at=oldest_at=None;stt_seconds=0.0
+                    state.clear()
                     continue
-                stt_seconds += time.monotonic()-stt_started
+                state.elapsed(time.monotonic()-stt_started)
                 if not text:
-                    if len(carry) > 640000:
+                    if state.saturated():
                         termination = 'buffer_saturated'
                         raise RuntimeError('unrecognized caller audio buffer saturated')
                     continue
@@ -3742,17 +3736,16 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     # A recognizer phrase on near silence (2026-12-29 owner call):
                     # not a turn, no barge-in, and it does not keep the line up.
                     _log(f'call={call_id} ignored empty-audio phrase chars={len(text)}')
-                    carry=b'';ended_at=oldest_at=None;stt_seconds=0.0
+                    state.clear()
                     continue
-                sequence += 1
+                sequence = state.next_utterance()
                 # A confirmed new turn supersedes queued old PCM before event
                 # delivery yields. Native tools/history are never replayed.
                 stop_playback.set()
                 await broker.emit(safe_event('transcript_final', call_id, speaker='remote', text=text,
                                              utteranceSeq=sequence, **peer_fields))
-                carry = b''
+                ended_at,stt_seconds,oldest_at=state.take_recognized()
                 await bounded_put(recognized,RecognizedSpeech(text,ended_at,stt_seconds,oldest_at), 'recognized caller', 1)
-                ended_at=oldest_at=None;stt_seconds=0.0
             finally:
                 finish = getattr(stop_playback, 'finish_utterance', None)
                 if finish is not None:
@@ -3765,8 +3758,9 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
             termination = 'recognition_failed'
         raise
     finally:
-        if carry:
-            await incomplete(carry,termination)
+        remaining=state.snapshot()
+        if remaining:
+            await incomplete(remaining,termination)
     await bounded_put(recognized, None, 'recognized caller', 1)
 
 
