@@ -138,12 +138,13 @@ pub(crate) async fn recover_ordered<I:opentele2_grammers::client::Invoker>(owner
     session.set_update_state(UpdateState::Primary { pts:next.pts,date:next.date,seq:next.seq }).await.map_err(|_| "state unavailable")?;
     Ok(())
 }
+// Passive ingestion owns identity and acknowledges an existing row. Confirm
+// each delivery in order; an overlapping slice must not stop unrelated rows.
+// This does not retry an uncertain outbound send or advance without a receipt.
 fn deliver_recovered(
     payloads: &[Value],
     confirm: impl FnMut(&Value) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    let mut ids=std::collections::HashSet::new();
-    if payloads.iter().any(|payload| !ids.insert(payload["message"]["message_id"].as_str())) { return Err("duplicate difference"); }
     payloads.iter().try_for_each(confirm)
 }
 
