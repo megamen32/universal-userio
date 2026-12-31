@@ -3,10 +3,7 @@
 //! or configured-service identity. The actual transport still owns inbound,
 //! outer/inner credential resolution and canonical request binding.
 use super::*;
-use crate::{
-    owner_capability_preferences::validate_preference_schema,
-    owner_send_preference::project_capability_status,
-};
+use crate::owner_read_router::{project_capability_status, validate_preference_schema};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 

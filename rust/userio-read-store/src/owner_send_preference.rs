@@ -3,7 +3,7 @@
 use crate::{AdmittedOwner, ReadStore};
 use rusqlite::{params, OptionalExtension, Result};
 
-pub(super) fn project_capability_status(value: Option<&str>) -> bool {
+pub(crate) fn project_capability_status(value: Option<&str>) -> bool {
     // Match str(value).strip().lower() not in {'0', 'false', 'no', 'off'}.
     // Python str.strip includes U+001C..U+001F beyond Unicode White_Space.
     let text = value
