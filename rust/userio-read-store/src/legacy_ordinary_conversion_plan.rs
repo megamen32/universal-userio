@@ -268,3 +268,7 @@ pub(crate) fn plan_legacy_ordinary_conversion(
 #[cfg(test)]
 #[path = "legacy_ordinary_conversion_plan_tests.rs"]
 mod tests;
+
+// Unactivated fixed SQL templates; private until a verified writer-owner exists.
+#[path = "legacy_fixed_conversion_sql.rs"]
+pub(crate) mod legacy_fixed_conversion_sql;
