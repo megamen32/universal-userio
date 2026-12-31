@@ -17,6 +17,8 @@ def test_fixed_generated_legacy_topology():
         actual[name] = re.findall(r'"([^"]+)"', args)
     assert actual == expected
     assert "RetainedEnvironment" in source and "environment.insert(key, value)" in source
+    assert re.search(r"Ok\(BackendTopology\s*\{\s*roles,\s*workers,?\s*\}\)", source)
+    assert not re.search(r"Ok\(BackendTopology\s*\{[^}]*environments", source)
     assert 'map_err(|_| ())' in source
 
 def test_fixed_metadata_custody_has_no_content_or_launch_effect():

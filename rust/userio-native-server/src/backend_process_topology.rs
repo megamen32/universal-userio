@@ -203,10 +203,7 @@ pub(super) fn parse_legacy_backend_topology(input: &[u8]) -> Result<BackendTopol
     if !roles.contains(&Role::Core) {
         return Err(());
     }
-    Ok(BackendTopology {
-        roles,
-        environments,
-    })
+    Ok(BackendTopology { roles, workers })
 }
 
 // Other legacy roles have no existing native process adapter. Preserve only a
