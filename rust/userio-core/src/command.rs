@@ -110,6 +110,22 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("matrix.plan_inbound_intake") => {
+            if !keys(input, &["eligibility", "receipt_present", "stopping"]) {
+                return error(id, "invalid_request");
+            }
+            let (Some(eligibility), Some(receipt_present), Some(stopping)) = (
+                input["eligibility"].as_str(),
+                input["receipt_present"].as_bool(),
+                input["stopping"].as_bool(),
+            ) else {
+                return error(id, "invalid_request");
+            };
+            let Some(action) = crate::matrix_inbound_intake::plan(eligibility, receipt_present, stopping) else {
+                return error(id, "invalid_request");
+            };
+            json!({"action":action})
+        }
         Some("telemost.plan_stop_receipt") => {
             if !keys(input, &["acknowledged", "marker", "status"]) {
                 return error(id, "invalid_request");

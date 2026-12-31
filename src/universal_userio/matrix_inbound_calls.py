@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from .rust_core_binding import configured_read_evaluator, evaluate_result
+
 log = logging.getLogger("userio.matrix_inbound_calls")
 
 MEMBER = "org.matrix.msc3401.call.member"
@@ -426,13 +428,63 @@ def write_receipt(root: str | Path, receipt_id: str, record: Mapping[str, Any]) 
     return path
 
 
-def claim_receipt(root: str | Path, receipt_id: str, record: Mapping[str, Any]) -> Path:
-    """Claim one call durably before the external answer is attempted.
+def _sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
-    The claim is written atomically and is never removed: a restart or a
-    repeated sync must find it and answer nothing a second time.
+
+def claim_receipt(root: str | Path, receipt_id: str, record: Mapping[str, Any]) -> Path:
+    """Publish one exclusive, complete and durable claim before any answer.
+
+    An existing call.json (including an unreadable one) is never replaced by
+    a claim. Only the successful claimant may later settle its own receipt.
     """
-    return write_receipt(root, receipt_id, dict(record, status="accepted", claimed_at=time.time()))
+    folder = Path(root) / receipt_id
+    missing = []
+    directory = folder
+    while not directory.exists():
+        missing.append(directory)
+        directory = directory.parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for directory in reversed(missing):
+        _sync_directory(directory.parent)
+    path = folder / "call.json"
+    temporary = folder / (".claim-" + uuid.uuid4().hex)
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(dict(record, status="accepted", claimed_at=time.time()), handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Atomic publication without replacement, on the same filesystem.
+        os.link(temporary, path, follow_symlinks=False)
+        _sync_directory(folder)
+        _sync_directory(folder.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
+def _inbound_intake_action(reason: str | None, receipt_present: bool, stopping: bool) -> str:
+    # Only an admitted or expired one-to-one call reaches this pure decision.
+    if reason not in (None, "call_expired"):
+        raise ValueError("matrix_call_intake_not_admitted")
+    eligibility = "eligible" if reason is None else "expired"
+    expected = ("stop" if stopping else "project_previous" if receipt_present
+                else "refuse" if reason is not None else "claim")
+    evaluator = configured_read_evaluator()
+    if evaluator is None:  # explicit Python rollback (REMOVE_AFTER 2027-03-07)
+        return expected
+    result = evaluate_result(evaluator, "matrix.plan_inbound_intake",
+                             {"eligibility": eligibility, "receipt_present": receipt_present,
+                              "stopping": stopping})
+    # The effect boundary must never claim a call on an incompatible plan.
+    if type(result) is not dict or set(result) != {"action"} or result.get("action") != expected:
+        raise ValueError("invalid_core_response")
+    return result["action"]
 
 
 class MatrixInboundCallWorker:
@@ -622,6 +674,8 @@ class MatrixInboundCallWorker:
                 calls, nxt = reader.poll(self._cursors.get(account["id"]))
                 self._cursors[account["id"]] = nxt
                 for call in calls:
+                    if self.stop.is_set():
+                        return answered
                     reason = admit_call(call, own_user_id=own_user_id,
                                        allowed_accounts=self.allowed_accounts)
                     if reason not in (None, "call_expired"):
@@ -629,13 +683,16 @@ class MatrixInboundCallWorker:
                         continue
                     receipt_id = call.receipt_id(account["id"])
                     previous = load_receipt(self.call_root, receipt_id)
-                    if previous is not None:
+                    action = _inbound_intake_action(reason, previous is not None, self.stop.is_set())
+                    if action == "stop":
+                        return answered
+                    if action == "project_previous":
                         # An exact new verified receipt may need local projection,
                         # even after expiry; an existing call is never reanswered.
                         self._project_verified_history(previous, account=account,
                             own_user_id=own_user_id, call=call, receipt_id=receipt_id)
                         continue
-                    if reason is not None:
+                    if action == "refuse":
                         log.info("matrix inbound call refused room=%s reason=%s", call.room_id, reason)
                         continue
                     request = build_answer_request(
@@ -656,7 +713,24 @@ class MatrixInboundCallWorker:
                     }
                     # The claim lands before the external answer, so a crash in
                     # the middle of the call can never replay it.
-                    claim_receipt(self.call_root, receipt_id, base)
+                    if self.stop.is_set():
+                        return answered
+                    try:
+                        claim_receipt(self.call_root, receipt_id, base)
+                    except FileExistsError:
+                        # Another claimant won, or an existing unreadable claim
+                        # still fences the effect. Do not lose other calls in
+                        # this sync just because this call was already handled.
+                        previous = load_receipt(self.call_root, receipt_id)
+                        if previous is not None and not self.stop.is_set():
+                            self._project_verified_history(previous, account=account,
+                                own_user_id=own_user_id, call=call, receipt_id=receipt_id)
+                        continue
+                    if self.stop.is_set():
+                        write_receipt(self.call_root, receipt_id, dict(
+                            base, status="unknown", answered=False,
+                            error="worker_stopping_before_answer", claimed_at=time.time()))
+                        return answered
                     try:
                         receipt = self.answers(request)
                     except Exception as error:
