@@ -247,7 +247,7 @@ def test_native_primary_transport_dispatches_exact_bounded_no_reply_inbox():
     source=(SOURCE.parent/"primary_mcp_admission.rs").read_text()
     assert 'Some("userio.inbox.list_new")' in source
     assert 'Self::StoredInbox => "userio.inbox.list_new"' in source
-    assert "owner_primary_mcp_inbox_in_snapshot(" in source
+    assert "owner_primary_mcp_inbox_in_snapshot(" in (SOURCE.parent/"primary_mcp_read_body.rs").read_text()
     post=source.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
     assert "PrimaryReadTool::StoredInbox" in post
     body=SOURCE.read_text().split("fn owner_primary_mcp_inbox_in_snapshot",1)[1]
@@ -358,5 +358,5 @@ def test_exact_legacy_unread_resource_and_native_retained_dispatch():
         store._connection.close()
     src=(SOURCE.parent/"primary_mcp_admission.rs").read_text()
     assert "UnreadResource" in src and "userio://inbox/unread" in src
-    assert "owner_primary_mcp_unread_resource_in_snapshot(" in src
+    assert "owner_primary_mcp_unread_resource_in_snapshot(" in (SOURCE.parent/"primary_mcp_read_body.rs").read_text()
     assert '"contents"' in src and 'read capability disabled' in src

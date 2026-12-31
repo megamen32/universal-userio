@@ -81,7 +81,8 @@ def test_primary_source_uses_pending_socket_in_explicit_feature_listener_only():
     assert source.count("ProxyRouteEligibility::Denied") == 2
     assert "ProxyRouteEligibility::Allowed" not in source
     assert "observe_frame_without_origin" in source
-    assert "owner_workspace_triage_settings_in_snapshot" in source
+    body = (ROOT / "rust/userio-read-store/src/primary_mcp_read_body.rs").read_text()
+    assert "owner_workspace_triage_settings_in_snapshot" in body
     assert "serve_private_primary_mcp_pending(policy, pending)" in dispatch
     assert "receive_dispatch_raw(stream)" in bridge
     assert listener.count("runtime.receive_dispatch_request(&mut stream)") == 1

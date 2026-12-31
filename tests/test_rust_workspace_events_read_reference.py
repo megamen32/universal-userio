@@ -125,6 +125,6 @@ def test_native_primary_workspace_poll_exact_legacy_body_limit_and_dispatch():
     src=(NATIVE/"src/primary_mcp_admission.rs").read_text()
     assert 'Some("userio.workspace.poll")' in src
     assert 'Self::WorkspacePoll => "userio.workspace.poll"' in src
-    assert "workspace_events_mcp_in_snapshot(" in src
+    assert "workspace_events_mcp_in_snapshot(" in (NATIVE/"src/primary_mcp_read_body.rs").read_text()
     post=src.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
     assert "PrimaryReadTool::WorkspacePoll" in post

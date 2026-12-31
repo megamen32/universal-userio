@@ -50,4 +50,4 @@ def test_native_primary_transport_dispatches_exact_existing_exclusion_read():
     assert '"exclusions": self._store.workspace_exclusions(user_id=user_id)' in surface
     source=(RUST/"src/primary_mcp_admission.rs").read_text()
     assert 'Some("userio.workspace.exclusions.list")' in source
-    assert "workspace_exclusions_list_in_snapshot(" in source
+    assert "workspace_exclusions_list_in_snapshot(" in (RUST/"src/primary_mcp_read_body.rs").read_text()

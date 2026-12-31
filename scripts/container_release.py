@@ -724,6 +724,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/owner_reading_preference_write.sql',
     'rust/userio-read-store/src/owner_send_preference_value.sql',
     'rust/userio-read-store/src/primary_mcp_admission.rs',
+    'rust/userio-read-store/src/primary_mcp_read_body.rs',
     'rust/userio-read-store/src/primary_mcp_principal.rs',
     'rust/userio-read-store/src/primary_mcp_runtime_methods.rs',
     'rust/userio-read-store/src/telegram_registry_capability_transport.rs',

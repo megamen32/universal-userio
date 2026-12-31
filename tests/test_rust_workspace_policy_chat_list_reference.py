@@ -72,6 +72,6 @@ def test_native_primary_transport_dispatches_exact_workspace_policy_chat_list():
     source=(RUST/"src/primary_mcp_admission.rs").read_text()
     assert 'Some("userio.workspace.policy.chats.list")' in source
     assert 'Self::WorkspacePolicyChatsList => "userio.workspace.policy.chats.list"' in source
-    assert "workspace_policy_chats_list_in_snapshot(" in source
+    assert "workspace_policy_chats_list_in_snapshot(" in (RUST/"src/primary_mcp_read_body.rs").read_text()
     post=source.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
     assert "PrimaryReadTool::WorkspacePolicyChatsList" in post
