@@ -53,6 +53,7 @@ fn fixture() -> (Fixture, Connection) {
        CREATE TABLE workspace_triage(user_id TEXT,event_seq INTEGER,draft_ids_json TEXT,selected_draft_id TEXT,send_state TEXT,PRIMARY KEY(user_id,event_seq));
        CREATE TABLE draft_context_snapshots(user_id TEXT,draft_id TEXT,PRIMARY KEY(user_id,draft_id));
        CREATE TABLE draft_reply_origins(user_id TEXT,draft_id TEXT,PRIMARY KEY(user_id,draft_id));
+       CREATE TABLE draft_delivery_reconciliation_events(event_id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,draft_id TEXT NOT NULL,
        CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,canonical_id TEXT,PRIMARY KEY(user_id,old_id));").unwrap();
     (Fixture(path), db)
 }
@@ -63,13 +64,20 @@ fn journal(db: &Connection) -> (String, String, i64, Option<String>, String) {
     db.query_row("SELECT status,delivery_state,delivery_attempt_generation,outbox_receipt,delivery_evidence_json FROM drafts WHERE user_id=?1 AND id=?2",params![OWNER,DRAFT],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap()
 }
 fn mock(path: PathBuf, journal_ok: bool) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    mock_reconciliation(path, journal_ok, false)
+}
+fn mock_reconciliation(
+    path: PathBuf,
+    journal_ok: bool,
+    reconcile: bool,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     listener.set_nonblocking(true).unwrap();
     let join = std::thread::spawn(move || {
         let mut methods = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(8);
-        while methods.len() < 2 && Instant::now() < deadline {
+        while methods.len() < (if reconcile { 4 } else { 2 }) && Instant::now() < deadline {
             let (mut stream, _) = match listener.accept() {
                 Ok(v) => v,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -111,10 +119,15 @@ fn mock(path: PathBuf, journal_ok: bool) -> (String, std::thread::JoinHandle<Vec
             let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .unwrap();
             let observed = journal(&db);
-            assert_eq!(observed.0, "sending");
-            assert_eq!(observed.1, "claimed");
+            if methods.len() < 2 {
+                assert_eq!(observed.0, "sending");
+                assert_eq!(observed.1, "claimed");
+                assert_eq!(observed.4, "{}");
+            } else {
+                assert_eq!(observed.0, "delivery_unknown");
+                assert_eq!(observed.1, "unknown");
+            }
             assert_eq!(observed.2, 1);
-            assert_eq!(observed.4, "{}");
             let payload=if first.starts_with("POST /v1/messages "){
                 methods.push("POST".to_string());
                 assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(),json!({"to":PEER,"body":BODY,"device_id":"fixture-device"}));
@@ -124,13 +137,112 @@ fn mock(path: PathBuf, journal_ok: bool) -> (String, std::thread::JoinHandle<Vec
                 assert!(first.contains(&format!("recipient_sha256={:x}",Sha256::digest(PEER.as_bytes()))));
                 assert!(first.contains(&format!("body_sha256={:x}",Sha256::digest(BODY.as_bytes()))));
                 methods.push("GET".to_string());
-                json!({"id":RECEIPT,"device_id":"fixture-device","status":if journal_ok{"sent"}else{"unknown"},"evidence":"android_sms_sent_callback"})
+                json!({"id":RECEIPT,"device_id":"fixture-device","status":if journal_ok || (reconcile && methods.len()==4) {"sent"}else{"unknown"},"evidence":"android_sms_sent_callback"})
             }.to_string();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",payload.len(),payload).unwrap();
         }
         methods
     });
     (base, join)
+}
+#[test]
+fn actual_sms_reconciliation_only_get_and_carrier_unconfirmed() {
+    let (fixture, mut writer) = fixture();
+    let read = crate::ReadStore {
+        connection: Connection::open_with_flags(
+            &fixture.0,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap(),
+    };
+    let (base, join) = mock_reconciliation(fixture.0.clone(), false, true);
+    let policy = crate::auth_startup_config::fictional_sms_auth_startup(
+        "synthetic-service",
+        &base,
+        "synthetic-gateway",
+        OWNER,
+        ACCOUNT,
+    )
+    .unwrap();
+    let raw = "Bearer synthetic-service";
+    let outer = read
+        .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+        .unwrap();
+    let inner = read
+        .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+        .unwrap();
+    assert_eq!(
+        apply_primary_configured_sms_send(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &args(),
+            || 10.
+        )
+        .unwrap()["error"],
+        "delivery_outcome_unknown"
+    );
+    let mut wrong = args();
+    wrong["expected_text"] = json!("changed");
+    assert!(apply_primary_configured_sms_reconcile(
+        &mut writer,
+        &policy,
+        raw,
+        &read,
+        &outer,
+        &inner,
+        &wrong,
+        || 11.
+    )
+    .is_err());
+    let pending = apply_primary_configured_sms_reconcile(
+        &mut writer,
+        &policy,
+        raw,
+        &read,
+        &outer,
+        &inner,
+        &args(),
+        || 11.,
+    )
+    .unwrap();
+    assert_eq!(pending["resolution"], "unknown");
+    assert_eq!(pending["retry_allowed"], false);
+    assert_eq!(journal(&writer).0, "delivery_unknown");
+    let positive = apply_primary_configured_sms_reconcile(
+        &mut writer,
+        &policy,
+        raw,
+        &read,
+        &outer,
+        &inner,
+        &args(),
+        || 12.,
+    )
+    .unwrap();
+    assert_eq!(positive["resolution"], "delivered");
+    assert_eq!(positive["receipt"], RECEIPT);
+    assert_eq!(positive["delivery_confirmed"], false);
+    assert_eq!(journal(&writer).0, "approved");
+    assert_eq!(journal(&writer).2, 1);
+    assert_eq!(
+        apply_primary_configured_sms_reconcile(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &args(),
+            || 13.
+        )
+        .unwrap()["receipt"],
+        RECEIPT
+    );
+    assert_eq!(join.join().unwrap(), vec!["POST", "GET", "GET", "GET"]);
 }
 #[test]
 fn actual_selected_bridge_committed_claim_before_post_and_readback_once() {
