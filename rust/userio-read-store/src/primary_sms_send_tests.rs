@@ -463,3 +463,33 @@ fn actual_browser_draft_approval_uses_existing_draft_original_only(){
         assert_eq!(journal(&writer).2,1);
     }
 }
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[test]
+fn actual_browser_reconciliation_reads_original_only_and_retains_unknown(){
+    let (fixture,mut writer)=fixture();
+    let db=Connection::open_with_flags(&fixture.0,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    db.execute_batch("PRAGMA query_only=ON").unwrap();
+    let read=ReadStore{connection:db};
+    let (base,join)=mock_reconciliation(fixture.0.clone(),false,true);
+    let policy=crate::auth_startup_config::fictional_sms_auth_startup("synthetic-service",&base,"synthetic-gateway",OWNER,ACCOUNT).unwrap();
+    let approve=format!("/v1/drafts/{DRAFT}/approve");
+    let headers=[("Authorization","Bearer synthetic-service"),("Host","127.0.0.1:8123")];
+    let send=crate::primary_write_transaction::direct_immediate_send_with_clock(&read,&mut writer,&policy,&approve,&headers,||Ok(b"{}".to_vec()),||10.);
+    assert_eq!(send.status,409);
+    let target=format!("/v1/drafts/{DRAFT}/reconcile-delivery");
+    let mut payload=args();payload.as_object_mut().unwrap().remove("draft_id");
+    let mut wrong=payload.clone();wrong["expected_text"]=json!("changed");
+    let bind=|writer:&mut Connection, value:&Value, now:f64|crate::primary_write_transaction::direct_immediate_send_with_clock(&read,writer,&policy,&target,&headers,||Ok(value.to_string().into_bytes()),||now);
+    assert_eq!(bind(&mut writer,&wrong,11.).status,409);
+    let unknown=bind(&mut writer,&payload,11.);
+    assert_eq!(unknown.status,200);assert_eq!(unknown.body["resolution"],"unknown");
+    assert_eq!(unknown.body["retry_allowed"],false);
+    assert_eq!(journal(&writer).0,"delivery_unknown");
+    let success=bind(&mut writer,&payload,12.);
+    assert_eq!(success.status,200);assert_eq!(success.body["resolution"],"delivered");
+    assert_eq!(success.body["receipt"],RECEIPT);assert_eq!(success.body["delivery_confirmed"],false);
+    assert_eq!(journal(&writer).0,"approved");assert_eq!(journal(&writer).2,1);
+    assert_eq!(bind(&mut writer,&payload,13.).body["receipt"],RECEIPT);
+    assert_eq!(join.join().unwrap(),vec!["POST","GET","GET","GET"]);
+}
