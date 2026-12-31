@@ -117,3 +117,70 @@ fn raw_diagnostic_get_matches_virtual_legacy_tail_no_effects() {
     );
     assert_eq!(fs::read(&path).unwrap(), corrupt);
 }
+
+#[test]
+fn raw_primary_diagnostic_read_uses_same_owned_virtual_projection_and_refusals() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../../tests/fixtures/diagnostic_chat_read.sql")).unwrap();
+    db.execute_batch("CREATE TABLE drafts(user_id TEXT,id TEXT,conversation_id TEXT,body TEXT,status TEXT,
+      created_at REAL,outbox_receipt TEXT,sending_at REAL,delivery_state TEXT,delivery_attempts INTEGER,
+      delivery_next_check_at REAL,delivery_last_checked_at REAL,delivery_reason TEXT,delivery_evidence_json TEXT);
+      CREATE TABLE draft_context_snapshots(user_id TEXT,conversation_id TEXT,draft_id TEXT,context_json TEXT);
+      CREATE TABLE workspace_triage(user_id TEXT,selected_draft_id TEXT,send_state TEXT);").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |cid: &str| json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.diagnostic.get","arguments":{"conversation_id":cid}}});
+    let own = primary_request(&transport,good,&call("fixture-virtual"),true);
+    assert_eq!(own.status,200);
+    let body = &own.body["result"]["structuredContent"];
+    assert_eq!(body["ok"],true);
+    assert_eq!(body["title"],"Virtual fixture title");
+    assert_eq!(body["actor_ref_is_authority"],false);
+    assert_eq!(body["external_actions"],0);
+    assert_eq!(body["truncated"],true);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(),200);
+    assert_eq!(messages[199]["body"],"Fixture virtual body 201");
+    assert!(messages.iter().all(|m| m["user_id"]=="fictional-other-owner"));
+    for cid in ["","fixture-ordinary","fixture-foreign-only"] {
+        let reply = primary_request(&transport,good,&call(cid),true);
+        assert_eq!(reply.status,200);
+        assert_eq!(reply.body["result"]["structuredContent"],json!({
+            "ok":false,"error":"diagnostic_chat_not_found",
+            "next_step":"Fix the reported argument and call the same tool again.","retry_allowed":true}));
+    }
+    let configured = format!("Authorization: {AUTH}\r\nSec-Fetch-Site: same-origin\r\n");
+    let disabled = json!({"ok":false,"error":"read_capability_disabled",
+        "next_step":"Use an account or token with the required permission.","retry_allowed":false});
+    for headers in [
+        configured.as_str(),
+        "Authorization: Bearer fixture-primary-read-disabled\r\nSec-Fetch-Site: same-origin\r\n",
+    ] {
+        let reply = primary_request(&transport,headers,&call("fixture-virtual"),true);
+        assert_eq!(reply.body["result"]["structuredContent"],disabled);
+    }
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport,&headers,&call("fixture-virtual"),false);
+        assert!(matches!(reply.status,403|503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(),before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner'
+      AND key='capability:read'").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let own = primary_request(&transport,&configured,&call("fixture-virtual"),true);
+    assert_eq!(own.body["result"]["structuredContent"]["title"],"Foreign title");
+    assert_eq!(own.body["result"]["structuredContent"]["messages"][0]["body"],"foreign-body");
+    assert_eq!(fs::read(&path).unwrap(),before);
+}

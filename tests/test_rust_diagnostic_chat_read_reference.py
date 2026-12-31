@@ -70,3 +70,38 @@ def test_actual_legacy_diagnostic_virtual_read_only_projection():
         assert store._connection.total_changes == before
     finally:
         store.close()
+
+def test_actual_primary_mcp_diagnostic_scope_and_projection():
+    from unittest.mock import patch
+    from universal_userio.mcp_surface import UserIOMcpSurface
+
+    with patch.dict("os.environ", {"USERIO_CORE_READ_VALIDATION": "python"}):
+        store = SQLiteUserIOStore(":memory:")
+        try:
+            store._connection.executescript(SQL.read_text())
+            principal = UserPrincipal("fictional-other-owner", "fixture-owner", "user")
+            service = SimpleNamespace(_store=store)
+            store._connection.execute("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES('fictional-configured-owner','capability:read','0',0) ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value")
+            # Legacy starts its existing expiry transaction even with zero proposals.
+            before = store._connection.total_changes
+
+            def call(cid, subject=principal):
+                surface = UserIOMcpSurface(store, service, principal=subject)
+                return surface.dispatch("userio.diagnostic.get", {"conversation_id": cid})
+
+            body = call("fixture-virtual")
+            assert body["ok"] and body["diagnostic"] and body["truncated"]
+            assert body["actor_ref_is_authority"] is False and body["external_actions"] == 0
+            assert len(body["messages"]) == 200 and body["messages"][-1]["body"] == "Fixture virtual body 201"
+            assert all(m["user_id"] == principal.user_id for m in body["messages"])
+            assert call("fixture-virtual", replace(principal, service_account=True)) == body
+            for cid in ["", "fixture-ordinary", "fixture-foreign-only"]:
+                assert call(cid) == {"ok": False, "error": "diagnostic_chat_not_found",
+                    "next_step": "Fix the reported argument and call the same tool again.", "retry_allowed": True}
+            assert call("fixture-virtual", replace(principal, read_only=True))["ok"] is False
+            disabled = replace(principal, user_id="fictional-configured-owner", service_account=True)
+            assert call("fixture-virtual", disabled) == {"ok": False, "error": "read_capability_disabled",
+                "next_step": "Use an account or token with the required permission.", "retry_allowed": False}
+            assert store._connection.total_changes == before
+        finally:
+            store.close()
