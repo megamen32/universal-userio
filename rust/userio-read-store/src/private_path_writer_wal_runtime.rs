@@ -323,6 +323,10 @@ impl RuntimeIdentityObservation<'_, '_> {
     }
 }
 
+#[path = "private_path_writer_wal_backup.rs"]
+#[allow(dead_code)]
+mod backup_recovery;
+
 #[cfg(test)]
 #[path = "private_path_writer_wal_runtime_tests.rs"]
 mod tests;
