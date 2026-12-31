@@ -54,7 +54,7 @@ fn current_body_fields_and_attachment_metadata_are_distinct_next_gates() {
         .project_private_combined_exact_page(&admitted)
         .unwrap();
     let actual: Vec<Value> = outcomes.into_iter().map(|row| match row {
-        CombinedProjectionRow::BodyProjected { document_id, hit } =>
+        CombinedProjectionRow::BodyProjected { document_id, hit } | CombinedProjectionRow::AttachmentProjected { document_id, hit } =>
             json!({"document_id":document_id,"body_hit":hit}),
         CombinedProjectionRow::AttachmentEvidenceRequired(candidate) => {
             assert_eq!(candidate.locator().document_id,102);

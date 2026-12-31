@@ -1,12 +1,15 @@
-//! Private combined-candidate final row checks. Only the live body-proved
-//! subset may use the existing exact hit projection. An attachment index
-//! match with a current attachment identity still lacks live extraction
-//! evidence; keep it as a typed scoped metadata-only next gate. No raw
-//! attachment bytes/text, download, public envelope or route activation.
+//! Private combined-candidate final row checks. A current body match or
+//! retained authorized extraction index with validated revision/invalidation
+//! catalogue may use the existing ordinary hit projection. Other attachment
+//! index locators remain pending: no raw attachment bytes/text or download.
 use super::{ExactAttachmentError, ScopedCombinedExactCandidate, VerifiedAttachmentRead};
 use crate::{
-    search_exact_composition::{verify_exact_body_row, ExactSearchError},
-    search_final_rows::{SearchFinalError, SearchFinalLocator, SearchFinalScope},
+    search_exact_composition::{
+        project_selected_search_hit, verify_exact_body_row_with_unmatched, ExactBodyEvidence,
+        ExactSearchError, SelectedSearchKind,
+    },
+    search_final_rows::{SearchFinalError, SearchFinalLocator, SearchFinalRow, SearchFinalScope},
+    search_routing::{SearchRoutingError, SearchRoutingLocator},
     ReadStore,
 };
 use rusqlite::params;
@@ -41,6 +44,10 @@ pub(crate) enum CombinedRowUnavailable {
 /// never a guessed snippet, ranking, policy, content or authority.
 pub(crate) enum CombinedProjectionRow<'s, 'f, 'a, 'r> {
     BodyProjected {
+        document_id: i64,
+        hit: Value,
+    },
+    AttachmentProjected {
         document_id: i64,
         hit: Value,
     },
@@ -101,7 +108,7 @@ impl<'s, 'f, 'a, 'r> CombinedPrivatePage<'s, 'f, 'a, 'r> {
 
 enum Slot<'s, 'f, 'a, 'r> {
     Body(i64),
-    PotentialAttachment(ScopedCombinedExactCandidate<'s, 'f, 'a, 'r>),
+    PotentialAttachment(ScopedCombinedExactCandidate<'s, 'f, 'a, 'r>, SearchFinalRow),
     Other(CombinedProjectionRow<'s, 'f, 'a, 'r>),
 }
 
@@ -200,8 +207,8 @@ impl ReadStore {
                 slots.push(unavailable(CombinedRowUnavailable::StaleIdentity));
                 continue;
             }
-            match verify_exact_body_row(self, owner, row, &terms.tokens) {
-                Ok(Some(verified)) => {
+            match verify_exact_body_row_with_unmatched(self, owner, row, &terms.tokens) {
+                Ok(ExactBodyEvidence::Matched(verified)) => {
                     body_rows.push(verified);
                     slots.push(Slot::Body(document_id));
                 }
@@ -211,7 +218,9 @@ impl ReadStore {
                 Err(error) => return Err(CombinedProjectionError::Body(error)),
                 // A stale body candidate is not an attachment witness. Check
                 // all body-nonmatching rows together before the next gate.
-                Ok(None) => slots.push(Slot::PotentialAttachment(candidate)),
+                Ok(ExactBodyEvidence::Unmatched(row)) => {
+                    slots.push(Slot::PotentialAttachment(candidate, row))
+                }
             }
         }
         if !current.is_empty() {
@@ -220,12 +229,57 @@ impl ReadStore {
         let pending: Vec<_> = slots
             .iter()
             .filter_map(|slot| match slot {
-                Slot::PotentialAttachment(candidate) => Some(candidate),
+                Slot::PotentialAttachment(candidate, _) => Some(candidate),
                 _ => None,
             })
             .collect();
-        let attachment_ids = self.current_attachment_index_evidence(fact, &terms, &pending)?;
+        let (attachment_ids, extraction_ids) =
+            self.current_attachment_index_evidence(&snapshot, fact, &terms, &pending)?;
         drop(pending);
+        // Only approved current revision-backed cache matches can reach the same
+        // legacy ordinary projection; extraction text itself is never returned.
+        let attachments: Vec<_> = slots
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::PotentialAttachment(candidate, row)
+                    if extraction_ids.contains(&candidate.locator().document_id) =>
+                {
+                    Some(row)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut attachment_values = BTreeMap::new();
+        if !attachments.is_empty() {
+            let keys: Vec<_> = attachments
+                .iter()
+                .map(|row| SearchRoutingLocator {
+                    source: &row.source,
+                    message_id: &row.message_id,
+                })
+                .collect();
+            let metadata = self
+                .search_routing_batch(owner, &keys)
+                .map_err(|e| CombinedProjectionError::Body(ExactSearchError::Routing(e)))?;
+            if metadata.len() != attachments.len() {
+                return Err(CombinedProjectionError::Body(ExactSearchError::Routing(
+                    SearchRoutingError::Unsupported,
+                )));
+            }
+            for (row, metadata) in attachments.into_iter().zip(metadata) {
+                let hit = project_selected_search_hit(
+                    row,
+                    &metadata,
+                    SelectedSearchKind::Exact,
+                    1.0,
+                    PUBLIC_WEB_URL,
+                )
+                .map_err(CombinedProjectionError::Body)?;
+                if attachment_values.insert(row.document_id, hit).is_some() {
+                    return Err(CombinedProjectionError::InvalidCorrelation);
+                }
+            }
+        }
         let projected = self
             .project_verified_exact_body_rows(owner, body_rows, PUBLIC_WEB_URL)
             .map_err(CombinedProjectionError::Body)?;
@@ -239,8 +293,11 @@ impl ReadStore {
                         .next()
                         .ok_or(CombinedProjectionError::InvalidCorrelation)?,
                 },
-                Slot::PotentialAttachment(candidate) => {
-                    if attachment_ids.contains(&candidate.locator().document_id) {
+                Slot::PotentialAttachment(candidate, _) => {
+                    let document_id = candidate.locator().document_id;
+                    if let Some(hit) = attachment_values.remove(&document_id) {
+                        CombinedProjectionRow::AttachmentProjected { document_id, hit }
+                    } else if attachment_ids.contains(&document_id) {
                         CombinedProjectionRow::AttachmentEvidenceRequired(candidate)
                     } else {
                         CombinedProjectionRow::Unavailable {
@@ -252,7 +309,7 @@ impl ReadStore {
                 Slot::Other(row) => row,
             });
         }
-        if values.next().is_some() {
+        if values.next().is_some() || !attachment_values.is_empty() {
             return Err(CombinedProjectionError::InvalidCorrelation);
         }
         snapshot
@@ -276,7 +333,8 @@ impl ReadStore {
         let mut issues = Vec::new();
         for (index, row) in rows.into_iter().enumerate() {
             match row {
-                CombinedProjectionRow::BodyProjected { hit, .. } => results.push(hit),
+                CombinedProjectionRow::BodyProjected { hit, .. }
+                | CombinedProjectionRow::AttachmentProjected { hit, .. } => results.push(hit),
                 CombinedProjectionRow::AttachmentEvidenceRequired(candidate) => {
                     if !std::ptr::eq(self, candidate.store) || !std::ptr::eq(fact, candidate.fact) {
                         return Err(CombinedProjectionError::InvalidCorrelation);
@@ -414,17 +472,18 @@ impl ReadStore {
     /// mismatched store/fact before SQL and never construct live text proof.
     fn current_attachment_index_evidence(
         &self,
+        snapshot: &rusqlite::Transaction<'_>,
         fact: &VerifiedAttachmentRead<'_, '_>,
         terms: &PreparedSearchTerms<'_>,
         candidates: &[&ScopedCombinedExactCandidate<'_, '_, '_, '_>],
-    ) -> Result<BTreeSet<i64>, CombinedProjectionError> {
+    ) -> Result<(BTreeSet<i64>, BTreeSet<i64>), CombinedProjectionError> {
         if !fact.capabilities.read || !fact.capabilities.download {
             return Err(CombinedProjectionError::Candidate(
                 ExactAttachmentError::NotAuthorized,
             ));
         }
         if candidates.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok((BTreeSet::new(), BTreeSet::new()));
         }
         if candidates.len() > 200
             || candidates
@@ -454,9 +513,34 @@ impl ReadStore {
             .scope
             .conversation_ids
             .map(|ids| json!(ids).to_string());
+        if !std::ptr::eq(&self.connection, &**snapshot) || snapshot.is_autocommit() {
+            return Err(CombinedProjectionError::InvalidCorrelation);
+        }
+        // Exact legacy extraction producer inserts the revision key before
+        // download and writes text only after same revision, live identity,
+        // read/download and account rechecks. Exact triggers invalidate it
+        // on attachment replacement/update/delete and message identity/delete.
+        // Old/partial schema can prove index location but never extraction.
+        let catalogue = crate::search_relational_base_schema::search_catalog_observation::validate_current_attachment_extraction_catalogue(snapshot).is_ok();
+        let proof = if catalogue {
+            "CASE WHEN EXISTS (SELECT 1 FROM main.attachment_search_revision r
+                 WHERE r.user_id=m.user_id COLLATE BINARY AND r.source=m.source COLLATE BINARY
+                   AND r.message_id=m.message_id COLLATE BINARY AND r.idx=m.idx
+                   AND typeof(r.revision)='integer' AND r.revision>=0)
+                 AND (m.account_ref='' OR EXISTS(SELECT 1 FROM main.provider_accounts p
+                   WHERE p.user_id=m.user_id COLLATE BINARY AND p.id=m.account_ref COLLATE BINARY
+                     AND p.enabled=1 AND p.can_read=1)) THEN 1 ELSE 0 END"
+        } else {
+            "0"
+        };
+        let sql = format!(
+            "WITH matching AS ({}) SELECT DISTINCT m.document_id, {} FROM matching m",
+            include_str!("search_attachment_recheck_page.sql"),
+            proof
+        );
         let mut stmt = self
             .connection
-            .prepare(include_str!("search_attachment_recheck_page.sql"))
+            .prepare(&sql)
             .map_err(CombinedProjectionError::Storage)?;
         let rows = stmt
             .query_map(
@@ -469,21 +553,27 @@ impl ReadStore {
                     ids,
                     json!(locators).to_string()
                 ],
-                |row| row.get::<_, i64>(0),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
             )
             .map_err(CombinedProjectionError::Storage)?;
-        let actual: BTreeSet<_> = rows
-            .collect::<Result<_, _>>()
-            .map_err(CombinedProjectionError::Storage)?;
-        if !actual.is_subset(&requested) {
-            return Err(CombinedProjectionError::InvalidCorrelation);
+        let mut actual = BTreeSet::new();
+        let mut extraction = BTreeSet::new();
+        for row in rows {
+            let (id, proved) = row.map_err(CombinedProjectionError::Storage)?;
+            if !requested.contains(&id) || !(0..=1).contains(&proved) {
+                return Err(CombinedProjectionError::InvalidCorrelation);
+            }
+            actual.insert(id);
+            if proved == 1 {
+                extraction.insert(id);
+            }
         }
-        Ok(actual)
+        Ok((actual, extraction))
     }
 }
 
-// Only an owned synthetic fixture can demonstrate the missing extraction
-// proof. The production pending outcome above is deliberately unchanged.
+// Fixture-only independent extraction evidence still demonstrates that an
+// unverified index-only hit cannot bypass the production retained gates.
 #[cfg(test)]
 #[path = "search_combined_attachment_fixture.rs"]
 mod attachment_fixture;
@@ -492,6 +582,6 @@ mod attachment_fixture;
 #[path = "search_combined_final_tests.rs"]
 mod tests;
 
-// Pure MCP request contract; no native MCP authority adapter is present.
+// Actual primary MCP exact request composition.
 #[path = "search_combined_mcp_request.rs"]
 pub(crate) mod mcp_request;
