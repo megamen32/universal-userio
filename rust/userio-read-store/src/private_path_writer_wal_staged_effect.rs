@@ -15,6 +15,11 @@ use super::super::super::{
     ProjectedWalOutcome, AUDITED_SQLITE_SOURCE_ID, AUDITED_SQLITE_VERSION, EXACT_WAL_COMMAND,
 };
 use super::destination::{write_durable_candidate, DurableSnapshotCandidate, DurableSnapshotError};
+use super::{check_snapshot_integrity, copy_snapshot_into, MAX_SNAPSHOT_BYTES};
+use crate::auth_base_schema::{stage_auth_schema, AuthBaseSchemaError};
+use crate::ordinary_base_order_observation::{
+    postbase::IncompletePostBase, stage_ordinary_base, OrdinaryBaseObservationError,
+};
 use crate::writer_connection_policy::SelectedPolicy;
 use rusqlite::Connection;
 use std::{
@@ -35,6 +40,11 @@ use StagedWalError::*;
 pub(super) struct StagedWal {
     pub(super) connection: Connection,
     pub(super) backup: DurableSnapshotCandidate,
+    selected: SelectedWriterStartup,
+    before: PrivatePathFacts,
+    descriptor: RetainedDatabaseDescriptor,
+    header: [u8; 100],
+    expected: ExpectedWalHeader,
 }
 
 fn basic_selected_source(db: &Connection, selected: &SelectedWriterStartup) -> bool {
@@ -292,7 +302,110 @@ fn stage_wal_after_backup(
         &header,
         &expected,
     )?;
-    Ok(StagedWal { connection, backup })
+    Ok(StagedWal {
+        connection,
+        backup,
+        selected,
+        before,
+        descriptor,
+        header,
+        expected,
+    })
+}
+
+/// An actual rollback-only constructor rehearsal from the retained stage.
+/// All current migration helpers still independently refuse file-backed
+/// transactions. No constructor marker, activation or write capability.
+#[derive(Debug)]
+pub(super) enum StagedRehearsalError {
+    StageChanged,
+    Snapshot,
+    Auth(AuthBaseSchemaError),
+    Ordinary(OrdinaryBaseObservationError),
+}
+impl StagedWal {
+    fn recheck_pristine(&self) -> Result<(), StagedRehearsalError> {
+        if !basic_selected_source(&self.connection, &self.selected) {
+            return Err(StagedRehearsalError::StageChanged);
+        }
+        let alone = self
+            .connection
+            .query_row(
+                "SELECT count(*)=1 AND sum(name='main')=1 FROM pragma_database_list",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .ok()
+            == Some(true);
+        if !alone {
+            return Err(StagedRehearsalError::StageChanged);
+        }
+        verify_wal_shape(
+            &self.connection,
+            &self.selected,
+            &self.before,
+            &self.descriptor,
+            &self.header,
+            &self.expected,
+        )
+        .map_err(|_| StagedRehearsalError::StageChanged)
+    }
+
+    pub(super) fn rehearse_constructor(&self) -> Result<IncompletePostBase, StagedRehearsalError> {
+        use StagedRehearsalError::*;
+        self.recheck_pristine()?;
+        let mut copy = Connection::open_in_memory().map_err(|_| Snapshot)?;
+        copy_snapshot_into(&self.connection, &mut copy, MAX_SNAPSHOT_BYTES)
+            .map_err(|_| Snapshot)?;
+        self.recheck_pristine()?;
+        let marker = |db: &Connection| {
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .map_err(|_| Snapshot)
+        };
+        let source_marker = marker(&self.connection)?;
+        if marker(&copy)? != source_marker {
+            return Err(Snapshot);
+        }
+        let catalogue = |db: &Connection| -> Result<
+            Vec<(String, String, String, Option<String>)>,
+            StagedRehearsalError,
+        > {
+            let mut query = db
+                .prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY type,name")
+                .map_err(|_| Snapshot)?;
+            let rows = query
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(|_| Snapshot)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| Snapshot)
+        };
+        let before = catalogue(&copy)?;
+        if catalogue(&self.connection)? != before {
+            return Err(Snapshot);
+        }
+        let mut tx = copy
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Snapshot)?;
+        tx.set_drop_behavior(rusqlite::DropBehavior::Rollback);
+        stage_auth_schema(&mut tx).map_err(Auth)?;
+        let result = stage_ordinary_base(tx)
+            .map_err(Ordinary)?
+            .stage_additives()
+            .map_err(Ordinary)?
+            .stage_postbase_fixed()
+            .map_err(Ordinary)?
+            .rollback()
+            .map_err(Ordinary)?;
+        check_snapshot_integrity(&copy).map_err(|_| Snapshot)?;
+        if catalogue(&copy)? != before || marker(&copy)? != source_marker {
+            return Err(Snapshot);
+        }
+        self.recheck_pristine()?;
+        if catalogue(&self.connection)? != before || marker(&self.connection)? != source_marker {
+            return Err(StageChanged);
+        }
+        Ok(result)
+    }
 }
 
 #[cfg(all(test, feature = "audited-writer-sqlite"))]
