@@ -25,9 +25,10 @@ import uuid
 
 from .question_call_core import (NOT_READY, PROTOCOL, Config, Conflict, Intent, Refused, TERMINAL, Talk,
                                  call_id_for, config_from_env, config_ready, digest, never_admitted, opening,
-                                 parse_intent, selected_dialogue, step)
+                                 selected_dialogue, step)
 from .rust_core_binding import configured_read_evaluator
 from .question_readback import select_question_readback
+from .question_admission import selected_question_admission
 
 MAX_EVENTS = 24
 _SCHEMA = f"""
@@ -154,7 +155,7 @@ class QuestionCallRoute:
         """Store one attempt or return the same one; never dials."""
         if self.adapter is None:
             raise Refused('question_phone_disabled')
-        intent = parse_intent(payload, self.config)
+        intent = selected_question_admission(payload, self.config)
         projection = select_question_readback()
         return {'ok': True, **self._view(self.store.admit(intent, self.clock()), projection)}
 

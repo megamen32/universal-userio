@@ -315,6 +315,11 @@ def native_voice_session_policy_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_question_admission_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_question_admission")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_question_readback_for(evaluate):
     selected = _native_companion_for(evaluate, "voice_question_readback")
     return selected[1] if selected is not None else None

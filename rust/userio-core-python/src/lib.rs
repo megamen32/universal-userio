@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_question_admission_binding;
+use voice_question_admission_binding::voice_question_admission;
 mod voice_question_readback_binding;
 use voice_question_readback_binding::voice_question_readback;
 mod voice_question_receipt_binding;
@@ -1181,6 +1183,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
     module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_question_admission, module)?)?;
     module.add_function(wrap_pyfunction!(voice_question_readback, module)?)?;
     module.add_function(wrap_pyfunction!(voice_question_receipt, module)?)?;
     module.add_class::<NativeVoiceQuestionCustody>()?;
