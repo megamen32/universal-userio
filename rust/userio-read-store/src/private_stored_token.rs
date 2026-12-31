@@ -449,3 +449,7 @@ mod tests;
 #[cfg(test)]
 #[path = "private_stored_token_gate_tests.rs"]
 mod gate_tests;
+
+// Existing direct stored-token self metadata; no route or authority receipt.
+#[path = "stored_self_display.rs"]
+pub(crate) mod self_display;

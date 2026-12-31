@@ -107,10 +107,10 @@ const CONFIGURED_CAPABILITY_SCHEMA_SQL: &str =
 const CONFIGURED_CAPABILITY_COLUMN_SQL: &str = r#"SELECT type,"notnull",pk,hidden
                     FROM pragma_table_xinfo('user_preferences','main') WHERE name=?1 COLLATE BINARY"#;
 
-fn strict_preference_rows(
+// Metadata-only validator shared with the verified stored self display.
+pub(crate) fn validate_preference_schema(
     db: &Connection,
-    owner_id: &str,
-) -> std::result::Result<BTreeMap<String, String>, ConfiguredCapabilityError> {
+) -> std::result::Result<(), ConfiguredCapabilityError> {
     use ConfiguredCapabilityError::*;
     let (main_table, temp_shadow): (bool, bool) = db
         .query_row(CONFIGURED_CAPABILITY_TABLE_SQL, [], |row| {
@@ -143,6 +143,15 @@ fn strict_preference_rows(
             return Err(MalformedPreferences);
         }
     }
+    Ok(())
+}
+
+fn strict_preference_rows(
+    db: &Connection,
+    owner_id: &str,
+) -> std::result::Result<BTreeMap<String, String>, ConfiguredCapabilityError> {
+    use ConfiguredCapabilityError::*;
+    validate_preference_schema(db)?;
     let mut statement = db
         .prepare(CONFIGURED_CAPABILITY_SQL)
         .map_err(|_| StoreUnavailable)?;
