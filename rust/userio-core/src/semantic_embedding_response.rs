@@ -75,9 +75,19 @@ pub fn expected_response_model<'a>(
 // text indices or wrapping them into a machine integer. Python Unicode Nd
 // runs are ordered decimal groups of ten, including contiguous math styles.
 #[derive(Eq, PartialEq)]
-struct IndexKey {
+pub(crate) struct IndexKey {
     negative: bool,
     digits: String,
+}
+
+impl IndexKey {
+    pub(crate) fn canonical_decimal(&self) -> String {
+        if self.negative {
+            format!("-{}", self.digits)
+        } else {
+            self.digits.clone()
+        }
+    }
 }
 
 impl Ord for IndexKey {
@@ -161,7 +171,7 @@ fn parse_index(raw: &str) -> Result<IndexKey, EmbeddingResponseError> {
     })
 }
 
-fn response_index(value: Option<&Value>) -> Result<IndexKey, EmbeddingResponseError> {
+pub(crate) fn response_index(value: Option<&Value>) -> Result<IndexKey, EmbeddingResponseError> {
     use EmbeddingResponseError::MalformedResponse;
     match value {
         None => parse_index("0"), // legacy row.get("index", 0)
@@ -190,7 +200,7 @@ fn response_index(value: Option<&Value>) -> Result<IndexKey, EmbeddingResponseEr
     }
 }
 
-fn falsey(value: &Value) -> bool {
+pub(crate) fn falsey(value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(false) => true,
         Value::Number(number) => number.as_f64() == Some(0.0),

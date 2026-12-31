@@ -142,6 +142,8 @@ mod search_distance;
 mod semantic_chunk;
 // Pure embedding-response identity and normalization, no provider or route.
 pub mod semantic_embedding_response;
+// Untrusted semantic candidate response metadata; no admission or provider.
+pub mod semantic_qdrant_response;
 pub mod source_projection;
 mod source_projection_command;
 mod question_acquire;
