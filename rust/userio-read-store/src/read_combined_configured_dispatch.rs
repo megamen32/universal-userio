@@ -31,7 +31,7 @@ impl PrivateCombinedReadRuntime {
     ) -> NativeReadReply {
         let (runtime, policy) = self.retained_pair();
         // Keep the existing positive credential verification, closed exact
-        // private five-route target, same-store identity and capability checks. A
+        // private metadata target, same-store identity and capability checks. A
         // refusal is returned unchanged and never converted into a ticket.
         match runtime.verify_private_configured_metadata(policy, method, raw_target, headers, now) {
             Ok(bound) => runtime.serve_private_configured_metadata(bound),

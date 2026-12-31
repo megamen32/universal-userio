@@ -9,6 +9,7 @@ const AI_ROUTE: &str = "/v1/preferences/ai";
 const CAPABILITIES_ROUTE: &str = "/v1/preferences/capabilities";
 const SEND_ROUTE: &str = "/v1/preferences/send";
 const CONTEXT_ROUTE: &str = "/v1/preferences/context";
+const PRINCIPAL_ROUTE: &str = "/v1/connection-principal";
 
 pub(in super::super::super) fn configured_fixture(fixture: &Fixture, name: &str) -> PathBuf {
     fixture.schema_database(
@@ -51,6 +52,10 @@ fn actual_configured_metadata_requires_verified_identity_and_keeps_read_disabled
             json!({"capabilities":{"read":false,"subscribe":true,"send":false,"download":true}}),
         ),
         (SEND_ROUTE, json!({"send_enabled":false})),
+        (
+            PRINCIPAL_ROUTE,
+            json!({"user_id":"fictional-configured-owner","username":"fictional-owner","can_manage":false}),
+        ),
     ];
     let unknown_inbound =
         fictional_auth_startup_with_inbound("fictional-configured-reading", Some("[{}]")).unwrap();
@@ -321,11 +326,46 @@ fn configured_context_exact_private_route_labels_and_refusals() {
 }
 #[cfg(feature = "raw-http-transport")]
 #[test]
-fn configured_context_does_not_expand_original_raw_transport() {
-    for target in [READING_ROUTE, AI_ROUTE, CAPABILITIES_ROUTE, SEND_ROUTE] {
+fn configured_context_remains_outside_raw_transport() {
+    for target in [
+        READING_ROUTE,
+        AI_ROUTE,
+        CAPABILITIES_ROUTE,
+        SEND_ROUTE,
+        PRINCIPAL_ROUTE,
+    ] {
         assert!(super::super::configured_metadata_target_supported(target));
     }
     assert!(!super::super::configured_metadata_target_supported(
         CONTEXT_ROUTE
     ));
+}
+
+#[test]
+fn configured_principal_bound_receipt_never_displays_another_owner() {
+    let fixture = Fixture::new();
+    let path = configured_fixture(&fixture, "configured-principal.sqlite");
+    let selection = selected(path.to_str().unwrap(), None);
+    let runtime =
+        compose_read_runtime(&selection, Some(proof(&selection, &path, None, None))).unwrap();
+    let policy = fictional_auth_startup("fictional-configured-reading", "").unwrap();
+    let ticket = runtime
+        .verify_private_configured_metadata(&policy, "GET", PRINCIPAL_ROUTE, &HEADER, 10.0)
+        .unwrap();
+
+    // Fictional store changes between verification and response. The
+    // retained receipt must refuse, never switch to the new configured owner.
+    let edit = Connection::open(&path).unwrap();
+    edit.execute(
+        "UPDATE settings SET value='fictional-other-owner' WHERE key='service_owner_user_id'",
+        [],
+    )
+    .unwrap();
+    drop(edit);
+    let before = fs::read(&path).unwrap();
+    assert_eq!(
+        runtime.serve_private_configured_metadata(ticket).status,
+        503
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
 }

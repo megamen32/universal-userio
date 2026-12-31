@@ -1,4 +1,4 @@
-//! Feature-gated transport bridge for only the existing exact four-route
+//! Feature-gated transport bridge for only the explicit finite-route
 //! configured metadata proof. No public owner, credential or grant constructor.
 use super::{
     combined_selection::{
@@ -87,7 +87,7 @@ impl NativeConfiguredMetadataTransport {
         })
     }
 
-    /// Consume that exact observation once. Only the original finite closed
+    /// Consume that exact observation once. Only the explicit finite closed
     /// route set uses the existing positive credential verification and
     /// admission/serve. Unsupported raw targets return None for the existing
     /// probe/404/405 policy; no alternate route or inferred permission.

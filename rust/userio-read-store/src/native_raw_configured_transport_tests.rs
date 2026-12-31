@@ -40,7 +40,7 @@ fn request<'a>(
 }
 
 #[test]
-fn raw_header_to_actual_verified_four_metadata_routes_and_no_others() {
+fn raw_header_to_actual_verified_five_metadata_routes_and_no_others() {
     let f = Fixture::new();
     let (transport, path) = fixture(&f);
     let before = fs::read(&path).unwrap();
@@ -50,6 +50,7 @@ fn raw_header_to_actual_verified_four_metadata_routes_and_no_others() {
         "/v1/preferences/ai",
         "/v1/preferences/capabilities",
         "/v1/preferences/send",
+        "/v1/connection-principal",
     ] {
         let req = request(&transport, "GET", target, &good).unwrap();
         assert_eq!(transport.serve_received(req).unwrap().status, 200);
@@ -110,6 +111,62 @@ fn trailing_auth_bytes_duplicate_body_and_foreign_receipt_fail_closed() {
     let foreign = request(&transport, "GET", target, &good).unwrap();
     assert_eq!(other.serve_received(foreign).unwrap().status, 403);
     drop(other);
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn configured_bearer_self_route_reports_exact_identity_not_manage_authority() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let other_f = Fixture::new();
+    let (other, _) = fixture(&other_f);
+    let target = "/v1/connection-principal";
+    let good = format!("Authorization: {AUTH}\r\n");
+    let expected = json!({
+        "user_id": "fictional-configured-owner",
+        "username": "fictional-owner",
+        "can_manage": false
+    });
+    let before = fs::read(&path).unwrap();
+    let req = request(&transport, "GET", target, &good).unwrap();
+    let reply = transport.serve_received(req).unwrap();
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, expected);
+
+    for headers in ["Authorization: Bearer fictional-unrelated\r\n", ""] {
+        let req = request(&transport, "GET", target, headers).unwrap();
+        assert_eq!(transport.serve_received(req).unwrap().status, 503);
+    }
+    let req = request(&transport, "POST", target, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 403);
+    let req = request(&transport, "GET", target, &good).unwrap();
+    assert_eq!(other.serve_received(req).unwrap().status, 403);
+    for route in [
+        "/v1/connection-principal?owner=fictional-other-owner",
+        "/v1/connection-principal?",
+        "/v1/connection-principal/",
+        "/v1/%63onnection-principal",
+    ] {
+        let req = request(&transport, "GET", route, &good).unwrap();
+        assert!(transport.serve_received(req).is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    // Legacy configured owner is always a service account, including when
+    // read is enabled. Confirm this independently of the read preference.
+    let edit = rusqlite::Connection::open(&path).unwrap();
+    edit.execute(
+        "UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'",
+        [],
+    )
+    .unwrap();
+    drop(edit);
+    let before = fs::read(&path).unwrap();
+    let req = request(&transport, "GET", target, &good).unwrap();
+    let reply = transport.serve_received(req).unwrap();
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, expected);
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), before);
 }

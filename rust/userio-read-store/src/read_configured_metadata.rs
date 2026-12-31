@@ -1,4 +1,4 @@
-//! Private proof for five existing configured-service ordinary owner metadata
+//! Private proof for six existing configured-service ordinary owner metadata
 //! GET paths only. No public receiver, other target, or fallback principal.
 //! The request proof is minted by actual verification, not by caller identity,
 //! inferred scope, or lack of a refusal.
@@ -24,6 +24,7 @@ enum ConfiguredMetadataTarget {
     Capabilities,
     Send,
     Context,
+    ConnectionPrincipal,
 }
 
 impl ConfiguredMetadataTarget {
@@ -34,6 +35,7 @@ impl ConfiguredMetadataTarget {
             "/v1/preferences/capabilities" => Some(Self::Capabilities),
             "/v1/preferences/send" => Some(Self::Send),
             "/v1/preferences/context" => Some(Self::Context),
+            "/v1/connection-principal" => Some(Self::ConnectionPrincipal),
             _ => None,
         }
     }
@@ -45,22 +47,24 @@ impl ConfiguredMetadataTarget {
             Self::Capabilities => "/v1/preferences/capabilities",
             Self::Send => "/v1/preferences/send",
             Self::Context => "/v1/preferences/context",
+            Self::ConnectionPrincipal => "/v1/connection-principal",
         }
     }
 
-    fn verified_owner_target(self) -> VerifiedOwnerTarget<'static> {
+    fn verified_owner_target(self) -> Option<VerifiedOwnerTarget<'static>> {
         match self {
-            Self::Reading => VerifiedOwnerTarget::ReadingPreference { query: &[] },
-            Self::Ai => VerifiedOwnerTarget::AiPreference { query: &[] },
-            Self::Capabilities => VerifiedOwnerTarget::CapabilityPreferences { query: &[] },
-            Self::Send => VerifiedOwnerTarget::SendPreference { query: &[] },
-            Self::Context => VerifiedOwnerTarget::ContextPreference { query: &[] },
+            Self::Reading => Some(VerifiedOwnerTarget::ReadingPreference { query: &[] }),
+            Self::Ai => Some(VerifiedOwnerTarget::AiPreference { query: &[] }),
+            Self::Capabilities => Some(VerifiedOwnerTarget::CapabilityPreferences { query: &[] }),
+            Self::Send => Some(VerifiedOwnerTarget::SendPreference { query: &[] }),
+            Self::Context => Some(VerifiedOwnerTarget::ContextPreference { query: &[] }),
+            Self::ConnectionPrincipal => None,
         }
     }
 }
 
-// Raw transport remains restricted to its four existing routes. The private
-// Context metadata proof is not exposed by this transport allowlist.
+// The raw transport accepts only the explicit metadata allowlist, including
+// configured bearer self-display. Context remains outside this transport.
 #[cfg(feature = "raw-http-transport")]
 pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
     match ConfiguredMetadataTarget::from_raw(raw_target) {
@@ -68,7 +72,8 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             ConfiguredMetadataTarget::Reading
             | ConfiguredMetadataTarget::Ai
             | ConfiguredMetadataTarget::Capabilities
-            | ConfiguredMetadataTarget::Send,
+            | ConfiguredMetadataTarget::Send
+            | ConfiguredMetadataTarget::ConnectionPrincipal,
         ) => true,
         Some(ConfiguredMetadataTarget::Context) | None => false,
     }
@@ -260,12 +265,26 @@ impl NativeReadRuntimeHandle {
             return Err(unavailable());
         }
 
+        // Legacy _principal() returns store.owner() for the configured
+        // bearer, and store.owner() constructs service_account=True.
+        // Self-display reports this exact verified identity but cannot
+        // manage connections, irrespective of the observed read setting.
+        // It never constructs an admitted resource-owner capability.
+        if bound.target == ConfiguredMetadataTarget::ConnectionPrincipal {
+            return Ok(NativeReadReply {
+                status: 200,
+                body: json!({
+                    "user_id": inner_facts.user_id(),
+                    "username": inner_facts.username(),
+                    "can_manage": false,
+                }),
+            });
+        }
+
         // Positive same-store configured verification, observed capability
-        // facts, and exact target are all required before creating the
-        // existing crate-private admitted owner. Only these five exact private
-        // existing metadata routes preserve the legacy read-disabled
-        // response; no other route can reuse the bound target or substitute
-        // another owner/mask.
+        // facts, and exact preference target are required before creating
+        // the existing crate-private admitted owner. No self-display or
+        // other route can reuse that target or substitute owner/mask.
         let owner = AdmittedOwner::from_admission(inner_facts.user_id()).ok_or_else(unavailable)?;
         let fact = VerifiedRawReadFact::from_existing_authority(
             "GET",
@@ -277,7 +296,7 @@ impl NativeReadRuntimeHandle {
                     send: capabilities.send,
                     download: capabilities.download,
                 },
-                target: bound.target.verified_owner_target(),
+                target: bound.target.verified_owner_target().ok_or_else(forbidden)?,
             },
         );
         Ok(self.serve_verified(Some(self.bind_verified_request(fact))))

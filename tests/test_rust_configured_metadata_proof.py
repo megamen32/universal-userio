@@ -19,7 +19,7 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
     for route, (variant, verified) in expected.items():
         assert f'"{route}" => Some(Self::{variant})' in source
         assert f'Self::{variant} => "{route}"' in source
-        assert f'Self::{variant} => VerifiedOwnerTarget::{verified} {{ query: &[] }}' in source
+        assert f'Self::{variant} => Some(VerifiedOwnerTarget::{verified} {{ query: &[] }})' in source
     assert '_ => None,' in source
     assert "Some(ConfiguredMetadataTarget::Context) | None => false" in source
     assert 'method != "GET"' in source
@@ -48,3 +48,15 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
     assert "verify_private_configured_reading" not in native
     assert "verify_private_configured_metadata" not in native
     assert "serve_private_configured_metadata" not in native
+
+
+def test_legacy_configured_service_self_has_actual_closed_native_dispatch():
+    # The request still passes the actual configured proof, not a transfer
+    # of a personal stored-token or arbitrary resource authority.
+    source = (ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
+    assert '"/v1/connection-principal" => Some(Self::ConnectionPrincipal)' in source
+    assert 'Self::ConnectionPrincipal => "/v1/connection-principal"' in source
+    assert 'ConfiguredMetadataTarget::ConnectionPrincipal,' in source or '| ConfiguredMetadataTarget::ConnectionPrincipal' in source
+    assert '"can_manage": false' in source
+    assert '"username": inner_facts.username()' in source
+    assert '"user_id": inner_facts.user_id()' in source
