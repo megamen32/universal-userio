@@ -48,10 +48,11 @@ fn valid_hash(s: &str) -> bool {
 }
 
 /// The actual persisted TaskMandates._normalize_operation shape consists of
-/// strings, a version integer, and attachment hash strings. Accept only the
-/// exact canonical UTF-8 sorted JSON and explicitly empty attachments. This
-/// rejects duplicates, unusual encodings, float coercion and unsupported
-/// extensions instead of inventing a hash representation.
+/// strings, a version integer, and up to eight lowercase SHA-256 attachment
+/// hashes. They are part of the exact canonical operation identity, not proof
+/// of attachment bytes or a media grant. Reject malformed hashes, duplicates
+/// in object encoding and unsupported extensions before the existing receipt,
+/// mirror, mandate and full owner-scope proofs.
 fn canonical_operation(raw: &str) -> Option<Value> {
     if raw.len() > 65_536 {
         return None;
@@ -86,9 +87,12 @@ fn canonical_operation(raw: &str) -> Option<Value> {
         .as_i64()
         .filter(|v| *v > 0)
         .is_none()
-        || value["attachment_sha256"]
-            .as_array()
-            .map_or(true, |v| !v.is_empty())
+        || value["attachment_sha256"].as_array().is_none_or(|hashes| {
+            hashes.len() > 8
+                || hashes
+                    .iter()
+                    .any(|hash| hash.as_str().is_none_or(|value| !valid_hash(value)))
+        })
         || !valid_hash(value["catalog_binding_hash"].as_str()?)
         || !valid_hash(value["content_sha256"].as_str()?)
     {

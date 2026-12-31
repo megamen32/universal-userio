@@ -16,7 +16,7 @@ FIXTURES=ROOT/"rust/userio-read-store/tests/fixtures"
 SOURCE=ROOT/"rust/userio-read-store/src/mcp_inbox_list.rs"
 
 
-def fixture(*, scope_fixture=False, max_fixture=False, mutation=None):
+def fixture(*, scope_fixture=False, max_fixture=False, mutation=None, attachment_hashes=None):
     store=SQLiteUserIOStore.__new__(SQLiteUserIOStore)
     store._lock=RLock()
     store._in_memory=True
@@ -39,15 +39,33 @@ def fixture(*, scope_fixture=False, max_fixture=False, mutation=None):
             "operation": (FIXTURES/"mcp_inbox_max_operation_mismatch.sql").read_text(),
         }
         store._connection.executescript("PRAGMA query_only=OFF; "+changes[mutation]+"; PRAGMA query_only=ON;")
+    if attachment_hashes is not None:
+        # Construct only the actual normalized legacy operation and update its
+        # exact persisted claim hash. Synthetic metadata, no attachment reads.
+        import hashlib
+        from universal_userio.task_mandates import TaskMandates
+        row=store._connection.execute("SELECT operation_json,mandate_version FROM task_mandate_operations WHERE user_id='a' AND mandate_id='m-max'").fetchone()
+        normalized=json.loads(row["operation_json"])
+        raw={k:v for k,v in normalized.items() if k not in {"mandate_version","content_sha256","attachment_sha256"}}
+        raw["body"]=store._connection.execute("SELECT body FROM drafts WHERE user_id='a' AND id='draft-max'").fetchone()[0]
+        raw["attachments"]=attachment_hashes
+        operation=TaskMandates._normalize_operation(raw,row["mandate_version"])
+        encoded=json.dumps(operation,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+        digest=hashlib.sha256(encoded.encode()).hexdigest()
+        store._connection.execute("PRAGMA query_only=OFF")
+        store._connection.execute("UPDATE task_mandate_operations SET operation_json=?,operation_hash=? WHERE user_id='a' AND mandate_id='m-max'",(encoded,digest))
+        store._connection.execute("UPDATE task_mandate_draft_claims SET operation_hash=? WHERE user_id='a' AND mandate_id='m-max'",(digest,))
+        store._connection.commit()
+        store._connection.execute("PRAGMA query_only=ON")
     store.capability_enabled=lambda capability, **kw: capability=="read" and kw.get("user_id")=="a"
     return store
 
 
-def reference(arguments, *, scope_fixture=False, max_fixture=False, mutation=None, compact=False):
+def reference(arguments, *, scope_fixture=False, max_fixture=False, mutation=None, compact=False, attachment_hashes=None):
     # The private Rust page is the full body, not the public compact transport.
     # None deliberately exercises the transport's actual default.
     transport = {} if compact is None else {"compact": compact}
-    store=fixture(scope_fixture=scope_fixture,max_fixture=max_fixture,mutation=mutation)
+    store=fixture(scope_fixture=scope_fixture,max_fixture=max_fixture,mutation=mutation,attachment_hashes=attachment_hashes)
     service=UserIOService.__new__(UserIOService)
     service._store=store
     surface=UserIOMcpSurface(store,service,principal=UserPrincipal("a","fixture","owner",read_only=True))
@@ -360,3 +378,15 @@ def test_exact_legacy_unread_resource_and_native_retained_dispatch():
     assert "UnreadResource" in src and "userio://inbox/unread" in src
     assert "owner_primary_mcp_unread_resource_in_snapshot(" in (SOURCE.parent/"primary_mcp_read_body.rs").read_text()
     assert '"contents"' in src and 'read capability disabled' in src
+
+def test_actual_max_attachment_receipt_metadata_reference():
+    import pytest
+    from universal_userio.task_mandates import TaskMandateError
+    args={"channel":"max","limit":1}
+    baseline=reference(args,max_fixture=True)
+    assert baseline["body"]["messages"][0]["task_reply_association"]["status"]=="linked"
+    for hashes in (["1"*64],["2"*64]*8):
+        assert reference(args,max_fixture=True,attachment_hashes=hashes)==baseline
+    for hashes in (["A"*64],["not-a-hash"],["3"*64]*9,[123]):
+        with pytest.raises(TaskMandateError):
+            fixture(max_fixture=True,attachment_hashes=hashes)
