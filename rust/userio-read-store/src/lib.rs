@@ -585,3 +585,7 @@ mod bounded_context_metadata_window;
 // Private final context budget over observed lexical metadata; no content access.
 #[allow(dead_code)]
 mod bounded_context_final_budget;
+
+// Private exact body-empty metadata wire from retained observations.
+#[allow(dead_code)]
+mod bounded_context_metadata_wire;

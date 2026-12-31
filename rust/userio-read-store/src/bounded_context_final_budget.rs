@@ -45,13 +45,13 @@ pub(crate) enum ContextBudgetFactsError {
 fn python_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
-fn trimmed(s: &str) -> &str {
+pub(super) fn trimmed(s: &str) -> &str {
     s.trim_matches(python_space)
 }
-fn prefix_chars(s: &str, n: usize) -> String {
+pub(super) fn prefix_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
-fn words(s: &str, n: usize) -> String {
+pub(super) fn words(s: &str, n: usize) -> String {
     prefix_chars(
         &s.split(python_space)
             .filter(|s| !s.is_empty())
