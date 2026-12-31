@@ -5,7 +5,7 @@
 use super::*;
 use crate::search_request_params::{
     first_stripped_search_query, prepare_semantic_embedding_request_shape,
-    prepare_semantic_message_parameters, SemanticMessageParameters,
+    prepare_semantic_message_parameters, SearchMatchType, SemanticMessageParameters,
 };
 
 pub(super) struct BoundConfiguredSemanticMessage<'store, 'request> {
@@ -99,6 +99,21 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
     > {
         let (_, params) = self.rechecked_snapshot_metadata_inputs(runtime, snapshot)?;
         Ok((configured_only(&self.observed.inner)?, params))
+    }
+
+    /// Dormant response-orchestrator preflight, before any provider call.
+    /// This supported response slice is exact-match semantic/ hybrid only;
+    /// empty terms, all/fuzzy, attachment-capable requests are unavailable.
+    /// Never convert them to a guessed successful envelope.
+    pub(super) fn require_private_exact_response_mode(
+        &self,
+        runtime: &PrivateCombinedReadRuntime,
+    ) -> Result<(), NativeReadReply> {
+        let (_, params) = self.rechecked_metadata_inputs(runtime)?;
+        if !params.has_query_terms || params.match_type != SearchMatchType::Exact {
+            return Err(refused(503, "search unavailable"));
+        }
+        Ok(())
     }
 
     /// Backend-only opaque body shape from the actual same retained semantic
@@ -340,6 +355,59 @@ mod tests {
             .rechecked_snapshot_metadata_inputs(&runtime, &snapshot)
             .is_err());
         snapshot.rollback().unwrap();
+    }
+
+    #[test]
+    fn private_success_response_preflight_refuses_empty_default_all_and_fuzzy() {
+        use crate::read_process_startup::combined_selection::fictional_pair;
+        let fixture = Fixture::new();
+        let path = configured_fixture(&fixture, "semantic-response-preflight.sqlite");
+        enabled(&path);
+        let read = select_startup(|name| match name {
+            "USERIO_DB_PATH" => Some(path.as_os_str().to_owned()),
+            "USERIO_RELEASE_FILE" | "USERIO_AI_MODEL" | "USERIO_AI_IMAGE_MODEL" => None,
+            _ => panic!("unexpected fictional selector"),
+        })
+        .unwrap();
+        let runtime = fictional_pair(
+            read,
+            fictional_auth_startup("fictional-semantic", "").unwrap(),
+        )
+        .unwrap()
+        .open_combined_read_runtime()
+        .unwrap();
+        for (route, supported) in [
+            (
+                "/v1/search?q=fixture&scope=message&mode=semantic&match_type=exact",
+                true,
+            ),
+            (
+                "/v1/search?q=fixture&scope=message&mode=hybrid&match_type=exact",
+                true,
+            ),
+            ("/v1/search?q=fixture&scope=message&mode=semantic", false),
+            (
+                "/v1/search?q=fixture&scope=message&mode=hybrid&match_type=all",
+                false,
+            ),
+            (
+                "/v1/search?q=fixture&scope=message&mode=semantic&match_type=fuzzy",
+                false,
+            ),
+            (
+                "/v1/search?q=&scope=message&mode=semantic&match_type=exact",
+                false,
+            ),
+        ] {
+            let bound = runtime
+                .verify_private_retained_semantic_message("GET", route, &HEADERS)
+                .unwrap();
+            assert_eq!(
+                bound.require_private_exact_response_mode(&runtime).is_ok(),
+                supported,
+                "{route}"
+            );
+        }
     }
 
     #[test]

@@ -245,6 +245,31 @@ impl PrivateCombinedReadRuntime {
 }
 
 impl BoundQdrantQueryMetadata<'_, '_, '_> {
+    /// Observe the same actual current nonsecret config/namespace and exact
+    /// configured identity/mask inside the retained final row Transaction.
+    /// The full external credential/endpoint proof still brackets it.
+    fn recheck_private_query_snapshot(
+        &self,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<(), SemanticQueryPreparationError> {
+        let defaults = select_semantic_defaults(|name| std::env::var_os(name))?;
+        let (runtime, _) = self.runtime.retained_pair();
+        let store = runtime.service().store();
+        if !std::ptr::eq(&store.connection, &**snapshot) || snapshot.is_autocommit() {
+            return Err(SemanticQueryPreparationError::Changed);
+        }
+        let (verified, parameters) = self
+            .bound
+            .rechecked_snapshot_verified_owner(self.runtime, snapshot)
+            .map_err(|_| SemanticQueryPreparationError::Unavailable)?;
+        if observe_bound_snapshot(store, verified, parameters, &defaults, snapshot)?
+            != self.observed
+        {
+            return Err(SemanticQueryPreparationError::Changed);
+        }
+        Ok(())
+    }
+
     pub(super) fn recheck(&self) -> Result<(), SemanticQueryPreparationError> {
         self.runtime
             .recheck_private_retained_semantic_message(self.bound)
@@ -263,10 +288,10 @@ impl BoundQdrantQueryMetadata<'_, '_, '_> {
     }
 }
 
-#[path = "semantic_coverage_observation.rs"]
-mod semantic_coverage_observation;
 #[path = "semantic_embedding_selection.rs"]
 mod embedding_selection;
+#[path = "semantic_coverage_observation.rs"]
+mod semantic_coverage_observation;
 
 #[cfg(test)]
 mod tests {

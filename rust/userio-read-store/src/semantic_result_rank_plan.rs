@@ -5,9 +5,10 @@
 use super::{BoundQdrantCandidateResponse, QdrantPostError, UntrustedQdrantCandidate};
 use crate::{
     read_process_startup::trusted_composition::configured_search_admission::configured_semantic_admission::BoundHybridExactSelection,
-    search_request_params::SemanticMessageMode,
+    search_request_params::{SearchMatchType, SemanticMessageMode},
 };
 use std::collections::BTreeSet;
+use crate::read_process_startup::trusted_composition::configured_search_admission::coverage_configuration::semantic_query_request::semantic_coverage_observation::ObservedSemanticResponseCoverage;
 use userio_core::semantic_live_candidate::CandidateQueryScope;
 
 #[path = "semantic_live_row_observation.rs"]
@@ -220,6 +221,7 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
 struct BoundSemanticHitBatch<'a> {
     page: PendingSemanticPage<'a>,
     hits: Vec<serde_json::Value>,
+    coverage: serde_json::Value,
     mode_used: ModeUsed,
 }
 
@@ -229,6 +231,7 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
     fn prepare_private_semantic_hit_batch(
         &self,
         hybrid_exact: Option<&BoundHybridExactSelection<'_, '_, '_>>,
+        coverage: &ObservedSemanticResponseCoverage<'_, '_, '_, '_>,
     ) -> Result<BoundSemanticHitBatch<'_>, RowCheckStageError> {
         let page = self
             .plan_private_semantic_page(hybrid_exact)
@@ -249,6 +252,9 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
             .unchecked_transaction()
             .map_err(RowCheckStageError::Storage)?;
         let projected: Result<_, RowCheckStageError> = (|| {
+            retained
+                .recheck_private_query_snapshot(&snapshot)
+                .map_err(|_| RowCheckStageError::Changed)?;
             // The very same retained Transaction now observes all bound
             // capability values, configured owner, current rows, routing and
             // workspace policy. No synthetic read-enabled bit or nested query.
@@ -256,10 +262,19 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                 .bound
                 .rechecked_snapshot_metadata_inputs(retained.runtime, &snapshot)
                 .map_err(|_| RowCheckStageError::Changed)?;
+            if params.match_type != SearchMatchType::Exact || !params.has_query_terms {
+                return Err(RowCheckStageError::Changed);
+            }
             let owner = AdmittedOwner::from_admission(identity.user_id())
                 .ok_or(RowCheckStageError::Changed)?;
             let conversations: Vec<_> =
                 params.conversation_ids.iter().map(String::as_str).collect();
+            // Coverage counts intentionally follow their independently aged
+            // legacy cache, but their projection is bound to this exact
+            // request/owner/scope and current namespace in this transaction.
+            let projected_coverage = coverage
+                .project_coverage(retained, &owner, &conversations)
+                .map_err(|_| RowCheckStageError::Changed)?;
             let scope = CandidateQueryScope {
                 owner: identity.user_id(),
                 source: params.source.as_deref(),
@@ -399,17 +414,17 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                 return Err(RowCheckStageError::Changed);
             }
             retained
-                .bound
-                .rechecked_snapshot_metadata_inputs(retained.runtime, &snapshot)
+                .recheck_private_query_snapshot(&snapshot)
                 .map_err(|_| RowCheckStageError::Changed)?;
-            Ok((hits, mode_used))
+            Ok((hits, projected_coverage, mode_used))
         })();
         snapshot.rollback().map_err(RowCheckStageError::Storage)?;
-        let (hits, mode_used) = projected?;
+        let (hits, coverage, mode_used) = projected?;
         self.recheck().map_err(|_| RowCheckStageError::Changed)?;
         Ok(BoundSemanticHitBatch {
             page,
             hits,
+            coverage,
             mode_used,
         })
     }
@@ -484,78 +499,9 @@ fn rank_preview(
     })
 }
 
+#[path = "semantic_private_envelope.rs"]
+mod semantic_private_envelope;
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn candidate(row: &str, score: f64) -> UntrustedQdrantCandidate {
-        UntrustedQdrantCandidate {
-            message_rowid: row.into(),
-            score,
-            conversation_id: "fictional-conversation".into(),
-            message_id: "fictional-message".into(),
-            body_sha256: String::new(),
-        }
-    }
-
-    #[test]
-    fn exact_seen_only_before_offset_no_refill_after_current_row_recheck() {
-        let candidates = [
-            candidate("10", 0.9),
-            candidate("20", 0.8),
-            candidate("30", 0.7),
-            candidate("40", 0.6),
-            candidate("50", 0.5),
-        ];
-        // Exact 10 excluded. Fuzzy 20 is NOT put in seen. Offset discards 20.
-        // If later candidate 30 is refused, 50 must not refill the page.
-        assert_eq!(
-            pending_candidate_positions(&candidates, &[10], 1, 2).unwrap(),
-            [2, 3]
-        );
-        assert!(pending_candidate_positions(&candidates, &[], i64::MAX, 1)
-            .unwrap()
-            .is_empty());
-        assert!(pending_candidate_positions(&candidates, &[], -1, 1).is_err());
-    }
-
-    #[test]
-    fn exact_then_semantic_then_fuzzy_stable_ties_and_mode_before_truncation() {
-        let rows = [
-            RankObservation {
-                kind: Kind::Exact,
-                score: 1.0,
-            },
-            RankObservation {
-                kind: Kind::Fuzzy,
-                score: 0.9,
-            },
-            RankObservation {
-                kind: Kind::Semantic,
-                score: 0.4,
-            },
-            RankObservation {
-                kind: Kind::Semantic,
-                score: 0.8,
-            },
-            RankObservation {
-                kind: Kind::Semantic,
-                score: 0.8,
-            },
-        ];
-        let preview = rank_preview(SemanticMessageMode::Hybrid, true, &rows, 3).unwrap();
-        assert_eq!(preview.positions, [0, 3, 4]);
-        assert_eq!(preview.mode_used, ModeUsed::Hybrid);
-        // Visible page contains only exact, but selected set has semantic.
-        let preview = rank_preview(SemanticMessageMode::Hybrid, true, &rows, 1).unwrap();
-        assert_eq!(preview.positions, [0]);
-        assert_eq!(preview.mode_used, ModeUsed::Hybrid);
-        let preview = rank_preview(SemanticMessageMode::Semantic, false, &[], 1).unwrap();
-        assert!(preview.positions.is_empty());
-        assert_eq!(preview.mode_used, ModeUsed::Text);
-        let invalid = [RankObservation {
-            kind: Kind::Semantic,
-            score: f64::NAN,
-        }];
-        assert!(rank_preview(SemanticMessageMode::Semantic, true, &invalid, 1).is_err());
-    }
-}
+#[path = "semantic_result_rank_plan_tests.rs"]
+mod tests;

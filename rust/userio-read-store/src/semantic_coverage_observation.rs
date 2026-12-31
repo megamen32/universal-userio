@@ -272,6 +272,7 @@ impl BoundQdrantQueryMetadata<'_, '_, '_> {
 
 #[path = "semantic_response_coverage_cache.rs"]
 mod semantic_response_coverage_cache;
+pub(super) use semantic_response_coverage_cache::ObservedSemanticResponseCoverage;
 
 #[cfg(test)]
 #[path = "semantic_coverage_observation_tests.rs"]
