@@ -545,3 +545,14 @@ fn actual_cached_secretary_triage_post_is_distinct_from_deep(){
         assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::SecretaryTriage).is_err());
     }
 }
+
+#[test]
+fn actual_automatic_workspace_triage_exact_post_path(){
+    let path="/v1/workspace/triage";
+    let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+    assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::WorkspaceAutomaticTriage).is_ok());
+    for path in ["/v1/workspace/triage/","/v1/workspace/triage?event_seq=1","/v1/workspace/triage/1/send"] {
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::WorkspaceAutomaticTriage).is_err());
+    }
+}
