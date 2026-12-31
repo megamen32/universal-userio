@@ -570,3 +570,6 @@ mod local_mark_seen_candidate;
 // Private latest incoming selection metadata, no body/reply authority.
 #[allow(dead_code)]
 mod latest_incoming_message_metadata;
+// Private message metadata ambiguity selection; body and caller unavailable.
+#[allow(dead_code)]
+mod message_metadata_ambiguity_read;
