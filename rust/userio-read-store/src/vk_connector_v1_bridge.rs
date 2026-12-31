@@ -403,4 +403,54 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn actual_vk_doc_mime_legacy_stable_cases_and_ambiguous_refusals() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/vk_personal_document_mime.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let request = json!({"version":1,"request_id":"r","operation":"history.refresh","account_ref":"vk:42",
+                         "input":{"conversation_id":"synthetic-vk-read","limit":1,"cursor":""}});
+            let plan = prepare_v1(&request, "vk:42")
+                .unwrap()
+                .bind_peer("111")
+                .unwrap();
+            let rows = [
+                json!({"id":601,"peer_id":111,"from_id":111,"date":1760000601,
+               "text":"","attachments":[{"type":"doc","doc":{"owner_id":111,"id":5,"title":case["title"],
+                "url":"https://fixture.vk.com/file","size":12}}]}),
+            ];
+            let actual = finish_v1(
+                plan,
+                ObservedVkRefresh {
+                    request_id: "r",
+                    bound_account_ref: "vk:42",
+                    conversation_id: "synthetic-vk-read",
+                    bound_peer_ref: "111",
+                    observed_offset: 0,
+                    raw_rows: &rows,
+                },
+            );
+            if case["accepted"] == true {
+                let value = actual.unwrap();
+                let doc = &value["result"]["messages"][0]["media"][0];
+                assert_eq!(doc["content_type"], case["legacy_mime"], "{}", case["name"]);
+                assert_eq!(doc["filename"], case["legacy_filename"], "{}", case["name"]);
+            } else {
+                assert!(
+                    matches!(
+                        actual,
+                        Err(VkFinishError::InvalidRow(
+                            VkReadProjectionError::UnsupportedDocumentMime
+                                | VkReadProjectionError::AmbiguousDocumentName
+                        ))
+                    ),
+                    "{}",
+                    case["name"]
+                );
+            }
+        }
+    }
 }

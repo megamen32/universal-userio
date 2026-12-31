@@ -2,12 +2,15 @@
 //! been obtained by the admitted account-bound provider. No reads, writes,
 //! downloads, access grants, identity inference from request or cursor.
 use serde_json::{json, Value};
+#[path = "vk_personal_doc_mime.rs"]
+mod doc_mime;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum VkReadProjectionError {
     WrongPeer,
     MalformedRow,
     UnsupportedDocumentMime,
+    AmbiguousDocumentName,
 }
 
 type Result<T> = std::result::Result<T, VkReadProjectionError>;
@@ -31,27 +34,6 @@ fn strings(v: &Value) -> Result<&str> {
         Value::Null => Ok(""),
         Value::String(s) => Ok(s),
         _ => Err(bad()),
-    }
-}
-
-fn document_mime(filename: &str) -> Result<&'static str> {
-    let Some((_, suffix)) = filename.rsplit_once('.') else {
-        return Ok("application/octet-stream");
-    };
-    // These are the ordinary mappings verified in the existing native VK
-    // path. Do not invent a MIME for a platform-dependent legacy guess.
-    match suffix.to_ascii_lowercase().as_str() {
-        "pdf" => Ok("application/pdf"),
-        "txt" => Ok("text/plain"),
-        "jpg" | "jpeg" => Ok("image/jpeg"),
-        "png" => Ok("image/png"),
-        "gif" => Ok("image/gif"),
-        "zip" => Ok("application/zip"),
-        "doc" => Ok("application/msword"),
-        "docx" => Ok("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-        "xls" => Ok("application/vnd.ms-excel"),
-        "xlsx" => Ok("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-        _ => Err(VkReadProjectionError::UnsupportedDocumentMime),
     }
 }
 
@@ -125,7 +107,14 @@ fn media(attachments: &[Value]) -> Result<Vec<Value>> {
             } else {
                 name.to_owned()
             };
-            let mime = document_mime(&name)?;
+            let mime = doc_mime::document_mime(&name).map_err(|error| match error {
+                doc_mime::MimeError::AmbiguousFilename => {
+                    VkReadProjectionError::AmbiguousDocumentName
+                }
+                doc_mime::MimeError::UnverifiedSuffix => {
+                    VkReadProjectionError::UnsupportedDocumentMime
+                }
+            })?;
             ("doc", name, mime, strings(&value["url"])?)
         };
         let size = &value["size"];

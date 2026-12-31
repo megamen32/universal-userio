@@ -85,3 +85,17 @@ def test_actual_vk_messenger_legacy_personal_history_projection(monkeypatch):
         else:
             with pytest.raises(ValueError):
                 call()
+
+def test_actual_vk_document_metadata_mime_reference():
+    import json
+    from universal_userio.channels.vk_personal import vk_native_attachments
+    fixture = json.loads((ROOT / "rust/userio-read-store/tests/fixtures/vk_personal_document_mime.json").read_text())
+    for case in fixture["cases"]:
+        row = {"attachments":[{"type":"doc","doc":{"owner_id":111,"id":5,"title":case["title"],
+          "url":"https://fixture.vk.com/file","size":12}}]}
+        observed = vk_native_attachments(row)[0]
+        if case["accepted"]:
+            assert (observed["content_type"],observed["filename"]) == (case["legacy_mime"],case["legacy_filename"]), case["name"]
+        else:
+            assert observed["filename"] == case["legacy_filename"], case["name"]
+            # The legacy registry can vary; explicitly unadmitted variants never determine a native MIME.
