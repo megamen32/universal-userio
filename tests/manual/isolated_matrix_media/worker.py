@@ -37,7 +37,11 @@ class Controller:
 
     async def prepare(self, *args, **kwargs):
         voice_id = str(uuid.uuid4())
-        self.prepared[voice_id] = Entry()
+        from universal_userio.voice import agentcall_realtime_bridge as voice
+        self.prepared[voice_id] = voice.PreparedCall(
+            greeting_text="", greeting_pcm=b"", attention_text="", attention_pcm=b"",
+            context="", agent_context={}, created_at=0.0
+        )
         await self.originate(voice_id)
 
 
