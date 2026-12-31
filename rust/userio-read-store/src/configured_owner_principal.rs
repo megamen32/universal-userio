@@ -142,3 +142,7 @@ impl ReadStore {
 #[cfg(test)]
 #[path = "configured_owner_principal_tests.rs"]
 mod tests;
+
+// Separate existing-owner bootstrap observation; no owner creation or authority.
+#[path = "earliest_owner_bootstrap_observation.rs"]
+pub(crate) mod earliest_owner_bootstrap_observation;
