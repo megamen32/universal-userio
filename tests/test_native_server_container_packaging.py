@@ -123,7 +123,7 @@ def test_native_core_path_dependency_and_receipt_closure():
         assert f"COPY rust/userio-core/{source} /userio-core/{dest}" in build
     for path in ("Cargo.toml", "Cargo.lock", "src", "tests/fixtures/unicode-15.0.0"):
         assert f"/userio-core/{path}" in target
-    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/universal-userio/native-core-source/rust/userio-provider-http /opt/userio-telegram-grammers -type f" in target
+    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/universal-userio/native-core-source/rust/userio-provider-http /opt/universal-userio/native-core-source/rust/userio-max-adapter /opt/userio-telegram-grammers -type f" in target
     assert "COPY rust/userio-read-store/src /userio-read-store/src" in build
     # The candidate now compiles the reviewed bundled SQLite; the legacy
     # image may still carry system SQLite for its existing Python runtime.
@@ -459,6 +459,8 @@ def test_optional_provider_lock_preserves_every_existing_pin():
     for key, block in provider.items():
         if key == ("ureq", "2.12.1"):
             block=block.replace(' "base64",', ' "base64 0.22.1",')
+        if key == ("ring", "0.17.14"):
+            block = block.replace(' "getrandom",', ' "getrandom 0.2.17",')
         assert native[key]==block
 
 def test_optional_provider_actual_historical_context_gate(tmp_path):

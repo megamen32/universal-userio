@@ -77,6 +77,7 @@ NATIVE_CORE_PACKAGING_MARKER = 'deploy/containers/check_userio_core.py'
 NATIVE_SERVER_PACKAGING_MARKER = 'deploy/containers/check_userio_native_server.py'
 NATIVE_READ_STORE_MARKER = 'rust/userio-native-server/src/read_store_startup.rs'
 SMS_NATIVE_PROVIDER_MARKER = 'rust/userio-native-server/src/sms_native_provider_selection.rs'
+NATIVE_MAX_FACTORY_MARKER = 'rust/userio-read-store/src/configured_max_poll_source.rs'
 BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/Cargo.lock',
     'rust/userio-read-store/Cargo.toml',
@@ -757,6 +758,9 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/workspace_event_backfill_effect.rs',
     'rust/userio-read-store/src/workspace_event_backfill_effect_candidates.sql',
     'rust/userio-read-store/src/workspace_event_backfill_effect_tests.rs',
+    'rust/userio-read-store/src/configured_max_poll_source.rs',
+    'rust/userio-read-store/src/configured_max_vault_source.rs',
+    'rust/userio-read-store/src/configured_max_vault_source_tests.rs',
 )
 BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/Cargo.toml',
@@ -786,6 +790,24 @@ BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/src/vk_history.rs',
     'rust/userio-provider-http/src/vk_history_tests.rs',
     'rust/userio-provider-http/src/whatsapp_text_send.rs',
+)
+BACKEND_NATIVE_MAX_HASH_PATHS = (
+    'rust/userio-max-adapter/Cargo.lock',
+    'rust/userio-max-adapter/Cargo.toml',
+    'rust/userio-max-adapter/src/bound_catalog.rs',
+    'rust/userio-max-adapter/src/bound_history.rs',
+    'rust/userio-max-adapter/src/catchup_state.rs',
+    'rust/userio-max-adapter/src/catchup_state_tests.rs',
+    'rust/userio-max-adapter/src/ingress_metadata.rs',
+    'rust/userio-max-adapter/src/ingress_metadata_tests.rs',
+    'rust/userio-max-adapter/src/lib.rs',
+    'rust/userio-max-adapter/src/max_original_readback.rs',
+    'rust/userio-max-adapter/src/max_session.rs',
+    'rust/userio-max-adapter/src/max_web_socket.rs',
+    'rust/userio-max-adapter/src/max_web_socket_tests.rs',
+    'rust/userio-max-adapter/src/max_wire.rs',
+    'rust/userio-max-adapter/src/max_wire_lz4.rs',
+    'rust/userio-max-adapter/src/max_wire_values.rs',
 )
 BACKEND_NATIVE_SERVER_HASH_PATHS = (
     NATIVE_SERVER_PACKAGING_MARKER,
@@ -831,7 +853,7 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/receiver_finally_tests.rs',
     'rust/userio-native-server/src/receiver_write_deadline.rs',
     'rust/userio-native-server/src/receiver_write_deadline_tests.rs',
-) + BACKEND_NATIVE_READ_STORE_HASH_PATHS + BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS
+) + BACKEND_NATIVE_READ_STORE_HASH_PATHS + BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS + BACKEND_NATIVE_MAX_HASH_PATHS
 BACKEND_NATIVE_CORE_HASH_PATHS = (
     'src/universal_userio/account_connections.py',
     'src/universal_userio/sms_ingress.py',
@@ -1028,6 +1050,8 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/voice_prepared_registry.rs',
     'rust/userio-core/src/voice_prepared_registry_tests.rs',
     'rust/userio-core/src/voice_speech_pcm.rs',
+    'rust/userio-core/src/voice_speech_wav.rs',
+    'rust/userio-core/src/voice_speech_wav_tests.rs',
     'rust/userio-core/src/voice_speech_pcm_tests.rs',
 )
 
@@ -1230,6 +1254,8 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/voice_prepared_registry.rs',
     'rust/userio-core/src/voice_prepared_registry_tests.rs',
     'rust/userio-core/src/voice_speech_pcm.rs',
+    'rust/userio-core/src/voice_speech_wav.rs',
+    'rust/userio-core/src/voice_speech_wav_tests.rs',
     'rust/userio-core/src/voice_speech_pcm_tests.rs',
 )
 # These existing sources become mandatory provenance checks only in the
@@ -1252,6 +1278,7 @@ BACKEND_EXISTING_HASH_GATES = {
        if p != NATIVE_SERVER_PACKAGING_MARKER},
     **{p: NATIVE_READ_STORE_MARKER for p in BACKEND_NATIVE_READ_STORE_HASH_PATHS},
     **{p: SMS_NATIVE_PROVIDER_MARKER for p in BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS},
+    **{p: NATIVE_MAX_FACTORY_MARKER for p in BACKEND_NATIVE_MAX_HASH_PATHS},
     'src/universal_userio/channels/vk_personal.py': 'rust/userio-provider-http/src/vk_history.rs',
     'src/universal_userio/voice/agentcall_recording.py': 'rust/userio-core-python/src/archive_track_writer.rs',
     'src/universal_userio/voice/agentcall_incoming_protocol.py': 'src/universal_userio/voice/agentcall_incoming_protocol.py',
@@ -1838,7 +1865,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     # Preserve the current published standalone dispatcher as a pinned input.
     payload, dispatcher_commit = _dispatcher_input()
     sys.path.insert(0, str(ROOT / 'scripts'))
-    from runtime_release import build_manifest, native_core_source, native_server_source, native_read_store_source, native_provider_http_source
+    from runtime_release import build_manifest, native_core_source, native_server_source, native_read_store_source, native_provider_http_source, native_max_source
     # The manifest describes the very same committed tree the archive carries.
     native_core = bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--',
                                                      NATIVE_CORE_PACKAGING_MARKER)))
@@ -1846,6 +1873,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
                                                            NATIVE_SERVER_PACKAGING_MARKER)))
     native_read_store = native_server and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--', NATIVE_READ_STORE_MARKER)))
     native_provider_http = native_server and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--', SMS_NATIVE_PROVIDER_MARKER)))
+    native_max = native_server and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--', NATIVE_MAX_FACTORY_MARKER)))
     manifest = (build_manifest(ROOT, revision=revision, container_native=native_core) if pinned
                 else build_manifest(ROOT, container_native=native_core))
     identity = {key: manifest[key] for key in ('schema_version', 'commit', 'manifest_sha256')}
@@ -1856,7 +1884,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name) and (native_read_store or not native_read_store_source(member.name)) and (native_provider_http or not native_provider_http_source(member.name))):
+            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name) and (native_read_store or not native_read_store_source(member.name)) and (native_provider_http or not native_provider_http_source(member.name)) and (native_max or not native_max_source(member.name))):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
             info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o644
