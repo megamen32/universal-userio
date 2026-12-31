@@ -141,8 +141,11 @@ fn observe_origin_checked_frame(
     }
     let mut request: Value = serde_json::from_slice(body).map_err(|_| Json)?;
     let object = request.as_object_mut().ok_or(Envelope)?;
+    let initialized_notification = object.get("method").and_then(Value::as_str)
+        == Some("notifications/initialized")
+        && object.get("id").map_or(true, Value::is_null);
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-        || object.get("id").map_or(true, Value::is_null)
+        || (object.get("id").map_or(true, Value::is_null) && !initialized_notification)
         || object.get("method").and_then(Value::as_str).is_none()
     {
         return Err(Envelope);
@@ -179,6 +182,9 @@ fn observe_origin_checked_frame(
     let version = meta.and_then(|m| m.get(VERSION));
     let modern = version.and_then(Value::as_str) == Some(MODERN) || headers.version == Some(MODERN);
     if modern {
+        if initialized_notification {
+            return Err(Method);
+        }
         if !headers.content_type.is_some_and(|v| {
             v.split(';')
                 .next()

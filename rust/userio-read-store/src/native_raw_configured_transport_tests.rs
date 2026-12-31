@@ -410,6 +410,89 @@ fn actual_primary_mcp_socket_stored_owner_read_and_scope_refusals() {
 }
 
 #[test]
+fn actual_primary_handshake_and_catalog_are_admitted_and_truthful() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    add_primary_fixture(&path);
+    let auth = "Authorization: Bearer fixture-primary-full\r\n";
+    let req = |method: &str| json!({"jsonrpc":"2.0","id":9,"method":method,"params":{}});
+    let before = fs::read(&path).unwrap();
+    let init = primary_request(&transport, auth, &req("initialize"), true);
+    assert_eq!(init.status, 200);
+    assert_eq!(init.body["result"]["protocolVersion"], "2024-11-05");
+    assert_eq!(
+        init.body["result"]["serverInfo"]["name"],
+        "universal-userio"
+    );
+    assert_eq!(
+        init.body["result"]["capabilities"]["resources"]["subscribe"],
+        false
+    );
+    let ping = primary_request(&transport, auth, &req("ping"), true);
+    assert_eq!(ping.body["result"], json!({}));
+    let ack = primary_request(
+        &transport,
+        auth,
+        &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        true,
+    );
+    assert_eq!(ack.status, 202);
+    assert!(ack.body.is_null());
+    let tools = primary_request(&transport, auth, &req("tools/list"), true);
+    assert_eq!(tools.status, 200);
+    let names = tools.body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"userio.workspace.triage.get"));
+    assert!(names.contains(&"userio.profile_share.list"));
+    assert!(!names.contains(&"userio.messages.send"));
+    assert!(!names.contains(&"userio.channels.read"));
+    let resources = primary_request(&transport, auth, &req("resources/list"), true);
+    assert_eq!(
+        resources.body["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        primary_request(&transport, auth, &req("resources/templates/list"), true).body["result"]
+            ["resourceTemplates"],
+        json!([])
+    );
+    let modern = format!("{auth}MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: server/discover\r\nContent-Type: application/json\r\n");
+    let discovered = primary_request(&transport, &modern, &req("server/discover"), true);
+    assert_eq!(discovered.status, 200);
+    assert_eq!(discovered.body["result"]["resultType"], "complete");
+    assert_eq!(discovered.body["result"]["cacheScope"], "private");
+    let modern_init = modern.replace("Mcp-Method: server/discover", "Mcp-Method: initialize");
+    let refused = primary_request(&transport, &modern_init, &req("initialize"), true);
+    assert_eq!(refused.status, 404);
+    assert_eq!(refused.body["error"]["code"], -32601);
+
+    let service = format!("Authorization: {AUTH}\r\n");
+    let service_list = primary_request(&transport, &service, &req("tools/list"), true);
+    assert_eq!(service_list.body["result"]["tools"], json!([]));
+    let service_init = primary_request(&transport, &service, &req("initialize"), true);
+    assert!(service_init.body["result"]["capabilities"]
+        .get("resources")
+        .is_none());
+    for bad in [
+        "Authorization: Bearer wrong\r\n",
+        "Authorization: Bearer fixture-primary-readonly\r\n",
+    ] {
+        let reply = primary_request(&transport, bad, &req("initialize"), false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn actual_primary_mcp_configured_service_dispatch_retains_exact_owner_scope() {
     let f = Fixture::new();
     let (transport, path) = fixture(&f);

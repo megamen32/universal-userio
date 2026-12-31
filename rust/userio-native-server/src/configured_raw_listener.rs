@@ -87,6 +87,11 @@ fn raw_context_wire_response(reply: Result<Vec<u8>, NativeReadReply>) -> Vec<u8>
 }
 
 fn raw_response_body(reply: Reply, allow_get: bool, typed_wire: Option<Vec<u8>>) -> Vec<u8> {
+    // The exact admitted initialized notification is a one-way legacy
+    // request. Do not invent a JSON response body or run another operation.
+    if reply.status == 202 && reply.body.is_null() && typed_wire.is_none() {
+        return b"HTTP/1.1 202 Accepted\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_vec();
+    }
     let (status, reason, body) = match reply.status {
         200 => (200, "OK", reply.body),
         400 => (400, "Bad Request", reply.body),
@@ -491,6 +496,19 @@ mod tests {
             assert!(text.starts_with("HTTP/1.1 503 Service Unavailable"));
             assert!(!text.contains("foreign"));
         }
+    }
+
+    #[test]
+    fn initialized_notification_response_has_no_body() {
+        let reply = Reply {
+            status: 202,
+            body: serde_json::Value::Null,
+        };
+        let raw = raw_response(reply, false);
+        let text = std::str::from_utf8(&raw).unwrap();
+        assert!(text.starts_with("HTTP/1.1 202 Accepted\r\n"));
+        assert!(text.contains("Content-Length: 0\r\n"));
+        assert!(text.ends_with("\r\n\r\n"));
     }
 
     #[test]

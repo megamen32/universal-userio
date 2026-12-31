@@ -4,7 +4,7 @@ use crate::restricted_route_policy::mcp_read_catalog::LEGACY_DESCRIPTORS;
 use crate::{observe_stored_mcp_refusal, RestrictionRefusalObservation, StoredRestrictionScope};
 use serde_json::{json, Map, Value};
 
-// Additional exact legacy descriptors used only for normalization, not advertisement.
+// Additional exact legacy descriptors. The actual admitted runtime separately selects which can be advertised.
 const EXTRA: &str = r#"[{"name":"userio.workspace.claim_log","description":"Read the durable claim status and attempt log for one inbound event.","inputSchema":{"type":"object","properties":{"event_seq":{"type":"integer","minimum":1}},"required":["event_seq"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"userio.workspace.exclusions.list","description":"List chats excluded from all automatic workspace claims.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"userio.workspace.triage.get","description":"Read this user's importance-triage thresholds.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"userio.workspace.poll","description":"Poll durable inbound events after a user-scoped cursor without marking messages seen.","inputSchema":{"type":"object","properties":{"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"userio.profile_share.list","description":"List grants involving this profile.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"userio.channels.read","description":"Read one user-owned chat or message. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority. Image attachments are returned as MCP image blocks by default (up to 4 images / 4 MiB); set include_images=false to opt out. Audio bytes are not sent: the result states whether a transcript reached the model.","inputSchema":{"type":"object","properties":{"channel":{"type":"string","enum":["mail","telegram","whatsapp","matrix","vk","sms","chatgpt","max","dion"]},"chat_id":{"type":"string"},"message_id":{"type":"string"},"before_id":{"type":"integer","minimum":1,"maximum":2147483647},"history_limit":{"type":"integer","minimum":1,"maximum":100},"ignored_chats":{"type":"array","items":{"type":"string"},"maxItems":100},"include_images":{"type":"boolean","default":true}},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}]"#;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -140,6 +140,31 @@ pub fn normalize_tool_call(
     Ok(normalized)
 }
 
+/// Exact reviewed read descriptor; no principal selection or permission.
+pub fn reviewed_read_tool_descriptor(name: &str) -> Result<Value, ArgumentError> {
+    use ArgumentError::UnsupportedTool;
+    let descriptors: Vec<Value> =
+        serde_json::from_str(LEGACY_DESCRIPTORS).map_err(|_| UnsupportedTool)?;
+    let extra: Vec<Value> = serde_json::from_str(EXTRA).map_err(|_| UnsupportedTool)?;
+    let descriptor = descriptors
+        .iter()
+        .chain(&extra)
+        .find(|d| d.get("name").and_then(Value::as_str) == Some(name))
+        .ok_or(UnsupportedTool)?;
+    if descriptor
+        .pointer("/annotations/readOnlyHint")
+        .and_then(Value::as_bool)
+        != Some(true)
+        || descriptor
+            .pointer("/inputSchema/additionalProperties")
+            .and_then(Value::as_bool)
+            != Some(false)
+    {
+        return Err(UnsupportedTool);
+    }
+    Ok(descriptor.clone())
+}
+
 /// Exact read-only schema normalization independent of principal kind.
 /// Does not perform authorization or a stored-principal restriction check;
 /// actual configured-service callers must first verify their own principal
@@ -163,25 +188,7 @@ pub fn normalize_read_tool_call_arguments(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or(Envelope)?;
-    let descriptors: Vec<Value> =
-        serde_json::from_str(LEGACY_DESCRIPTORS).map_err(|_| UnsupportedTool)?;
-    let extra: Vec<Value> = serde_json::from_str(EXTRA).map_err(|_| UnsupportedTool)?;
-    let descriptor = descriptors
-        .iter()
-        .chain(&extra)
-        .find(|d| d.get("name").and_then(Value::as_str) == Some(name))
-        .ok_or(UnsupportedTool)?;
-    if descriptor
-        .pointer("/annotations/readOnlyHint")
-        .and_then(Value::as_bool)
-        != Some(true)
-        || descriptor
-            .pointer("/inputSchema/additionalProperties")
-            .and_then(Value::as_bool)
-            != Some(false)
-    {
-        return Err(UnsupportedTool);
-    }
+    let descriptor = reviewed_read_tool_descriptor(name)?;
     let schema = &descriptor["inputSchema"];
     let properties = schema
         .get("properties")

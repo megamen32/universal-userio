@@ -37,6 +37,8 @@ use userio_core::{
 #[path = "primary_mcp_principal.rs"]
 mod principal;
 use principal::PrimaryPrincipalPair;
+#[path = "primary_mcp_runtime_methods.rs"]
+mod runtime_methods;
 
 const MODERN: &str = "2026-07-28";
 
@@ -658,6 +660,12 @@ impl NativeReadRuntimeHandle {
             received.body(),
         )
         .map_err(|_| invalid_frame())?;
+        if let Some(reply) = runtime_methods::maybe_runtime_reply(store, &pair, &request)? {
+            if !inbound.proves_no_inbound_match_for(policy) {
+                return Err(unavailable());
+            }
+            return Ok(reply);
+        }
         let tool = PrimaryReadTool::select(&request)?;
         if !pair.accepts_tool(tool) {
             return Err(forbidden());
