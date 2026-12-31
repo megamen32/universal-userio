@@ -162,3 +162,7 @@ impl ObservedConfiguredSmsDefault<'_, '_> {
 #[cfg(test)]
 #[path = "configured_sms_enrollment_observation_tests.rs"]
 mod tests;
+
+#[cfg(feature = "sms-native-provider-config")]
+#[path = "configured_sms_provider_config.rs"]
+mod provider_config;

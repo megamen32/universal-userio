@@ -351,7 +351,7 @@ mod tests {
         let got = client.read_native_history(&cursor, None).unwrap();
         assert_eq!(got.selected_count(), 0);
         assert!(!got.reconciliation());
-        assert_eq!(seen.borrow().as_slice(), &[("https://gateway.invalid/prefix/v1/history?after_id=22&snapshot_id=0&limit=100&pending_ids=21%2C22".into(), Duration::from_secs(65), "application/json".into(), true)]);
+        assert_eq!(seen.borrow().as_slice(), &[("https://gateway.invalid/prefix/v1/history?after_id=22&snapshot_id=0&limit=100&pending_ids=21%2C22".to_owned(), Duration::from_secs(65), "application/json".into(), true)]);
     }
 
     #[test]

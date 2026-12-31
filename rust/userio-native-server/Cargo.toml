@@ -7,6 +7,8 @@ publish = false
 [workspace]
 
 [features]
+semantic-provider-endpoint = ["userio-read-store/semantic-provider-endpoint"]
+sms-native-provider-config = ["userio-read-store/sms-native-provider-config"]
 sms-native-history-provider = ["dep:userio-provider-http", "dep:subtle"]
 configured-metadata-transport = ["userio-read-store/raw-http-transport"]
 

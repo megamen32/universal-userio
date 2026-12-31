@@ -27,3 +27,13 @@ def test_exact_legacy_owner_selection_and_considered_marker():
     assert con.execute(sql,("fictional-owner",)).fetchone()==("fictional-owner","fictional-owner","sms","sms",1,1,1,1)
     assert "owner.current_identity(store)" in source and "observe_earliest_bootstrap(store)" in source
     assert "USERIO_SMS_USER_ID" in source and "ExistingInboundScope" not in source
+
+def test_same_store_private_primary_process_gateway_config_source_only():
+    source=(ROOT/"rust/userio-read-store/src/configured_sms_provider_config.rs").read_text()
+    assert "impl<'owner, 'store> ObservedConfiguredSmsDefault" in source
+    assert source.count("self.recheck()") >= 2
+    assert 'select("USERIO_SMS_GATEWAY_URL")' in source and 'select("USERIO_SMS_GATEWAY_TOKEN")' in source
+    assert "same_config(&config, &reselected)" in source
+    assert "ct_eq" in source and ".checked()" in source
+    assert "ExistingInboundScope" not in source and "SmsInboundHttpClient" not in source
+    assert "from_existing_config(" not in source
