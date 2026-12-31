@@ -772,6 +772,11 @@ impl NativeReadRuntimeHandle {
                 return Ok(NativeReadReply{status:403,body:json!({"error":"read_capability_disabled"})}.into());
             }
             let query=parsed.query_pairs();
+            if query.iter().find(|(k,v)|*k=="scope"&&!v.is_empty()).map(|(_,v)|*v)==Some("message"){
+                let body=super::configured_search_admission::direct_exact_http_message_search(self.service.store(),&self.search_text_coverage_cache,owner,
+                    VerifiedCapabilityMask{read:capabilities.read,send:capabilities.send,download:capabilities.download},&query)?;
+                return Ok(NativeReadReply{status:200,body}.into());
+            }
             let opts=match crate::conversation_search_exact::parse_options(&query){
                 Ok(opts)=>opts,
                 Err(error)=>{let (status,error)=error.reply();return Ok(NativeReadReply{status,body:json!({"error":error})}.into());}

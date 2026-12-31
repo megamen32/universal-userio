@@ -277,6 +277,25 @@ pub(crate) fn prepare_text_message_search<'a, 'r>(
     })
 }
 
+/// Actual direct HTTP message option subset after its retained owner/read
+/// admission. Its query syntax/defaults are not the MCP argument grammar.
+pub(crate) fn prepare_rest_message_search<'a,'r>(
+    fact:VerifiedSearchQuery<'a,'r>, query:&'r[(&'r str,&'r str)],
+)->Result<(PreparedTextMessageSearch<'a,'r>,bool),SearchRequestError>{
+    use SearchRequestError::*;
+    if fact.decoded_query!=query{return Err(Denied);}
+    if !fact.read{return Err(ReadDisabled);}
+    let syntax=parse_search_syntax(query)?;
+    if syntax.scope!="message"||!matches!(syntax.mode,"text"|"hybrid"){
+        return Err(UnsupportedScopeOrMode);
+    }
+    let hybrid=syntax.mode=="hybrid";
+    let text=syntax.text;
+    let match_type=syntax.match_type;
+    let (source,account_ref,conversation_ids,limit,offset)=supported_message_parts(syntax)?;
+    Ok((PreparedTextMessageSearch{owner:fact.owner,text,source,account_ref,conversation_ids,limit,offset,match_type},hybrid))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SemanticMessageMode {
     Semantic,

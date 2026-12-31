@@ -51,7 +51,7 @@ pub(crate) fn parse_options<'a>(
     let get = |key, default: &'a str| {
         pairs
             .iter()
-            .find(|(k, _)| *k == key)
+            .find(|(k, v)| *k == key && !v.is_empty())
             .map(|(_, v)| *v)
             .unwrap_or(default)
     };

@@ -359,6 +359,27 @@ pub(crate) fn primary_exact_page(
     })
 }
 
+/// Actual direct HTTP caller has independently verified the same-store
+/// owner and exact ordered GET query. Reuse the combined exact page, never
+/// infer MCP admission from HTTP or expose unproven attachment candidates.
+pub(crate) fn direct_exact_page(
+    store:&ReadStore,
+    prepared:&crate::search_request_params::PreparedTextMessageSearch<'_,'_>,
+    capabilities:crate::verified_read_admission::VerifiedCapabilityMask,
+)->Result<Vec<Value>,()>{
+    if !capabilities.read||!capabilities.download{return Err(());}
+    let fact=VerifiedAttachmentRead{
+        owner:prepared.owner,scope:crate::search_exact_page::ExactTextScope{
+            source:prepared.source.as_deref(),account_ref:prepared.account_ref,
+            conversation_ids:prepared.conversation_ids.as_deref(),
+        },capabilities,query:prepared.text,offset:prepared.offset,limit:i64::from(prepared.limit),
+    };
+    let page=store.complete_private_combined_exact_page(&fact).map_err(|_|())?;
+    if !page.matches(store,&fact)||page.offset()!=prepared.offset||page.limit()!=i64::from(prepared.limit){return Err(());}
+    let super::CombinedPageOutcome::Complete{results,..}=page.outcome()else{return Err(());};
+    Ok(results.clone())
+}
+
 #[cfg(test)]
 #[path = "search_combined_mcp_request_tests.rs"]
 mod tests;

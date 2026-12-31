@@ -338,6 +338,59 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
     )
 }
 
+/// Direct REST message envelope from the actual retained read proof and
+/// cache. No MCP envelope, provider claim or caller-supplied coverage.
+pub(in crate::read_process_startup::trusted_composition) fn direct_exact_http_message_search(
+    store:&ReadStore,cache:&std::cell::RefCell<TextCoverageCache>,
+    owner:&crate::AdmittedOwner<'_>,capabilities:crate::verified_read_admission::VerifiedCapabilityMask,
+    query:&[(&str,&str)],
+)->Result<serde_json::Value,NativeReadReply>{
+    use crate::{search_coverage_projection::{project_search_coverage,TextCoverageFacts},search_request_params::{prepare_rest_message_search,VerifiedSearchQuery,SearchMatchType},
+        search_exact_page::ExactTextScope,workspace_chat_policy::ReadCapabilityFact};
+    use userio_core::{search_normalized_terms::prepare_normalized_query,search_raw_normalize::normalize_search_text};
+    let (prepared,hybrid)=prepare_rest_message_search(VerifiedSearchQuery{owner,read:capabilities.read,decoded_query:query},query)
+        .map_err(|error|{let (status,error)=error.response();NativeReadReply{status,body:serde_json::json!({"error":error})}})?;
+    let recheck=|db:&rusqlite::Connection|{
+        let actual=crate::owner_read_router::observed_direct_capabilities(db,owner.user_id()).map_err(|_|unavailable())?;
+        if !actual.read()||actual.download()!=capabilities.download{return Err(unavailable());}
+        let saved=read_saved_owner_fields(store,owner.user_id())?;
+        if effective_identity(&saved,&select_current_process_defaults()?)?.is_some(){return Err(unavailable());}
+        Ok(())
+    };
+    let initial=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+    recheck(&initial)?;
+    initial.commit().map_err(|_|unavailable())?;
+    let normalized=normalize_search_text(prepared.text);
+    let terms=prepare_normalized_query(&normalized).map_err(|_|unavailable())?;
+    let mut results=if let Some(terms)=terms.as_ref(){
+        if terms.requires_unindexed()||prepared.match_type==SearchMatchType::Fuzzy{return Err(unavailable());}
+        if capabilities.download {
+            crate::search_attachment_exact::combined_final::mcp_request::direct_exact_page(store,&prepared,capabilities).map_err(|_|unavailable())?
+        }else{
+            store.exact_search_text_page(owner,ExactTextScope{source:prepared.source.as_deref(),account_ref:prepared.account_ref,
+                conversation_ids:prepared.conversation_ids.as_deref()},prepared.text,i64::from(prepared.limit),prepared.offset,"https://msg.bezrabotnyi.com").map_err(|_|unavailable())?
+        }
+    }else{Vec::new()};
+    if terms.is_some()&&prepared.match_type==SearchMatchType::All&&results.len()!=usize::from(prepared.limit){return Err(unavailable());}
+    let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+    recheck(&snapshot)?;
+    for item in &mut results{
+        let id=item.get("conversation_id").and_then(serde_json::Value::as_str).ok_or_else(unavailable)?;
+        let policy=ReadStore::workspace_policy_for_conversation_id_in_snapshot(owner,id,ReadCapabilityFact::Enabled,&snapshot).map_err(|_|unavailable())?;
+        crate::search_private_entry::attach_search_analysis_policy(item,policy).map_err(|_|unavailable())?;
+    }
+    let mut cache=cache.try_borrow_mut().map_err(|_|unavailable())?;
+    let mut pending=cache.observe_admitted_text_in_snapshot(store,owner,&snapshot,None,std::time::Instant::now())?;
+    let coverage=project_search_coverage(owner,CoverageConfiguration::NotConfigured,prepared.conversation_ids.as_deref().unwrap_or(&[]),
+        Some(&TextCoverageFacts{owner:owner.user_id(),fingerprint:None,messages:pending.counts.messages,conversations:pending.counts.conversations,age:pending.age}),
+        None,None).map_err(|_|unavailable())?;
+    recheck(&snapshot)?;
+    snapshot.commit().map_err(|_|unavailable())?;
+    cache.publish_text(&mut pending);
+    let semantic=if terms.is_none(){serde_json::json!({"available":false})}else{serde_json::json!({"available":false,"reason":if hybrid{"not_configured"}else{"not_requested"}})};
+    Ok(serde_json::json!({"results":results,"scope":"message","coverage":coverage,"semantic":semantic,"mode_used":if terms.is_some(){"text"}else{"none"}}))
+}
+
 #[path = "search_retained_exact_handler.rs"]
 mod retained_exact_handler;
 
