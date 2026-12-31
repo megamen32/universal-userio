@@ -1,0 +1,16 @@
+[
+  {"previous":null,"initial":[30,10],"pages":[],"elapsed":[],"requests":[],"ordered_positions":[1,0],"candidate_cursor":30,"reached":true},
+  {"previous":100,"initial":[],"pages":[],"elapsed":[],"requests":[],"ordered_positions":[],"candidate_cursor":null,"reached":true},
+  {"previous":100,"initial":[100,102],"pages":[],"elapsed":[],"requests":[],"ordered_positions":[0,1],"candidate_cursor":102,"reached":true},
+  {"previous":100,"initial":[300,200],"pages":[[100,150]],"elapsed":[1.0],"requests":[[199,100]],"ordered_positions":[2,3,1,0],"candidate_cursor":300,"reached":true},
+  {"previous":100,"initial":[300,200],"pages":[[]],"elapsed":[1.0],"requests":[[199,100]],"ordered_positions":[1,0],"candidate_cursor":300,"reached":true},
+  {"previous":100,"initial":[300,200],"pages":[],"elapsed":[25.1],"requests":[],"ordered_positions":[1,0],"candidate_cursor":null,"reached":false},
+  {"previous":100,"initial":[300,200],"pages":[[100]],"elapsed":[25.0],"requests":[[199,100]],"ordered_positions":[2,1,0],"candidate_cursor":300,"reached":true},
+  {"previous":100,"initial":[1000],"pages":[[900],[800],[700],[600],[500],[400],[100]],"elapsed":[1,2,3,4,5,6,7],"requests":[[999,100],[899,100],[799,100],[699,100],[599,100],[499,100],[399,100]],"ordered_positions":[7,6,5,4,3,2,1,0],"candidate_cursor":null,"reached":false},
+  {"previous":100,"initial":[1000],"pages":[[900],[800],[700],[600],[500],[100]],"elapsed":[1,2,3,4,5,6],"requests":[[999,100],[899,100],[799,100],[699,100],[599,100],[499,100]],"ordered_positions":[6,5,4,3,2,1,0],"candidate_cursor":1000,"reached":true},
+  {"previous":100,"initial":[1000],"pages":[[900],[800],[700],[600],[500],[400],[]],"elapsed":[1,2,3,4,5,6,7],"requests":[[999,100],[899,100],[799,100],[699,100],[599,100],[499,100],[399,100]],"ordered_positions":[6,5,4,3,2,1,0],"candidate_cursor":1000,"reached":true},
+  {"previous":0,"initial":[50,50],"pages":[[50,0]],"elapsed":[1.0],"requests":[[49,100]],"ordered_positions":[3,0,1,2],"candidate_cursor":50,"reached":true},
+  {"previous":0,"initial":[-1,-5],"pages":[],"elapsed":[],"requests":[],"ordered_positions":[1,0],"candidate_cursor":0,"reached":true},
+  {"previous":null,"initial":[],"pages":[],"elapsed":[],"requests":[],"ordered_positions":[],"candidate_cursor":null,"reached":true},
+  {"previous":0,"initial":[10],"pages":[[5]],"elapsed":[1.0,26.0],"requests":[[9,100]],"ordered_positions":[1,0],"candidate_cursor":null,"reached":false}
+]
