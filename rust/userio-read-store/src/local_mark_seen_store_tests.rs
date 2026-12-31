@@ -139,7 +139,7 @@ fn duplicate_untrusted_rows_are_refused_before_any_mutation() {
 fn actual_primary_mark_seen_uses_exact_owner_read_capability_not_send() {
     let setup = || {
         let db = fixture();
-        db.execute_batch("CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+        db.execute_batch("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL); INSERT INTO users VALUES('owner-a','fixture','owner'),('owner-b','foreign','user'); CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
             CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
             INSERT INTO user_preferences VALUES('owner-a','capability:send','0',1);").unwrap();
         for (id, bearer, owner, scope) in [
@@ -164,6 +164,23 @@ fn actual_primary_mark_seen_uses_exact_owner_read_capability_not_send() {
         .unwrap();
     let mut writer = setup();
     let args = serde_json::json!({"source":"telegram","message_id":"ordinary"});
+    writer
+        .execute_batch("INSERT INTO user_preferences VALUES('owner-a','capability:read','0',1)")
+        .unwrap();
+    assert!(apply_primary_stored_mark_seen(
+        &mut writer,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &args,
+        || 10.
+    )
+    .is_err());
+    assert_eq!(state(&writer, "owner-a", "telegram", "ordinary"), None);
+    writer
+        .execute_batch("UPDATE user_preferences SET value='1' WHERE key='capability:read'")
+        .unwrap();
+
     assert!(
         apply_primary_stored_mark_seen(&mut writer, "synthetic-ro", &ro, &ro, &args, || 10.)
             .is_err()
