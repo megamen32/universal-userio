@@ -1,0 +1,163 @@
+{
+  "rows": [
+    [
+      "fixture-old",
+      "fictional-other-owner",
+      "Old",
+      1.0,
+      2.0,
+      3.0,
+      "personal",
+      "access",
+      null,
+      "not-json-for-irrelevant-scope"
+    ],
+    [
+      "fixture-messenger-named",
+      "fictional-other-owner",
+      "Messenger",
+      2.0,
+      null,
+      null,
+      "personal",
+      "access",
+      "messenger_actions",
+      "[\"telegram:fixture\"]"
+    ],
+    [
+      "fixture-scoped-named",
+      "fictional-other-owner",
+      "Scoped",
+      3.0,
+      null,
+      null,
+      "personal",
+      "access",
+      "scoped_messenger",
+      "[{\"account_ref\":\"telegram:fixture\",\"rights\":[\"read\"]}]"
+    ],
+    [
+      "fixture-legacy-named",
+      "fictional-other-owner",
+      "Legacy",
+      4.0,
+      null,
+      null,
+      "personal",
+      "access",
+      "telegram_admin",
+      "[]"
+    ],
+    [
+      "fixture-unnamed",
+      "fictional-other-owner",
+      "",
+      5.0,
+      null,
+      null,
+      "personal",
+      "access",
+      null,
+      null
+    ],
+    [
+      "fixture-oauth-named",
+      "fictional-other-owner",
+      "OAuth",
+      6.0,
+      null,
+      null,
+      "oauth",
+      "access",
+      "userio",
+      null
+    ],
+    [
+      "fixture-foreign-named",
+      "fictional-configured-owner",
+      "Foreign",
+      7.0,
+      null,
+      null,
+      "personal",
+      "access",
+      "full_access",
+      null
+    ],
+    [
+      "fixture-no-refs",
+      "fictional-other-owner",
+      "Missing refs",
+      8.0,
+      null,
+      null,
+      "personal",
+      "access",
+      "messenger_actions",
+      null
+    ]
+  ],
+  "expected": {
+    "tokens": [
+      {
+        "id": "fixture-no-refs",
+        "name": "Missing refs",
+        "created_at": 8.0,
+        "revoked_at": null,
+        "expires_at": null,
+        "scope": "messenger_actions",
+        "grants": null,
+        "account_refs": []
+      },
+      {
+        "id": "fixture-legacy-named",
+        "name": "Legacy",
+        "created_at": 4.0,
+        "revoked_at": null,
+        "expires_at": null,
+        "scope": "telegram_admin",
+        "grants": null,
+        "account_refs": []
+      },
+      {
+        "id": "fixture-scoped-named",
+        "name": "Scoped",
+        "created_at": 3.0,
+        "revoked_at": null,
+        "expires_at": null,
+        "scope": "scoped_messenger",
+        "grants": [
+          {
+            "account_ref": "telegram:fixture",
+            "rights": [
+              "read"
+            ]
+          }
+        ],
+        "account_refs": null
+      },
+      {
+        "id": "fixture-messenger-named",
+        "name": "Messenger",
+        "created_at": 2.0,
+        "revoked_at": null,
+        "expires_at": null,
+        "scope": "messenger_actions",
+        "grants": null,
+        "account_refs": [
+          "telegram:fixture"
+        ]
+      },
+      {
+        "id": "fixture-old",
+        "name": "Old",
+        "created_at": 1.0,
+        "revoked_at": 2.0,
+        "expires_at": 3.0,
+        "scope": "full_access",
+        "grants": null,
+        "account_refs": null
+      }
+    ]
+  }
+}

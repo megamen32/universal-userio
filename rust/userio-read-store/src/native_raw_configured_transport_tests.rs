@@ -148,3 +148,6 @@ mod diagnostic;
 
 #[path = "native_raw_configured_transport_tests/source_upload_status.rs"]
 mod source_upload_status;
+
+#[path = "native_raw_configured_transport_tests/personal_tokens.rs"]
+mod personal_tokens;
