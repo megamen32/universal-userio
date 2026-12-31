@@ -182,6 +182,31 @@ impl NativeReadReply {
             _ => None,
         }
     }
+
+    /// Serialize only the three known exact legacy boolean preference
+    /// envelopes. The already-dispatched values are display-only and never
+    /// provide authorization. Unknown paths/extra fields refuse projection.
+    pub fn boolean_preference_wire_body(&self, path: &str) -> Option<Vec<u8>> {
+        use crate::verified_raw_read::private_read_response_parts::{
+            preference_parts, ReadResponseProjection,
+        };
+        let key = match path {
+            "/v1/preferences/reading" => "auto_read",
+            "/v1/preferences/ai" => "paused",
+            "/v1/preferences/send" => "send_enabled",
+            _ => return None,
+        };
+        match preference_parts(
+            key,
+            OwnerGetReply::Handled {
+                status: self.status,
+                body: self.body.clone(),
+            },
+        ) {
+            ReadResponseProjection::Response(parts) => Some(parts.body),
+            _ => None,
+        }
+    }
 }
 
 impl NativeReadRuntimeHandle {

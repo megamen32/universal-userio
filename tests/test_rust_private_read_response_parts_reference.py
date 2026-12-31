@@ -71,3 +71,16 @@ def test_private_transport_projection_does_not_supply_authority_or_cookie():
     assert "ReadResponseProjection::NoResponseProjected" in source
     assert "Set-Cookie" not in source and "pub fn " not in source
     assert "object.len() != 1" in source
+
+
+def test_actual_raw_boolean_preferences_use_existing_finite_display_encoder():
+    listener=(ROOT / "rust/userio-native-server/src/configured_raw_listener.rs").read_text()
+    serve=listener.split("fn serve_one",1)[1].split("pub(super) fn run",1)[0]
+    for path in ("/v1/preferences/reading","/v1/preferences/ai","/v1/preferences/send"):
+        assert f'"{path}"' in serve
+    assert "raw_boolean_preference_response(reply, path)" in serve
+    assert "serve_dispatch_received(request)" in serve
+    assert "boolean_preference_wire_body(" in listener
+    assert "Cache-Control: no-store" in listener and "X-Content-Type-Options: nosniff" in listener
+    typed=(ROOT / "rust/userio-read-store/src/read_trusted_startup_composition.rs").read_text()
+    assert "preference_parts(" in typed

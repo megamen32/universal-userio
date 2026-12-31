@@ -35,6 +35,10 @@ fn raw_capability_preferences_response(reply: NativeReadReply) -> Vec<u8> {
     raw_typed_metadata_success(reply, |reply| reply.capability_preferences_wire_body())
 }
 
+fn raw_boolean_preference_response(reply: NativeReadReply, path: &str) -> Vec<u8> {
+    raw_typed_metadata_success(reply, |reply| reply.boolean_preference_wire_body(path))
+}
+
 fn raw_typed_metadata_success(
     reply: NativeReadReply,
     encode: impl FnOnce(&NativeReadReply) -> Option<Vec<u8>>,
@@ -150,13 +154,24 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
                     });
                 let is_capability_preferences_get = request.method() == "GET"
                     && request.raw_target() == "/v1/preferences/capabilities";
+                // Retain only the fixed literal target before consuming the
+                // actual authenticated request. No caller-selected output key.
+                let boolean_preference_path = match (request.method(), request.raw_target()) {
+                    ("GET", "/v1/preferences/reading") => Some("/v1/preferences/reading"),
+                    ("GET", "/v1/preferences/ai") => Some("/v1/preferences/ai"),
+                    ("GET", "/v1/preferences/send") => Some("/v1/preferences/send"),
+                    _ => None,
+                };
                 match runtime.serve_dispatch_received(request) {
                     Some(reply) if is_runtime_get => raw_runtime_response(reply),
                     Some(reply) if is_analysis_policy_get => raw_analysis_policy_response(reply),
                     Some(reply) if is_capability_preferences_get => {
                         raw_capability_preferences_response(reply)
                     }
-                    Some(reply) => raw_response(reply_from_read(reply), allow_get),
+                    Some(reply) => match boolean_preference_path {
+                        Some(path) => raw_boolean_preference_response(reply, path),
+                        None => raw_response(reply_from_read(reply), allow_get),
+                    },
                     None => raw_response(fallback, allow_get),
                 }
             }
@@ -411,6 +426,71 @@ mod tests {
             false,
         );
         assert_eq!(raw_context_wire_response(Err(denied)), generic);
+    }
+
+    #[test]
+    fn actual_boolean_preference_wire_preserves_exact_existing_display_only_body() {
+        for (path, key) in [
+            ("/v1/preferences/reading", "auto_read"),
+            ("/v1/preferences/ai", "paused"),
+            ("/v1/preferences/send", "send_enabled"),
+        ] {
+            for value in [true, false] {
+                let mut object = serde_json::Map::new();
+                object.insert(key.to_owned(), serde_json::json!(value));
+                let response = raw_boolean_preference_response(
+                    NativeReadReply {
+                        status: 200,
+                        body: serde_json::Value::Object(object),
+                    },
+                    path,
+                );
+                let text = std::str::from_utf8(&response).unwrap();
+                let (head, body) = text.split_once("\r\n\r\n").unwrap();
+                assert!(head.starts_with("HTTP/1.1 200 OK"));
+                assert!(head.contains("\r\nContent-Type: application/json; charset=utf-8"));
+                assert!(head.contains("\r\nCache-Control: no-store"));
+                assert!(head.contains("\r\nX-Content-Type-Options: nosniff"));
+                assert!(head.contains(&format!("\r\nContent-Length: {}", body.len())));
+                assert_eq!(body, format!("{{\"{key}\": {value}}}"));
+            }
+        }
+        let denied = NativeReadReply {
+            status: 403,
+            body: serde_json::json!({"error":"forbidden"}),
+        };
+        let generic = raw_response(
+            Reply {
+                status: 403,
+                body: denied.body.clone(),
+            },
+            false,
+        );
+        assert_eq!(
+            raw_boolean_preference_response(denied, "/v1/preferences/reading"),
+            generic
+        );
+        for (path, body) in [
+            (
+                "/v1/preferences/reading",
+                serde_json::json!({"auto_read":true,"foreign":"fictional"}),
+            ),
+            ("/v1/preferences/ai", serde_json::json!({"auto_read":true})),
+            (
+                "/v1/preferences/send",
+                serde_json::json!({"send_enabled":"foreign"}),
+            ),
+            (
+                "/v1/preferences/unknown",
+                serde_json::json!({"auto_read":true}),
+            ),
+        ] {
+            let response =
+                raw_boolean_preference_response(NativeReadReply { status: 200, body }, path);
+            let text = std::str::from_utf8(&response).unwrap();
+            assert!(text.starts_with("HTTP/1.1 503 Service Unavailable"));
+            assert!(!text.contains("foreign"));
+        }
     }
 
     #[test]
