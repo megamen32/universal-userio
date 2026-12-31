@@ -77,7 +77,10 @@ def _scoped_conversation(store, principal, source, *, chat_id=None, message_id=N
     if not source_matches:
         raise KeyError('chat_not_found')
     require_visible(principal, conversation['id'])
-    access = grant_for(principal, conversation['account_ref'], str(conversation['id']))
+    # A principal without explicit grants retains the legacy unrestricted read
+    # path; hidden_chats remains enforced above. Explicit grants never use it.
+    access = 'read_only' if principal.messenger_grants is None else grant_for(
+        principal, conversation['account_ref'], str(conversation['id']))
     if access is None:
         raise PermissionError('chat_or_account_outside_token_scope')
     return conversation, access
@@ -283,8 +286,18 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
                 })
         if query:
             scoped.sort(key=lambda row:float(row.get('score') or row.get('received_at') or 0),reverse=True)
-            return {'ok':True,'scope':arguments.get('scope') or 'conversation',
-                    'results':scoped[:limit],'limit':limit}
+            visible = scoped[:limit]
+            result = {'ok':True,'scope':arguments.get('scope') or 'conversation',
+                      'results':visible,'limit':limit}
+            if result['scope'] == 'conversation':
+                result['chats'] = [{
+                    **row,
+                    'channel': row.get('source') or row.get('channel'),
+                    'title': row.get('display_name') or row.get('identity_id') or row.get('sender'),
+                    'last_message_snippet': row.get('preview') or row.get('last_message_snippet'),
+                    'unread': row.get('unread_count', row.get('unread', 0)),
+                } for row in visible]
+            return result
         scoped.sort(key=lambda row:row.pop('_sort_at',0),reverse=True)
         return {'ok':True,'chats':scoped[:limit]}
 
@@ -346,12 +359,18 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
     if name == 'userio.channels.read':
         ignored = scoped_ignored_chats(store, principal, arguments)
         adapter = channels.adapter(channel)
+        history_limit = arguments.get('history_limit')
+        if history_limit is not None:
+            if type(history_limit) is not int or not 1 <= history_limit <= 100:
+                raise ValueError('history_limit must be between 1 and 100')
         if channel == 'telegram':
             result = adapter.read(chat_id=arguments.get('chat_id'), message_id=arguments.get('message_id'),
-                before_id=arguments.get('before_id'), history_limit=arguments.get('history_limit',50))
+                before_id=arguments.get('before_id'), history_limit=history_limit or 50)
         else:
             result = adapter.read(chat_id=arguments.get('chat_id'), message_id=arguments.get('message_id'))
         record = result.get('chat') or result.get('message') or {}
+        if history_limit is not None and 'chat' in result and channel != 'telegram':
+            result['chat']['messages'] = result['chat'].get('messages', [])[-history_limit:]
         if str(record.get('conversation_id') or record.get('id') or '') in ignored:
             raise KeyError('chat_not_found')
         from .mcp_surface import UserIOMcpSurface
