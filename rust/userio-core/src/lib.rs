@@ -85,6 +85,8 @@ mod telegram_event_date;
 mod telegram_event_message_metadata;
 mod telegram_event_observations;
 mod telegram_source_readback;
+// Narrow response-only observation; the private configured transport owns scope.
+pub use telegram_source_readback::{observe_registered_telegram_capability, RegisteredTelegramCapabilityObservation};
 mod telegram_replay_version;
 mod telegram_replay_readback;
 mod telegram_replay_prior;

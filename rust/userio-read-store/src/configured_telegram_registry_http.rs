@@ -1,16 +1,22 @@
-//! Dormant exact configured Telegram HTTP constructor. The documented fixed
-//! registry source, current same-store owner/account/read evidence, unique
-//! HTTP entry and protected token custody must all exist; there is no route,
-//! connector authority, transport, getter, request or admission.
+//! Exact configured Telegram registry capability GET. The fixed registry
+//! source, current same-store owner/account/read evidence, unique HTTP entry
+//! and protected one-request token custody must all exist. This observation
+//! is private; no history query, grant, route or dispatch is activated.
 use super::super::{snapshot::SelectionError, RegistryEntryError};
 use super::{OpaqueRegistryToken, RetainedRegistryEntry, TokenCustodyError};
+use userio_core::{
+    observe_registered_telegram_capability, RegisteredTelegramCapabilityObservation,
+};
+#[path = "telegram_registry_capability_transport.rs"]
+mod capability_transport;
+use capability_transport::{read_capability_once, FixedCapabilityGet};
 
 #[path = "../../userio-core/src/registry_http_endpoint_shape.rs"]
 mod endpoint_shape;
 use endpoint_shape::registry_endpoint_shape;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum HttpConstructorError {
+pub(in super::super) enum HttpConstructorError {
     Custody(TokenCustodyError),
     InvalidEndpoint,
 }
@@ -67,6 +73,76 @@ impl<'account, 'store, 'owner, 'snapshot>
             _base_endpoint: base_endpoint,
             _max_bytes: selected.max_bytes,
             _max_index: selected.max_index,
+        })
+    }
+}
+
+/// A declaration from one exact retained registry entry and one completed
+/// capability GET, not a history grant. Do not retain token or endpoint.
+pub(in super::super) struct ObservedHistoryCapability<'entry, 'account, 'store, 'owner, 'snapshot> {
+    entry: &'entry RetainedRegistryEntry<'account, 'store, 'owner, 'snapshot>,
+    observation: RegisteredTelegramCapabilityObservation,
+}
+impl ObservedHistoryCapability<'_, '_, '_, '_, '_> {
+    pub(in super::super) fn current_observation(
+        &self,
+    ) -> Result<RegisteredTelegramCapabilityObservation, HttpConstructorError> {
+        self.entry
+            .recheck_same_entry(self.entry.account, self.entry.snapshot)
+            .map_err(|error| HttpConstructorError::Custody(TokenCustodyError::Entry(error)))?;
+        Ok(self.observation)
+    }
+}
+
+fn read_native_capability_get(
+    token: &str,
+    request: FixedCapabilityGet,
+) -> RegisteredTelegramCapabilityObservation {
+    // Fresh pinned configured endpoint, no redirects and no repeated GET on
+    // unknown transport failure. No generic path, body or credentials output.
+    let agent = ureq::AgentBuilder::new()
+        .timeout(request.timeout)
+        .redirects(0)
+        .build();
+    match agent
+        .request(request.method, &request.url)
+        .set("Content-Type", request.content_type)
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+    {
+        Ok(response) => {
+            observe_registered_telegram_capability(response.status(), response.into_reader())
+        }
+        Err(ureq::Error::Status(status, _)) => {
+            observe_registered_telegram_capability(status, std::io::empty())
+        }
+        Err(ureq::Error::Transport(_)) => RegisteredTelegramCapabilityObservation::Unavailable,
+    }
+}
+
+impl<'account, 'store, 'owner, 'snapshot>
+    RetainedRegistryEntry<'account, 'store, 'owner, 'snapshot>
+{
+    /// Acquire protected token per request, then perform only the exact
+    /// configured registry capability GET while the owner/account read proof
+    /// remains current. A failed or stale observation cannot grant access.
+    pub(in super::super) fn observe_current_history_capability<'entry>(
+        &'entry self,
+    ) -> Result<
+        ObservedHistoryCapability<'entry, 'account, 'store, 'owner, 'snapshot>,
+        HttpConstructorError,
+    > {
+        let config = self.prepare_fixed_http_config()?;
+        let current = || {
+            self.recheck_same_entry(self.account, self.snapshot)
+                .map_err(|error| HttpConstructorError::Custody(TokenCustodyError::Entry(error)))
+        };
+        let observation = read_capability_once(config._base_endpoint, current, |request| {
+            read_native_capability_get(&config._token._value, request)
+        })?;
+        Ok(ObservedHistoryCapability {
+            entry: self,
+            observation,
         })
     }
 }

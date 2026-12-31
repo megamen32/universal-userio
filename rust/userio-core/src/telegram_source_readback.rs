@@ -146,6 +146,33 @@ fn structural_refusal(target: &Target<'_>, page: &Value) -> Option<Refusal> {
 #[path = "telegram_registry_response.rs"]
 pub(crate) mod registry_response;
 
+/// Fixed provider response observation only, never a connector handle,
+/// authorization proof, permission to read history, or dispatch receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegisteredTelegramCapabilityObservation {
+    HistoryPageAdvertised(bool),
+    Forbidden,
+    Unavailable,
+}
+
+/// Consume exactly the existing registry capability GET response using its
+/// existing bounded decoder. The configured provider owner retains custody.
+pub fn observe_registered_telegram_capability(
+    status: u16,
+    body: impl std::io::Read,
+) -> RegisteredTelegramCapabilityObservation {
+    use registry_response::reader::{consume_response, FixedOperation, ResponseObservation};
+    match consume_response(FixedOperation::Capabilities, status, body) {
+        ResponseObservation::Capabilities { history_page } => {
+            RegisteredTelegramCapabilityObservation::HistoryPageAdvertised(history_page)
+        }
+        ResponseObservation::Refusal {
+            code: "forbidden", ..
+        } => RegisteredTelegramCapabilityObservation::Forbidden,
+        _ => RegisteredTelegramCapabilityObservation::Unavailable,
+    }
+}
+
 #[path = "telegram_source_request_bound.rs"]
 pub(crate) mod request_bound;
 
