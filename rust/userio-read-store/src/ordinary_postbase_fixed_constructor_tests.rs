@@ -165,3 +165,36 @@ fn actual_legacy_secretary_rows_rebuild_inside_pending_postbase_and_rollback() {
     assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);
     assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_secretary_jobs') WHERE name='parent_job_id')",[],|r|r.get::<_,bool>(0)).unwrap());
 }
+
+
+#[test]
+fn actual_pending_constructor_writes_workspace_event_marker_and_queue_time_only_after_prior_marker() {
+    let mut db=Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA user_version=7").unwrap();
+    let mut tx=db.transaction().unwrap();
+    stage_auth_schema(&mut tx).unwrap();
+    tx.execute("INSERT INTO settings(key,value) VALUES('workspace_conversation_kind_backfilled_v1','1')",[]).unwrap();
+    let pending=stage_ordinary_base(tx).unwrap();
+    pending.transaction.execute_batch(
+        "INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at)
+         VALUES('fixture-owner','chat','key','route','sms','sender',0);
+         INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at)
+         VALUES('fixture-owner','sms','message','chat','sender','fixture body','incoming',1);"
+    ).unwrap();
+    let pending=pending.stage_additives().unwrap();
+    pending.base.transaction.execute("UPDATE conversations SET conversation_kind='direct' WHERE id='chat'",[]).unwrap();
+    let pending=pending.stage_postbase_fixed().unwrap();
+    assert!(pending.observed().contains(&PostBaseStage::WorkspaceEventBackfill));
+    assert!(pending.observed().contains(&PostBaseStage::WorkspaceQueueTimeAssignment));
+    assert!(!pending.missing().contains(&MissingPostBasePhase::WorkspaceEventBackfillAndQueueTime));
+    assert!(pending.missing().contains(&MissingPostBasePhase::WorkspacePolicyRowsAndMarker));
+    let retained=&pending.additives.base.transaction;
+    let observed:(String,i64,f64)=retained.query_row("SELECT message_id,eligible,queued_at FROM workspace_events",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(observed.0,"message");
+    assert_eq!(observed.1,1);
+    assert!(observed.2.is_finite() && observed.2>0.0);
+    assert!(retained.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='workspace_events_backfilled_v1')",[],|r|r.get::<_,bool>(0)).unwrap());
+    pending.rollback().unwrap();
+    assert!(names(&db).is_empty());
+    assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);
+}
