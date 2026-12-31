@@ -79,6 +79,11 @@ fn select_startup(
     })
 }
 
+// Private combined selection retains existing configuration, not readiness.
+#[allow(dead_code)]
+#[path = "read_combined_startup_selection.rs"]
+mod combined_selection;
+
 // Private Unix composition only. No constructor for real deployment trust
 // exists in repository source; non-Unix path identity remains unavailable.
 #[cfg(unix)]
