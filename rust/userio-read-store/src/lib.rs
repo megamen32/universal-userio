@@ -24,6 +24,9 @@ mod workspace_policy_negative_migration;
 // Unactivated exact legacy workspace eligibility calculation candidate.
 #[allow(dead_code)]
 mod workspace_eligibility_candidate;
+// Unactivated constructor workspace event backfill candidate projection.
+#[allow(dead_code)]
+mod workspace_event_backfill_candidate;
 // Unactivated composition of exact legacy workspace policy proposals.
 #[allow(dead_code)]
 mod workspace_policy_proposal_compose;
