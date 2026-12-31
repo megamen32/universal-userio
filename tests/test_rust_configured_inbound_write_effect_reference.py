@@ -8,7 +8,7 @@ def test_selected_max_scope_calls_shared_held_transaction_effect():
     assert "stage_personal_rows" in parent and "stage_message_ingress_checked(" in parent
     assert "ObservedSelectedMax" in parent and "verify_personal_scope" in parent
     effect=(RUST/"configured_inbound_write.rs").read_text()
-    assert "lookup_owner_rows" in effect and "current_identity" in effect
+    assert "observe_current_writer_identity" in effect and "current_identity" in effect
     assert "savepoint()" in effect and "INSERT_MESSAGE" in effect
     assert "source_cursor" not in effect and "max-personal:" not in effect
 
