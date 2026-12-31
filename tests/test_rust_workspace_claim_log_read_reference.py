@@ -61,7 +61,7 @@ def test_native_primary_transport_dispatches_exact_existing_claim_log():
     assert 'event_seq=arguments.get("event_seq"), user_id=user_id' in surface
     src=(RUST/"src/primary_mcp_admission.rs").read_text()
     assert 'Some("userio.workspace.claim_log")' in src
-    assert "workspace_claim_log_read_in_snapshot(" in src
+    assert "workspace_claim_log_read_in_snapshot(" in (RUST/"src/primary_mcp_read_body.rs").read_text()
     # The final post-normalizer gate is an independent production branch.
     post=src.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
     assert "PrimaryReadTool::WorkspaceClaimLog" in post

@@ -75,6 +75,6 @@ def test_primary_mcp_exact_policy_get_dispatch_through_terminal_gate():
     src=(P/"primary_mcp_admission.rs").read_text()
     assert 'Some("userio.workspace.policy.get")' in src
     assert 'Self::WorkspacePolicyGet => "userio.workspace.policy.get"' in src
-    assert "owner_workspace_policy_defaults_in_snapshot(" in src
+    assert "owner_workspace_policy_defaults_in_snapshot(" in (P/"primary_mcp_read_body.rs").read_text()
     post=src.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
     assert "PrimaryReadTool::WorkspacePolicyGet" in post
