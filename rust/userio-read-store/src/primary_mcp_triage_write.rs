@@ -22,6 +22,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.workspace.triage.set" => Some(PrimaryWriteOperation::TriageSet),
         "userio.workspace.policy.set_default" => Some(PrimaryWriteOperation::PolicyDefaultSet),
         "userio.messages.prepare" => Some(PrimaryWriteOperation::MessagesPrepare),
+        "userio.draft.status" => Some(PrimaryWriteOperation::DraftStatus),
         _ => None,
     }
 }
@@ -134,6 +135,13 @@ pub(super) fn serve_write_without_writer(
                 args.clone(),
                 "conversation_id, account_ref, text, request_id",
             )
+        }
+        PrimaryWriteOperation::DraftStatus => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::primary_draft_status::parse_status_query(args).map_err(|_| invalid_frame())?;
+            (args.clone(), "conversation_id, draft_id, request_id")
         }
     };
     // The existing pair was observed twice from the exact retained TCP

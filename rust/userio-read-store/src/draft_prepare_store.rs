@@ -49,17 +49,17 @@ pub(crate) struct PreparedTextDraft {
     pub(crate) created: bool,
 }
 
-struct StoredDraft {
-    owner: String,
-    id: String,
-    conversation: String,
-    body: String,
-    status: String,
-    receipt: Option<String>,
-    media: String,
+pub(crate) struct StoredDraft {
+    pub(crate) owner: String,
+    pub(crate) id: String,
+    pub(crate) conversation: String,
+    pub(crate) body: String,
+    pub(crate) status: String,
+    pub(crate) receipt: Option<String>,
+    pub(crate) media: String,
 }
 
-fn read_existing(
+pub(crate) fn read_existing(
     connection: &Connection,
     owner: &AdmittedOwner<'_>,
     draft_id: &str,
@@ -339,6 +339,11 @@ fn ensure_plain_readback(
     Ok(())
 }
 
+pub(crate) fn manual_draft_id(owner_id: &str, request_id: &str) -> String {
+    let hash = Sha256::digest(format!("{owner_id}:{request_id}").as_bytes());
+    format!("draft_web_{hash:x}")
+}
+
 fn apply_admitted_prepare(
     tx: &Transaction<'_>,
     owner: &AdmittedOwner<'_>,
@@ -349,8 +354,7 @@ fn apply_admitted_prepare(
         return Err(PrepareTextError::InvalidRequest);
     }
     let chat = observe_known_chat(tx, owner, request)?;
-    let hash = Sha256::digest(format!("{}:{}", owner.user_id(), request.request_id).as_bytes());
-    let draft_id = format!("draft_web_{hash:x}");
+    let draft_id = manual_draft_id(owner.user_id(), request.request_id);
     ensure_plain_readback(tx, owner, &draft_id)?;
     let prepared = prepare_text_draft_in_transaction(
         tx,
@@ -467,7 +471,9 @@ mod tests {
           CREATE TABLE draft_formatting(user_id TEXT,draft_id TEXT,entities TEXT,PRIMARY KEY(user_id,draft_id));
           CREATE TABLE vk_web_files(user_id TEXT,draft_id TEXT,upload_id TEXT);
           CREATE TABLE max_web_files(user_id TEXT,draft_id TEXT,upload_id TEXT);
-          CREATE TABLE draft_reply_origins(user_id TEXT,draft_id TEXT,PRIMARY KEY(user_id,draft_id));").unwrap();
+          CREATE TABLE draft_reply_origins(user_id TEXT,draft_id TEXT,PRIMARY KEY(user_id,draft_id));
+          CREATE TABLE draft_context_snapshots(user_id TEXT,draft_id TEXT,PRIMARY KEY(user_id,draft_id));
+          CREATE TABLE workspace_triage(user_id TEXT,event_seq INTEGER,draft_ids_json TEXT,selected_draft_id TEXT,send_state TEXT,PRIMARY KEY(user_id,event_seq));").unwrap();
         for (id, bearer, scope) in [
             ("id-full", "synthetic-full", "full_access"),
             ("id-ro", "synthetic-ro", "read_only"),
@@ -639,6 +645,155 @@ mod tests {
         )
         .is_err());
         assert_eq!(count(&writer), 1);
+    }
+    #[test]
+    fn actual_primary_status_expires_same_owner_and_prepare_replays_only_after_expiry() {
+        let read = primary_fixture();
+        read.execute_batch("UPDATE api_tokens SET expires_at=NULL")
+            .unwrap();
+        let outer = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+            .unwrap()
+            .unwrap();
+        let inner = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+            .unwrap()
+            .unwrap();
+        let args = json!({"conversation_id":"alias","text":"fictional text","request_id":"fictional-request"});
+        let status = json!({"conversation_id":"alias","request_id":"fictional-request"});
+        let mut writer = primary_fixture();
+        writer
+            .execute_batch("UPDATE api_tokens SET expires_at=NULL")
+            .unwrap();
+        let first = apply_primary_stored_prepare_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 10.,
+        )
+        .unwrap();
+        writer.execute_batch("INSERT INTO drafts VALUES('fictional-other','foreign-old','foreign-chat','foreign','proposed',10,NULL,'[]');
+          INSERT INTO drafts VALUES('fictional-owner','leased','fixture-chat','leased','proposed',10,NULL,'[]');
+          INSERT INTO workspace_triage VALUES('fictional-owner',1,'[\"leased\"]','leased','sending');").unwrap();
+        let before = crate::primary_draft_status::apply_primary_stored_status_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &status,
+            || 11.,
+        )
+        .unwrap();
+        assert_eq!(
+            before,
+            json!({"ok":true,"draft":{"state":"present","id":first["draft_id"],"conversation_id":"fixture-chat","body":"fictional text","status":"proposed","receipt":null,"attachment_upload_ids":[]}})
+        );
+        let expired = crate::primary_draft_status::apply_primary_stored_status_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &status,
+            || 259210.,
+        )
+        .unwrap();
+        assert_eq!(expired, json!({"ok":true,"draft":{"state":"absent"}}));
+        assert_eq!(count(&writer), 2);
+        let replay = apply_primary_stored_prepare_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 259210.,
+        )
+        .unwrap();
+        assert_eq!(replay, first);
+        let at: f64 = writer
+            .query_row(
+                "SELECT created_at FROM drafts WHERE user_id='fictional-owner' AND id=?",
+                [replay["draft_id"].as_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(at, 259210.);
+        let foreign_exists:bool=writer.query_row("SELECT EXISTS(SELECT 1 FROM drafts WHERE user_id='fictional-other' AND id='foreign-old')",[],|r|r.get(0)).unwrap();
+        assert!(foreign_exists);
+        let leased_exists:bool=writer.query_row("SELECT EXISTS(SELECT 1 FROM drafts WHERE user_id='fictional-owner' AND id='leased')",[],|r|r.get(0)).unwrap();
+        assert!(leased_exists);
+        // Direct prepare (without a status preceding it) also expires stale
+        // existing rows before replaying the same request ID.
+        let again = apply_primary_stored_prepare_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 518410.,
+        )
+        .unwrap();
+        assert_eq!(again, first);
+        let at: f64 = writer
+            .query_row(
+                "SELECT created_at FROM drafts WHERE id=?",
+                [again["draft_id"].as_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(at, 518410.);
+    }
+    #[test]
+    fn actual_configured_status_preserves_raw_receipt_uploads_and_foreign_chat_refusal() {
+        let read_db = primary_fixture();
+        read_db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let read = crate::ReadStore {
+            connection: read_db,
+        };
+        let policy =
+            crate::auth_startup_config::fictional_auth_startup("synthetic-service", "").unwrap();
+        let raw = "Bearer synthetic-service";
+        let outer = read
+            .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+            .unwrap();
+        let inner = read
+            .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+            .unwrap();
+        let mut writer = primary_fixture();
+        writer.execute_batch("INSERT INTO conversations VALUES('fictional-owner','other-chat','fixture-account','telegram','other');
+          INSERT INTO drafts VALUES('fictional-owner','stored','fixture-chat','body','approved',1,'opaque-receipt','[\"direct\"]');
+          INSERT INTO vk_web_files VALUES('fictional-owner','stored','vk');
+          INSERT INTO max_web_files VALUES('fictional-owner','stored','max');
+          INSERT INTO drafts VALUES('fictional-other','missing','foreign-chat','foreign','approved',1,'foreign-receipt','[]');").unwrap();
+        let request = |chat, id| json!({"conversation_id":chat,"draft_id":id});
+        let run = |writer: &mut Connection, args: &Value| {
+            crate::primary_draft_status::apply_primary_configured_status_request(
+                writer,
+                &policy,
+                raw,
+                &read,
+                &outer,
+                &inner,
+                args,
+                || 10.,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            run(&mut writer, &request("alias", "stored")),
+            json!({"ok":true,"draft":{"state":"present","id":"stored","conversation_id":"fixture-chat","body":"body","status":"approved","receipt":"opaque-receipt","attachment_upload_ids":["direct","vk","max"]}})
+        );
+        assert_eq!(
+            run(&mut writer, &request("other-chat", "stored")),
+            json!({"ok":false,"error":"draft_not_found"})
+        );
+        assert_eq!(
+            run(&mut writer, &request("foreign-chat", "missing")),
+            json!({"ok":false,"error":"conversation_not_found"})
+        );
+        assert_eq!(
+            run(&mut writer, &request("alias", "missing")),
+            json!({"ok":true,"draft":{"state":"absent"}})
+        );
     }
     fn prepare(db: &mut Connection) -> Result<PreparedTextDraft, PrepareTextError> {
         let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();

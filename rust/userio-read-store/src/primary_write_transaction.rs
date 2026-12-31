@@ -4,6 +4,7 @@
 use crate::{
     auth_startup_config::SelectedAuthStartup,
     configured_owner_principal::{observe_configured_write_owner, VerifiedConfiguredOwner},
+    draft_expiry_effect::{stage_owner_expiry, DraftExpiryError},
     owner_read_router::{project_capability_status, validate_preference_schema},
     private_stored_token::{
         match_stored_bearer, Scope, StoredGateObservation, VerifiedStoredToken,
@@ -19,6 +20,7 @@ pub(crate) enum PrimaryWriteOperation {
     TriageSet,
     PolicyDefaultSet,
     MessagesPrepare,
+    DraftStatus,
 }
 impl PrimaryWriteOperation {
     pub(crate) fn tool(self) -> &'static str {
@@ -26,6 +28,7 @@ impl PrimaryWriteOperation {
             Self::TriageSet => "userio.workspace.triage.set",
             Self::PolicyDefaultSet => "userio.workspace.policy.set_default",
             Self::MessagesPrepare => "userio.messages.prepare",
+            Self::DraftStatus => "userio.draft.status",
         }
     }
 }
@@ -36,12 +39,56 @@ pub(crate) enum PrimaryWriteError {
     ConfiguredAdmission,
     SendDisabled,
     PreferenceUnavailable,
+    DraftExpiry(DraftExpiryError),
     Storage(rusqlite::Error),
 }
 impl From<rusqlite::Error> for PrimaryWriteError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Storage(error)
     }
+}
+/// Existing owner-wide lifecycle scope; never a delegated conversation grant.
+/// The production constructor is private to the actual primary operation
+/// admission module; scoped/delegated grants cannot construct this.
+pub(crate) struct AdmittedDraftExpiry<'a> {
+    owner: &'a AdmittedOwner<'a>,
+}
+
+impl<'a> AdmittedDraftExpiry<'a> {
+    /// An existing owner-wide token must bind to the exact admitted owner
+    /// instance. This does not construct an expiry scope from an owner.
+    pub(crate) fn matches_owner(&self, owner: &AdmittedOwner<'_>) -> bool {
+        std::ptr::eq(self.owner, owner)
+    }
+
+    pub(crate) fn owner(&self) -> &AdmittedOwner<'_> {
+        self.owner
+    }
+
+    /// Synthetic-only fixture helper; no production token constructor.
+    #[cfg(test)]
+    pub(crate) fn for_synthetic_fixture(owner: &'a AdmittedOwner<'a>) -> Self {
+        Self { owner }
+    }
+}
+
+fn stage_primary_draft_lifecycle(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    operation: PrimaryWriteOperation,
+    now: f64,
+) -> Result<(), PrimaryWriteError> {
+    if matches!(
+        operation,
+        PrimaryWriteOperation::MessagesPrepare | PrimaryWriteOperation::DraftStatus
+    ) {
+        // This runs only after real full-personal or configured-service and
+        // exact send admission, inside the held transaction. No generic
+        // owner-to-expiry constructor is exposed.
+        let admitted = AdmittedDraftExpiry { owner };
+        stage_owner_expiry(tx, &admitted, owner, now).map_err(PrimaryWriteError::DraftExpiry)?;
+    }
+    Ok(())
 }
 fn admitted_stored_token<'a>(
     db: &'a Connection,
@@ -128,6 +175,7 @@ where
         let owner =
             AdmittedOwner::from_admission(inner.metadata().owner_id()).ok_or(StoredAdmission)?;
         checked_send(&tx, owner.user_id())?;
+        stage_primary_draft_lifecycle(&tx, &owner, operation, started)?;
         let result = effect(&tx, &owner, started)?;
         let finished = clock();
         if !finished.is_finite() || finished < started {
@@ -149,7 +197,7 @@ pub(crate) fn execute_configured_write<E>(
     read_store: &ReadStore,
     read_outer: &VerifiedConfiguredOwner<'_>,
     read_inner: &VerifiedConfiguredOwner<'_>,
-    _operation: PrimaryWriteOperation,
+    operation: PrimaryWriteOperation,
     mut clock: impl FnMut() -> f64,
     effect: impl FnOnce(&Transaction<'_>, &AdmittedOwner<'_>, f64) -> Result<Value, E>,
 ) -> Result<Value, E>
@@ -183,6 +231,7 @@ where
         }
         let owner = AdmittedOwner::from_admission(inner.user_id()).ok_or(ConfiguredAdmission)?;
         checked_send(&tx, owner.user_id())?;
+        stage_primary_draft_lifecycle(&tx, &owner, operation, started)?;
         let result = effect(&tx, &owner, started)?;
         let finished = clock();
         if !finished.is_finite() || finished < started {

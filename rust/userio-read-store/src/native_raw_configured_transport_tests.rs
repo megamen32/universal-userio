@@ -515,6 +515,9 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         "params":{"name":"userio.workspace.policy.set_default","arguments":{"conversation_kind":"direct","enabled":"false"}}});
     let prepare_patch = json!({"jsonrpc":"2.0","id":11,"method":"tools/call",
         "params":{"name":"userio.messages.prepare","arguments":{"conversation_id":"fictional-chat","text":"fictional message","request_id":"fictional-request"}}});
+    let status_patch = json!({"jsonrpc":"2.0","id":12,"method":"tools/call",
+        "params":{"name":"userio.draft.status","arguments":{"conversation_id":"fictional-chat","request_id":"fictional-request"}}});
+
 
 
     let before = fs::read(&path).unwrap();
@@ -537,6 +540,9 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         assert_eq!(reply.status, 200);
         assert_eq!(reply.body["result"]["structuredContent"], json!({"ok":false,"error":"send_capability_disabled"}));
         let reply = primary_request(&transport, headers, &prepare_patch, true);
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body["result"]["structuredContent"], json!({"ok":false,"error":"send_capability_disabled"}));
+        let reply = primary_request(&transport, headers, &status_patch, true);
         assert_eq!(reply.status, 200);
         assert_eq!(reply.body["result"]["structuredContent"], json!({"ok":false,"error":"send_capability_disabled"}));
     }
@@ -571,6 +577,9 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
     let prepare_refused = primary_request(&transport, &configured, &prepare_patch, true);
     assert_eq!(prepare_refused.status, 503);
     assert_eq!(prepare_refused.body, json!({"error":"primary MCP writer unavailable"}));
+    let status_refused = primary_request(&transport, &configured, &status_patch, true);
+    assert_eq!(status_refused.status, 503);
+    assert_eq!(status_refused.body, json!({"error":"primary MCP writer unavailable"}));
     let refused = primary_request(&transport, direct, &patch, true);
     assert_eq!(
         refused.body["result"]["structuredContent"]["error"],
@@ -588,6 +597,7 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         .contains("userio.workspace.triage.set"));
     assert!(!tools.body.to_string().contains("userio.workspace.policy.set_default"));
     assert!(!tools.body.to_string().contains("userio.messages.prepare"));
+    assert!(!tools.body.to_string().contains("userio.draft.status"));
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), enabled);
 }

@@ -27,25 +27,7 @@ impl From<rusqlite::Error> for DraftExpiryError {
     }
 }
 
-/// Existing owner-wide lifecycle scope; never a delegated conversation grant.
-/// Private fields: only synthetic tests construct this candidate token.
-pub(crate) struct AdmittedDraftExpiry<'a> {
-    owner: &'a AdmittedOwner<'a>,
-}
-
-impl<'a> AdmittedDraftExpiry<'a> {
-    /// An existing owner-wide token must bind to the exact admitted owner
-    /// instance. This does not construct an expiry scope from an owner.
-    pub(crate) fn matches_owner(&self, owner: &AdmittedOwner<'_>) -> bool {
-        std::ptr::eq(self.owner, owner)
-    }
-
-    /// Synthetic-only fixture helper; no production token constructor.
-    #[cfg(test)]
-    pub(crate) fn for_synthetic_fixture(owner: &'a AdmittedOwner<'a>) -> Self {
-        Self { owner }
-    }
-}
+pub(crate) use crate::primary_write_transaction::AdmittedDraftExpiry;
 
 /// Compose the existing expiry effect only when the caller provides its
 /// already admitted owner-wide token for this exact owner. No new scope,
@@ -145,7 +127,7 @@ fn stage_expiry(
     now: f64,
 ) -> Result<usize, DraftExpiryError> {
     let cutoff = expiry_cutoff(now)?;
-    let owner = admitted.owner.user_id();
+    let owner = admitted.owner().user_id();
     let expired_ids: Vec<String> = {
         let mut stmt = tx.prepare(
             "SELECT d.id FROM drafts d WHERE d.user_id=?1 AND d.status='proposed'
@@ -243,7 +225,7 @@ mod tests {
         owner: &AdmittedOwner<'_>,
         now: f64,
     ) -> Result<usize, DraftExpiryError> {
-        let admitted = AdmittedDraftExpiry { owner };
+        let admitted = AdmittedDraftExpiry::for_synthetic_fixture(owner);
         DraftExpiryEffect { connection: db }.apply(&admitted, now)
     }
 

@@ -27,6 +27,7 @@ pub(crate) enum TriageEffectError {
     ConfiguredAdmission,
     InvalidPatch,
     PreferenceUnavailable,
+    Lifecycle(crate::draft_expiry_effect::DraftExpiryError),
     RecordChanged,
     UnexpectedReadback,
     Projection(super::super::WorkspacePolicyReadError),
@@ -40,6 +41,7 @@ impl From<PrimaryWriteError> for TriageEffectError {
             PrimaryWriteError::ConfiguredAdmission => Self::ConfiguredAdmission,
             PrimaryWriteError::SendDisabled => Self::SendDisabled,
             PrimaryWriteError::PreferenceUnavailable => Self::PreferenceUnavailable,
+            PrimaryWriteError::DraftExpiry(error) => Self::Lifecycle(error),
             PrimaryWriteError::Storage(error) => Self::Storage(error),
         }
     }
