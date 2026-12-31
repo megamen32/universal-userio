@@ -71,18 +71,17 @@ pub(in crate::read_process_startup::trusted_composition) struct TextCoverageCach
 
 // Exactly the two legacy text_coverage COUNT predicates in one same-store
 // SQLite statement/snapshot. No message content is returned. The observed
-// configured owner receipt is the only input to the owner predicate.
-fn read_counts<'store>(
-    store: &'store ReadStore,
-    owner: &VerifiedConfiguredOwner<'store>,
+// admitted owner is the only input to the owner predicate.
+fn read_counts(
+    store: &ReadStore,
+    owner: &crate::AdmittedOwner<'_>,
 ) -> Result<Counts, NativeReadReply> {
-    let identity = owner.current_identity(store).map_err(|_| unavailable())?;
     let (messages,conversations):(i64,i64)=store.connection.query_row(
         "SELECT
            (SELECT COUNT(*) FROM main.messages WHERE user_id=?1 COLLATE BINARY AND deleted_at IS NULL
               AND length(trim(coalesce(body,'')))>0),
            (SELECT COUNT(*) FROM main.conversations WHERE user_id=?1 COLLATE BINARY)",
-        [identity.user_id()],|row|Ok((row.get(0)?,row.get(1)?)))
+        [owner.user_id()],|row|Ok((row.get(0)?,row.get(1)?)))
         .map_err(|_|unavailable())?;
     Ok(Counts {
         messages: messages.try_into().map_err(|_| unavailable())?,
@@ -99,8 +98,20 @@ impl TextCoverageCache {
         now: Instant,
     ) -> Result<PendingCoverage, NativeReadReply> {
         let identity = owner.current_identity(store).map_err(|_| unavailable())?;
+        let admitted =
+            crate::AdmittedOwner::from_admission(identity.user_id()).ok_or_else(unavailable)?;
+        self.observe_admitted(store, &admitted, fingerprint, now)
+    }
+
+    fn observe_admitted(
+        &mut self,
+        store: &ReadStore,
+        owner: &crate::AdmittedOwner<'_>,
+        fingerprint: Option<&str>,
+        now: Instant,
+    ) -> Result<PendingCoverage, NativeReadReply> {
         let key = CoverageKey::Text {
-            owner: identity.user_id().to_owned(),
+            owner: owner.user_id().to_owned(),
             fingerprint: fingerprint.map(str::to_owned),
         };
         if let Some((value, seconds)) = self.entries.lookup(&key, now).map_err(|_| unavailable())? {
@@ -138,6 +149,22 @@ impl TextCoverageCache {
             return Err(unavailable());
         }
         self.observe(store, owner, fingerprint, now)
+    }
+
+    /// The primary caller already rechecked its actual retained principal
+    /// and capability in this exact snapshot, whether configured or stored.
+    pub(super) fn observe_admitted_text_in_snapshot(
+        &mut self,
+        store: &ReadStore,
+        owner: &crate::AdmittedOwner<'_>,
+        snapshot: &rusqlite::Transaction<'_>,
+        fingerprint: Option<&str>,
+        now: Instant,
+    ) -> Result<PendingCoverage, NativeReadReply> {
+        if !std::ptr::eq(&store.connection, &**snapshot) || snapshot.is_autocommit() {
+            return Err(unavailable());
+        }
+        self.observe_admitted(store, owner, fingerprint, now)
     }
 
     /// One actual global or scoped semantic key. Count callback belongs to

@@ -264,7 +264,7 @@ impl McpSearchOptions {
     }
 }
 
-/// Actual configured primary caller, after both retained credential observations.
+/// Actual primary caller, after both retained credential observations.
 pub(crate) struct PrimaryExactPage {
     pub(crate) results: Vec<Value>,
     pub(crate) offset: i64,
@@ -272,10 +272,10 @@ pub(crate) struct PrimaryExactPage {
     pub(crate) scope: Vec<String>,
 }
 
-pub(crate) fn primary_configured_exact_page(
+pub(crate) fn primary_exact_page(
     store: &ReadStore,
-    outer: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
-    inner: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    owner: &crate::AdmittedOwner<'_>,
+    capabilities: crate::verified_read_admission::VerifiedCapabilityMask,
     args: &Value,
 ) -> Result<PrimaryExactPage, ()> {
     let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
@@ -288,39 +288,22 @@ pub(crate) fn primary_configured_exact_page(
     {
         return Err(());
     }
-    let identity = outer.current_identity(store).map_err(|_| ())?;
-    if identity != inner.current_identity(store).map_err(|_| ())? {
+    if !capabilities.read || !capabilities.download {
         return Err(());
     }
-    let owner = crate::AdmittedOwner::from_admission(identity.user_id()).ok_or(())?;
-    let snapshot = store.connection.unchecked_transaction().map_err(|_| ())?;
-    let out = store
-        .configured_capabilities_in_snapshot(outer, &snapshot)
-        .map_err(|_| ())?;
-    let inn = store
-        .configured_capabilities_in_snapshot(inner, &snapshot)
-        .map_err(|_| ())?;
-    if !out.read() || !out.download() || !inn.read() || !inn.download() {
-        return Err(());
-    }
-    snapshot.commit().map_err(|_| ())?;
     let ids = opts
         .conversation_ids
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
     let fact = VerifiedAttachmentRead {
-        owner: &owner,
+        owner,
         scope: crate::search_exact_page::ExactTextScope {
             source: opts.source.as_deref(),
             account_ref: (!opts.account_ref.is_empty()).then_some(opts.account_ref.as_str()),
             conversation_ids: (!ids.is_empty()).then_some(ids.as_slice()),
         },
-        capabilities: crate::verified_read_admission::VerifiedCapabilityMask {
-            read: out.read() && inn.read(),
-            download: out.download() && inn.download(),
-            send: false,
-        },
+        capabilities,
         query: &opts.text,
         offset: opts.offset,
         limit: opts.limit,

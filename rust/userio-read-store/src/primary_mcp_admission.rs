@@ -36,7 +36,7 @@ use userio_core::{
 
 #[path = "primary_mcp_principal.rs"]
 mod principal;
-use principal::PrimaryPrincipalPair;
+pub(super) use principal::PrimaryPrincipalPair;
 #[path = "primary_mcp_runtime_methods.rs"]
 mod runtime_methods;
 #[path = "primary_mcp_triage_write.rs"]
@@ -775,13 +775,10 @@ fn finish_private_primary_mcp_pending(
         return Err(unavailable());
     }
     let body = if matches!(tool, PrimaryReadTool::ExactCombinedSearch) {
-        let PrimaryPrincipalPair::Configured(outer, inner) = &pair else {
-            return Err(forbidden());
-        };
-        let owner = pair.current_owner(store, current_time()?, Some(tool))?;
+        let owner = pair.current_exact_search_owner(store)?;
         let cache = search_cache.ok_or_else(unavailable)?;
-        let body = super::configured_search_admission::primary_configured_exact_mcp_search(
-            store, cache, outer, inner, &arguments,
+        let body = super::configured_search_admission::primary_exact_mcp_search(
+            store, cache, &pair, &arguments,
         )?;
         if pair.current_owner(store, current_time()?, Some(tool))? != owner {
             return Err(unavailable());

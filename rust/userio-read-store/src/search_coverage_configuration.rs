@@ -66,6 +66,14 @@ fn read_saved_fields<'store>(
     owner: &VerifiedConfiguredOwner<'store>,
 ) -> Result<SavedCoverageFields, NativeReadReply> {
     let configured_owner = owner.current_identity(store).map_err(|_| unavailable())?;
+    read_saved_owner_fields(store, configured_owner.user_id())
+}
+
+// Called only after actual retained principal admission for the exact owner.
+fn read_saved_owner_fields(
+    store: &ReadStore,
+    owner_id: &str,
+) -> Result<SavedCoverageFields, NativeReadReply> {
     let mut statement = store
         .connection
         .prepare(
@@ -74,9 +82,7 @@ fn read_saved_fields<'store>(
          FROM main.user_search_settings WHERE user_id=?1 COLLATE BINARY LIMIT 2",
         )
         .map_err(|_| unavailable())?;
-    let mut rows = statement
-        .query([configured_owner.user_id()])
-        .map_err(|_| unavailable())?;
+    let mut rows = statement.query([owner_id]).map_err(|_| unavailable())?;
     let Some(row) = rows.next().map_err(|_| unavailable())? else {
         return Ok(SavedCoverageFields::default());
     };
@@ -246,46 +252,46 @@ mod text_coverage_cache;
 pub(in crate::read_process_startup::trusted_composition) use text_coverage_cache::TextCoverageCache;
 
 /// Complete exact MCP text page plus real legacy coverage from the retained process cache.
-pub(in crate::read_process_startup::trusted_composition) fn primary_configured_exact_mcp_search<
-    'store,
->(
-    store: &'store ReadStore,
+pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_search(
+    store: &ReadStore,
     cache: &std::cell::RefCell<TextCoverageCache>,
-    outer: &VerifiedConfiguredOwner<'store>,
-    inner: &VerifiedConfiguredOwner<'store>,
+    pair: &super::super::primary_mcp_admission::PrimaryPrincipalPair<'_, '_>,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, NativeReadReply> {
     use crate::search_coverage_projection::{project_search_coverage, TextCoverageFacts};
-    let identity = outer.current_identity(store).map_err(|_| unavailable())?;
-    if identity != inner.current_identity(store).map_err(|_| unavailable())? {
-        return Err(unavailable());
-    }
-    let owner = crate::AdmittedOwner::from_admission(identity.user_id()).ok_or_else(unavailable)?;
-    let saved = read_saved_fields(store, inner)?;
-    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some() {
-        return Err(unavailable());
-    }
-    let page =
-        crate::search_attachment_exact::combined_final::mcp_request::primary_configured_exact_page(
-            store, outer, inner, arguments,
-        )
-        .map_err(|_| unavailable())?;
+    let identity = pair.current_exact_search_owner(store)?;
+    let owner = crate::AdmittedOwner::from_admission(&identity).ok_or_else(unavailable)?;
     let snapshot = store
         .connection
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
-    for receipt in [outer, inner] {
-        let cap = store
-            .configured_capabilities_in_snapshot(receipt, &snapshot)
-            .map_err(|_| unavailable())?;
-        if !cap.read() || !cap.download() {
-            return Err(unavailable());
-        }
+    let capabilities = pair.exact_search_capabilities(store, owner.user_id(), &snapshot)?;
+    let saved = read_saved_owner_fields(store, owner.user_id())?;
+    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some() {
+        return Err(unavailable());
     }
+    snapshot.commit().map_err(|_| unavailable())?;
+    let page = crate::search_attachment_exact::combined_final::mcp_request::primary_exact_page(
+        store,
+        &owner,
+        capabilities,
+        arguments,
+    )
+    .map_err(|_| unavailable())?;
+    let snapshot = store
+        .connection
+        .unchecked_transaction()
+        .map_err(|_| unavailable())?;
+    pair.exact_search_capabilities(store, owner.user_id(), &snapshot)?;
     let mut cache = cache.try_borrow_mut().map_err(|_| unavailable())?;
-    let mut pending =
-        cache.observe_text_in_snapshot(store, inner, &snapshot, None, std::time::Instant::now())?;
-    let saved = read_saved_fields(store, inner)?;
+    let mut pending = cache.observe_admitted_text_in_snapshot(
+        store,
+        &owner,
+        &snapshot,
+        None,
+        std::time::Instant::now(),
+    )?;
+    let saved = read_saved_owner_fields(store, owner.user_id())?;
     if effective_identity(&saved, &select_current_process_defaults()?)?.is_some() {
         return Err(unavailable());
     }
@@ -295,7 +301,7 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_configured_e
         CoverageConfiguration::NotConfigured,
         &scope,
         Some(&TextCoverageFacts {
-            owner: identity.user_id(),
+            owner: owner.user_id(),
             fingerprint: None,
             messages: pending.counts.messages,
             conversations: pending.counts.conversations,
@@ -306,8 +312,21 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_configured_e
     )
     .map_err(|_| unavailable())?;
     snapshot.commit().map_err(|_| unavailable())?;
-    outer.current_identity(store).map_err(|_| unavailable())?;
-    inner.current_identity(store).map_err(|_| unavailable())?;
+    // Do not publish a count or page if a token was revoked/restricted or
+    // configured ownership changed while evaluating the retained snapshots.
+    if pair.current_exact_search_owner(store)? != owner.user_id() {
+        return Err(unavailable());
+    }
+    let snapshot = store
+        .connection
+        .unchecked_transaction()
+        .map_err(|_| unavailable())?;
+    pair.exact_search_capabilities(store, owner.user_id(), &snapshot)?;
+    let saved = read_saved_owner_fields(store, owner.user_id())?;
+    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some() {
+        return Err(unavailable());
+    }
+    snapshot.commit().map_err(|_| unavailable())?;
     cache.publish_text(&mut pending);
     let next = page
         .offset

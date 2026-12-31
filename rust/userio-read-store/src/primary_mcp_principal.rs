@@ -12,7 +12,7 @@ use crate::{
 };
 use userio_core::{RestrictionRefusalObservation, StoredHttpStage};
 
-pub(super) enum PrimaryPrincipalPair<'r, 's> {
+pub(in super::super) enum PrimaryPrincipalPair<'r, 's> {
     Stored(&'r VerifiedStoredToken<'s>, &'r VerifiedStoredToken<'s>),
     Configured(
         &'r VerifiedConfiguredOwner<'s>,
@@ -90,6 +90,60 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
             current_tool_receipts(store, outer, inner, now, operation.tool())?;
         }
         Ok(owner)
+    }
+
+    pub(in super::super) fn current_exact_search_owner(
+        &self,
+        store: &ReadStore,
+    ) -> Result<String, NativeReadReply> {
+        self.current_owner(
+            store,
+            super::current_time()?,
+            Some(PrimaryReadTool::ExactCombinedSearch),
+        )
+    }
+
+    /// Both actual raw observations are still bound to the same current owner,
+    /// exact tool restriction and retained connection. No configured owner
+    /// receipt is manufactured from a stored PersonalFull bearer.
+    pub(in super::super) fn exact_search_capabilities(
+        &self,
+        store: &ReadStore,
+        owner: &str,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<crate::verified_read_admission::VerifiedCapabilityMask, NativeReadReply> {
+        if !std::ptr::eq(&store.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || self.current_exact_search_owner(store)? != owner
+        {
+            return Err(unavailable());
+        }
+        let (read, download) = match self {
+            Self::Stored(..) => {
+                let cap = crate::owner_capability_preferences::observed_direct_capabilities(
+                    snapshot, owner,
+                )
+                .map_err(|_| unavailable())?;
+                (cap.read(), cap.download())
+            }
+            Self::Configured(outer, inner) => {
+                let a = store
+                    .configured_capabilities_in_snapshot(outer, snapshot)
+                    .map_err(|_| unavailable())?;
+                let b = store
+                    .configured_capabilities_in_snapshot(inner, snapshot)
+                    .map_err(|_| unavailable())?;
+                (a.read() && b.read(), a.download() && b.download())
+            }
+        };
+        if !read || !download || self.current_exact_search_owner(store)? != owner {
+            return Err(unavailable());
+        }
+        Ok(crate::verified_read_admission::VerifiedCapabilityMask {
+            read,
+            download,
+            send: false,
+        })
     }
 
     pub(super) fn current_owner(
