@@ -18,3 +18,5 @@ mod http_endpoint_shape;
 mod registry_http_config;
 #[cfg(feature = "semantic-custom-ca")]
 pub mod semantic_http_agent;
+
+pub mod matrix_text_send;

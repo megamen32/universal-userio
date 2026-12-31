@@ -141,6 +141,11 @@ def native_archive_header_reader_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_matrix_text_sender_for(evaluate):
+    selected = _native_companion_for(evaluate, "matrix_text_send")
+    return selected[1] if selected is not None else None
+
+
 def native_batch_evaluator_for(evaluate):
     selected = _native_companion_for(evaluate, "evaluate_batch")
     return selected[1] if selected is not None else None

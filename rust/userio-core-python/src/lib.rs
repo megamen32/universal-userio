@@ -612,6 +612,22 @@ fn matrix_gap<'py>(
     to_python(py, value)
 }
 
+/// Fixed text send effect for the already-authorized stored Matrix connector.
+#[pyfunction]
+fn matrix_text_send<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    room_id: &str,
+    transaction_id: &str,
+    body: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let value = py.detach(|| userio_provider_http::matrix_text_send::send_matrix_text(
+        base, token, room_id, transaction_id, body,
+    ));
+    to_python(py, value)
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -623,6 +639,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(matrix_original_timeline, module)?)?;
     module.add_function(wrap_pyfunction!(matrix_sync, module)?)?;
     module.add_function(wrap_pyfunction!(matrix_gap, module)?)?;
+    module.add_function(wrap_pyfunction!(matrix_text_send, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;

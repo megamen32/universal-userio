@@ -15,13 +15,30 @@ def _matrix_open(request, timeout):
 
 class MatrixSender:
     """One canonical UserIO draft, one stable Matrix transaction and receipt."""
-    def __init__(self, homeserver: str, token: str):
+    def __init__(self, homeserver: str, token: str, *, native_sender=None):
         self.homeserver, self.token = homeserver.rstrip('/'), token
+        self.native_sender = native_sender
         if not self.homeserver or not self.token:
             raise ValueError('Matrix connected account credentials unavailable')
 
     def send(self, *, room_id: str, body: str, request_id: str) -> str:
         from ..contracts import DeliveryNotSubmittedError
+        transaction = 'userio-'+hashlib.sha256(request_id.encode()).hexdigest()[:32]
+        if self.native_sender is not None:
+            try:
+                receipt = self.native_sender(self.homeserver,self.token,room_id,transaction,body)
+            except Exception:
+                raise RuntimeError('native Matrix delivery outcome unknown') from None
+            if (type(receipt) is not dict or set(receipt)!={'room_id','transaction_id','status','event_id'}
+                    or receipt['room_id']!=room_id or receipt['transaction_id']!=transaction):
+                raise RuntimeError('native Matrix delivery receipt invalid')
+            if receipt['status']=='not_submitted' and receipt['event_id'] is None:
+                raise DeliveryNotSubmittedError('native Matrix provider rejected before receipt')
+            event_id=receipt['event_id']
+            if receipt['status']=='sent' and isinstance(event_id,str) and event_id.startswith('$'):
+                return 'matrix:'+event_id
+            raise RuntimeError('native Matrix delivery outcome unknown')
+        # REMOVE_AFTER 2027-03-31: explicit Python runtime rollback.
         room = urllib.parse.quote(room_id, safe='')
         headers = {'Authorization':'Bearer '+self.token, 'Content-Type':'application/json'}
         # This plain-text outbox must never expose a message in an encrypted
@@ -33,7 +50,6 @@ class MatrixSender:
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise DeliveryNotSubmittedError('Matrix room encryption check rejected') from None
-        transaction = 'userio-'+hashlib.sha256(request_id.encode()).hexdigest()[:32]
         request = urllib.request.Request(self.homeserver+'/_matrix/client/v3/rooms/'+room+'/send/m.room.message/'+transaction,
             data=json.dumps({'msgtype':'m.text','body':body},ensure_ascii=False).encode(),headers=headers,method='PUT')
         try:
