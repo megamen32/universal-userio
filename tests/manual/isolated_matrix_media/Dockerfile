@@ -9,6 +9,11 @@ RUN python /tmp/qa_constraints.py /tmp/requirements.txt /tmp/constraints.txt \
     && pip check
 COPY src /opt/userio/src
 COPY tests/manual/isolated_matrix_media /opt/qa
+# Install the exact production wheel supplied by build_image.sh.
+COPY --from=qa-native-wheel / /tmp/userio-wheel/
+RUN pip install --no-deps --no-cache-dir /tmp/userio-wheel/*.whl && rm -rf /tmp/userio-wheel
+COPY scripts/check_installed_native_core.py /opt/qa/check_installed_native_core.py
+RUN python -I /opt/qa/check_installed_native_core.py
 RUN python -c 'from livekit import rtc; import universal_userio.matrix_call_worker, universal_userio.mcp_dispatch; from universal_userio.voice import agentcall_realtime_bridge'
 USER 10001:10001
 CMD ["python", "/opt/qa/run.py"]
