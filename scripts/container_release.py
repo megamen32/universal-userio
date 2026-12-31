@@ -405,6 +405,8 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/startup_effects_tests.rs',
     'rust/userio-native-server/src/private_request_context.rs',
     'rust/userio-native-server/src/private_request_context_tests.rs',
+    'rust/userio-native-server/src/raw_http_head.rs',
+    'rust/userio-native-server/src/raw_http_head_tests.rs',
     'rust/userio-native-server/src/worker_lifecycle_tests.rs',
     'rust/userio-native-server/src/worker_supervisor.rs',
     'rust/userio-native-server/src/worker_supervisor_tests.rs',
