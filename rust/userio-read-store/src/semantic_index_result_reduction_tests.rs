@@ -109,7 +109,12 @@ fn exhausted_preserves_existing_progress_and_non_monotonic_order() {
 }
 #[test]
 fn rejects_impossible_foreign_noncontiguous_or_unconfirmed_observations() {
-    let check = |stop, rows| reduce_index_result(O, F, stop, rows);
+    fn check(
+        stop: ObservedStop,
+        rows: &[RowChunkFacts<'_>],
+    ) -> Result<LegacyIndexResult, IncoherentChunkFacts> {
+        reduce_index_result(O, F, stop, rows)
+    }
     assert!(check(ObservedStop::Exhausted, &[fact(1, 9, 0, 8, 0)]).is_err());
     assert!(check(ObservedStop::Deadline, &[fact(1, 9, 0, 7, 0)]).is_err());
     assert!(check(ObservedStop::Deadline, &[fact(1, 1, 0, 1, 0)]).is_err());

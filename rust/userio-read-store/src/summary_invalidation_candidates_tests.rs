@@ -32,10 +32,10 @@ fn timed(rowid: i64, time: f64) -> TimedFrontierRow<'static> {
         received_at: time,
     }
 }
-fn frontier(
+fn frontier<'a>(
     through: i64,
-    rows: &[TimedFrontierRow<'static>],
-) -> Option<CompleteFrontierObservation<'_>> {
+    rows: &'a [TimedFrontierRow<'static>],
+) -> Option<CompleteFrontierObservation<'a>> {
     Some(CompleteFrontierObservation {
         owner: scope().owner,
         conversation_id: scope().conversation_id,

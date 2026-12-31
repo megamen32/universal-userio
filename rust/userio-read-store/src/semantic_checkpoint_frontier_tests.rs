@@ -116,9 +116,12 @@ fn disabled_advance_does_not_require_observations() {
 #[test]
 fn rejects_missing_foreign_duplicate_or_post_miss_observations() {
     let r = [row(3), row(4)];
-    let check = |rows, observations| {
+    fn check(
+        rows: &[ScopedInputRow<'_>],
+        observations: &[ScopedStateObservation<'_>],
+    ) -> Result<Option<CheckpointCandidate>, IncoherentCheckpointFacts> {
         checkpoint_candidate(true, OWNER, FP, old(Some(1)), rows, observations)
-    };
+    }
     assert!(check(&r, &[state(3, MATCH)]).is_err());
     assert!(check(&r, &[state(4, MATCH), state(3, MATCH)]).is_err());
     assert!(check(
