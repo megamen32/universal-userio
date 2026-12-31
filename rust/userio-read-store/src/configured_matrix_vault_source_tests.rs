@@ -50,3 +50,74 @@ fn fictional_record_validates_exact_identity_and_references_no_provider_call() {
         .is_err()
     );
 }
+
+#[test]
+fn actual_selected_matrix_scope_loads_only_selected_row_and_drops_stale_result() {
+    use crate::{
+        configured_auth_match::configured_service_match,
+        configured_owner_principal::configured_connected_poll_source::ConnectedPollCursor,
+        ReadStore,
+    };
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    connection.execute_batch("CREATE TABLE users(id TEXT,username TEXT,role TEXT);
+        CREATE TABLE settings(key TEXT,value TEXT);
+        CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,display_name TEXT,can_read INTEGER,enabled INTEGER,credential_ref TEXT);
+        CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));
+        INSERT INTO users VALUES('fictional-owner','fixture-display','owner');
+        INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
+        INSERT INTO provider_accounts VALUES
+          ('fictional-owner','matrix:0000000000000000000000000001','matrix','@a:fixture.invalid',1,1,'connector:aaaaaaaaaaaaaaaaaaaaaaaa'),
+          ('fictional-owner','matrix:0000000000000000000000000002','matrix','@b:fixture.invalid',1,1,'connector:bbbbbbbbbbbbbbbbbbbbbbbb'),
+          ('other','matrix:0000000000000000000000000001','matrix','@foreign:fixture.invalid',1,1,'connector:cccccccccccccccccccccccc');
+        INSERT INTO user_preferences VALUES('fictional-owner','source_cursor:matrix:0000000000000000000000000001','since-a',0);
+        INSERT INTO user_preferences VALUES('fictional-owner','source_cursor:matrix:0000000000000000000000000002','since-b',0);
+        PRAGMA query_only=ON;").unwrap();
+    let store = ReadStore { connection };
+    let owner = store
+        .observe_configured_owner(
+            configured_service_match("Bearer fictional-matrix", "fictional-matrix")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let matrix = owner
+        .observe_configured_matrix_poll_sources(&store)
+        .unwrap();
+    let mut cursor = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut cursor).unwrap();
+    let selected = matrix
+        .retain_selected_matrix_slot(batch.matrix_slot(1).unwrap().unwrap())
+        .unwrap();
+    let mut seen = Vec::new();
+    let value = selected
+        .with_verified_selected_row(|row| {
+            seen.push((
+                row.account_id.clone(),
+                row.reference.0.clone(),
+                row.cursor.clone(),
+            ));
+            Ok(42)
+        })
+        .unwrap();
+    assert_eq!(value, 42);
+    assert_eq!(
+        seen,
+        vec![(
+            "matrix:0000000000000000000000000002".into(),
+            "connector:bbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            Some("since-b".into())
+        )]
+    );
+    let changed=selected.with_verified_selected_row(|_|{
+        store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE provider_accounts SET credential_ref='connector:dddddddddddddddddddddddd' WHERE user_id='fictional-owner' AND display_name='@b:fixture.invalid'; PRAGMA query_only=ON;").unwrap();
+        Ok(99)
+    });
+    assert!(changed.is_err());
+    let refused = selected.with_verified_selected_row(|_| -> Result<(), Error> {
+        panic!("stale slot reached credential boundary")
+    });
+    assert!(refused.is_err());
+}

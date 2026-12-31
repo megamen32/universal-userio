@@ -117,3 +117,35 @@ def test_private_fixed_sync_single_attempt_receipt_source():
     provider=(ROOT/"rust/userio-provider-http/src/matrix_gap.rs").read_text()
     assert "/_matrix/client/v3/sync?timeout=0" in provider and 'url.push_str("&since=")' in provider
     assert "pub(super) fn with_runner" in provider
+
+
+def test_actual_matrix_selected_slot_only_loads_its_current_reference(monkeypatch):
+    from universal_userio.account_connections import UserAccountPoller
+    selected={"user_id":"fictional-owner","id":"matrix:fixture-selected","provider":"matrix","credential_ref":"connector:aaaaaaaaaaaaaaaaaaaaaaaa"}
+    other={"user_id":"fictional-owner","id":"matrix:fixture-other","provider":"matrix","credential_ref":"connector:bbbbbbbbbbbbbbbbbbbbbbbb"}
+    rows=[dict(selected,enabled=True,capabilities=["read"]),dict(other,enabled=True,capabilities=["read"])]
+    calls=[]
+    class Store:
+        def accounts(self,*,user_id):
+            assert user_id=="fictional-owner"
+            return rows
+    class Vault:
+        def load(self,reference,*,user_id,provider):
+            calls.append(("vault",reference,user_id,provider))
+            return {"account_id":selected["id"],"user_id":user_id,"provider":provider}
+    poller=UserAccountPoller(SimpleNamespace(_store=Store()),vault=Vault())
+    monkeypatch.setattr(poller,"poll_matrix",lambda secret:calls.append(("poll",secret["account_id"])))
+    poller.poll_registered(selected)
+    assert calls==[("vault",selected["credential_ref"],selected["user_id"],"matrix"),("poll",selected["id"])]
+    calls.clear()
+    rows[0]["capabilities"]=[]
+    poller.poll_registered(selected)
+    assert calls==[]
+    rows[0]["capabilities"]=["read"]
+    rows[0]["credential_ref"]=other["credential_ref"]
+    poller.poll_registered(selected)
+    assert calls==[]
+    source=(ROOT/"rust/userio-read-store/src/configured_matrix_vault_source.rs").read_text()
+    assert "prepare_private_existing_matrix_reads" not in source
+    assert "prepare_private_selected_matrix_read" in source
+    assert "with_verified_selected_row" in source

@@ -2,7 +2,9 @@
 //! retained owner/provider/account/ref relation, no raw config getter or
 //! provider call. Explicit dormant feature only. Unproved override paths,
 //! crypto accounts, DNS/split-host routing and child/sink binding refuse.
-use super::{ConfiguredMatrixPollSource, MatrixPollRow, MatrixPollSourceError};
+use super::{
+    ConfiguredMatrixPollSource, MatrixPollRow, MatrixPollSourceError, RetainedMatrixPollSlot,
+};
 #[path = "../../userio-native-server/src/protected_descriptor_primitives.rs"]
 mod protected_descriptor_primitives;
 use protected_descriptor_primitives::{effective_owner, open_path_at, Identity};
@@ -276,6 +278,7 @@ struct MissingVerifiedIngressReceipt;
 pub(crate) struct PreparedMatrixPollRead<'a, 'owner, 'store> {
     source: &'a ConfiguredMatrixPollSource<'owner, 'store>,
     row: &'a MatrixPollRow,
+    selected_check: Box<dyn Fn() -> Result<(), Error> + 'a>,
     vault: ProtectedVault,
     config: ExistingMatrixReadConfig,
     scope: ExistingMatrixSyncScope,
@@ -286,45 +289,63 @@ pub(crate) struct PreparedMatrixPollRead<'a, 'owner, 'store> {
     endpoint_binding: MissingTrustedEndpointResolution,
     ingress_receipt: MissingVerifiedIngressReceipt,
 }
-impl<'owner, 'store> ConfiguredMatrixPollSource<'owner, 'store> {
-    pub(crate) fn prepare_private_existing_matrix_reads<'a>(
-        &'a self,
-    ) -> Result<Vec<PreparedMatrixPollRead<'a, 'owner, 'store>>, Error> {
+impl<'source, 'owner, 'store, 'p, 'po, 'ps>
+    RetainedMatrixPollSlot<'source, 'owner, 'store, 'p, 'po, 'ps>
+{
+    // Private effect boundary: only the actual selected source row may
+    // reach the vault, and a changed slot/current registry drops the
+    // result before constructing an actionable read.
+    fn with_verified_selected_row<T>(
+        &self,
+        effect: impl FnOnce(&MatrixPollRow) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         self.recheck()?;
-        let mut output = Vec::new();
-        for row in &self.rows {
+        let value = effect(self.row)?;
+        self.recheck()?;
+        Ok(value)
+    }
+
+    /// The actual scheduler-selected slot is the only credential source.
+    /// No all-account vault fanout or caller-selected account/ref/token.
+    pub(crate) fn prepare_private_selected_matrix_read<'a>(
+        &'a self,
+    ) -> Result<PreparedMatrixPollRead<'a, 'owner, 'store>, Error> {
+        let row = self.row;
+        let (vault, decoded) = self.with_verified_selected_row(|row| {
             select_process_source(row, |key| std::env::var_os(key))?;
             let vault = ProtectedVault::select(row)?;
             let decoded = vault.read_record(row)?;
-            self.recheck()?;
             select_process_source(row, |key| std::env::var_os(key))?;
             vault.recheck()?;
-            output.push(PreparedMatrixPollRead {
-                source: self,
-                row,
-                vault,
-                config: ExistingMatrixReadConfig {
-                    homeserver: decoded.homeserver,
-                    token: decoded.access_token,
-                },
-                scope: ExistingMatrixSyncScope {
-                    room_ids: vec!["*".into()],
-                    prior_sync: Some(row.cursor.clone().unwrap_or_default()),
-                },
-                own_user: decoded.matrix_user_id,
-                include_own: true,
-                reconciliation: row.cursor.is_none(),
-                limit: 1000,
-                endpoint_binding: MissingTrustedEndpointResolution,
-                ingress_receipt: MissingVerifiedIngressReceipt,
-            });
-        }
-        self.recheck()?;
-        Ok(output)
+            Ok((vault, decoded))
+        })?;
+        let prepared = PreparedMatrixPollRead {
+            source: self.source,
+            row,
+            selected_check: Box::new(move || self.recheck()),
+            vault,
+            config: ExistingMatrixReadConfig {
+                homeserver: decoded.homeserver,
+                token: decoded.access_token,
+            },
+            scope: ExistingMatrixSyncScope {
+                room_ids: vec!["*".into()],
+                prior_sync: Some(row.cursor.clone().unwrap_or_default()),
+            },
+            own_user: decoded.matrix_user_id,
+            include_own: true,
+            reconciliation: row.cursor.is_none(),
+            limit: 1000,
+            endpoint_binding: MissingTrustedEndpointResolution,
+            ingress_receipt: MissingVerifiedIngressReceipt,
+        };
+        prepared.recheck()?;
+        Ok(prepared)
     }
 }
 impl PreparedMatrixPollRead<'_, '_, '_> {
     pub(crate) fn recheck(&self) -> Result<(), Error> {
+        (self.selected_check)()?;
         self.source.recheck()?;
         select_process_source(self.row, |key| std::env::var_os(key))?;
         let current = self.vault.read_record(self.row)?;
@@ -336,6 +357,7 @@ impl PreparedMatrixPollRead<'_, '_, '_> {
         }
         self.source.recheck()?;
         self.vault.recheck()?;
+        (self.selected_check)()?;
         Ok(())
     }
 }
