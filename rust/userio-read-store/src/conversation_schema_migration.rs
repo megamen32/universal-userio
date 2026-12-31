@@ -205,3 +205,7 @@ pub(crate) fn migrate_conversation_schema(
 #[cfg(test)]
 #[path = "conversation_schema_migration_tests.rs"]
 mod tests;
+
+// Separate legacy recovery decision only; no migration completion or authority.
+#[path = "legacy_account_ref_recovery.rs"]
+pub(crate) mod legacy_account_ref_recovery;
