@@ -111,6 +111,7 @@ pub use whatsapp_read_adapter::{
 mod telegram_whatsapp_projection_commands;
 mod max_catalog_projection;
 mod vk_message_text;
+mod vk_ingestion_metadata;
 #[allow(dead_code)]
 mod dion_history_adapter;
 mod chatgpt_body_projection;
