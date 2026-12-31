@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 import re
 import time
-import urllib.request
+import http.client
+import json
 
 if __package__:
     from . import native_writer_cutover as cutover, native_writer_candidate as candidate
@@ -238,3 +239,81 @@ class LegacyFrozenFence:
             "backend_id":self.plan.backend_id,"voice_id":self.plan.voice_id,
             "source_backup_sha256":snapshot.backup.digest,
         })
+
+
+def _full_runtime_http(port):
+    # No redirect/proxy/fallback; compare actual selected loopback response.
+    for path, expected in (("/healthz",{"status":"ok","service":"userio-native-server"}),
+                           ("/readyz",{"status":"ready","service":"userio-native-server"})):
+        connection = http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+        try:
+            connection.request("GET",path,headers={"Accept":"application/json","Connection":"close"})
+            response = connection.getresponse()
+            body = response.read(8193)
+            if (response.status!=200 or len(body)>8192 or json.loads(body)!=expected
+                    or response.getheader("Cache-Control")!="no-store"):
+                raise RuntimeError("full native runtime readiness unavailable")
+        except (OSError,ValueError,http.client.HTTPException) as error:
+            raise RuntimeError("full native runtime readiness unavailable") from error
+        finally:
+            connection.close()
+
+
+def verify_promotion_preflight(plan, stage_receipt_directory, *, repo, git_argv):
+    """Exact actual candidate evidence and readiness before any legacy stop.
+
+    The current stage-only publisher deliberately emits production_ready=false
+    and its native listener returns 503. It cannot pass this preflight.
+    """
+    publish = cutover._selected_rehearsal_path(stage_receipt_directory,plan.shared_mount)
+    cutover._private_directory(publish)
+    report = cutover._private_small_json(publish/"candidate-receipt.json")
+    if (not isinstance(report,dict) or report.get("status")!="stage_candidate_running"
+            or report.get("revision")!=plan.revision or report.get("production_ready") is not True):
+        raise RuntimeError("full native candidate acceptance unavailable")
+    container = report.get("container_id")
+    image = report.get("image_id")
+    port = report.get("loopback_port")
+    if (not isinstance(container,str) or not cutover.HEX64.fullmatch(container)
+            or not isinstance(image,str) or not image.startswith("sha256:") or not cutover.HEX64.fullmatch(image[7:])
+            or type(port) is not int or not 1<=port<=65535
+            or not all(isinstance(report.get(k),str) and cutover.HEX64.fullmatch(report[k])
+                       for k in ("binary_sha256","source_backup_sha256","activation_intent_sha256","activated_receipt_sha256"))):
+        raise RuntimeError("full native candidate receipt identity unavailable")
+    rows = candidate._inspect(container)
+    if len(rows)!=1:
+        raise RuntimeError("full native candidate inventory unavailable")
+    row = rows[0]
+    binds = [m for m in row.get("Mounts",[]) if m.get("Type")=="bind"]
+    directories = []
+    for destination in ("/stage-input","/stage-db","/stage-evidence"):
+        matches = [m for m in binds if m.get("Destination")==destination]
+        if len(matches)!=1:
+            raise RuntimeError("full native candidate mount identity unavailable")
+        directories.append(cutover._selected_rehearsal_path(matches[0]["Source"],plan.shared_mount))
+    command = (row.get("Config") or {}).get("Cmd")
+    if (not isinstance(command,list) or len(command)!=8
+            or command[:1]!=["--serve-staged-writer"] or command[2:]!=[
+                report["source_backup_sha256"],"/stage-db","/stage-evidence",report["activation_intent_sha256"],"--port","0"]
+            or not isinstance(command[1],str) or not command[1].startswith("/stage-input/")
+            or Path(command[1]).parent!=Path("/stage-input")):
+        raise RuntimeError("full native candidate command identity unavailable")
+    candidate._verify_candidate_container(row,container,image,command,directories)
+    activated, digest = cutover._private_small_json(directories[2]/"activated-stage-receipt.json",
+        owner=candidate.OWNER,with_digest=True)
+    if (digest!=report["activated_receipt_sha256"] or not isinstance(activated,dict)
+            or activated.get("status")!="staged_writer_activated" or activated.get("production_ready") is not True
+            or any(activated.get(field)!=report[field] for field in ("revision","binary_sha256","source_backup_sha256","activation_intent_sha256"))
+            or activated.get("backend_id")!=plan.backend_id or activated.get("voice_id")!=plan.voice_id):
+        raise RuntimeError("full native activated stage acceptance unavailable")
+    candidate._current_roles(plan)
+    candidate._verify_image(image,plan.revision,report["binary_sha256"],repo,git_argv)
+    if candidate._candidate_port(container)!=port:
+        raise RuntimeError("full native candidate listener changed")
+    _full_runtime_http(port)
+    candidate._current_roles(plan)
+    candidate._verify_candidate_container(candidate._inspect(container)[0],container,image,command,directories)
+    # This never authorizes switching the old copy. The actual freeze must
+    # obtain a fresh source after both legacy roles stop.
+    return {"status":"native_promotion_preflight_observed","revision":plan.revision,
+            "candidate_id":container,"runtime_activation":"unavailable","fresh_frozen_source_required":True}
