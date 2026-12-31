@@ -42,6 +42,14 @@ class SelectedRecordingPacketObservation(TestCase):
         def factory(stream, rate):
             writer = wave.open(stream, "wb")
             writer.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            def finalize(frames, reserved):
+                self.assertEqual(os.fstat(stream.fileno()).st_size, reserved)
+                writer.close()
+                size=44+2*frames
+                os.ftruncate(stream.fileno(),size)
+                os.fsync(stream.fileno())
+                return size
+            writer.finish_reserved=finalize
             return writer
 
         class Writer:
@@ -81,6 +89,14 @@ class SelectedRecordingPacketObservation(TestCase):
         def factory(stream, rate):
             writer = wave.open(stream, "wb")
             writer.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            def finalize(frames, reserved):
+                self.assertEqual(os.fstat(stream.fileno()).st_size, reserved)
+                writer.close()
+                size=44+2*frames
+                os.ftruncate(stream.fileno(),size)
+                os.fsync(stream.fileno())
+                return size
+            writer.finish_reserved=finalize
             return writer
 
         sent = []

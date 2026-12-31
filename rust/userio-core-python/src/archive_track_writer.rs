@@ -1,5 +1,7 @@
 //! Fixed mono PCM16 output driver for the already-owned, reserved recorder
-//! descriptor. No path, owner lookup, quota allocation, truncation or publish.
+//! descriptor. No path, owner lookup, quota allocation or publish. The
+//! finalizer only releases unused space from its own exact reservation.
+use crate::archive_track_reservation::reservation_target;
 use std::{fs::File, io, os::unix::fs::FileExt};
 
 const HEADER_BYTES: u64 = 44;
@@ -80,6 +82,36 @@ impl TrackWriter {
         Ok(())
     }
 
+    /// Finish only the existing recorder's observed frame count and exact
+    /// preceding reservation. On success the same fd has the canonical
+    /// header, final extent and a completed sync; no pathname or reopen.
+    pub(crate) fn finish_reserved(
+        &mut self,
+        expected_frames: u64,
+        expected_reservation: u64,
+    ) -> io::Result<u64> {
+        let file = self.file.as_ref().ok_or_else(invalid)?;
+        let size = HEADER_BYTES + self.frames * 2;
+        if expected_frames != self.frames
+            || reservation_target(size, self.rate) != Some(expected_reservation)
+        {
+            return Err(invalid());
+        }
+        let before = file.metadata()?;
+        if !before.is_file() || before.len() != expected_reservation {
+            return Err(invalid());
+        }
+        file.write_all_at(&header(self.rate, self.frames)?, 0)?;
+        file.set_len(size)?;
+        file.sync_all()?;
+        let after = file.metadata()?;
+        if !after.is_file() || after.len() != size {
+            return Err(invalid());
+        }
+        drop(self.file.take());
+        Ok(size)
+    }
+
     pub(crate) fn close(&mut self) -> io::Result<()> {
         let Some(file) = self.file.as_ref() else {
             return Ok(());
@@ -87,8 +119,8 @@ impl TrackWriter {
         reserved(file, HEADER_BYTES + self.frames * 2)?;
         file.write_all_at(&header(self.rate, self.frames)?, 0)?;
         drop(self.file.take());
-        // The original owner truncates the reservation and fsyncs before
-        // publishing the manifest. Drop performs no unobserved writes.
+        // Abort/cleanup closes the header without releasing the reservation.
+        // Only finish_reserved can complete the owned shrink and sync.
         Ok(())
     }
 }

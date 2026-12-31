@@ -12,7 +12,7 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "archive reservation contract")
 }
 
-fn reservation_target(required: u64, rate: u32) -> Option<u64> {
+pub(crate) fn reservation_target(required: u64, rate: u32) -> Option<u64> {
     if !RATES.contains(&rate)
         || required < HEADER_BYTES
         || required % 2 != 0

@@ -474,6 +474,20 @@ impl NativeArchiveTrackWriter {
         })
     }
 
+    fn finish_reserved(
+        &mut self,
+        frames: &Bound<'_, PyAny>,
+        reservation: &Bound<'_, PyAny>,
+    ) -> PyResult<u64> {
+        let count = |value: &Bound<'_, PyAny>| {
+            value.cast_exact::<PyInt>().map_err(|_| invalid_request())?
+                .extract::<u64>().map_err(|_| invalid_request())
+        };
+        self.writer.finish_reserved(count(frames)?, count(reservation)?).map_err(|_| {
+            pyo3::exceptions::PyRuntimeError::new_err("native_archive_track_finish_failed")
+        })
+    }
+
     fn close(&mut self) -> PyResult<()> {
         self.writer.close().map_err(|_| {
             pyo3::exceptions::PyRuntimeError::new_err("native_archive_track_close_failed")

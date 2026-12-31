@@ -172,9 +172,16 @@ class CallRecorder:
                 if track['wave']:
                     self._reserve(name,44+end*2)
                     self._silence(name,end-self.samples[name])
-                    track['wave'].close()
-                    os.ftruncate(track['file'].fileno(),44+self.samples[name]*2)
-                    os.fsync(track['file'].fileno())
+                    size=44+self.samples[name]*2
+                    if self._reserve_track is None:  # explicit Python rollback
+                        track['wave'].close()
+                        os.ftruncate(track['file'].fileno(),size)
+                        os.fsync(track['file'].fileno())
+                    else:
+                        got=track['wave'].finish_reserved(self.samples[name],track['reserved'])
+                        if (type(got) is not int or got!=size
+                                or os.fstat(track['file'].fileno()).st_size!=size):
+                            raise ValueError('invalid finalization readback')
             except Exception as error:self.fail(error)
             finally:
                 if track['wave']:

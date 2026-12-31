@@ -155,6 +155,14 @@ class ArchiveTrackCore(unittest.TestCase):
         def archive_track_writer(stream, rate):
             writer = wave.open(stream, "wb")
             writer.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            def finalize(frames, reserved):
+                self.assertEqual(os.fstat(stream.fileno()).st_size, reserved)
+                writer.close()
+                size=44+2*frames
+                os.ftruncate(stream.fileno(),size)
+                os.fsync(stream.fileno())
+                return size
+            writer.finish_reserved=finalize
             return writer
         def archive_track_reserve(stream, requested, current, target, rate):
             self.assertEqual(type(stream).__name__, "FileIO")
@@ -265,6 +273,14 @@ class ArchiveTrackCore(unittest.TestCase):
             calls.append(rate)
             writer = wave.open(stream, "wb")
             writer.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            def finalize(frames, reserved):
+                self.assertEqual(os.fstat(stream.fileno()).st_size, reserved)
+                writer.close()
+                size=44+2*frames
+                os.ftruncate(stream.fileno(),size)
+                os.fsync(stream.fileno())
+                return size
+            writer.finish_reserved=finalize
             return writer
         def archive_track_reserve(stream, requested, current, target, rate):
             os.ftruncate(stream.fileno(), target)
@@ -441,6 +457,28 @@ class ArchiveTrackCore(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     core.archive_track_writer(stream,16000)
             self.assertEqual(path.read_bytes(), before)
+
+    def test_native_finalize_reserved_descriptor_actual_abi(self):
+        if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+            self.skipTest("native extension build gate not requested")
+        core = importlib.import_module("_userio_core")
+        reservation = 256*1024
+        path = self.folder / "finalize.fixture"
+        with path.open("xb", buffering=0) as stream:
+            core.archive_track_reserve(stream,44,0,reservation,8000)
+            writer = core.archive_track_writer(stream,8000)
+            writer.writeframesraw(b"ab")
+            for expected, extent in ((True,reservation), (0,reservation), (1,2*reservation)):
+                with self.assertRaises((ValueError,RuntimeError)):
+                    writer.finish_reserved(expected,extent)
+                self.assertEqual(os.fstat(stream.fileno()).st_size,reservation)
+            self.assertEqual(writer.finish_reserved(1,reservation),46)
+            self.assertEqual(os.fstat(stream.fileno()).st_size,46)
+            with self.assertRaises(RuntimeError):
+                writer.finish_reserved(1,reservation)
+            writer.close()
+        with wave.open(str(path),"rb") as wav:
+            self.assertEqual((wav.getnframes(),wav.readframes(1)),(1,b"ab"))
 
     def test_native_reservation_descriptor_actual_abi(self):
         if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
