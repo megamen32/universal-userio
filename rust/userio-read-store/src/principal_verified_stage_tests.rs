@@ -12,7 +12,7 @@ use crate::{
     private_token_digest::credential_digest,
 };
 use rusqlite::{params, Connection};
-use super::{fictional_cookie, resolve_session_stage, Stage as CookieStage, WebSessionStageError};
+use super::{fictional_cookie, observe_fixture_session, resolve_session_stage, Stage as CookieStage, WebSessionStageError};
 
 use crate::request_credential_selection::{HeaderSelectionError, RequestCredentialSelection};
 
