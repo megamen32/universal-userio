@@ -205,6 +205,20 @@ fn read_snapshot(
     expected_scope: Option<WorkspacePolicyScope<'_>>,
     read: ReadCapabilityFact,
 ) -> Result<Value, WorkspacePolicyReadError> {
+    read_snapshot_with_revision(db, owner, conversation_id, expected_scope, read, None)
+}
+
+/// A bounded caller-owned list snapshot may supply the already-observed
+/// exact owner revision from this same transaction. Existing callers
+/// continue to observe it in the original place below.
+fn read_snapshot_with_revision(
+    db: &Connection,
+    owner: &AdmittedOwner<'_>,
+    conversation_id: &str,
+    expected_scope: Option<WorkspacePolicyScope<'_>>,
+    read: ReadCapabilityFact,
+    observed_revision: Option<i64>,
+) -> Result<Value, WorkspacePolicyReadError> {
     let uid = owner.user_id();
     // Same exact owner-scoped workspace_chat_rules joins. List callers also
     // require the originally selected row scope; direct callers supply only
@@ -275,7 +289,10 @@ fn read_snapshot(
         params![uid, stored.kind],
         |r| Ok(r.get::<_, i64>(0)? != 0),
     ).optional()?;
-    let revision = policy_revision(preference(db, uid, "workspace_policy_revision")?.as_deref())?;
+    let revision = match observed_revision {
+        Some(revision) => revision,
+        None => policy_revision(preference(db, uid, "workspace_policy_revision")?.as_deref())?,
+    };
     let account_pref_is_one = if stored.account_ref.is_empty() {
         false
     } else {
@@ -299,6 +316,10 @@ fn read_snapshot(
     };
     Ok(project_workspace_policy_for_scope(owner, expected_scope.unwrap_or(scope), facts)?)
 }
+
+#[path = "workspace_policy_chat_list.rs"]
+#[allow(dead_code)]
+pub(crate) mod chat_list;
 
 #[cfg(test)]
 mod tests {
