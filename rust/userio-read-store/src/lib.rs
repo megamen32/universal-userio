@@ -501,3 +501,7 @@ mod semantic_index_result_reduction;
 // Private pure semantic resume ranges; never skips without observed ACK.
 #[allow(dead_code)]
 mod semantic_chunk_resume_plan;
+
+// Private pure semantic state candidates, not state writes or readiness.
+#[allow(dead_code)]
+mod semantic_state_transition_candidate;
