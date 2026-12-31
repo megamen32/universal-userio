@@ -55,3 +55,22 @@ fn actual_mime_attachment_presence_is_not_discarded_by_row_observation() {
     assert_eq!(observed.uid_validity, 42);
     assert!(observed.initial);
 }
+
+#[test]
+fn standalone_attachment_without_multipart_body_does_not_claim_legacy_parity() {
+    let raw=b"From: sender@example.invalid\r\nSubject: fixture\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=fixture.bin\r\n\r\nfictional bytes\r\n";
+    assert!(project_observation(
+        "email:fixture",
+        GmailImapObservation {
+            uid_validity: 42,
+            initial: true,
+            messages: vec![RawGmailMessage {
+                uid: 21,
+                rfc822: raw.to_vec()
+            }],
+            candidate_cursor: Some("42:21".into())
+        },
+        1730000000.0
+    )
+    .is_err());
+}

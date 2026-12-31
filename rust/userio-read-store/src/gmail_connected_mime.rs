@@ -17,6 +17,7 @@ pub(crate) struct ParsedGmailMessage {
     pub(crate) body: String,
     pub(crate) received_at: f64,
     pub(crate) reconciliation: bool,
+    /// Raw MIME evidence only, not a legacy published inbox attachment.
     pub(crate) attachments_present: bool,
 }
 pub(crate) struct ParsedGmailObservation {
@@ -47,6 +48,12 @@ fn body_candidate(mail: &ParsedMail<'_>, depth: usize) -> Result<BodyCandidate, 
         return Err(ImapError::TooLarge);
     }
     if mail.get_content_disposition().disposition == DispositionType::Attachment {
+        // Python get_body excludes nested attachments. Its standalone
+        // nonmultipart get_content can produce arbitrary binary repr; this
+        // unsupported shape must not be acknowledged as an empty mail.
+        if depth == 0 {
+            return Err(ImapError::Protocol);
+        }
         return Ok(BodyCandidate {
             plain: None,
             html: None,

@@ -366,3 +366,79 @@ fn selected_gmail_requires_durable_commit_and_rechecks_selected_source() {
     assert_eq!(count(&writer), 2);
     assert_eq!(cursor(&writer, &account), "42:22");
 }
+
+#[test]
+fn actual_connected_multipart_gmail_text_only_legacy_page_commits_without_attachment_rows() {
+    use crate::gmail_connected_mime::project_observation;
+    use crate::gmail_imap_wire::{GmailImapObservation, RawGmailMessage};
+    let (_fixture, mut writer, store, account) = fixture();
+    let owner = selected_owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained=crate::configured_owner_principal::configured_gmail_connected_source::retain_selected_gmail(&store,&owner,batch.email_slot(0).unwrap().unwrap()).unwrap();
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/gmail_connected_attachment_legacy.json"
+    ))
+    .unwrap();
+    let raw = ["ordinary_with_attachment", "attachment_only"]
+        .iter()
+        .enumerate()
+        .map(|(i, k)| RawGmailMessage {
+            uid: 21 + i as u32,
+            rfc822: cases[*k]["raw"].as_str().unwrap().as_bytes().to_vec(),
+        })
+        .collect();
+    let parsed = project_observation(
+        &account,
+        GmailImapObservation {
+            uid_validity: 42,
+            initial: false,
+            messages: raw,
+            candidate_cursor: Some("42:22".into()),
+        },
+        1730000000.0,
+    )
+    .unwrap();
+    assert!(parsed.messages.iter().all(|m| m.attachments_present));
+    assert_eq!(
+        parsed.messages[0].body,
+        cases["ordinary_with_attachment"]["body"].as_str().unwrap()
+    );
+    assert_eq!(
+        parsed.messages[1].body,
+        cases["attachment_only"]["body"].as_str().unwrap()
+    );
+    let mut tx = writer.transaction().unwrap();
+    let staged = retained
+        .stage_complete_gmail_page(&mut tx, Some("42:20"), &parsed, &mut |_| Ok(()))
+        .unwrap();
+    tx.commit().unwrap();
+    let durable = retained
+        .verify_complete_gmail_page(staged, &writer, &parsed, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(durable.counts(), (2, 0, 0));
+    let bodies: Vec<String> = {
+        let mut stmt = writer
+            .prepare("SELECT body FROM messages ORDER BY message_id")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        bodies,
+        vec![
+            cases["ordinary_with_attachment"]["body"].as_str().unwrap(),
+            cases["attachment_only"]["body"].as_str().unwrap()
+        ]
+    );
+    let n: i64 = writer
+        .query_row("SELECT COUNT(*) FROM message_attachments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(cursor(&writer, &account), "42:22");
+}

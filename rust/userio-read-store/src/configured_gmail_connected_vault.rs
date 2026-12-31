@@ -220,11 +220,11 @@ fn selected_rows<'a>(
         {
             return Err(Unsupported);
         }
-        // Legacy connected inbox does not publish attachments. Preserve
-        // explicit attachment presence and refuse the unsupported full row.
-        if row.attachments_present {
-            return Err(Unsupported);
-        }
+        // Exact modern IMAP legacy InboxMessage publishes only normalized
+        // subject/body. Its MIME decoder excludes explicitly attached
+        // multipart parts, including the attachment-only fallback. Raw
+        // evidence is retained in ParsedGmailMessage, but no attachment
+        // descriptor or bytes are part of the actual published envelope.
         previous = uid;
         rows.push(InboundMessageRow {
             message_id: &row.message_id,
@@ -239,7 +239,7 @@ fn selected_rows<'a>(
             provider_reply_to: "",
             provider_thread_id: "",
             reconciliation: row.reconciliation,
-            attachments_present: row.attachments_present,
+            attachments_present: false,
         });
     }
     if parsed.candidate_cursor.as_deref()
