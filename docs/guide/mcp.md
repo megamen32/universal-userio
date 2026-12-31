@@ -11,7 +11,7 @@
 
 Текущая редакция MCP — `2026-07-28`. UserIO принимает её современный stateless-формат и сохраняет старый handshake `2024-11-05` для совместимых клиентов. Для начала клиент может вызвать `server/discover`; каждый современный запрос содержит `_meta.io.modelcontextprotocol/protocolVersion` и `_meta.io.modelcontextprotocol/clientCapabilities`.
 
-Удалённый сервер расположен на `/mcp`. Для опубликованного сервиса используйте HTTPS и OAuth либо персональный Bearer-токен. Современный HTTP-клиент отправляет `MCP-Protocol-Version`, `Mcp-Method` и, для `tools/call`/`resources/read`, `Mcp-Name`; тело и заголовки должны совпадать. Клиент указывает поддержку `application/json` и `text/event-stream`; UserIO отвечает одним из этих форматов.
+Удалённый сервер расположен на `/mcp`. Для опубликованного сервиса используйте HTTPS и OAuth либо персональный Bearer-токен. Современный HTTP-клиент отправляет `MCP-Protocol-Version`, `Mcp-Method` и, для `tools/call`, `resources/read` и `events/poll`/`subscribe`/`unsubscribe`, `Mcp-Name`; тело и заголовки должны совпадать. Клиент указывает поддержку `application/json` и `text/event-stream`; UserIO отвечает одним из этих форматов.
 
 Локальный stdio-режим запускается отдельно:
 
@@ -204,6 +204,41 @@ UserIO включает каналы звонков Telegram и MatrixRTC, вс�
 Обычные сообщения и чтение остаются в UserIO. Начало вызова не означает ответ,
 а голосовой ответ не равен подтверждённому решению. [Архитектура](architecture.md).
 
+## События: узнавать о новых сообщениях
+
+UserIO поддерживает официальное расширение MCP Events (`io.modelcontextprotocol/events`)
+с одним типом события `message.received`: в аккаунт пользователя пришло новое входящее
+сообщение. Событие называет сообщение — идентификаторы, отправитель и время — и не
+содержит текста; текст читается обычными инструментами UserIO. Приходят те же сообщения,
+что видит рабочая область пользователя: правила чатов и исключения действуют и здесь,
+чужие аккаунты не видны.
+
+Сервер объявляет расширение в `server/discover` (`capabilities.extensions`) и в старом
+`initialize` (`capabilities.events`), но только когда у пользователя включены права
+чтения и подписки. Старая подписка на ресурс (`resources/subscribe`) удалена.
+
+- `events/list` — описания типов событий: аргументы (`account_ref`, `conversation_id`),
+  схема полезной нагрузки и способы доставки (`poll`, `webhook`).
+- `events/poll {name, cursor}` — новые события с позиции `cursor`; `cursor: null` означает
+  «с текущего момента». Ответ содержит `events`, `cursor`, `hasMore`, `nextPollMs`.
+  После перерыва всё пропущенное возвращается по одному разу.
+- `events/subscribe {name, delivery: {mode: "webhook", url, secret}, ttlMs}` — вебхук.
+  Адрес — только публичный HTTPS. Перед активацией UserIO отправляет
+  `{"type":"verification","challenge":…}` и ждёт эхо `challenge`; каждая доставка подписана
+  по Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature` с секретом
+  `whsec_…`) и несёт `X-MCP-Subscription-Id`. Подписка живёт до `refreshBefore`
+  (от 5 минут до суток) и продлевается повторным `events/subscribe`.
+- `events/unsubscribe {name, delivery: {url}}` — удалить подписку.
+
+Режим push (`events/stream`) не поддерживается и отвечает `Unsupported -32026`. При отзыве
+права подписки доставка прекращается, а секрет удаляется. Коды ошибок: `InvalidParams -32602`,
+`NotFound -32023`, `Forbidden -32024`, `Unsupported -32026`, `CallbackEndpointError -32027`
+(`data.reason`: `connection_refused`, `timeout`, `tls_error`, `http_4xx`, `http_5xx`,
+`challenge_failed`).
+
+Вебхук из настроек («Действие при новом сообщении») — отдельный механизм для своих
+получателей; [его описание](../incoming-webhooks.md).
+
 ## Ошибки
 
 Проверяйте и JSON-RPC `error`, и `result.isError`. Успешный HTTP-статус сам по себе не доказывает успех инструмента.
@@ -239,6 +274,7 @@ Broadcast-канал предназначен для публикаций; но�
 
 - [UserIO · README и контракт каналов](https://github.com/megamen32/universal-userio/blob/main/README.md)
 - [MCP 2026-07-28 · инструменты и схемы](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
+- [MCP Events · расширение io.modelcontextprotocol/events](https://modelcontextprotocol.io/extensions/events/overview)
 
 </details>
 
