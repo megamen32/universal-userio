@@ -127,3 +127,7 @@ impl Drop for SearchNormalizationCustody<'_> {
 #[cfg(test)]
 #[path = "search_normalization_custody_tests.rs"]
 mod tests;
+
+// Separate existing lexical initialization branch; no marker write or readiness.
+#[path = "search_existing_init_observation.rs"]
+pub(crate) mod search_existing_init_observation;
