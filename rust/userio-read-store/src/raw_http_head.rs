@@ -41,6 +41,7 @@ enum BodyPolicy {
     PreferencesWrite,
     AutoReplyRules,
     DraftPatch,
+    MessagesPrepare,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -168,6 +169,7 @@ fn parse_head_for(
             BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send") => return Err(UnsupportedRoute),
             BodyPolicy::AutoReplyRules if method!="POST" || !matches!(target,"/v1/auto-replies"|"/v1/auto-replies/preview") => return Err(UnsupportedRoute),
             BodyPolicy::DraftPatch if method!="PATCH" || !draft_patch_target(target) => return Err(UnsupportedRoute),
+            BodyPolicy::MessagesPrepare if method!="POST" || target!="/v1/messages/prepare" => return Err(UnsupportedRoute),
             _=>{},
         }
         let mut header_spans = Vec::with_capacity(parsed.headers.len());
@@ -212,14 +214,14 @@ fn parse_head_for(
                 }
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
                         normalized
                             .parse::<usize>()
                             .ok()
-                            .filter(|length| (1..=if matches!(policy, BodyPolicy::PrimaryMcp | BodyPolicy::PassiveTelegram | BodyPolicy::DraftPatch) {MAX_PRIMARY_MCP_BODY} else {MAX_PASSWORD_LOGIN_BODY}).contains(length))
+                            .filter(|length| (1..=if matches!(policy, BodyPolicy::PrimaryMcp | BodyPolicy::PassiveTelegram | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare) {MAX_PRIMARY_MCP_BODY} else {MAX_PASSWORD_LOGIN_BODY}).contains(length))
                             .ok_or(UnsupportedBody)?
                     }
                     _ => return Err(UnsupportedBody),
@@ -251,7 +253,7 @@ fn parse_head_for(
         let body_len = match (policy, body_len) {
             (BodyPolicy::Empty, None) => 0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -511,6 +513,7 @@ pub(super) enum RawDispatch<'s> {
     PreferencesWrite(PendingPrimaryMcp<'s>),
     AutoReplyRules(PendingPrimaryMcp<'s>),
     DraftPatch(PendingPrimaryMcp<'s>),
+    MessagesPrepare(PendingPrimaryMcp<'s>),
 }
 
 fn draft_patch_target(target:&str)->bool{
@@ -560,6 +563,10 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::AutoReplyRules)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::AutoReplyRules(PendingPrimaryMcp{stream,deadline,pending}))
+    } else if head.starts_with(b"POST /v1/messages/prepare HTTP/1.1\r\n") || head.starts_with(b"POST /v1/messages/prepare HTTP/1.0\r\n") {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::MessagesPrepare)?;
+        if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
+        Ok(RawDispatch::MessagesPrepare(PendingPrimaryMcp{stream,deadline,pending}))
     } else if draft_patch_request_line(&head) {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::DraftPatch)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}

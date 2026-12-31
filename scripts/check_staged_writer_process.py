@@ -376,8 +376,18 @@ def check_activated_primary(binary: Path) -> None:
             prepare(dict(payload,account_ref="foreign-account"),400)
             prepare(dict(payload,unknown=True),400)
             prepare(payload,403,{"Authorization":"Bearer fictional-readonly"})
-            assert web_lifecycle("GET","/v1/drafts/pending",{"Cookie":value})[0]==200
-            assert web_lifecycle("DELETE","/v1/drafts/"+draft["draft_id"],{"Cookie":value})[0]==200
+            pending_result=web_lifecycle("GET","/v1/drafts/pending",{"Cookie":value})
+            assert pending_result[0]==200 and [row["id"] for row in json.loads(pending_result[3])["drafts"]]==[draft["draft_id"]]
+            exact_status="/v1/drafts/status?conversation_id=fixture-chat&request_id="+request_id
+            observed=web_lifecycle("GET",exact_status,{"Cookie":value})
+            assert observed[0]==200 and json.loads(observed[3])=={"state":"present","id":draft["draft_id"],"conversation_id":"fixture-chat","body":"fictional compose","status":"proposed","receipt":None,"attachment_upload_ids":[]}
+            connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+            connection.request("PATCH","/v1/drafts/"+draft["draft_id"],json.dumps({"body":" second text "}),{"Content-Type":"application/json","Cookie":value})
+            edited=connection.getresponse()
+            assert edited.status==200 and json.loads(edited.read())=={"id":draft["draft_id"],"body":"second text","status":"proposed"}
+            connection.close()
+            assert json.loads(web_lifecycle("DELETE","/v1/drafts/"+draft["draft_id"],{"Cookie":value})[3])=={"deleted":True}
+            assert json.loads(web_lifecycle("GET",exact_status,{"Cookie":value})[3])=={"state":"absent"}
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):

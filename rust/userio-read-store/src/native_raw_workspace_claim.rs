@@ -72,6 +72,10 @@ pub(crate) fn read_patch_draft_credential(store:&ReadStore,policy:&SelectedAuthS
     if crate::primary_write_transaction::direct_delete_draft_id(path).is_none(){return Err(unavailable());}
     read_credential_for(store,policy,headers,path,now,DirectStage::Patch)
 }
+pub(crate) fn read_prepare_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
+    if path!="/v1/messages/prepare"{return Err(unavailable());}
+    read_credential_for(store,policy,headers,path,now,DirectStage::Post)
+}
 fn read_credential_for(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,stage:DirectStage)->Result<DirectCredential,NativeReadReply>{
     let resolved=store.observe_http_credentials(policy,headers,now,Some(ProxyRouteEligibility::Denied))
         .map_err(|_|unavailable())?.ok_or_else(||reply(401,"unauthorized"))?;
@@ -102,6 +106,10 @@ pub(crate) fn same_writer_delete_draft_credential(tx:&Transaction<'_>,policy:&Se
 pub(crate) fn same_writer_patch_draft_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
     if crate::primary_write_transaction::direct_delete_draft_id(path).is_none(){return Err(unavailable());}
     same_writer_credential_for(tx,policy,headers,path,now,expected,DirectStage::Patch)
+}
+pub(crate) fn same_writer_prepare_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
+    if path!="/v1/messages/prepare"{return Err(unavailable());}
+    same_writer_credential_for(tx,policy,headers,path,now,expected,DirectStage::Post)
 }
 fn same_writer_credential_for(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential,stage:DirectStage)->Result<(),NativeReadReply>{
     let selected=RequestCredentialSelection::from_headers(headers);
