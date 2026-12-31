@@ -530,7 +530,6 @@ dependencies = [
 name = "userio-native-server"
 version = "0.1.0"
 dependencies = [
- "httparse",
  "libc",
  "serde_json",
  "tiny_http",
@@ -544,6 +543,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "cookie",
+ "httparse",
  "libc",
  "mailparse",
  "ring",

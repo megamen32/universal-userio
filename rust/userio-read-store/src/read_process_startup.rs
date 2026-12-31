@@ -84,6 +84,10 @@ fn select_startup(
 #[path = "read_combined_startup_selection.rs"]
 mod combined_selection;
 
+#[cfg(all(unix, feature = "raw-http-transport"))]
+#[path = "native_raw_configured_transport.rs"]
+pub(super) mod raw_configured_transport;
+
 // Private Unix composition only. No constructor for real deployment trust
 // exists in repository source; non-Unix path identity remains unavailable.
 #[cfg(unix)]

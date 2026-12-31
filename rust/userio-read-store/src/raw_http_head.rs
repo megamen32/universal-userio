@@ -248,6 +248,15 @@ pub(super) fn receive_configured_raw_request(
     parse_head(bytes, &local.to_string())
 }
 
+// Fixture-only parser entry; production callers must supply actual TCP custody.
+#[cfg(test)]
+pub(super) fn parse_fixture_head(
+    bytes: Vec<u8>,
+    expected_host: &str,
+) -> Result<RawRequestHead, RawHeadError> {
+    parse_head(bytes, expected_host)
+}
+
 #[cfg(test)]
 #[path = "raw_http_head_tests.rs"]
 mod tests;

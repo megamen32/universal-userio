@@ -55,6 +55,12 @@ impl ConfiguredMetadataTarget {
     }
 }
 
+// Exact route identification only; no identity or permission.
+#[cfg(feature = "raw-http-transport")]
+pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
+    ConfiguredMetadataTarget::from_raw(raw_target).is_some()
+}
+
 #[derive(Eq, PartialEq)]
 struct ObservedMetadataCapabilities {
     read: bool,

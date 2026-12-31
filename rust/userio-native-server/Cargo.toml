@@ -6,10 +6,12 @@ publish = false
 
 [workspace]
 
+[features]
+configured-metadata-transport = ["userio-read-store/raw-http-transport"]
+
 [dependencies]
 serde_json = "=1.0.157"
 tiny_http = "=0.12.2"
-httparse = "=1.10.1"
 userio-core = { path = "../userio-core" }
 userio-read-store = { path = "../userio-read-store" }
 

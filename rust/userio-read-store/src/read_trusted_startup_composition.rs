@@ -21,7 +21,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum StartupCompositionError {
+pub(super) enum StartupCompositionError {
     ProvenanceUnavailable,
     SelectionMismatch,
     WorkingDirectoryUnavailable,
@@ -482,6 +482,11 @@ fn compose_read_runtime(
 
 #[path = "read_configured_metadata.rs"]
 mod configured_metadata;
+
+#[cfg(feature = "raw-http-transport")]
+pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
+    configured_metadata::configured_metadata_target_supported(raw_target)
+}
 
 #[path = "read_configured_search_admission.rs"]
 mod configured_search_admission;

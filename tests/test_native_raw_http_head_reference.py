@@ -6,7 +6,7 @@ import io
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-RUST = ROOT / "rust/userio-native-server/src/raw_http_head.rs"
+RUST = ROOT / "rust/userio-read-store/src/raw_http_head.rs"
 
 
 def test_legacy_configured_comparison_keeps_malformed_trailing_whitespace():
