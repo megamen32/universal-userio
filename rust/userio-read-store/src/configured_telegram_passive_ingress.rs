@@ -254,7 +254,7 @@ fn other_state(
     })
 }
 /// Legacy ordinary scoped per-ordinal replacement. Only metadata-only
-/// photo/document descriptors are admitted; existing enriched rows refuse.
+/// actual native producer descriptors are admitted; existing enriched rows refuse.
 fn stage_passive_attachments(
     db: &Connection,
     user: &str,

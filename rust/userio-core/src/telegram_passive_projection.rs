@@ -110,7 +110,10 @@ fn passive_attachments(message: &DecodedInbox<'_>) -> Result<Vec<PassiveTelegram
             return Err(());
         }
         let kind = text("kind")?.filter(|v| !v.is_empty()).unwrap_or("doc");
-        if !matches!(kind, "photo" | "doc") {
+        if !matches!(
+            kind,
+            "photo" | "doc" | "document" | "voice" | "video" | "telegram_media"
+        ) {
             return Err(());
         }
         let idx = i64::try_from(descriptor.idx).map_err(|_| ())?;
@@ -125,10 +128,12 @@ fn passive_attachments(message: &DecodedInbox<'_>) -> Result<Vec<PassiveTelegram
         let provider_media_id = text("provider_media_id")?
             .map(|value| {
                 let (prefix, numeric) = value.split_once(':').ok_or(())?;
-                if !matches!(prefix, "photo" | "document")
-                    || !numeric
-                        .parse::<i64>()
-                        .is_ok_and(|v| v != 0 && v.to_string() == numeric)
+                if !matches!(
+                    (kind, prefix),
+                    ("photo", "photo") | ("doc" | "document" | "voice" | "video", "document")
+                ) || !numeric
+                    .parse::<i64>()
+                    .is_ok_and(|v| v != 0 && v.to_string() == numeric)
                 {
                     return Err(());
                 }

@@ -284,9 +284,10 @@ pub(crate) fn post(binding:&Binding<'_>, payload: &Value, scoped:Option<&str>) -
     if token.is_empty() || token.chars().any(char::is_whitespace) { return Err("invalid token"); }
     let body = serde_json::to_vec(payload).map_err(|_| "invalid payload")?;
     if body.len() > 1_048_576 { return Err("payload too large"); }
-    let mut stream = TcpStream::connect_timeout(&SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(3)).map_err(|_| "unavailable")?;
+    let target=SocketAddrV4::new(Ipv4Addr::LOCALHOST,port);
+    let mut stream = TcpStream::connect_timeout(&target.into(), Duration::from_secs(3)).map_err(|_| "unavailable")?;
     stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(|_| "unavailable")?;
-    write!(stream, "POST /v1/messages HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|_| "unknown")?;
+    write!(stream, "POST /v1/messages HTTP/1.1\r\nHost: {target}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|_| "unknown")?;
     stream.write_all(&body).map_err(|_| "unknown")?;
     let mut response = Vec::new();
     stream.take(8192).read_to_end(&mut response).map_err(|_| "unknown")?;
@@ -499,6 +500,48 @@ mod account_tests {
         (dir, guard)
     }
 
+    #[test]
+    fn actual_producer_post_matches_strict_loopback_receiver_wire_and_receipt() {
+        use std::{io::{BufRead,BufReader},net::TcpListener};
+        let (dir,guard)=owner();
+        let token=dir.path().join("fictional-token");
+        std::fs::write(&token,"synthetic-inbound-token").unwrap();
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+        let target=listener.local_addr().unwrap();
+        let binding=Binding::account(&guard,"telegram:123",&target.port().to_string(),token.to_str().unwrap()).unwrap();
+        let mut update=text_update(5,user(1),11);
+        let e::Update::NewMessage(ref mut item)=update else {panic!()};
+        let e::Message::Message(ref mut message)=item.message else {panic!()};
+        message.media=Some(e::MessageMedia::Photo(t::MessageMediaPhoto{spoiler:false,live_photo:false,photo:None,ttl_seconds:None,video:None}));
+        message.message.clear();
+        let payload=map_update("telegram:123",None,&update).unwrap();
+        let expected=payload.clone();
+        let receiver=std::thread::spawn(move || {
+            let (mut socket,_)=listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader=BufReader::new(&mut socket);
+            let mut line=String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line,"POST /v1/messages HTTP/1.1\r\n");
+            let mut headers=std::collections::BTreeMap::new();
+            loop {
+                line.clear();reader.read_line(&mut line).unwrap();
+                if line=="\r\n"{break;}
+                let (name,value)=line.trim_end().split_once(": ").unwrap();
+                assert!(headers.insert(name.to_owned(),value.to_owned()).is_none());
+            }
+            assert_eq!(headers["Host"],target.to_string());
+            assert_eq!(headers["Authorization"],"Bearer synthetic-inbound-token");
+            let mut body=vec![0u8;headers["Content-Length"].parse::<usize>().unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(),expected);
+            drop(reader);
+            let reply=json!({"account_id":"telegram:123","message_id":"telegram:123|1:5","conversation_id":"fictional-room","accepted":true,"draft":null}).to_string();
+            write!(socket,"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).unwrap();
+        });
+        assert!(matches!(post(&binding,&payload,None).unwrap(),Posted::Delivered(_)));
+        receiver.join().unwrap();
+    }
     #[tokio::test(flavor = "current_thread")]
     async fn whole_batch_is_delivered_before_state_is_persisted() {
         let (dir, binding) = owner();

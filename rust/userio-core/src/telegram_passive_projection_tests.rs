@@ -82,3 +82,21 @@ fn actual_passive_direct_profile_uses_existing_canonical_whitelist() {
     assert_eq!(profile.phone, "");
     assert_eq!(observed.sender_name, "Fixture name");
 }
+
+#[test]
+fn actual_grammers_media_kinds_are_retained_without_enrichment() {
+    for (kind, identity) in [
+        ("document", Some("document:123")),
+        ("voice", Some("document:124")),
+        ("video", Some("document:125")),
+        ("telegram_media", None),
+    ] {
+        let frame = json!({"route_id":"telegram","account_id":"telegram:123","message":{"schema":"universal.inbox.message.v1","source":"telegram","message_id":"telegram:123|88:31","sender":"88","peer_id":"88","body":"","direction":"incoming","attachments":[{"kind":kind,"provider_media_id":identity}]}});
+        let observed = project_passive_incoming(&frame, 1730000000.0).unwrap();
+        assert_eq!(observed.attachments[0].kind, kind);
+        assert_eq!(
+            observed.attachments[0].provider_media_id.as_deref(),
+            identity
+        );
+    }
+}
