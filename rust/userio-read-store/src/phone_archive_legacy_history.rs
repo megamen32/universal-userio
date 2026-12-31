@@ -91,6 +91,81 @@ fn observe_old_history(
     Ok(archive.metadata)
 }
 
+/// A named object, even a dangling symlink or a non-directory, is not
+/// recording absence. Only ENOENT on the already selected directory fd
+/// proves this fixed archive directory does not currently exist.
+fn archive_directory_absent(root: &File, call: &str) -> Result<bool, ArchiveReadError> {
+    if !canonical_call_id(call) {
+        return Err(ArchiveReadError);
+    }
+    let name = CString::new(call).map_err(|_| ArchiveReadError)?;
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let rc = unsafe {
+        libc::fstatat(
+            root.as_raw_fd(),
+            name.as_ptr(),
+            st.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc == 0 {
+        return Ok(false);
+    }
+    if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+        return Ok(true);
+    }
+    Err(ArchiveReadError)
+}
+
+fn observe_unclaimed_history(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    current: &ConversationIdentity,
+    call: &str,
+    id: &str,
+    message: &Value,
+    root: &File,
+    host: &str,
+) -> Result<Option<Value>, ArchiveReadError> {
+    require_claim_fence(tx)?;
+    if claim_exists(tx, call)? {
+        return Err(ArchiveReadError);
+    }
+    let before = root.metadata().map_err(|_| ArchiveReadError)?;
+    if !before.is_dir() || before.mode() & 0o022 != 0 {
+        return Err(ArchiveReadError);
+    }
+    let result = if archive_directory_absent(root, call)? {
+        None
+    } else {
+        Some(observe_old_history(
+            tx, owner, current, call, id, message, root, host,
+        )?)
+    };
+    // A concurrent archive publication changes the opened directory, even
+    // when it is an older SSH transfer with no durable v1 claim. A missing
+    // receipt within an observed folder remains a refusal.
+    let after = root.metadata().map_err(|_| ArchiveReadError)?;
+    require_claim_fence(tx)?;
+    if !identity(&before, &after) || claim_exists(tx, call)? {
+        return Err(ArchiveReadError);
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+fn read_unclaimed_history_from_root(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    conversation: &str,
+    message: &Value,
+    root: &File,
+    host: &str,
+) -> Result<Option<Value>, ArchiveReadError> {
+    let (current, call, id) = old_target(tx, owner, conversation, message)?;
+    observe_unclaimed_history(tx, owner, &current, call, id, message, root, host)
+}
+
 #[cfg(test)]
 fn read_old_history_from_root(
     tx: &Transaction<'_>,
@@ -100,8 +175,8 @@ fn read_old_history_from_root(
     root: &File,
     host: &str,
 ) -> Result<Value, ArchiveReadError> {
-    let (current, call, id) = old_target(tx, owner, conversation, message)?;
-    observe_old_history(tx, owner, &current, call, id, message, root, host)
+    read_unclaimed_history_from_root(tx, owner, conversation, message, root, host)?
+        .ok_or(ArchiveReadError)
 }
 
 pub(crate) fn read_history_recording(
@@ -109,7 +184,7 @@ pub(crate) fn read_history_recording(
     owner: &AdmittedOwner<'_>,
     conversation: &str,
     message: &Value,
-) -> Result<Value, ArchiveReadError> {
+) -> Result<Option<Value>, ArchiveReadError> {
     require_claim_fence(tx)?;
     let call = message["sender"]
         .as_str()
@@ -118,7 +193,7 @@ pub(crate) fn read_history_recording(
     // A present, even malformed or conflicting, claim only goes through
     // the existing strict v1 reader. It can never select historical mode.
     if claim_exists(tx, call)? {
-        return read_v1_recording(tx, owner, conversation, message);
+        return read_v1_recording(tx, owner, conversation, message).map(Some);
     }
     let (current, call, id) = old_target(tx, owner, conversation, message)?;
     let host = match std::env::var_os("USERIO_ARCHIVE_RECORDING_HOST") {
@@ -127,7 +202,7 @@ pub(crate) fn read_history_recording(
     };
     let root = legacy_root()?;
     let before = root.metadata().map_err(|_| ArchiveReadError)?;
-    let result = observe_old_history(tx, owner, &current, call, id, message, &root, &host)?;
+    let result = observe_unclaimed_history(tx, owner, &current, call, id, message, &root, &host)?;
     let visible = legacy_root()?.metadata().map_err(|_| ArchiveReadError)?;
     if !identity(&before, &visible) {
         return Err(ArchiveReadError);

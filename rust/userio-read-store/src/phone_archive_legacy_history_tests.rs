@@ -210,3 +210,95 @@ fn legacy_ssh_metadata_requires_current_owner_exact_receipt_and_immediate_claim_
     assert!(read(&tx).is_err());
     assert!(observe_v1_from_root(&tx, &owner, "chat", &msg, &root_file, "fixture-host").is_err());
 }
+
+#[test]
+fn missing_recording_omits_audio_only_for_exact_admitted_row_and_authoritative_absence() {
+    let base = std::env::temp_dir().join(format!(
+        "userio-native-phone-absent-fixture-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&base).unwrap();
+    let _cleanup = Fixture(base.clone());
+    let root = base.join("recordings");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+        CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT);
+        CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,canonical_id TEXT);
+        CREATE TABLE messages(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,deleted_at REAL);
+        INSERT INTO conversations VALUES('owner','chat','phone','phone:fixture','fixture-peer');").unwrap();
+    let id = format!("agentcall-archive-{CALL}");
+    let msg = json!({"source":"phone","message_id":id,"sender":CALL,"body":"Звонок завершён","direction":"system","received_at":1.0});
+    db.execute("INSERT INTO messages VALUES('owner','chat','phone',?1,?2,'Звонок завершён','system',1,NULL)", params![id,CALL]).unwrap();
+    let root_file = File::open(&root).unwrap();
+    let owner = AdmittedOwner::from_admission("owner").unwrap();
+    let foreign = AdmittedOwner::from_admission("foreign").unwrap();
+    let read = |tx: &Transaction<'_>| {
+        read_unclaimed_history_from_root(tx, &owner, "chat", &msg, &root_file, "fixture-host")
+    };
+
+    let deferred = db.transaction().unwrap();
+    let _ = deferred
+        .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    assert!(read(&deferred).is_err());
+    deferred.rollback().unwrap();
+
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(
+        read(&tx).unwrap().is_none(),
+        "the fixed archive has no such directory; history still exists"
+    );
+    assert!(read_unclaimed_history_from_root(
+        &tx,
+        &foreign,
+        "chat",
+        &msg,
+        &root_file,
+        "fixture-host"
+    )
+    .is_err());
+    let mut changed = msg.clone();
+    changed["received_at"] = json!(2.0);
+    assert!(read_unclaimed_history_from_root(
+        &tx,
+        &owner,
+        "chat",
+        &changed,
+        &root_file,
+        "fixture-host"
+    )
+    .is_err());
+
+    let folder = root.join(CALL);
+    fs::create_dir(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    // Existing but incomplete/missing receipt is not a proven absence.
+    assert!(read(&tx).is_err());
+    fs::remove_dir(&folder).unwrap();
+    std::os::unix::fs::symlink("missing-folder", &folder).unwrap();
+    assert!(
+        read(&tx).is_err(),
+        "a dangling symlink is an observed invalid directory"
+    );
+    fs::remove_file(&folder).unwrap();
+
+    tx.execute(
+        "INSERT INTO settings VALUES(?1,'malformed')",
+        params![format!("agentcall_archive_owner_v1:{CALL}")],
+    )
+    .unwrap();
+    assert!(
+        read(&tx).is_err(),
+        "a committed or observed claim never takes the absence path"
+    );
+    tx.execute("DELETE FROM settings", []).unwrap();
+    tx.execute("UPDATE messages SET deleted_at=2", []).unwrap();
+    assert!(
+        read(&tx).is_err(),
+        "deleted messages cannot select archive absence"
+    );
+}
