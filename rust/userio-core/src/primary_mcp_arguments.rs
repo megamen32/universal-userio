@@ -172,6 +172,36 @@ pub fn reviewed_read_tool_descriptor(name: &str) -> Result<Value, ArgumentError>
     Ok(descriptor.clone())
 }
 
+/// Safe corrective example for a rejected integer argument. All emitted
+/// names and example values come from the reviewed descriptor; only the
+/// JSON value's type is reported, never its contents.
+pub fn integer_type_error_hint(request: &Value, error: &ArgumentError) -> Option<String> {
+    let ArgumentError::Type(field) = error else {
+        return None;
+    };
+    let name = request.pointer("/params/name")?.as_str()?;
+    let descriptor = reviewed_read_tool_descriptor(name).ok()?;
+    let spec = descriptor.pointer("/inputSchema/properties")?.get(field.as_str())?;
+    if spec.get("type")?.as_str()? != "integer" {
+        return None;
+    }
+    let kind = match request.pointer("/params/arguments")?.get(field.as_str())? {
+        Value::Bool(_) => "boolean",
+        Value::String(_) => "string",
+        Value::Number(_) => "number",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+        Value::Null => return None,
+    };
+    let example = spec.get("minimum")?.as_i64()?;
+    let mut args = Map::new();
+    args.insert(field.clone(), json!(example));
+    Some(format!(
+        "field {field}: expected integer, got {kind}; example: {}",
+        Value::Object(args)
+    ))
+}
+
 /// Exact read-only schema normalization independent of principal kind.
 /// Does not perform authorization or a stored-principal restriction check;
 /// actual configured-service callers must first verify their own principal

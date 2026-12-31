@@ -20,7 +20,9 @@ use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 use userio_core::{
     mcp_compaction::compact_tool_result,
-    primary_mcp_arguments::{normalize_read_tool_call_arguments, normalize_tool_call},
+    primary_mcp_arguments::{
+        integer_type_error_hint, normalize_read_tool_call_arguments, normalize_tool_call,
+    },
     primary_mcp_transport::{observe_frame_without_origin, FrameHeaders},
     StoredRestrictionScope,
 };
@@ -434,7 +436,13 @@ fn finish_private_primary_mcp_pending(
     } else {
         normalize_tool_call(&request, StoredRestrictionScope::PersonalFull)
     }
-    .map_err(|_| invalid_frame())?;
+    .map_err(|error| {
+        let mut reply = invalid_frame();
+        if let Some(hint) = integer_type_error_hint(&request, &error) {
+            reply.body["error"] = json!(hint);
+        }
+        reply
+    })?;
     match (tool, arguments.as_object()) {
         (
             PrimaryReadTool::Triage

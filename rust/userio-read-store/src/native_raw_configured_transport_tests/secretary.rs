@@ -299,6 +299,27 @@ fn actual_primary_workspace_poll_owner_cursor_head_and_body_limit() {
         json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
         "params":{"name":"userio.workspace.poll","arguments":arguments}})
     };
+    for (invalid, kind) in [
+        (json!(true), "boolean"),
+        (json!("fictional-private-message"), "string"),
+        (json!({"fictional-private-message":true}), "object"),
+    ] {
+        let reply = primary_request(&transport, good, &call(json!({"limit":invalid})), true);
+        assert_eq!(reply.status, 400);
+        assert_eq!(
+            reply.body["error"],
+            format!("field limit: expected integer, got {kind}; example: {{\"limit\":1}}")
+        );
+        assert!(!reply.body.to_string().contains("fictional-private-message"));
+    }
+    let denied = primary_request(
+        &transport,
+        "Authorization: Bearer wrong\r\n",
+        &call(json!({"limit":true})),
+        false,
+    );
+    assert!(matches!(denied.status, 403 | 503));
+    assert!(!denied.body.to_string().contains("field limit"));
     let reply = primary_request(
         &transport,
         good,
