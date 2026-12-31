@@ -230,6 +230,7 @@ mod contact_names_schema_migration;
 // Private startup dependency opening; no readiness or listener transition.
 #[allow(dead_code)]
 mod read_startup_dependencies;
+mod writer_connection_policy;
 // Internal already-admitted search routing metadata read.
 #[allow(dead_code)]
 mod search_routing;
