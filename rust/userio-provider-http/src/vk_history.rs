@@ -53,6 +53,9 @@ fn read_with(
         accept: "application/json",
         body,
     })?;
+    finish_response(response)
+}
+fn finish_response(response: Response) -> Result<Value, HistoryHttpError> {
     if !(200..300).contains(&response.status) {
         return Err(HistoryHttpError::Transport);
     }
@@ -67,6 +70,34 @@ fn read_with(
     // Existing caller parses the API envelope and retains exact typed
     // permission/rate limit decisions and page/peer checks.
     Ok(value)
+}
+
+fn conversations_with(
+    token: &str,
+    offset: u64,
+    count: u32,
+    run: impl FnOnce(FixedRequest) -> Result<Response, HistoryHttpError>,
+) -> Result<Value, HistoryHttpError> {
+    if !(10..=4096).contains(&token.chars().count()) || !(1..=100).contains(&count) {
+        return Err(HistoryHttpError::Configuration);
+    }
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("access_token", token)
+        .append_pair("v", "5.199")
+        .append_pair("offset", &offset.to_string())
+        .append_pair("count", &count.to_string())
+        .append_pair("extended", "1")
+        .finish();
+    finish_response(run(FixedRequest {
+        url: "https://api.vk.ru/method/messages.getConversations",
+        timeout: Duration::from_secs(12),
+        content_type: "application/x-www-form-urlencoded",
+        accept: "application/json",
+        body,
+    })?)
+}
+pub fn read_conversations(token: &str, offset: u64, count: u32) -> Result<Value, HistoryHttpError> {
+    conversations_with(token, offset, count, http)
 }
 
 fn http(request: FixedRequest) -> Result<Response, HistoryHttpError> {

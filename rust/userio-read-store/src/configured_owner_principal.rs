@@ -333,10 +333,14 @@ pub(crate) mod configured_max_poll_source;
 
 #[cfg(all(
     target_os = "linux",
-    any(feature = "max-native-provider-config", feature = "gmail-native-imap")
+    any(feature = "max-native-provider-config", feature = "gmail-native-imap",feature="vk-native-provider-config")
 ))]
 #[path = "configured_connected_vault.rs"]
 mod configured_connected_vault;
+#[cfg(all(target_os="linux",feature="vk-native-provider-config"))]
+#[path="configured_vk_personal_source.rs"]
+pub(crate) mod configured_vk_personal_source;
+
 #[cfg(all(
     target_os = "linux",
     any(feature = "max-native-provider-config", feature = "gmail-native-imap")
