@@ -852,6 +852,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/workspace_claim_context_summary_fence.sql',
     'rust/userio-read-store/src/configured_telegram_passive_control.rs',
     'rust/userio-read-store/src/configured_telegram_passive_ingress.rs',
+    'rust/userio-read-store/src/configured_telegram_passive_ingress_state.rs',
     'rust/userio-read-store/src/configured_telegram_passive_ingress_tests.rs',
     'rust/userio-read-store/src/native_raw_frontend.rs',
     'rust/userio-read-store/src/native_raw_workspace_claim.rs',
