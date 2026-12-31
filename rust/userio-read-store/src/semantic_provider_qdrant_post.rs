@@ -24,6 +24,8 @@ use userio_provider_http::{
 #[cfg(all(feature = "semantic-qdrant-keyed-reqwest", target_os = "linux"))]
 #[path = "semantic_provider_qdrant_keyed_candidate.rs"]
 mod keyed_candidate;
+#[path = "semantic_result_rank_plan.rs"]
+mod result_rank_plan;
 
 const API_KEY_HEADER: &str = "api-key";
 
