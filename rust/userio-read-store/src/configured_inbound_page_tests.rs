@@ -525,3 +525,30 @@ fn actual_gmail_empty_initial_epoch_then_next_uid_and_stale_refusal() {
     );
     tx.rollback().unwrap();
 }
+
+#[test]
+fn actual_ordinary_listener_queue_acceptance_and_rollback() {
+    let mut db=fixture();
+    // Legacy delivery claims are not touched by the ordinary page producer.
+    db.execute_batch("CREATE TABLE auto_reply_deliveries(user_id TEXT,state TEXT);INSERT INTO auto_reply_deliveries VALUES('owner','unknown')").unwrap();
+    let tx=db.transaction().unwrap();
+    let mut outgoing=row("max:10|20:32",false);
+    outgoing.message.direction="outgoing";
+    let rows=[row("max:10|20:30",false),row("max:10|20:31",true),outgoing];
+    let actual=stage_complete_text_rows(&tx,"owner",account(),&rows,&mut ||Ok(100.0)).unwrap();
+    assert_eq!(actual.counts().0,3);
+    let read=|db:&Connection| -> Vec<String> {
+        let mut stmt=db.prepare("SELECT message_id FROM post_ingress_listener_queue ORDER BY message_id").unwrap();
+        let rows=stmt.query_map([],|r|r.get(0)).unwrap();
+        rows.collect::<Result<_,_>>().unwrap()
+    };
+    assert_eq!(read(&tx),vec!["max:10|20:30".to_owned()]);
+    stage_complete_text_rows(&tx,"owner",account(),&[row("max:10|20:30",false),row("max:10|20:31",false)],&mut ||Ok(101.0)).unwrap();
+    tx.execute("INSERT INTO user_preferences VALUES('owner','ai_disabled_account:max:10','1',102)",[]).unwrap();
+    stage_complete_text_rows(&tx,"owner",account(),&[row("max:10|20:33",false)],&mut ||Ok(103.0)).unwrap();
+    assert_eq!(read(&tx),vec!["max:10|20:30".to_owned()]);
+    assert_eq!(tx.query_row("SELECT state FROM auto_reply_deliveries",[],|r|r.get::<_,String>(0)).unwrap(),"unknown");
+    tx.rollback().unwrap();
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM sqlite_schema WHERE name='post_ingress_listener_queue'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM messages",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+}

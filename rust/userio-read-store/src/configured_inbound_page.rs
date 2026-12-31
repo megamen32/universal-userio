@@ -13,6 +13,9 @@ use attachments::{
 mod cursor;
 #[path = "configured_inbound_workspace.rs"]
 mod workspace;
+#[path = "configured_inbound_listener_queue.rs"]
+mod listener_queue;
+use listener_queue::{initialize_listener_queue, stage_listener_event, verify_listener_event, ListenerEvent};
 pub(in crate::configured_owner_principal) use cursor::SelectedPageCursor;
 use cursor::{apply_cursor, prepare_cursor, verify_cursor_readback};
 use workspace::{
@@ -188,6 +191,7 @@ struct PageEvidence {
     conversations: BTreeMap<String, workspace::ConversationState>,
     events: Vec<(String, Option<workspace::EventState>)>,
     contacts: BTreeMap<String, Option<workspace::ContactState>>,
+    listeners: Vec<(String, Option<ListenerEvent>)>,
 }
 impl PageEvidence {
     fn counts(&self) -> (usize, usize, usize) {
@@ -219,6 +223,9 @@ impl PageEvidence {
                 return Err(Readback);
             }
         }
+        for (id,event) in &self.listeners {
+            verify_listener_event(db,owner,account,id,event)?;
+        }
         for (sender, state) in &self.contacts {
             if &contact_state(db, owner, source, sender)? != state {
                 return Err(Readback);
@@ -243,6 +250,8 @@ fn stage_complete_text_rows(
     let mut conversations = BTreeMap::new();
     let mut events = Vec::new();
     let mut contacts = BTreeMap::new();
+    let mut listeners = Vec::new();
+    if !rows.is_empty() { initialize_listener_queue(db)?; }
     let mut receipt = StagedMessageRows {
         inserted: 0,
         existing: 0,
@@ -270,6 +279,7 @@ fn stage_complete_text_rows(
             BodyPolicy::LegacyOrdinary(now),
         )?;
         let inserted = receipt.inserted != inserted_before;
+        listeners.push((msg.message_id.to_owned(),stage_listener_event(db,owner,account,&cid,msg,inserted,now)?));
         let event = apply_workspace(db, owner, account, &cid, row, inserted, &before, clock)?;
         if !row.sender_name.is_empty() {
             let contact =
@@ -317,6 +327,7 @@ fn stage_complete_text_rows(
         conversations,
         events,
         contacts,
+        listeners,
     };
     evidence.recheck(db, owner, account)?;
     Ok(evidence)
