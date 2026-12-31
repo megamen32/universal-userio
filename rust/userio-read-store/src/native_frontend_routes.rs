@@ -1,10 +1,30 @@
 //! Exact native frontend dispatch selection and existing public static help pages.
 pub(super) const LANDING: &[u8] = include_bytes!("../../../src/universal_userio/static/landing.html");
+const INDEX: &[u8] = include_bytes!("../../../src/universal_userio/static/index.html");
+
+fn app_path(path: &str) -> bool {
+    path == "/app" || path.starts_with("/app/")
+}
+
+pub(super) fn requires_principal(path: &str) -> bool {
+    path == "/" || app_path(path)
+}
+
+/// Render only after the actual frontend credential verifier admitted a principal.
+pub(super) fn verified_page(path: &str) -> Option<Vec<u8>> {
+    if path == "/" {
+        Some(INDEX.to_vec())
+    } else if app_path(path) {
+        Some(std::str::from_utf8(INDEX).ok()?.replace("/assets/", "/app-assets/").into_bytes())
+    } else {
+        None
+    }
+}
+
 
 pub(super) fn selected(method: &str, target: &str) -> bool {
     method == "GET" && target.split('?').next().is_some_and(|path| {
-        matches!(path, "/" | "/welcome" | "/app")
-            || path.starts_with("/app/")
+        requires_principal(path) || path == "/welcome"
             || path.starts_with("/assets/")
             || path.starts_with("/app-assets/")
             || public_help_page(path).is_some()
@@ -29,4 +49,21 @@ pub(super) fn public_help_page(path: &str) -> Option<&'static [u8]> {
         }
         _ => None,
     }
+}
+
+fn encoded_query(value: &str) -> String {
+    let mut result = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            result.push(byte as char);
+        } else if byte == b' ' {
+            result.push('+');
+        } else {
+            result.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    result
+}
+pub(super) fn unverified_redirect(path: &str, target: &str) -> Option<String> {
+    app_path(path).then(|| format!("/login?next={}", encoded_query(target)))
 }
