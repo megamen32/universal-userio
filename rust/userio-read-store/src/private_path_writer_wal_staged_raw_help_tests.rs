@@ -39,6 +39,7 @@ fn raw_selected_stage_serves_exact_public_help_without_credentials() {
         let (mut stream,_)=listener.accept().unwrap();
         let request=transport.receive_dispatch_request(&mut stream).expect("accepted exact raw HTTP head");
         assert!(NativeConfiguredMetadataTransport::is_frontend_target(request.method(),request.raw_target()));
+        assert!(NativeConfiguredMetadataTransport::is_public_help_target(request.raw_target()));
         match transport.serve_frontend_received(request) {
             NativeWebSessionReply::Html(body) => assert_eq!(body.as_slice(),expected,"{target}"),
             _ => panic!("missing public HTML for {target}"),
@@ -46,6 +47,7 @@ fn raw_selected_stage_serves_exact_public_help_without_credentials() {
     }
     for target in ["/docs/other","/docs.html","/docs//","/connect-mcp/","/docs/%2e%2e/connect-mcp","/connect-phone"] {
         assert!(!NativeConfiguredMetadataTransport::is_frontend_target("GET",target));
+        assert!(!NativeConfiguredMetadataTransport::is_public_help_target(target));
     }
     for method in ["POST","DELETE","PUT","HEAD"] {
         assert!(!NativeConfiguredMetadataTransport::is_frontend_target(method,"/docs"));

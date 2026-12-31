@@ -21,6 +21,11 @@ fn http(method: &str, target: &str) -> (u16, Vec<u8>) {
         let method = fields.next().unwrap();
         let target = fields.next().unwrap();
         let path = target.split('?').next().unwrap();
+        loop {
+            let mut field = String::new();
+            if reader.read_line(&mut field).unwrap() == 0 || field == "\r\n" {break;}
+        }
+        drop(reader);
         let page = frontend_routes::selected(method, target)
             .then(|| frontend_routes::public_page(path))
             .flatten();
