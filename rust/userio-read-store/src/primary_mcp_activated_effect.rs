@@ -217,6 +217,35 @@ pub(super) fn execute(
         PrimaryWriteOperation::WorkspaceClaim => super::workspace_claim::execute(
             writer,store,policy,pair,authorization,args,clock
         ),
+        PrimaryWriteOperation::DraftReconcile => {
+            #[cfg(feature = "whatsapp-native-draft-send")]
+            if policy.selected_whatsapp_bridge().is_some() {
+                return match pair {
+                    PrimaryPrincipalPair::Stored(outer, inner) => {
+                        let bearer = crate::bearer_header_text::stored_bearer_text(authorization)
+                            .ok_or(Unavailable)?;
+                        crate::primary_whatsapp_send::apply_primary_stored_whatsapp_reconcile(
+                            writer, policy, bearer, outer, inner, args, clock,
+                        )
+                        .map_err(draft_error)
+                    }
+                    PrimaryPrincipalPair::Configured(outer, inner) => {
+                        crate::primary_whatsapp_send::apply_primary_configured_whatsapp_reconcile(
+                            writer,
+                            policy,
+                            authorization,
+                            store,
+                            outer,
+                            inner,
+                            args,
+                            clock,
+                        )
+                        .map_err(draft_error)
+                    }
+                };
+            }
+            Err(Unavailable)
+        }
         PrimaryWriteOperation::MessagesApprovedReplay => {
             let existing = invoke!(
                 apply_primary_stored_approved_replay,
@@ -230,6 +259,8 @@ pub(super) fn execute(
                 Ok(value) => return Ok(value),
                 Err(Disabled) => return Err(Disabled),
                 Err(Unavailable) => {}
+                Err(ReadDisabled) => return Err(ReadDisabled),
+                Err(DeliveryInProgress) => return Err(DeliveryInProgress),
             }
             #[cfg(feature = "whatsapp-native-draft-send")]
             if policy.selected_whatsapp_bridge().is_some() {

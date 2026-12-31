@@ -5,6 +5,7 @@ use crate::draft_prepare_store::PrepareTextError;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct OriginalClaim {
     pub(crate) source: String,
     pub(crate) owner: String,
@@ -131,4 +132,92 @@ pub(crate) fn unknown(
            params![c.owner,c.draft,c.generation,c.body,c.chat,c.evidence,reason]){let _=tx.commit();}
     }
     json!({"ok":false,"error":"delivery_outcome_unknown","retry_allowed":false})
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ReconcileClaim {
+    pub(crate) original: OriginalClaim,
+    pub(crate) status: String,
+    pub(crate) state: String,
+}
+pub(crate) enum ReconcilePlan {
+    Approved(Value),
+    Pending(ReconcileClaim),
+}
+pub(crate) fn reconciled_response(
+    c: &OriginalClaim,
+    receipt: &str,
+    reason: &str,
+    confirmed: bool,
+) -> Value {
+    json!({"ok":true,"resolution":"delivered","draft_id":c.draft,"status":"approved","receipt":receipt,
+        "reason":reason,"delivery_confirmed":confirmed,"retry_allowed":false,
+        "evidence":{"attempt_id":c.draft,"channel":c.source}})
+}
+pub(crate) fn persist_reconcile(
+    tx: &Transaction<'_>,
+    c: &ReconcileClaim,
+    receipt: Option<&str>,
+    now: f64,
+    reason: &str,
+    confirmed: bool,
+) -> Result<Value, PrepareTextError> {
+    let d = &c.original;
+    if !now.is_finite() {
+        return Err(PrepareTextError::Changed);
+    }
+    let ambiguous:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM main.drafts WHERE user_id=?1 AND conversation_id=?2 AND id<>?3 AND body<>?4 AND status IN ('sending','delivery_unknown'))",params![d.owner,d.chat,d.draft,d.body],|r|r.get(0))?;
+    if ambiguous && receipt.is_some() {
+        return Err(PrepareTextError::Changed);
+    }
+    let mut evidence =
+        serde_json::from_str::<Value>(&d.evidence).map_err(|_| PrepareTextError::Changed)?;
+    let fields = evidence.as_object_mut().ok_or(PrepareTextError::Changed)?;
+    fields.insert("attempt_id".into(), json!(d.draft));
+    fields.insert("channel".into(), json!(d.source));
+    let encoded = serde_json::to_string(&evidence).map_err(|_| PrepareTextError::Changed)?;
+    let (status, state, resolution) = if receipt.is_some() {
+        ("approved", "delivered", "delivered")
+    } else {
+        (c.status.as_str(), c.state.as_str(), "unknown")
+    };
+    let changed=tx.execute("UPDATE main.drafts SET status=?1,delivery_state=?2,approved_at=CASE WHEN ?3 IS NULL THEN approved_at ELSE ?4 END,
+        outbox_receipt=CASE WHEN ?3 IS NULL THEN outbox_receipt ELSE ?3 END,sending_at=CASE WHEN ?3 IS NULL THEN sending_at ELSE NULL END,
+        delivery_next_check_at=NULL,delivery_last_checked_at=?4,delivery_reason=?5,delivery_evidence_json=?6
+        WHERE user_id=?7 AND id=?8 AND conversation_id=?9 AND body=?10 AND delivery_attempt_generation=?11
+          AND delivery_evidence_json=?12 AND status=?13 AND delivery_state=?14 AND approved_at IS NULL AND schedule_date IS NULL AND (outbox_receipt IS NULL OR outbox_receipt='')",
+        params![status,state,receipt,now,reason,encoded,d.owner,d.draft,d.chat,d.body,d.generation,d.evidence,c.status,c.state])?;
+    if changed != 1 {
+        return Err(PrepareTextError::Changed);
+    }
+    let observed:(String,String,Option<String>,i64,String,f64,String,Option<f64>,Option<f64>)=tx.query_row(
+        "SELECT status,delivery_state,outbox_receipt,delivery_attempt_generation,delivery_evidence_json,delivery_last_checked_at,delivery_reason,approved_at,sending_at
+         FROM main.drafts WHERE user_id=?1 AND id=?2 AND conversation_id=?3 AND body=?4",
+        params![d.owner,d.draft,d.chat,d.body],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)))?;
+    if observed.0 != status
+        || observed.1 != state
+        || observed.3 != d.generation
+        || observed.4 != encoded
+        || observed.5 != now
+        || observed.6 != reason
+        || (receipt.is_some()
+            && (observed.2.as_deref() != receipt
+                || observed.7 != Some(now)
+                || observed.8.is_some()))
+        || (receipt.is_none()
+            && (observed.2.as_deref().is_some_and(|s| !s.is_empty()) || observed.7.is_some()))
+    {
+        return Err(PrepareTextError::Changed);
+    }
+    if tx.execute("INSERT INTO main.draft_delivery_reconciliation_events(user_id,draft_id,checked_at,automatic,previous_status,previous_delivery_state,new_status,new_delivery_state,resolution,reason,evidence_json) VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10)",params![d.owner,d.draft,now,c.status,c.state,status,state,resolution,reason,encoded])?!=1{return Err(PrepareTextError::Changed);}
+    let event = tx.last_insert_rowid();
+    let audited:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM main.draft_delivery_reconciliation_events WHERE event_id=?1 AND user_id=?2 AND draft_id=?3 AND checked_at=?4 AND automatic=0 AND previous_status=?5 AND previous_delivery_state=?6 AND new_status=?7 AND new_delivery_state=?8 AND resolution=?9 AND reason=?10 AND evidence_json=?11)",params![event,d.owner,d.draft,now,c.status,c.state,status,state,resolution,reason,encoded],|r|r.get(0))?;
+    if !audited {
+        return Err(PrepareTextError::Changed);
+    }
+    Ok(if let Some(receipt) = receipt {
+        reconciled_response(d, receipt, reason, confirmed)
+    } else {
+        json!({"ok":true,"resolution":"unknown","draft_id":d.draft,"status":status,"reason":reason,"retry_allowed":false,"evidence":{"attempt_id":d.draft,"channel":d.source}})
+    })
 }

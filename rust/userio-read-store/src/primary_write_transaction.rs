@@ -25,6 +25,7 @@ pub(crate) enum PrimaryWriteOperation {
     TriageFeedback,
     MessagesPrepare,
     DraftStatus,
+    DraftReconcile,
     DraftUpdate,
     DraftDelete,
     MarkSeen,
@@ -49,6 +50,7 @@ impl PrimaryWriteOperation {
             Self::TriageFeedback => "userio.workspace.triage.feedback",
             Self::MessagesPrepare => "userio.messages.prepare",
             Self::DraftStatus => "userio.draft.status",
+            Self::DraftReconcile => "userio.draft.reconcile_delivery",
             Self::DraftUpdate => "userio.draft.update",
             Self::DraftDelete => "userio.draft.delete",
             Self::MarkSeen => "userio.message.mark_seen",
@@ -109,6 +111,7 @@ fn stage_primary_draft_lifecycle(
         operation,
         PrimaryWriteOperation::MessagesPrepare
             | PrimaryWriteOperation::DraftStatus
+            | PrimaryWriteOperation::DraftReconcile
             | PrimaryWriteOperation::MessagesApprovedReplay
             | PrimaryWriteOperation::DraftUpdate
     ) {

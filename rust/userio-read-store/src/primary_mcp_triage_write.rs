@@ -27,6 +27,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.workspace.exclusions.remove" => Some(PrimaryWriteOperation::ExclusionRemove),
         "userio.messages.prepare" => Some(PrimaryWriteOperation::MessagesPrepare),
         "userio.draft.status" => Some(PrimaryWriteOperation::DraftStatus),
+        "userio.draft.reconcile_delivery" => Some(PrimaryWriteOperation::DraftReconcile),
         "userio.draft.update" => Some(PrimaryWriteOperation::DraftUpdate),
         "userio.draft.delete" => Some(PrimaryWriteOperation::DraftDelete),
         "userio.message.mark_seen" => Some(PrimaryWriteOperation::MarkSeen),
@@ -185,6 +186,21 @@ pub(super) fn serve_write(
             (
                 args.clone(),
                 "conversation_id, account_ref, text, request_id",
+            )
+        }
+        PrimaryWriteOperation::DraftReconcile => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::primary_approved_replay::normalize_reconcile_args(args).map_err(|error| {
+                match error {
+                    crate::draft_prepare_store::PrepareTextError::Unsupported => unavailable(),
+                    _ => invalid_frame(),
+                }
+            })?;
+            (
+                args.clone(),
+                "draft_id, confirm, expected_text, expected_chat_id, expected_attachments",
             )
         }
         PrimaryWriteOperation::DraftStatus => {
