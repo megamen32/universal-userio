@@ -5,7 +5,7 @@ use super::{NativeReadReply, NativeReadRuntimeHandle};
 use crate::{
     auth_startup_config::{EmptyInboundRegistrationWitness, SelectedAuthStartup},
     configured_auth_match::ProxyRouteEligibility,
-    configured_owner_principal::VerifiedConfiguredOwner,
+    configured_owner_principal::{ConfiguredOwnerFacts, VerifiedConfiguredOwner},
     http_credential_dispatch::ObservedHttpCredential,
     principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
     private_read_target::{parse_read_target, ParsedReadTarget},
@@ -102,6 +102,22 @@ impl NativeReadRuntimeHandle {
         headers: &[(&str, &str)],
         now: f64,
     ) -> Result<BoundConfiguredSearch<'store, 'request>, NativeReadReply> {
+        let proof =
+            self.observe_private_configured_search(policy, method, raw_target, headers, now)?;
+        self.recheck_private_configured_search(&proof)?;
+        Ok(proof)
+    }
+
+    // Shared private credential observation before either exact mode gate.
+    // No caller outside this module can consume the incomplete observation.
+    fn observe_private_configured_search<'store, 'request>(
+        &'store self,
+        policy: &'store SelectedAuthStartup,
+        method: &str,
+        raw_target: &'request str,
+        headers: &[(&str, &str)],
+        now: f64,
+    ) -> Result<BoundConfiguredSearch<'store, 'request>, NativeReadReply> {
         if method != "GET" {
             return Err(forbidden());
         }
@@ -156,7 +172,6 @@ impl NativeReadRuntimeHandle {
             raw_target,
             parsed,
         };
-        self.recheck_private_configured_search(&proof)?;
         Ok(proof)
     }
 
@@ -169,6 +184,29 @@ impl NativeReadRuntimeHandle {
         &self,
         bound: &BoundConfiguredSearch<'_, '_>,
     ) -> Result<(), NativeReadReply> {
+        let inner_facts = self.recheck_private_configured_search_identity(bound)?;
+        let owner = AdmittedOwner::from_admission(inner_facts.user_id()).ok_or_else(unavailable)?;
+        let pairs = bound.parsed.query_pairs();
+        let _prepared = prepare_exact_search(
+            VerifiedSearchQuery {
+                owner: &owner,
+                read: bound.capabilities.read,
+                decoded_query: &pairs,
+            },
+            &pairs,
+        )
+        .map_err(request_error)?;
+        if bound.capabilities.download {
+            return Err(refused(503, "attachment search unavailable"));
+        }
+        Ok(())
+    }
+
+    // Shared read-only recheck. This is never sufficient for mode admission.
+    fn recheck_private_configured_search_identity<'proof>(
+        &self,
+        bound: &'proof BoundConfiguredSearch<'_, '_>,
+    ) -> Result<&'proof ConfiguredOwnerFacts, NativeReadReply> {
         if !std::ptr::eq(self, bound.runtime) {
             return Err(forbidden());
         }
@@ -197,24 +235,7 @@ impl NativeReadRuntimeHandle {
         if !capabilities.read {
             return Err(request_error(SearchRequestError::ReadDisabled));
         }
-        let owner = AdmittedOwner::from_admission(inner_facts.user_id()).ok_or_else(unavailable)?;
-        let pairs = bound.parsed.query_pairs();
-        let _prepared = prepare_exact_search(
-            VerifiedSearchQuery {
-                owner: &owner,
-                read: capabilities.read,
-                decoded_query: &pairs,
-            },
-            &pairs,
-        )
-        .map_err(request_error)?;
-        // The existing private exact HTTP body slice requires verified
-        // download-disabled; attachment-capable search is not implemented
-        // here. Do not silently downgrade a capability-enabled request.
-        if capabilities.download {
-            return Err(refused(503, "attachment search unavailable"));
-        }
-        Ok(())
+        Ok(inner_facts)
     }
 }
 
@@ -256,6 +277,9 @@ impl PrivateCombinedReadRuntime {
         runtime.recheck_private_configured_search(bound)
     }
 }
+
+#[path = "read_configured_semantic_admission.rs"]
+mod configured_semantic_admission;
 
 #[path = "search_coverage_configuration.rs"]
 mod coverage_configuration;
