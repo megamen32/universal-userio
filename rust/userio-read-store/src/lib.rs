@@ -486,3 +486,7 @@ mod draft_status_fixture;
 // Test-only private stored reconciliation history fields.
 #[cfg(test)]
 mod draft_delivery_history_fixture;
+
+// Private pure semantic status projection; no readiness or authority.
+#[allow(dead_code)]
+mod semantic_status_projection;
