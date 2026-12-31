@@ -38,6 +38,7 @@ enum BodyPolicy {
     WebSessionLogin,
     WorkspaceClaim,
     PassiveTelegram,
+    PreferencesWrite,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -162,6 +163,7 @@ fn parse_head_for(
             BodyPolicy::WebSessionLogin if method!="POST" || target!="/auth/session" => return Err(UnsupportedRoute),
             BodyPolicy::WorkspaceClaim if method!="POST" || workspace_claim_route(target).is_none() => return Err(UnsupportedRoute),
             BodyPolicy::PassiveTelegram if method!="POST" || target!="/v1/messages" => return Err(UnsupportedRoute),
+            BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send") => return Err(UnsupportedRoute),
             _=>{},
         }
         let mut header_spans = Vec::with_capacity(parsed.headers.len());
@@ -206,7 +208,7 @@ fn parse_head_for(
                 }
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
@@ -245,7 +247,7 @@ fn parse_head_for(
         let body_len = match (policy, body_len) {
             (BodyPolicy::Empty, None) => 0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -502,6 +504,7 @@ pub(super) enum RawDispatch<'s> {
     WebSessionLogin(PendingPrimaryMcp<'s>),
     WorkspaceClaim(PendingPrimaryMcp<'s>),
     PassiveTelegram(PendingPrimaryMcp<'s>),
+    PreferencesWrite(PendingPrimaryMcp<'s>),
 }
 
 pub(super) fn receive_dispatch_raw(
@@ -530,6 +533,10 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::WebSessionLogin)?;
         if Instant::now() >= deadline { return Err(RawHeadError::Deadline); }
         Ok(RawDispatch::WebSessionLogin(PendingPrimaryMcp {stream,deadline,pending}))
+    } else if [b"POST /v1/preferences/capabilities HTTP/1.1\r\n".as_slice(),b"POST /v1/preferences/capabilities HTTP/1.0\r\n",b"POST /v1/preferences/send HTTP/1.1\r\n",b"POST /v1/preferences/send HTTP/1.0\r\n"].iter().any(|line|head.starts_with(line)) {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::PreferencesWrite)?;
+        if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
+        Ok(RawDispatch::PreferencesWrite(PendingPrimaryMcp{stream,deadline,pending}))
     } else if workspace_claim_request_line(&head) {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::WorkspaceClaim)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}

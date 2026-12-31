@@ -27,6 +27,9 @@ mod self_principal;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_workspace_claim.rs"]
 mod workspace_claim;
+#[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="native_raw_preferences_write.rs"]
+mod preferences_write;
 use raw_http_head::{
     receive_configured_raw_request, receive_dispatch_raw, RawDispatch, RawHeadError, RawRequestHead,
 };
@@ -104,14 +107,14 @@ impl NativeConfiguredDispatchRequest<'_, '_> {
     pub fn method(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.method(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) => pending.head().method(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) => pending.head().method(),
         }
     }
 
     pub fn raw_target(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.raw_target(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) => pending.head().raw_target(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) => pending.head().raw_target(),
         }
     }
 }
@@ -353,6 +356,15 @@ impl NativeConfiguredMetadataTransport {
                     Ok(mut stage) => stage.with_primary(|store,writer|password_login::serve_password_login(pending,store,writer))
                         .unwrap_or_else(|_|NativeReadReply {status:503,body:json!({"error":"login service unavailable"})}),
                     Err(_)=>NativeReadReply {status:503,body:json!({"error":"login service unavailable"})},
+                },
+            }),
+            RawDispatch::PreferencesWrite(pending) => Some(match &self.runtime {
+                TransportRuntime::Read(_) => NativeReadReply{status:503,body:json!({"error":"capability writer unavailable"})},
+                #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+                TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut(){
+                    Ok(mut stage)=>stage.with_primary(|store,writer|preferences_write::serve_preferences_write(pending,store,writer,policy))
+                        .unwrap_or_else(|_|NativeReadReply{status:503,body:json!({"error":"capability writer unavailable"})}),
+                    Err(_)=>NativeReadReply{status:503,body:json!({"error":"capability writer unavailable"})},
                 },
             }),
             RawDispatch::WorkspaceClaim(pending) => Some(match &self.runtime {

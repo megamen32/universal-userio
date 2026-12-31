@@ -26,9 +26,9 @@ use userio_core::{RestrictionRefusalObservation,StoredHttpStage};
 
 fn reply(status:u16,error:&str)->NativeReadReply{NativeReadReply{status,body:json!({"error":error})}}
 fn unavailable()->NativeReadReply{reply(503,"workspace claim writer unavailable")}
-fn clock()->Result<f64,NativeReadReply>{SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs_f64()).map_err(|_|unavailable())}
+pub(super) fn clock()->Result<f64,NativeReadReply>{SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs_f64()).map_err(|_|unavailable())}
 #[derive(Clone,Eq,PartialEq)]
-struct Identity{user:String,username:String,role:String}
+pub(super) struct Identity{user:String,username:String,role:String}
 impl Identity{
     fn configured(facts:&ConfiguredOwnerFacts)->Self{Self{user:facts.user_id().into(),username:facts.username().into(),role:facts.role().into()}}
     fn web(observed:&ObservedWebSession)->Option<Self>{
@@ -38,9 +38,9 @@ impl Identity{
     }
 }
 #[derive(Eq,PartialEq)]
-enum DirectCredential{Configured(Identity),Stored(StoredTokenMetadata),Web(Identity)}
+pub(super) enum DirectCredential{Configured(Identity),Stored(StoredTokenMetadata),Web(Identity)}
 impl DirectCredential {
-    fn user(&self)->&str{match self{Self::Configured(i)|Self::Web(i)=>&i.user,Self::Stored(m)=>m.owner_id()}}
+    pub(super) fn user(&self)->&str{match self{Self::Configured(i)|Self::Web(i)=>&i.user,Self::Stored(m)=>m.owner_id()}}
 }
 fn stored_gate(token:&VerifiedStoredToken<'_>,db:&Connection,path:&str,now:f64)->Result<(),NativeReadReply>{
     match token.observe_http_refusal(db,now,StoredHttpStage::PostOuter,path).map_err(|_|unavailable())?{
@@ -49,7 +49,7 @@ fn stored_gate(token:&VerifiedStoredToken<'_>,db:&Connection,path:&str,now:f64)-
         _=>Err(unavailable()),
     }
 }
-fn read_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
+pub(super) fn read_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
     let resolved=store.observe_http_credentials(policy,headers,now,Some(ProxyRouteEligibility::Denied))
         .map_err(|_|unavailable())?.ok_or_else(||reply(401,"unauthorized"))?;
     match (resolved.origin(),resolved.principal()){
@@ -65,7 +65,7 @@ fn read_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,
         _=>Err(unavailable()),
     }
 }
-fn same_writer_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
+pub(super) fn same_writer_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
     let selected=RequestCredentialSelection::from_headers(headers);
     let authorization=selected.configured_authorization().map_err(|_|unavailable())?;
     match expected{
