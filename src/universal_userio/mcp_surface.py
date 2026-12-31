@@ -733,7 +733,7 @@ class UserIOMcpSurface:
             if required_capability and not self._store.capability_enabled(required_capability, user_id=user_id):
                 return {"ok": False, "error": f"{required_capability}_capability_disabled"}
             if name == "userio.channels.search":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = self._ignored_chats(arguments) | frozenset(principal.hidden_chats)
                 from .search_surface import search_tool_response
                 return search_tool_response(
                     self._store, arguments, user_id=user_id,
@@ -774,7 +774,7 @@ class UserIOMcpSurface:
                     return {"ok": False, "error": str(error), "code": error.code}
                 return {"ok": True, "peer": resolved.as_dict()}
             if name == "userio.channels.list":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = self._ignored_chats(arguments) | frozenset(principal.hidden_chats)
                 query = str(arguments.get("search") or "").strip()
                 if query:
                     from .search_surface import search_response
@@ -809,7 +809,7 @@ class UserIOMcpSurface:
                     if str(chat["id"]) not in ignored_chats
                 ]}
             if name == "userio.channels.read":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = self._ignored_chats(arguments) | frozenset(principal.hidden_chats)
                 adapter = channels.adapter(self._optional(arguments, "channel"))
                 before_id = arguments.get("before_id")
                 history_limit = arguments.get("history_limit")
@@ -964,7 +964,7 @@ class UserIOMcpSurface:
                     actor=f"mcp:{principal.username}", user_id=user_id,
                 )
             if name == "userio.inbox.list_new":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = self._ignored_chats(arguments) | frozenset(principal.hidden_chats)
                 channel = self._optional(arguments, "channel")
                 messages = self._store.new_messages(
                     source=channel, limit=int(arguments.get("limit", 50)), user_id=user_id
@@ -980,7 +980,7 @@ class UserIOMcpSurface:
                     )
                 return {"ok": True, "messages": messages}
             if name == "userio.conversation.get":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = self._ignored_chats(arguments) | frozenset(principal.hidden_chats)
                 conversation_id = self._required(arguments, "conversation_id")
                 if conversation_id in ignored_chats:
                     return {"ok": True, "conversation": None}

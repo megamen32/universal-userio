@@ -1118,7 +1118,8 @@ def handler(
                     if principal.service_account:
                         raise PermissionError('personal login required')
                     token_id = unquote(path.removeprefix('/v1/personal-tokens/').removesuffix('/permissions'))
-                    self._reply(200, personal_tokens.update_permissions(user_id,token_id,self._json().get('grants')),
+                    payload = self._json()
+                    self._reply(200, personal_tokens.update_permissions(user_id, token_id, payload.get('grants'), payload.get('hidden_chats')),
                         headers={'Cache-Control':'no-store'})
                     return
                 if path == '/v1/preferences/ai':
@@ -1136,7 +1137,7 @@ def handler(
                     payload = self._json()
                     self._reply(201, personal_tokens.create(user_id, payload.get("name", ""),
                                                           scope=payload.get("scope", "full_access"),
-                                                          account_refs=payload.get('account_refs'), grants=payload.get('grants')),
+                                                          account_refs=payload.get('account_refs'), grants=payload.get('grants'), hidden_chats=payload.get('hidden_chats')),
                                 headers={"Cache-Control": "no-store"})
                     return
                 if path.startswith("/v1/workspace/secretary/deep-jobs/") and path.endswith("/progress"):

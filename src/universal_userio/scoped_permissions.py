@@ -232,6 +232,9 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
     channel = arguments.get('channel')
     if name == 'userio.channels.list':
         ignored = arguments.get('ignored_chats', [])
+        if not isinstance(ignored, list):
+            raise ValueError('invalid_ignored_chats')
+        ignored = [*ignored, *principal.hidden_chats]
         if not isinstance(ignored, list) or len(ignored) > 100 or any(not isinstance(x, str) for x in ignored):
             raise ValueError('invalid_ignored_chats')
         limit = arguments.get('limit', 100)
@@ -282,6 +285,9 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
     if name == 'userio.channels.search':
         from .search_surface import search_tool_response
         ignored = arguments.get('ignored_chats', [])
+        if not isinstance(ignored, list):
+            raise ValueError('invalid_ignored_chats')
+        ignored = [*ignored, *principal.hidden_chats]
         if not isinstance(ignored, list) or len(ignored) > 100 or any(not isinstance(x, str) for x in ignored):
             raise ValueError('invalid_ignored_chats')
         limit = arguments.get('limit', 100)
@@ -334,6 +340,9 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
 
     if name == 'userio.channels.read':
         ignored = arguments.get('ignored_chats', [])
+        if not isinstance(ignored, list):
+            raise ValueError('invalid_ignored_chats')
+        ignored = [*ignored, *principal.hidden_chats]
         if not isinstance(ignored, list) or len(ignored) > 100 or any(not isinstance(x, str) for x in ignored):
             raise ValueError('invalid_ignored_chats')
         adapter = channels.adapter(channel)

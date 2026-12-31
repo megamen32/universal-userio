@@ -509,6 +509,7 @@ class SQLiteUserIOStore:
             ("oauth_client_id", "TEXT"),
             ("scope", "TEXT"),
             ("account_refs", "TEXT"),
+            ("hidden_chats", "TEXT"),
             ("mandate_id", "TEXT"),
         ):
             if name not in columns:
@@ -1640,7 +1641,7 @@ class SQLiteUserIOStore:
         with self._lock:
             row = self._connection.execute(
                 f"""
-                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.account_refs FROM api_tokens t JOIN users u ON u.id=t.user_id
+                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.account_refs,t.hidden_chats FROM api_tokens t JOIN users u ON u.id=t.user_id
                 WHERE {field}=? AND t.revoked_at IS NULL AND t.token_type='access'
                   AND t.kind<>'task_mandate'
                   AND (t.expires_at IS NULL OR t.expires_at>?)
@@ -1656,6 +1657,7 @@ class SQLiteUserIOStore:
                                 if row['scope'] in {'messenger_actions','telegram_admin'} else tuple(g['account_ref'] for g in json.loads(row['account_refs'] or '[]')) if row['scope']=='scoped_messenger' else None),
             meeting_recorder=row['kind']=='personal' and row['scope']=='meeting_recording',
             messenger_grants=tuple(json.loads(row['account_refs'] or '[]')) if row['scope']=='scoped_messenger' else None,
+            hidden_chats=tuple(json.loads(row['hidden_chats'] or '[]')) if row['hidden_chats'] else (),
             token_id=str(row['token_id']),
         )
 
