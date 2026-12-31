@@ -108,7 +108,7 @@ def yandex_payload_readback(read: Callable[..., dict], account: dict, *,
 def matrix_transaction_readback(homeserver: str, token: str, *, room_id: str,
                                 transaction_id: str, body: str,
                                 runner: Callable[..., Any] | None = None,
-                                pages: int = 3, evaluator=None) -> str | None:
+                                pages: int = 3, evaluator=None, native_reader=None) -> str | None:
     """GET only, using the connected account's token and Matrix transaction ID."""
     from .channels.matrix import _matrix_open
     if not (homeserver.startswith('https://') or homeserver.startswith(('http://127.0.0.1:', 'http://localhost:'))) or not token or not room_id or not transaction_id:
@@ -132,23 +132,52 @@ def matrix_transaction_readback(homeserver: str, token: str, *, room_id: str,
             raise RuntimeError('Invalid Matrix provider response')
         return value
 
-    who = fetch('account/whoami')
-    sender = who.get('user_id')
-    if not isinstance(sender, str) or not sender.startswith('@'):
-        raise RuntimeError('Matrix account identity unavailable')
-    filt = urllib.parse.quote(json.dumps({'room': {'timeline': {'limit': 1}}}), safe='')
-    sync = fetch('sync?timeout=0&filter=' + filt)
-    cursor = sync.get('next_batch')
-    if not isinstance(cursor, str) or not cursor:
-        return None
-    room = urllib.parse.quote(room_id, safe='')
+    if native_reader is not None and runner is None:
+        try:
+            observation = native_reader(base, token, room_id, transaction_id,
+                                        max(1, min(pages, 3)))
+        except Exception:
+            raise RuntimeError('native Matrix original timeline unavailable') from None
+        if (type(observation) is not dict
+                or set(observation) != {'sender', 'room_id', 'transaction_id', 'events'}
+                or observation['room_id'] != room_id
+                or observation['transaction_id'] != transaction_id
+                or not isinstance(observation['sender'], str)
+                or not observation['sender'].startswith('@')
+                or not isinstance(observation['events'], list)
+                or len(observation['events']) > max(1, min(pages, 3)) * 100):
+            return None
+        sender = observation['sender']
+        chunks = (observation['events'],)
+    else:
+        # REMOVE_AFTER 2027-03-31: explicit Python runtime GET rollback.
+        who = fetch('account/whoami')
+        sender = who.get('user_id')
+        if not isinstance(sender, str) or not sender.startswith('@'):
+            raise RuntimeError('Matrix account identity unavailable')
+        filt = urllib.parse.quote(json.dumps({'room': {'timeline': {'limit': 1}}}), safe='')
+        sync = fetch('sync?timeout=0&filter=' + filt)
+        cursor = sync.get('next_batch')
+        if not isinstance(cursor, str) or not cursor:
+            return None
+        room = urllib.parse.quote(room_id, safe='')
+
+        def legacy_chunks():
+            start = cursor
+            for _ in range(max(1, min(pages, 3))):
+                page = fetch('rooms/' + room + '/messages?from=' +
+                             urllib.parse.quote(start, safe='') + '&dir=b&limit=100')
+                chunk = page.get('chunk')
+                if not isinstance(chunk, list):
+                    raise RuntimeError('Matrix history chunk unavailable')
+                yield chunk
+                start = page.get('end')
+                if len(chunk) < 100 or not isinstance(start, str) or not start:
+                    break
+
+        chunks = legacy_chunks()
     matches: list[str] = []
-    for _ in range(max(1, min(pages, 3))):
-        page = fetch('rooms/' + room + '/messages?from=' +
-                     urllib.parse.quote(cursor, safe='') + '&dir=b&limit=100')
-        chunk = page.get('chunk')
-        if not isinstance(chunk, list):
-            raise RuntimeError('Matrix history chunk unavailable')
+    for chunk in chunks:
         for event in chunk:
             if not isinstance(event, dict):
                 continue
@@ -201,9 +230,6 @@ def matrix_transaction_readback(homeserver: str, token: str, *, room_id: str,
                     return None
             if exact:
                 matches.append('matrix:' + event_id)
-        cursor = page.get('end')
-        if len(chunk) < 100 or not isinstance(cursor, str) or not cursor:
-            break
     return _unique_provider_id(matches)
 
 
@@ -489,9 +515,12 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
         secret = ConnectorSecrets().load(reference, user_id=user_id, provider='matrix')
         if secret.get('account_id') != account_ref or secret.get('user_id') != user_id:
             return None
+        from .rust_core_binding import native_matrix_original_timeline_reader_for
         txn = 'userio-' + hashlib.sha256(draft.id.encode()).hexdigest()[:32]
+        evaluator = store_read_evaluator(service._store)
         return matrix_transaction_readback(str(secret.get('homeserver') or ''),
             str(secret.get('access_token') or ''), room_id=peer,
             transaction_id=txn, body=draft.body,
-            evaluator=store_read_evaluator(service._store))
+            evaluator=evaluator,
+            native_reader=native_matrix_original_timeline_reader_for(evaluator))
     return None

@@ -664,6 +664,7 @@ BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/Cargo.lock',
     'rust/userio-provider-http/src/lib.rs',
     'rust/userio-provider-http/src/matrix_gap.rs',
+    'rust/userio-provider-http/src/matrix_original_timeline.rs',
     'rust/userio-provider-http/src/matrix_gap_tests.rs',
     'rust/userio-provider-http/src/sms_inbound.rs',
     'rust/userio-provider-http/src/sms_original_status.rs',

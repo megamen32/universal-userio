@@ -457,6 +457,25 @@ fn sms_history<'py>(
     to_python(py, value)
 }
 
+/// Existing verified Matrix original-transaction history read, fixed GET
+/// sequence only. No raw draft body or generic path in this companion.
+#[pyfunction]
+fn matrix_original_timeline<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    room_id: &str,
+    transaction_id: &str,
+    pages: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    let value = py.detach(|| {
+        userio_provider_http::matrix_original_timeline::read_original_timeline(
+            base, token, room_id, transaction_id, pages,
+        )
+    }).map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_matrix_original_timeline_unavailable"))?;
+    to_python(py, value)
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -464,6 +483,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;
     module.add_function(wrap_pyfunction!(sms_history, module)?)?;
+    module.add_function(wrap_pyfunction!(matrix_original_timeline, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;
