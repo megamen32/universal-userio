@@ -306,3 +306,71 @@ fn actual_retained_file_constructor_refuses_attachment_and_late_error() {
     ));
     assert_eq!(staged.connection.query_row("SELECT count(*) FROM main.sqlite_schema WHERE name='users' OR name='conversations'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
+
+#[test]
+fn retained_constructor_owns_scalar_before_existing_trigger_and_cleans_on_rollback() {
+    if !isolated_child(
+        "retained_constructor_owns_scalar_before_existing_trigger_and_cleans_on_rollback",
+    ) {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch(
+        "CREATE TABLE conversations (
+        user_id TEXT NOT NULL,id TEXT NOT NULL,conversation_key TEXT NOT NULL,
+        route_id TEXT NOT NULL,source TEXT NOT NULL,sender TEXT NOT NULL,
+        identity_id TEXT,response_mode TEXT NOT NULL DEFAULT 'approve',updated_at REAL NOT NULL,
+        PRIMARY KEY(user_id,id),UNIQUE(user_id,conversation_key));
+        INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at)
+        VALUES('fictional','chat','sms:chat','route','sms','Example',1);
+        CREATE TRIGGER fixture_existing_text AFTER UPDATE ON conversations BEGIN
+            SELECT userio_search_text(new.sender);
+        END;",
+    )
+    .unwrap();
+    let mut staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    let registered = |db: &Connection| {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name='userio_search_text')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    assert!(!registered(&staged.connection));
+    assert!(staged.stage_file_constructor().is_ok());
+    assert!(!registered(&staged.connection));
+    assert_eq!(
+        staged
+            .connection
+            .query_row("SELECT sender FROM conversations", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "Example"
+    );
+    staged
+        .connection
+        .create_scalar_function(
+            "userio_search_text",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |_| Ok("fixture-other"),
+        )
+        .unwrap();
+    assert!(matches!(
+        staged.stage_file_constructor(),
+        Err(StagedRehearsalError::Scalar)
+    ));
+    assert_eq!(
+        staged
+            .connection
+            .query_row("SELECT userio_search_text('x')", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "fixture-other"
+    );
+}
