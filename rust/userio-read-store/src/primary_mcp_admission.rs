@@ -39,6 +39,8 @@ mod principal;
 use principal::PrimaryPrincipalPair;
 #[path = "primary_mcp_runtime_methods.rs"]
 mod runtime_methods;
+#[path = "primary_mcp_triage_write.rs"]
+mod triage_write;
 
 const MODERN: &str = "2026-07-28";
 
@@ -518,6 +520,24 @@ fn read_primary_body(
 fn response(
     request: &Value,
     tool: PrimaryReadTool,
+    body: Value,
+    ignored: &[String],
+    compact: bool,
+) -> Result<NativeReadReply, NativeReadReply> {
+    tool_response(
+        request,
+        tool.name(),
+        tool.known_arguments(),
+        body,
+        ignored,
+        compact,
+    )
+}
+
+fn tool_response(
+    request: &Value,
+    name: &str,
+    known_arguments: &str,
     mut body: Value,
     ignored: &[String],
     compact: bool,
@@ -527,12 +547,12 @@ fn response(
             .iter()
             .map(|name| format!(
                 "field {name} is unknown and was ignored; known: {}",
-                tool.known_arguments()
+                known_arguments
             ))
             .collect::<Vec<_>>());
     }
     if compact {
-        body = compact_tool_result(Some(tool.name()), &body).ok_or_else(unavailable)?;
+        body = compact_tool_result(Some(name), &body).ok_or_else(unavailable)?;
     }
     let mut result = json!({
         "content":[{"type":"text","text":body.to_string()}],
@@ -661,6 +681,24 @@ impl NativeReadRuntimeHandle {
         )
         .map_err(|_| invalid_frame())?;
         if let Some(reply) = runtime_methods::maybe_runtime_reply(store, &pair, &request)? {
+            if !inbound.proves_no_inbound_match_for(policy) {
+                return Err(unavailable());
+            }
+            return Ok(reply);
+        }
+        if triage_write::is_triage_set(&request) {
+            if !inbound.proves_no_inbound_match_for(policy) {
+                return Err(unavailable());
+            }
+            // This selected runtime has no activated writer. Actual
+            // operation admission can still reject the legacy send gate
+            // correctly and never advertises a write capability.
+            let reply = triage_write::serve_triage_set_without_writer(
+                store,
+                &pair,
+                &request,
+                header(head, "Sec-Fetch-Site") != Some("same-origin"),
+            )?;
             if !inbound.proves_no_inbound_match_for(policy) {
                 return Err(unavailable());
             }

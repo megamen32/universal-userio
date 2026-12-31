@@ -211,7 +211,7 @@ def configured_requests(port, read_enabled=False):
     request(port, "POST", "/mcp", 200, triage_ok, authorization=auth, payload=triage)
     request(port, "POST", "/mcp", 503, {"error": "primary MCP service unavailable"},
             authorization="Bearer fictional-wrong", payload=triage)
-    request(port, "POST", "/mcp", 403, {"error": "forbidden"}, authorization=auth,
+    request(port, "POST", "/mcp", 503, {"error": "primary MCP writer unavailable"}, authorization=auth,
             payload=rpc("tools/call", {"name": "userio.workspace.triage.set", "arguments": {"enabled": False}}))
 
 

@@ -493,6 +493,86 @@ fn actual_primary_handshake_and_catalog_are_admitted_and_truthful() {
 }
 
 #[test]
+fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='fictional-other-owner' AND key='capability:send';
+        DELETE FROM user_preferences WHERE user_id='fictional-configured-owner' AND key='capability:send';
+        INSERT INTO user_preferences VALUES
+        ('fictional-other-owner','send_enabled','1',0),
+        ('fictional-configured-owner','send_enabled','0',0);").unwrap();
+    drop(db);
+    let direct = "Authorization: Bearer fixture-primary-full\r\n";
+    let configured = format!("Authorization: {AUTH}\r\n");
+    let request = |args: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.workspace.triage.set","arguments":args}})
+    };
+    let patch = request(json!({"enabled":"false","threshold":"0.2","min_confidence":null}));
+    let before = fs::read(&path).unwrap();
+    for headers in [direct, configured.as_str()] {
+        let reply = primary_request(&transport, headers, &patch, true);
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            reply.body["result"]["structuredContent"],
+            json!({"ok":false,"error":"send_capability_disabled"})
+        );
+        let unknown = primary_request(
+            &transport,
+            headers,
+            &request(json!({"user_id":"fictional-other-owner"})),
+            true,
+        );
+        assert_eq!(unknown.status, 400);
+        assert!(unknown.body.get("result").is_none());
+    }
+    let readonly = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-readonly\r\n",
+        &patch,
+        false,
+    );
+    assert!(matches!(readonly.status, 403 | 503));
+    assert!(readonly.body.get("result").is_none());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "INSERT INTO user_preferences VALUES('fictional-configured-owner','capability:send','1',0)",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let enabled = fs::read(&path).unwrap();
+    // Read capability for the service owner is still disabled. The distinct
+    // send gate is positive, but the selected read runtime owns no writer.
+    let unavailable = primary_request(&transport, &configured, &patch, true);
+    assert_eq!(unavailable.status, 503);
+    assert_eq!(
+        unavailable.body,
+        json!({"error":"primary MCP writer unavailable"})
+    );
+    let refused = primary_request(&transport, direct, &patch, true);
+    assert_eq!(
+        refused.body["result"]["structuredContent"]["error"],
+        "send_capability_disabled"
+    );
+    let tools = primary_request(
+        &transport,
+        &configured,
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        true,
+    );
+    assert!(!tools
+        .body
+        .to_string()
+        .contains("userio.workspace.triage.set"));
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), enabled);
+}
+
+#[test]
 fn actual_primary_mcp_configured_service_dispatch_retains_exact_owner_scope() {
     let f = Fixture::new();
     let (transport, path) = fixture(&f);
@@ -538,15 +618,22 @@ fn actual_primary_mcp_configured_service_dispatch_retains_exact_owner_scope() {
     );
     assert_ne!(result["settings"]["revision"], 7);
 
-    for tool in [
-        "userio.profile_share.list",
-        "userio.workspace.triage.set",
-        "userio.channels.read",
-    ] {
+    for tool in ["userio.profile_share.list", "userio.channels.read"] {
         let reply = primary_request(&transport, &auth, &call(tool, json!({})), true);
         assert!(matches!(reply.status, 403 | 503));
         assert!(reply.body.get("result").is_none());
     }
+    let disabled_write = primary_request(
+        &transport,
+        &auth,
+        &call("userio.workspace.triage.set", json!({"enabled":false})),
+        true,
+    );
+    assert_eq!(disabled_write.status, 200);
+    assert_eq!(
+        disabled_write.body["result"]["structuredContent"],
+        json!({"ok":false,"error":"send_capability_disabled"})
+    );
     let origin = format!("{auth}Origin: https://unverified.invalid\r\n");
     let refused = primary_request(&transport, &origin, &triage, false);
     assert!(matches!(refused.status, 403 | 503));

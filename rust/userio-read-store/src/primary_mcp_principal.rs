@@ -74,6 +74,21 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
         }
     }
 
+    /// Exact legacy triage-setting request needs the same verified direct
+    /// observations plus the stored token's real operation-tail restriction.
+    /// This is identity admission only; it creates no writable owner receipt.
+    pub(super) fn current_triage_write_owner(
+        &self,
+        store: &ReadStore,
+        now: f64,
+    ) -> Result<String, NativeReadReply> {
+        let owner = self.current_owner(store, now, None)?;
+        if let Self::Stored(outer, inner) = self {
+            current_tool_receipts(store, outer, inner, now, "userio.workspace.triage.set")?;
+        }
+        Ok(owner)
+    }
+
     pub(super) fn current_owner(
         &self,
         store: &ReadStore,
@@ -150,6 +165,16 @@ fn current_receipts(
     if tool.resource_uri().is_some() {
         return current_post_receipts(store, outer, inner, now);
     }
+    current_tool_receipts(store, outer, inner, now, tool.name())
+}
+
+fn current_tool_receipts(
+    store: &ReadStore,
+    outer: &VerifiedStoredToken<'_>,
+    inner: &VerifiedStoredToken<'_>,
+    now: f64,
+    name: &str,
+) -> Result<(), NativeReadReply> {
     if outer.metadata() != inner.metadata() {
         return Err(forbidden());
     }
@@ -157,7 +182,7 @@ fn current_receipts(
         // This rechecks the exact stored token digest, current restrictions
         // and connection pointer. Negative gate completion is required in
         // addition to the prior positive verified PersonalFull match.
-        match receipt.observe_mcp_tail_refusal(&store.connection, now, tool.name()) {
+        match receipt.observe_mcp_tail_refusal(&store.connection, now, name) {
             Ok(StoredGateObservation::Observed(
                 RestrictionRefusalObservation::NoRefusalObserved,
             )) if matches!(receipt.metadata().scope(), Scope::PersonalFull) => (),
