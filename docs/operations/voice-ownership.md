@@ -40,6 +40,11 @@ SSE закрывает поток после done, ошибки либо callbac
 провайдером относительного path-suffix на том же origin, с тем же x-tts-uid
 и timeout/CA. Чужой origin, traversal, redirect или неверный ответ отклоняются
 без повторной отправки. Никакого нового credential, endpoint или модели.
+Настроенный MiniMax one-shot TTS использует тот же Rust HTTP/доказанный HTTPS
+transport, исходный bearer/model/voice/text и фиксированные JSON audio/voice
+settings; provider status, hex WAV и PCM quality интерпретируются прежним
+caller. Неиспользуемый в фактическом call graph stream_synthesize и отдельные
+Android/phone synthesis effects пока не перенесены.
 
 Автоматические звонки:00:00–12:00 Europe/Moscow; все не emergency отменяются
 до резервирования отправки. Уже неизвестные provider outcomes не повторяются.

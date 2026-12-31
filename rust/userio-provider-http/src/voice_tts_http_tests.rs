@@ -125,3 +125,39 @@ fn configured_https_warm_and_qwen_site_share_exact_selected_trust() {
     assert_eq!(site.requests[1].1,"https://fixture.invalid/site/asset.wav");
     assert!(site.requests.iter().all(|request|request.8));
 }
+
+
+#[test]
+fn minimax_actual_fixed_json_bearer_and_timeout_once() {
+    let mut runner=FixtureRunner { requests:vec![],status:200 };
+    let url="http://fixture.invalid/minimax";
+    assert_eq!(minimax_with(url,"fixture-key","fixture-model","fixture-voice","Fixture Я",11.5,None,&mut runner).unwrap().status,200);
+    assert_eq!(runner.requests.len(),1);
+    let req=&runner.requests[0];
+    assert_eq!((&req.0[..],&req.1[..],&req.2[..],req.4),
+               (url,"fixture-key","application/json",Duration::from_secs_f64(11.5)));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&req.3).unwrap(),serde_json::json!({
+        "model":"fixture-model","text":"Fixture Я","stream":false,"language_boost":"Russian","output_format":"hex",
+        "voice_setting":{"voice_id":"fixture-voice","speed":1.0,"vol":1.0,"pitch":0},
+        "audio_setting":{"sample_rate":8000,"bitrate":128000,"format":"wav","channel":1}
+    }));
+    assert!(!req.5);
+}
+#[test]
+fn minimax_refusal_and_unproven_route_never_replay() {
+    let mut runner=FixtureRunner { requests:vec![],status:429 };
+    assert!(minimax_with("https://fixture.invalid/minimax","key","model","voice","fixture",1.,None,&mut runner).is_err());
+    assert!(minimax_with("http://fixture.invalid/minimax","bad\r\nkey","model","voice","fixture",1.,None,&mut runner).is_err());
+    assert!(runner.requests.is_empty());
+    assert_eq!(minimax_with("http://fixture.invalid/minimax","key","model","voice","fixture",1.,None,&mut runner).unwrap().status,429);
+    assert_eq!(runner.requests.len(),1);
+}
+#[cfg(feature="semantic-custom-ca")]
+#[test]
+fn minimax_proven_https_uses_same_pinned_configured_trust() {
+    const CA:&[u8]=include_bytes!("../tests/fixtures/semantic_fictional_ca.pem");
+    let mut runner=FixtureRunner { requests:vec![],status:200 };
+    assert_eq!(minimax_with("https://fixture.invalid/minimax","key","model","voice","fixture",1.,Some(CA),&mut runner).unwrap().status,200);
+    assert_eq!(runner.requests.len(),1);
+    assert!(runner.requests[0].5);
+}

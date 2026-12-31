@@ -5,6 +5,7 @@ use crate::voice_stt_http::{voice_trust,failure,send_direct,FixedRequest,SttHttp
 
 const MAX_WAV_RESPONSE:usize=64*1024*1024+64*1024;
 const MAX_SITE_JSON:usize=1024*1024;
+const MAX_MINIMAX_JSON:usize=16*1024*1024;
 
 fn quote_plus(value:&str)->String {
     const HEX:&[u8;16]=b"0123456789ABCDEF";
@@ -115,6 +116,33 @@ fn site_with(base:&str,text:&str,engine:&str,uid:&str,timeout:f64,ca:Option<&[u8
 pub fn post_qwen_site_http(base:&str,text:&str,engine:&str,uid:&str,timeout:f64,ca:Option<&[u8]>)
     ->Result<SttResponse,SttHttpError> {
     site_with(base,text,engine,uid,timeout,ca,&mut TtsHttpRunner)
+}
+
+fn minimax_with(url:&str,key:&str,model:&str,voice:&str,text:&str,timeout:f64,
+                ca:Option<&[u8]>,runner:&mut impl TtsRunner)->Result<SttResponse,SttHttpError> {
+    let trust=voice_trust(url,ca)?;
+    let duration=Duration::try_from_secs_f64(timeout).map_err(|_|SttHttpError::InvalidRequest)?;
+    if duration.is_zero() || key.bytes().any(|byte|matches!(byte,0|b'\r'|b'\n')) {
+        return Err(SttHttpError::InvalidRequest);
+    }
+    // Existing one-shot provider contract. The host still interprets the
+    // provider's status/hex and runs the existing WAV/PCM quality chain.
+    let payload=serde_json::json!({
+        "model":model,"text":text,"stream":false,"language_boost":"Russian","output_format":"hex",
+        "voice_setting":{"voice_id":voice,"speed":1.0,"vol":1.0,"pitch":0},
+        "audio_setting":{"sample_rate":8000,"bitrate":128000,"format":"wav","channel":1}
+    });
+    let body=serde_json::to_vec(&payload).map_err(|_|SttHttpError::InvalidRequest)?;
+    runner.request(FixedRequest {
+        method:VoiceMethod::Post,trust:&trust,url,key,uid:None,
+        content_type:"application/json".into(),body,timeout:duration,
+    },MAX_MINIMAX_JSON)
+}
+
+/// Existing configured MiniMax one-shot synthesis, no model/account selection.
+pub fn post_minimax_tts_http(url:&str,key:&str,model:&str,voice:&str,text:&str,timeout:f64,ca:Option<&[u8]>)
+    ->Result<SttResponse,SttHttpError> {
+    minimax_with(url,key,model,voice,text,timeout,ca,&mut TtsHttpRunner)
 }
 
 #[cfg(test)]

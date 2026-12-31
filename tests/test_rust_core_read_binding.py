@@ -677,3 +677,14 @@ def test_native_voice_https_malformed_ca_refuses_before_network():
         _userio_core.speech_warm_tts_http("https://fixture.invalid/synthesize","fixture","engine",1.0,bad)
     with pytest.raises(ValueError):
         _userio_core.speech_qwen_site_http("https://fixture.invalid/site","fixture","engine","uid",1.0,bad)
+
+
+def test_native_minimax_tts_unproven_https_and_invalid_ca_refuse_before_network():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    with pytest.raises(ValueError):
+        _userio_core.speech_minimax_tts_http("https://fixture.invalid/minimax","key","model","voice","fixture",1.0)
+    with pytest.raises(ValueError):
+        _userio_core.speech_minimax_tts_http("https://fixture.invalid/minimax","key","model","voice","fixture",1.0,b"bad CA")

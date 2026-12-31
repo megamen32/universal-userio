@@ -185,6 +185,12 @@ def native_speech_pcm_quality_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_speech_minimax_tts_http_for(evaluate):
+    """Fixed configured MiniMax one-shot TTS JSON POST."""
+    selected = _native_companion_for(evaluate, "speech_minimax_tts_http")
+    return selected[1] if selected is not None else None
+
+
 def native_speech_qwen_site_http_for(evaluate):
     """Fixed direct qwen-site form POST and same-origin asset GET."""
     selected = _native_companion_for(evaluate, "speech_qwen_site_http")

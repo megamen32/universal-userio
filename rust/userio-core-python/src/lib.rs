@@ -1003,6 +1003,20 @@ fn speech_qwen_site_http<'py>(
     Ok((response.status,PyBytes::new(py,&response.body)))
 }
 
+/// Existing configured MiniMax one-shot JSON POST with retained bearer.
+#[pyfunction]
+#[pyo3(signature=(url,key,model,voice,text,timeout,ca=None))]
+fn speech_minimax_tts_http<'py>(
+    py:Python<'py>,url:&str,key:&str,model:&str,voice:&str,text:&str,timeout:f64,
+    ca:Option<&Bound<'_,PyBytes>>,
+)->PyResult<(u16,Bound<'py,PyBytes>)> {
+    use userio_provider_http::voice_tts_http::post_minimax_tts_http;
+    let ca=ca.map(|value|value.as_bytes());
+    let response=py.detach(||post_minimax_tts_http(url,key,model,voice,text,timeout,ca))
+        .map_err(speech_tts_error)?;
+    Ok((response.status,PyBytes::new(py,&response.body)))
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -1020,6 +1034,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_gateway_lifecycle, module)?)?;
     module.add_function(wrap_pyfunction!(speech_warm_tts_http, module)?)?;
     module.add_function(wrap_pyfunction!(speech_qwen_site_http, module)?)?;
+    module.add_function(wrap_pyfunction!(speech_minimax_tts_http, module)?)?;
     module.add_function(wrap_pyfunction!(speech_stt_http, module)?)?;
     module.add_class::<NativeSttStream>()?;
     module.add_function(wrap_pyfunction!(speech_stt_http_stream, module)?)?;

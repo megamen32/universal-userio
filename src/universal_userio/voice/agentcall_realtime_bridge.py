@@ -2064,37 +2064,43 @@ class LocalSpeechPipeline:
                     return wav_to_native_pcm(self.phone_tts.synthesize(text))
             return synthesize_phone_android(text)
         if self.config.tts_provider == "minimax":
-            payload = json.dumps(
-                {
-                    "model": self.config.tts_model,
-                    "text": text,
-                    "stream": False,
-                    "language_boost": "Russian",
-                    "output_format": "hex",
-                    "voice_setting": {
-                        "voice_id": self.config.tts_voice_id,
-                        "speed": 1.0,
-                        "vol": 1.0,
-                        "pitch": 0,
+            from universal_userio.voice.agentcall_tts_http import selected_minimax_tts_http, submit_minimax_tts_http
+            native_post=selected_minimax_tts_http(self.config.tts_url)
+            if native_post is not None:
+                raw=submit_minimax_tts_http(native_post,self.config.tts_url,self.config.tts_api_key,
+                    self.config.tts_model,self.config.tts_voice_id,text,self.config.request_timeout)
+            else:  # explicit Python rollback
+                payload = json.dumps(
+                    {
+                        "model": self.config.tts_model,
+                        "text": text,
+                        "stream": False,
+                        "language_boost": "Russian",
+                        "output_format": "hex",
+                        "voice_setting": {
+                            "voice_id": self.config.tts_voice_id,
+                            "speed": 1.0,
+                            "vol": 1.0,
+                            "pitch": 0,
+                        },
+                        "audio_setting": {
+                            "sample_rate": 8_000,
+                            "bitrate": 128_000,
+                            "format": "wav",
+                            "channel": 1,
+                        },
                     },
-                    "audio_setting": {
-                        "sample_rate": 8_000,
-                        "bitrate": 128_000,
-                        "format": "wav",
-                        "channel": 1,
-                    },
-                },
-                ensure_ascii=False,
-            ).encode()
-            headers = {"Content-Type": "application/json"}
-            if self.config.tts_api_key:
-                headers["Authorization"] = f"Bearer {self.config.tts_api_key}"
-            raw, _ = _request(
-                self.config.tts_url,
-                data=payload,
-                headers=headers,
-                timeout=self.config.request_timeout,
-            )
+                    ensure_ascii=False,
+                ).encode()
+                headers = {"Content-Type": "application/json"}
+                if self.config.tts_api_key:
+                    headers["Authorization"] = f"Bearer {self.config.tts_api_key}"
+                raw, _ = _request(
+                    self.config.tts_url,
+                    data=payload,
+                    headers=headers,
+                    timeout=self.config.request_timeout,
+                )
             response = json.loads(raw)
             status = response.get("base_resp", {}).get("status_code")
             if status != 0:
