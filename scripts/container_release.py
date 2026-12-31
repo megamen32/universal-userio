@@ -3575,7 +3575,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('prepare', 'prepare_voice', 'context', 'cutover', 'rollback', 'finalize', 'replace-backend', 'reconcile-backend', 'rollback-completed-backend', 'archive-voice', 'install-voice', 'native-writer-cutover-plan', 'native-writer-rehearsal'))
+    parser.add_argument('action', choices=('prepare', 'prepare_voice', 'context', 'cutover', 'rollback', 'finalize', 'replace-backend', 'reconcile-backend', 'rollback-completed-backend', 'archive-voice', 'install-voice', 'native-writer-cutover-plan', 'native-writer-rehearsal', 'native-writer-activate-stage'))
     parser.add_argument('--portable-voice', action='store_true')
     parser.add_argument('--role', choices=('standby', 'calls-primary'))
     parser.add_argument('--name', default='userio-voice')
@@ -3598,6 +3598,7 @@ def main():
     parser.add_argument('--closed-backup-sha256')
     parser.add_argument('--stage-directory', type=Path)
     parser.add_argument('--stage-evidence-directory', type=Path)
+    parser.add_argument('--rehearsal-evidence-directory', type=Path)
     args = parser.parse_args()
     if args.inspect_only and args.action != 'rollback-completed-backend':
         parser.error('--inspect-only requires rollback-completed-backend')
@@ -3609,23 +3610,29 @@ def main():
         return
     if args.dry_run and args.action not in ('reconcile-backend', 'native-writer-cutover-plan'):
         parser.error('--dry-run is supported only for reconcile-backend or native-writer-cutover-plan')
-    if args.action == 'native-writer-rehearsal':
+    if args.action in ('native-writer-rehearsal', 'native-writer-activate-stage'):
         if not all((args.revision, args.expected_container, args.receipt_directory,
                     args.native_binary, args.native_binary_manifest, args.native_binary_sha256,
                     args.closed_backup, args.closed_backup_sha256, args.stage_directory, args.stage_evidence_directory)):
-            parser.error('native-writer-rehearsal requires the protected baseline, target revision, exact binary/manifest/digest, closed backup/digest and separate private stage/evidence directories')
+            parser.error('staged writer operator requires the protected baseline, target revision, exact binary/manifest/digest, closed backup/digest and separate private stage/evidence directories')
+        if args.action == 'native-writer-activate-stage' and not args.rehearsal_evidence_directory:
+            parser.error('native-writer-activate-stage requires exact prior rehearsal evidence')
         if __package__:
-            from .native_writer_cutover import plan_from_baseline, read_protected_baseline, run_staged_writer_rehearsal
+            from .native_writer_cutover import plan_from_baseline, read_protected_baseline, run_staged_writer_rehearsal, activate_staged_writer_from_rehearsal
         else:
-            from native_writer_cutover import plan_from_baseline, read_protected_baseline, run_staged_writer_rehearsal
+            from native_writer_cutover import plan_from_baseline, read_protected_baseline, run_staged_writer_rehearsal, activate_staged_writer_from_rehearsal
         try:
             plan = plan_from_baseline(read_protected_baseline(args.receipt_directory),
                                       expected_container=args.expected_container, target_revision=args.revision)
-            result = run_staged_writer_rehearsal(
-                plan, binary=args.native_binary, binary_manifest=args.native_binary_manifest,
-                binary_sha256=args.native_binary_sha256, backup=args.closed_backup,
-                backup_sha256=args.closed_backup_sha256, stage_directory=args.stage_directory,
-                evidence_directory=args.stage_evidence_directory)
+            kwargs = dict(binary=args.native_binary, binary_manifest=args.native_binary_manifest,
+                          binary_sha256=args.native_binary_sha256, backup=args.closed_backup,
+                          backup_sha256=args.closed_backup_sha256, stage_directory=args.stage_directory,
+                          evidence_directory=args.stage_evidence_directory)
+            if args.action == 'native-writer-activate-stage':
+                activate_staged_writer_from_rehearsal(
+                    plan, **kwargs, rehearsal_evidence_directory=args.rehearsal_evidence_directory, port=args.port)
+                raise RuntimeError('staged activation process did not replace operator')
+            result = run_staged_writer_rehearsal(plan, **kwargs)
         except RuntimeError as error:
             parser.error(str(error))
         print(json.dumps(result))

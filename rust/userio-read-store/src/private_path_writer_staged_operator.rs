@@ -112,10 +112,29 @@ pub(crate) fn activate_restored_writer_stage(
     expected_digest: &str,
     stage_directory: &Path,
     evidence_directory: &Path,
+    intent_digest: &str,
 ) -> Result<super::activation::ActivatedPrimaryStage, &'static str> {
-    open_restored_writer_stage(backup, expected_digest, stage_directory, evidence_directory)?
-        .activate_selected()
-        .map_err(|_| "selected staged activation refused; preserve artifacts and do not retry")?
-        .attach_read_store()
-        .map_err(|_| "selected staged read custody refused; preserve artifacts and do not retry")
+    let owner = effective_process();
+    validate_process(owner).map_err(|_| "private activation process refused")?;
+    let intent = super::super::destination::read_activation_intent(
+        evidence_directory,
+        intent_digest,
+        expected_digest,
+    )
+    .map_err(|_| "exact staged activation intent refused")?;
+    let active =
+        open_restored_writer_stage(backup, expected_digest, stage_directory, evidence_directory)?
+            .activate_selected()
+            .map_err(|_| "selected staged activation refused; preserve artifacts and do not retry")?
+            .attach_read_store()
+            .map_err(|_| {
+                "selected staged read custody refused; preserve artifacts and do not retry"
+            })?;
+    let (marker, staged_backup_digest) = active
+        .activation_evidence()
+        .map_err(|_| "staged activation readback refused")?;
+    intent.publish(marker, staged_backup_digest).map_err(|_| {
+        "staged activation receipt unavailable; preserve artifacts and do not retry"
+    })?;
+    Ok(active)
 }

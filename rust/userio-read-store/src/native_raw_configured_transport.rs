@@ -143,6 +143,7 @@ impl NativeConfiguredMetadataTransport {
         expected_digest: &str,
         stage_directory: &std::path::Path,
         evidence_directory: &std::path::Path,
+        intent_digest: &str,
     ) -> Result<Self, &'static str> {
         let policy = crate::auth_startup_config::select_current_process_auth_startup()
             .map_err(|_| "staged auth unavailable")?;
@@ -154,6 +155,7 @@ impl NativeConfiguredMetadataTransport {
             expected_digest,
             stage_directory,
             evidence_directory,
+            intent_digest,
         )?;
         Ok(Self {
             runtime: TransportRuntime::Staged {

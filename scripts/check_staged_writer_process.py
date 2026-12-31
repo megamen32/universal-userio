@@ -124,10 +124,42 @@ def check_activated_primary(binary: Path) -> None:
         db.close()
         backup.chmod(0o600)
         digest = hashlib.sha256(backup.read_bytes()).hexdigest()
-        process = subprocess.Popen([str(binary), "--serve-staged-writer", str(backup), digest, str(stage), str(evidence), "--port", "0"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env={**os.environ, "USERIO_API_TOKEN":"fictional-stage-service", "USERIO_INBOUND_CONNECTORS":"[]",
-                 "USERIO_DB_PATH":str(root / "must-not-open.sqlite3")})
+        # The real release operator must consume a prior exact owner-complete
+        # rehearsal, not synthesize a writable receipt from a raw path.
+        prior_stage, prior_evidence, receipt_dir = [root/n for n in ("prior-stage","prior-evidence","baseline")]
+        for directory in (prior_stage,prior_evidence,receipt_dir): directory.mkdir(mode=0o700)
+        backend,voice,revision="a"*64,"b"*64,"c"*40
+        def container(role, identity):
+            return {"Name":"/"+role,"Id":identity,"Image":"sha256:"+"d"*64,"State":{"Running":True},
+                    "Mounts":[{"Type":"bind","Source":"/fictional/live-volume","Destination":"/var/lib/universal-userio","RW":True}]}
+        baseline=receipt_dir/"baseline.json"
+        baseline.write_text(json.dumps({"backend":container("userio-backend",backend),
+            "others":{"userio-voice":container("userio-voice",voice)}}))
+        baseline.chmod(0o600)
+        candidate_binary=root/"candidate-elf"
+        shutil.copyfile(binary,candidate_binary);candidate_binary.chmod(0o755)
+        binary_digest=hashlib.sha256(candidate_binary.read_bytes()).hexdigest()
+        manifest=root/"candidate-manifest.txt"
+        manifest.write_text("sqlite_binding=libsqlite3-sys@0.35.0\nsqlite_linkage=static\nsqlite_runtime_metadata=compatible\nnative_server_sha256="+binary_digest+"\n")
+        manifest.chmod(0o600)
+        wrapper=Path(__file__).resolve().with_name("container_release.py")
+        common=["--revision",revision,"--expected-container",backend,"--receipt-directory",str(receipt_dir),
+            "--native-binary",str(candidate_binary),"--native-binary-manifest",str(manifest),"--native-binary-sha256",binary_digest,
+            "--closed-backup",str(backup),"--closed-backup-sha256",digest]
+        rehearsal=subprocess.run([sys.executable,str(wrapper),"native-writer-rehearsal",*common,
+            "--stage-directory",str(prior_stage),"--stage-evidence-directory",str(prior_evidence)],
+            capture_output=True,text=True,timeout=70)
+        assert rehearsal.returncode==0,(rehearsal.stdout,rehearsal.stderr)
+        assert json.loads(rehearsal.stdout)["missing"]==["WritableCustody"]
+        # Direct activation without actual intent must not touch the new stage.
+        denied=subprocess.run([str(binary),"--serve-staged-writer",str(backup),digest,str(stage),str(evidence),"0"*64,"--port","0"],
+            capture_output=True,timeout=10,env={**os.environ,"USERIO_API_TOKEN":"fictional-stage-service","USERIO_INBOUND_CONNECTORS":"[]"})
+        assert denied.returncode!=0 and not list(stage.iterdir()) and not list(evidence.iterdir())
+        process = subprocess.Popen([sys.executable,str(wrapper),"native-writer-activate-stage",*common,
+            "--stage-directory",str(stage),"--stage-evidence-directory",str(evidence),"--rehearsal-evidence-directory",str(prior_evidence),
+            "--port","0"],stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**os.environ,"USERIO_API_TOKEN":"fictional-stage-service","USERIO_INBOUND_CONNECTORS":"[]",
+                 "USERIO_DB_PATH":str(root/"must-not-open.sqlite3")})
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
@@ -135,6 +167,14 @@ def check_activated_primary(binary: Path) -> None:
                 line = process.stdout.readline().decode().strip()
             assert line.startswith("USERIO_NATIVE_LISTEN=127.0.0.1:"), (line, process.poll())
             port = int(line.rsplit(":",1)[1])
+            intent=evidence/"activation-intent.json"
+            activated=evidence/"activated-stage-receipt.json"
+            assert intent.is_file() and activated.is_file() and activated.stat().st_mode & 0o777==0o600
+            receipt=json.loads(activated.read_text())
+            assert receipt["status"]=="staged_writer_activated" and receipt["production_ready"] is False
+            assert receipt["schema_marker"]==1 and receipt["binary_sha256"]==binary_digest
+            assert receipt["activation_intent_sha256"]==hashlib.sha256(intent.read_bytes()).hexdigest()
+            assert receipt["rehearsal_sha256"]==hashlib.sha256((prior_evidence/"rehearsal-receipt.json").read_bytes()).hexdigest()
             def request(auth, name, args, expected):
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
                 try:

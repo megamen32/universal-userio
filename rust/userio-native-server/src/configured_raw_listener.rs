@@ -217,9 +217,9 @@ pub(super) fn run(port: u16) -> Result<(), Box<dyn std::error::Error + Send + Sy
 ))]
 pub(super) fn run_staged(
     port: u16, backup: &std::path::Path, digest: &str,
-    stage: &std::path::Path, evidence: &std::path::Path,
+    stage: &std::path::Path, evidence: &std::path::Path, intent_digest: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let runtime = NativeConfiguredMetadataTransport::from_restored_stage(backup, digest, stage, evidence).map_err(io::Error::other)?;
+    let runtime = NativeConfiguredMetadataTransport::from_restored_stage(backup, digest, stage, evidence, intent_digest).map_err(io::Error::other)?;
     run_transport(port, runtime, "selected_stage_writer_not_deployment_ready")
 }
 

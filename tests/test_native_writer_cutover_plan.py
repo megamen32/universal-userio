@@ -235,6 +235,13 @@ def test_activation_requires_exact_prior_rehearsal_before_fresh_stage(tmp_path, 
     checked = prior / "backup-1.sqlite3"
     shutil.copyfile(backup, checked)
     checked.chmod(0o600)
+    with sqlite3.connect(checked) as db:
+        pages=db.execute("PRAGMA page_count").fetchone()[0]
+        page_size=db.execute("PRAGMA page_size").fetchone()[0]
+    native_receipt=prior/"receipt-1.json"
+    native_receipt.write_text(json.dumps({"version":1,"backup":checked.name,"backup_sha256":digest,
+        "bytes":checked.stat().st_size,"page_count":pages,"page_size":page_size,"quick_check":["ok"]}))
+    native_receipt.chmod(0o600)
     binary = tmp_path / "binary" / "native"
     binary.write_bytes(b"\x7fELFfictional")
     binary.chmod(0o755)

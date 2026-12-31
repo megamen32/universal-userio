@@ -250,6 +250,12 @@ fn file_digest(
 mod restore;
 pub(super) use restore::restore_closed_stage;
 
+#[cfg(all(feature = "audited-writer-sqlite", feature = "raw-http-transport"))]
+#[path = "private_path_writer_activation_receipt.rs"]
+mod activation_receipt;
+#[cfg(all(feature = "audited-writer-sqlite", feature = "raw-http-transport"))]
+pub(super) use activation_receipt::read_activation_intent;
+
 /// The receipt describes a newly copied and checked snapshot, not global
 /// recovery or an immutable independent-disk backup. No source path or data.
 #[derive(Debug)]

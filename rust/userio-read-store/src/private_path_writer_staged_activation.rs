@@ -6,8 +6,8 @@ use super::super::super::super::super::super::{observe_owner, OwnerFacts};
 use super::super::check_snapshot_integrity;
 use super::{
     absent, basic_selected_source, constructor::prepare_constructor, inspect_private_main,
-    matching_inode_descriptors, observe_main_database_descriptor,
-    observe_sidecar_roles, read_retained_header, suffix_path, ObservedSidecar, PrivatePathFacts,
+    matching_inode_descriptors, observe_main_database_descriptor, observe_sidecar_roles,
+    read_retained_header, suffix_path, ObservedSidecar, PrivatePathFacts,
     RetainedDatabaseDescriptor, StagedRehearsalError, StagedWal,
 };
 use crate::ReadStore;
@@ -260,6 +260,12 @@ pub(crate) struct ActivatedPrimaryStage {
     read: StageReadBinding,
 }
 impl ActivatedPrimaryStage {
+    pub(in super::super) fn activation_evidence(
+        &self,
+    ) -> Result<(i64, &str), StagedRehearsalError> {
+        self.writer.recheck(Some(&self.read), false)?;
+        Ok((self.writer.marker, self.writer.stage.backup.evidence().3))
+    }
     // Only the actual stage producer creates this handle. Every dispatch
     // receives the exact read connection and still-retained writer together.
     pub(crate) fn with_primary<R>(
