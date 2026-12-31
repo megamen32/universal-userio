@@ -2109,6 +2109,12 @@ class LocalSpeechPipeline:
             if native_post is not None:
                 return wav_to_native_pcm(submit_warm_tts_http(
                     native_post,self.config.tts_url,text,self.config.tts_engine,self.config.request_timeout))
+        if self.config.tts_provider == "qwen-site":
+            from universal_userio.voice.agentcall_tts_http import selected_qwen_site_http, submit_qwen_site_http
+            native_post=selected_qwen_site_http(self.config.tts_url)
+            if native_post is not None:
+                return wav_to_native_pcm(submit_qwen_site_http(native_post,self.config.tts_url,text,
+                    self.config.tts_engine,self.config.tts_uid,self.config.request_timeout))
         body = urllib.parse.urlencode(
             {"text": text, "language": "Russian", "engine": self.config.tts_engine}
         ).encode()

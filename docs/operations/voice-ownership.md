@@ -33,6 +33,10 @@ engine=silero и timeout=10; порядок существующих fallback н
 HTTPS/прокси отклоняются с явным Python rollback; остальные исходные
 provider-specific TTS пути пока не перенесены. Проверка WAV/PCM остаётся
 в общей существующей цепочке, без нового credential, endpoint или модели.
+Для qwen-site прямой Rust HTTP выполняет исходный POST /api/speak и затем
+GET выданного провайдером относительного path-suffix на том же origin,
+с тем же x-tts-uid и timeout. Чужой origin, traversal, redirect или неверный
+ответ отклоняются без повторной отправки; HTTPS/прокси требуют явного rollback.
 
 Автоматические звонки:00:00–12:00 Europe/Moscow; все не emergency отменяются
 до резервирования отправки. Уже неизвестные provider outcomes не повторяются.

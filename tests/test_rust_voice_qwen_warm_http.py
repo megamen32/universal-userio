@@ -125,6 +125,7 @@ def test_qwen_site_uses_original_two_steps_not_warm_transport(config,monkeypatch
     bridge=fixtures.bridge
     config=replace(config,tts_provider="qwen-site",tts_url="https://fixture.invalid")
     select(monkeypatch,lambda *_:pytest.fail("not the qwen-warm route"))
+    monkeypatch.setenv("USERIO_CORE_READ_VALIDATION","python")
     with patch.object(bridge,"_request",side_effect=[(b'{"audio_url":"/asset.wav"}',"application/json"),(fixture_wav(),"audio/wav")]) as legacy:
         result=bridge.LocalSpeechPipeline(config).synthesize("fixture")
     assert (bytes(result),result.sample_rate)==(PCM,24000)

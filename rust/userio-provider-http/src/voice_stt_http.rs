@@ -8,13 +8,18 @@ const MAX_EVENT: usize=1024*1024;
 const MAX_WAV: usize=64*1024*1024+44;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum SttHttpError { InvalidRoute, InvalidRequest, Timeout, Transport, ResponseLimit, InvalidStream, IncompleteStream }
+pub enum SttHttpError { InvalidRoute, InvalidRequest, Timeout, Transport, ResponseLimit, InvalidStream, IncompleteStream, InvalidAssetResponse }
 
 pub struct SttResponse { pub status:u16, pub body:Vec<u8> }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum VoiceMethod { Post, Get }
+
 pub(crate) struct FixedRequest<'a> {
+    pub(crate) method:VoiceMethod,
     pub(crate) url:&'a str,
     pub(crate) key:&'a str,
+    pub(crate) uid:Option<&'a str>,
     pub(crate) content_type:String,
     pub(crate) body:Vec<u8>,
     pub(crate) timeout:Duration,
@@ -72,7 +77,8 @@ fn make_request<'a>(url:&'a str,key:&'a str,model:&str,language:&str,boundary:&s
         || key.bytes().any(|byte| matches!(byte,0|b'\r'|b'\n')) {
         return Err(SttHttpError::InvalidRequest);
     }
-    Ok(FixedRequest { url,key,content_type:format!("multipart/form-data; boundary={boundary}"),
+    Ok(FixedRequest { method:VoiceMethod::Post,url,key,uid:None,
+        content_type:format!("multipart/form-data; boundary={boundary}"),
         body:multipart(model,language,boundary,wav,stream),timeout:duration })
 }
 
@@ -103,11 +109,24 @@ pub(crate) fn send_direct(req:FixedRequest<'_>)->Result<Result<ureq::Response,u1
             .max_idle_connections(0).max_idle_connections_per_host(0)
             .redirects(0).redirect_auth_headers(ureq::RedirectAuthHeaders::Never)
             .build();
-        let mut request=agent.post(req.url).set("Content-Type",&req.content_type).set("Accept-Encoding","identity");
+        let mut request=match req.method {
+            VoiceMethod::Post=>agent.post(req.url),
+            VoiceMethod::Get=>agent.get(req.url),
+        }.set("Accept-Encoding","identity");
+        if !req.content_type.is_empty() {
+            request=request.set("Content-Type",&req.content_type);
+        }
         if !req.key.is_empty() {
             request=request.set("Authorization",&format!("Bearer {}",req.key));
         }
-        match request.send_bytes(&req.body) {
+        if let Some(uid)=req.uid {
+            request=request.set("x-tts-uid",uid);
+        }
+        let response=match req.method {
+            VoiceMethod::Post=>request.send_bytes(&req.body),
+            VoiceMethod::Get=>request.call(),
+        };
+        match response {
             Ok(response)=>Ok(Ok(response)),
             Err(ureq::Error::Status(status,_))=>Ok(Err(status)),
             Err(ureq::Error::Transport(error))=>Err(failure(&error)),

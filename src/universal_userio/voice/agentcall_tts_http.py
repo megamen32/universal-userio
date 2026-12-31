@@ -2,27 +2,35 @@
 import urllib.error
 from universal_userio.rust_core_binding import (
     CoreBindingError, configured_read_evaluator, native_speech_warm_tts_http_for,
+    native_speech_qwen_site_http_for,
 )
 from universal_userio.voice.agentcall_voice_http import (
     require_direct_voice_http, checked_voice_http_response, check_voice_http_status,
 )
 
 
-def selected_warm_tts_http(url):
+def _selected_tts_http(url,companion):
     evaluate=configured_read_evaluator()
     if evaluate is None:  # explicit Python rollback supports original HTTPS/proxy
         return None
     require_direct_voice_http(url,"native TTS")
-    post=native_speech_warm_tts_http_for(evaluate)
+    post=companion(evaluate)
     if post is None:
         raise CoreBindingError()
     return post
 
 
-def submit_warm_tts_http(post,url,text,engine,timeout):
+def selected_warm_tts_http(url):
+    return _selected_tts_http(url,native_speech_warm_tts_http_for)
+
+
+def selected_qwen_site_http(url):
+    return _selected_tts_http(url,native_speech_qwen_site_http_for)
+
+
+def _submit_tts_http(post,url,args):
     try:
-        # Legacy qwen-warm/Silero have no bearer, UID or separate provider credential.
-        result=post(url,text,engine,timeout)
+        result=post(url,*args)
     except TimeoutError:
         raise
     except OSError:
@@ -32,3 +40,13 @@ def submit_warm_tts_http(post,url,text,engine,timeout):
         raise CoreBindingError()
     check_voice_http_status(status,url,"native TTS")
     return wav
+
+
+def submit_warm_tts_http(post,url,text,engine,timeout):
+    # Legacy qwen-warm/Silero have no bearer, UID or separate credential.
+    return _submit_tts_http(post,url,(text,engine,timeout))
+
+
+def submit_qwen_site_http(post,url,text,engine,uid,timeout):
+    # Preserve the configured UID and exact provider selection.
+    return _submit_tts_http(post,url,(text,engine,uid,timeout))
