@@ -447,3 +447,49 @@ fn actual_passive_profile_contact_rollback_replay_and_explicit_precedence() {
         "Pinned"
     );
 }
+
+#[test]
+fn actual_passive_direct_provider_edit_and_late_original_receipt() {
+    fn payload(body: &str, edited: Option<f64>) -> PassiveTelegramIncoming {
+        project_passive_incoming(&json!({"route_id":"telegram","account_id":"telegram:fixture","message":{"schema":"universal.inbox.message.v1","source":"telegram","message_id":"telegram:fixture|88:31","sender":"88","peer_id":"88","body":body,"direction":"incoming","received_at":1730000000.0,"edited_at":edited}}),1730000015.0).unwrap()
+    }
+    let mut db = fixture();
+    for (body, edited, now, accepted) in [
+        ("original", None, 1730000001.0, true),
+        ("edited", Some(1730000010.0), 1730000011.0, false),
+        ("edited", Some(1730000010.0), 1730000012.0, false),
+        ("original", None, 1730000013.0, false),
+    ] {
+        let input = payload(body, edited);
+        let mut tx = db.transaction().unwrap();
+        let staged = stage_passive(
+            &mut tx,
+            "fixture-owner",
+            "telegram:fixture",
+            &input,
+            now,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(staged.response()["accepted"], accepted);
+        tx.commit().unwrap();
+        staged.verify(&db).unwrap();
+    }
+    assert_eq!(
+        db.query_row("SELECT body,received_at,edited_at FROM messages", [], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, f64>(2)?,
+            ))
+        })
+        .unwrap(),
+        ("edited".into(), 1730000000.0, 1730000010.0)
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM workspace_events", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

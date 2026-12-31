@@ -221,6 +221,10 @@ pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update
         e::Update::NewChannelMessage(v) => &v.message,
         _ => return None,
     };
+    map_incoming_message(account,expected_peer,raw)
+}
+
+fn map_incoming_message(account:&str, expected_peer:Option<&str>, raw:&e::Message)->Option<Value>{
     let (id, out, peer_id, body, date) = match raw {
         e::Message::Message(message) => (message.id, message.out, &message.peer_id, message.message.clone(), message.date),
         e::Message::Service(message) => {
@@ -250,6 +254,28 @@ pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update
     }
     if payload["message"]["body"] == "" && payload["message"]["attachments"].is_null() { return None; }
     Some(payload)
+}
+
+/// Only the standard account-wide gap-free receiver consumes edits. The
+/// ordered/scoped new-message and recovery checkpoint contract is unchanged.
+fn map_account_edit(account:&str,update:&e::Update)->Result<Option<Value>,&'static str>{
+    let raw=match update {
+        e::Update::EditMessage(v)=>&v.message,
+        e::Update::EditChannelMessage(v)=>&v.message,
+        _=>return Ok(None),
+    };
+    let message=match raw {
+        e::Message::Message(message)=>message,
+        e::Message::Service(message) if message.out=>return Ok(None),
+        _=>return Err("unsupported incoming edit"),
+    };
+    if message.out{return Ok(None);}
+    // Preserve the actual original and provider edit times. No arrival-time
+    // surrogate can prove an edit's version against the retained receiver.
+    let edited=message.edit_date.filter(|v|message.date>0 && *v>=message.date).ok_or("edit version unavailable")?;
+    let mut payload=map_incoming_message(account,None,raw).ok_or("unsupported incoming edit")?;
+    payload["message"]["edited_at"]=json!(edited);
+    Ok(Some(payload))
 }
 
 #[derive(Debug,PartialEq,Eq)]
@@ -391,7 +417,11 @@ pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut
         };
         crate::scheduled_receipts::record_batch(binding.owner,&binding.account,&batch)?;
         for update in batch {
-            let Some(mut payload) = map_update(&binding.account, None, &update) else { continue };
+            let (mut payload,is_edit)=if let Some(payload)=map_update(&binding.account,None,&update) {
+                (payload,false)
+            } else if let Some(payload)=map_account_edit(&binding.account,&update)? {
+                (payload,true)
+            } else {continue;};
             if let Some(label) = payload["message"]["peer_id"].as_str().and_then(|peer| stream.label(peer)) {
                 payload["message"]["sender"] = json!(label);
             }
@@ -408,7 +438,14 @@ pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut
                 }
             };
             if let Posted::Delivered(delivery) = posted {
-                write_checkpoint(binding, &delivery).map_err(|_| "checkpoint unavailable")?;
+                // A receipt for an edit of an older native ID is not a new
+                // message delivery checkpoint. The actual batch state below
+                // can advance only after the edit POST is confirmed.
+                if !is_edit {
+                    write_checkpoint(binding, &delivery).map_err(|_| "checkpoint unavailable")?;
+                }
+            } else if is_edit {
+                return Err("unconfirmed edit");
             }
         }
         stream.persist().await?;
@@ -541,6 +578,55 @@ mod account_tests {
         });
         assert!(matches!(post(&binding,&payload,None).unwrap(),Posted::Delivered(_)));
         receiver.join().unwrap();
+    }
+    fn edit_update(id:i32,peer:e::Peer,pts:i32,date:i32,edited:i32)->e::Update {
+        let e::Update::NewMessage(mut new)=text_update(id,peer,pts) else {panic!()};
+        let e::Message::Message(ref mut message)=new.message else {panic!()};
+        message.date=date;message.edit_date=Some(edited);message.message="Edited synthetic".into();
+        e::Update::EditMessage(t::UpdateEditMessage{message:new.message,pts,pts_count:1})
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    async fn account_edit_receipt_precedes_persist_without_regressing_delivery_checkpoint() {
+        let (_dir,guard)=owner();
+        let binding=Binding::account(&guard,"telegram:123","18093","unused").unwrap();
+        let log=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:log.clone(),batches:VecDeque::from(vec![
+            Ok(vec![text_update(9,user(1),11)]),
+            Ok(vec![edit_update(5,user(1),12,100,150)]),
+            Ok(vec![edit_update(5,user(1),13,100,150)]),
+        ])};
+        let delivery=|payload:&Value| {
+            let id=payload["message"]["message_id"].as_str().unwrap();
+            if id.ends_with(":5"){
+                assert_eq!(payload["message"]["received_at"],100);
+                assert_eq!(payload["message"]["edited_at"],150);
+                assert_eq!(payload["message"]["body"],"Edited synthetic");
+            }
+            log.borrow_mut().push(id.into());
+            Ok(Posted::Delivered(ValidatedDelivery{message_id:id.into(),conversation:"room".into()}))
+        };
+        assert_eq!(receive_account(&binding,&mut stream,delivery,|_|Duration::ZERO).await,Ok(()));
+        assert_eq!(*log.borrow(),["telegram:123|1:9","persist","telegram:123|1:5","persist","telegram:123|1:5","persist"]);
+        assert_eq!(delivery_checkpoint(binding.owner,"telegram:123","room").unwrap().as_deref(),Some("telegram:123|1:9"));
+        let failed=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:failed.clone(),batches:VecDeque::from(vec![Ok(vec![edit_update(5,user(1),14,100,151)])])};
+        assert_eq!(receive_account(&binding,&mut stream,|_|{failed.borrow_mut().push("edit attempted".into());Err("refused")},|_|Duration::ZERO).await,Err("refused"));
+        assert_eq!(*failed.borrow(),["edit attempted"]);
+        assert_eq!(delivery_checkpoint(binding.owner,"telegram:123","room").unwrap().as_deref(),Some("telegram:123|1:9"));
+        assert!(map_update("telegram:123",Some("1"),&edit_update(5,user(1),15,100,152)).is_none());
+        let e::Update::EditMessage(channel_edit)=edit_update(6,channel(42),16,100,153) else {panic!()};
+        let channel_edit=e::Update::EditChannelMessage(t::UpdateEditChannelMessage{message:channel_edit.message,pts:channel_edit.pts,pts_count:channel_edit.pts_count});
+        let mapped=map_account_edit("telegram:123",&channel_edit).unwrap().unwrap();
+        assert_eq!(mapped["message"]["message_id"],"telegram:123|-1000000000042:6");
+        assert_eq!(mapped["message"]["edited_at"],153);
+        let invalid=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:invalid.clone(),batches:VecDeque::from(vec![Ok(vec![edit_update(5,user(1),17,100,99)])])};
+        assert_eq!(receive_account(&binding,&mut stream,|_|panic!("invalid edit must not post"),|_|Duration::ZERO).await,Err("edit version unavailable"));
+        assert!(invalid.borrow().is_empty());
+        let mut stream=Scripted{log:invalid.clone(),batches:VecDeque::from(vec![Ok(vec![edit_update(5,user(1),18,100,154)])])};
+        assert_eq!(receive_account(&binding,&mut stream,|_|Ok(Posted::Unscoped),|_|Duration::ZERO).await,Err("unconfirmed edit"));
+        assert!(invalid.borrow().is_empty());
     }
     #[tokio::test(flavor = "current_thread")]
     async fn whole_batch_is_delivered_before_state_is_persisted() {
