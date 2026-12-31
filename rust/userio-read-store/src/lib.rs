@@ -321,6 +321,9 @@ mod search_relational_base_schema;
 // Private fixed empty semantic V2 schema only, no activation.
 #[allow(dead_code)]
 mod semantic_v2_base_schema;
+// Private fixed semantic trigger registration only; no worker or activation.
+#[allow(dead_code)]
+mod semantic_trigger_stage;
 mod search_backfill_private_plan;
 #[cfg(test)]
 mod search_exact_bench;

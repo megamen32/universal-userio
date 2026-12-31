@@ -56,7 +56,7 @@ fn require_isolated(tx: &Transaction<'_>) -> Result<(), SearchMessageTriggersErr
     Ok(())
 }
 
-fn validate_messages(db: &Connection) -> Result<(), SearchMessageTriggersError> {
+pub(crate) fn validate_messages(db: &Connection) -> Result<(), SearchMessageTriggersError> {
     let ordinary: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_list('messages')
         WHERE schema='main' AND name='messages' COLLATE BINARY AND type='table' AND wr=0)",

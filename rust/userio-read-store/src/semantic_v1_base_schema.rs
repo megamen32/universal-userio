@@ -194,6 +194,18 @@ pub(crate) fn stage_semantic_v1_base(tx: &mut Transaction<'_>) -> Result<(), Sem
     Ok(())
 }
 
+/// Observe the exact complete existing schema only; no creation or row access.
+pub(crate) fn validate_existing_semantic_v1_base(
+    db: &Connection,
+) -> Result<(), SemanticV1BaseError> {
+    for &(name, kind, table, ddl) in OBJECTS {
+        if !compatible_exists(db, name, kind, table, ddl)? {
+            return Err(SemanticV1BaseError::Incompatible(name));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "semantic_v1_base_schema_tests.rs"]
 mod tests;
