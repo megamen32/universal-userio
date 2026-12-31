@@ -231,12 +231,20 @@ class TelegramCalls:
             if _fence_generation is not None:
                 record.update(store_generation=_fence_generation, request_id=request_id)
             self._save(record)
+            # Ordinary and fenced admissions share the no-redial contract:
+            # the directory entry must survive a crash before dispatch.
+            _sync_claim(folder)
             if _fence_generation is not None:
-                _sync_claim(folder)
                 self.validate_generation(_fence_generation, proof)
             stop=threading.Event(); self.active[call_id]=stop
-            threading.Thread(target=self._run,args=(record,provider,stop),daemon=True,
-                             name='userio-telegram-call').start()
+            try:
+                threading.Thread(target=self._run,args=(record,provider,stop),daemon=True,
+                                 name='userio-telegram-call').start()
+            except Exception:
+                # The durable claim stays in place. A replay sees unknown,
+                # not an active ghost or a fresh request to call again.
+                self.active.pop(call_id,None)
+                raise
             return record.copy()
 
     def _emit(self, record, body, direction='system', suffix='status'):
@@ -255,8 +263,12 @@ class TelegramCalls:
             record['error']=type(error).__name__
             self._emit(record,'Не удалось завершить Telegram-звонок. Повторный звонок автоматически не выполняется.',suffix='error')
         finally:
-            self._save(record)
-            with self.lock: self.active.pop(record['call_id'],None)
+            # A failed terminal save retains the last durable receipt but
+            # cannot leave the finished worker registered as active.
+            try:
+                self._save(record)
+            finally:
+                with self.lock: self.active.pop(record['call_id'],None)
 
     # REMOVE_AFTER 2027-02-28: retire direct Python Telegram relay-call orchestration behind a registered call adapter;
     # preserve one account/session owner, stable admission and no redial after unknown.

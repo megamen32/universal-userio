@@ -54,6 +54,66 @@ def test_admitted_telegram_call_is_never_replayed_after_restart(tmp_path,monkeyp
     with pytest.raises(ValueError,match='confirmation'): after.start(**dict(args,confirm=False))
 
 
+def test_ordinary_admission_sync_failure_never_launches_or_replays(tmp_path, monkeypatch):
+    service, provider = service_fixture()
+    launches = Mock()
+    monkeypatch.setattr(telegram_calls.threading.Thread, 'start', launches)
+    sync = Mock(side_effect=OSError('synthetic directory sync failure'))
+    monkeypatch.setattr(telegram_calls, '_sync_claim', sync)
+    manager = telegram_calls.TelegramCalls(service, tmp_path)
+    args = dict(user_id='owner', account_ref='telegram:100001', target='100002',
+                purpose='fixture', request_id='one-unique-request', confirm=True)
+    with pytest.raises(OSError):
+        manager.start(**args)
+    launches.assert_not_called()
+    assert not manager.active
+    receipt = json.loads(next(tmp_path.glob('*/call.json')).read_text())
+    assert receipt['status'] == 'accepted'
+    assert manager.start(**args)['status'] == 'unknown'
+    sync.assert_called_once_with(tmp_path / receipt['call_id'])
+    provider._request.assert_not_called()
+
+
+def test_failed_thread_launch_releases_slot_without_replaying_claim(tmp_path, monkeypatch):
+    service, provider = service_fixture()
+    launch = Mock(side_effect=RuntimeError('synthetic thread launch failure'))
+    monkeypatch.setattr(telegram_calls.threading.Thread, 'start', launch)
+    manager = telegram_calls.TelegramCalls(service, tmp_path)
+    args = dict(user_id='owner', account_ref='telegram:100001', target='100002',
+                purpose='fixture', request_id='one-unique-request', confirm=True)
+    with pytest.raises(RuntimeError, match='synthetic'):
+        manager.start(**args)
+    assert not manager.active
+    assert manager.start(**args)['status'] == 'unknown'
+    launch.assert_called_once()
+    provider._request.assert_not_called()
+    launch.side_effect = None
+    assert manager.start(**dict(args, request_id='another-unique-request'))['status'] == 'accepted'
+    assert launch.call_count == 2
+
+
+def test_failed_final_receipt_write_releases_worker_slot(tmp_path, monkeypatch):
+    import threading
+    from unittest.mock import AsyncMock
+    service, provider = service_fixture()
+    monkeypatch.setattr(telegram_calls.threading.Thread, 'start', lambda _: None)
+    manager = telegram_calls.TelegramCalls(service, tmp_path)
+    args = dict(user_id='owner', account_ref='telegram:100001', target='100002',
+                purpose='fixture', request_id='one-unique-request', confirm=True)
+    record = manager.start(**args)
+    async def ended(value, *_):
+        value['status'] = 'completed'
+    monkeypatch.setattr(manager, '_call', AsyncMock(side_effect=ended))
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, '_save', Mock(side_effect=OSError('synthetic write failure')))
+        with pytest.raises(OSError, match='synthetic'):
+            manager._run(record, provider, threading.Event())
+    assert not manager.active
+    assert manager.start(**args)['status'] == 'unknown'
+    provider._request.assert_not_called()
+    assert manager.start(**dict(args, request_id='another-unique-request'))['status'] == 'accepted'
+
+
 def test_only_existing_owner_and_exact_relay_sender_can_start(tmp_path,monkeypatch):
     service,provider=service_fixture()
     monkeypatch.setattr(telegram_calls.threading.Thread,'start',lambda _:None)
