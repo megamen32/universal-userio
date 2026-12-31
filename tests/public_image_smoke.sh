@@ -169,6 +169,7 @@ case "$target" in
 native-server)
     serves_native_bootstrap
     serves_native_configured
+    sudo python3 scripts/check_native_stage_image.py "$image"
     ;;
 backend | voice)
     run '/usr/sbin/asterisk -V; /opt/userio-migration-deps/himalaya --version; test -x /usr/local/bin/userio-telegram-grammers; test -x /opt/userio-ocr/userio-ocr; test -x /opt/userio-dion-call-helper'
