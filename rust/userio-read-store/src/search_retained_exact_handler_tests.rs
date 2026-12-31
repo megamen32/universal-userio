@@ -121,12 +121,21 @@ fn actual_existing_exact_handler_returns_only_same_owner_and_actual_coverage() {
         json!({"text":{"messages":1,"conversations":1,"exact":true}})
     );
     assert!(reply.body.get("ok").is_none());
-    assert_eq!(
-        runtime
-            .serve_private_configured_request("GET", ROUTE, &HEADERS)
-            .status,
-        403
-    );
+    // The ordinary verified configured route is now wired to this same
+    // owner-scoped search contract, not an unsupported-route placeholder.
+    let actual = runtime.serve_private_configured_request("GET", &target, &HEADERS);
+    assert_eq!(actual.status,200,"{}",actual.body);
+    let actual_items=actual.body["results"].as_array().unwrap();
+    assert_eq!(actual_items.len(),1);
+    assert_eq!(actual_items[0]["message_id"],"telegram:a|42:1");
+    assert_eq!(actual_items[0]["analysis_policy"]["allowed"],true);
+    assert_eq!(actual.body["scope"],"message");
+    assert_eq!(actual.body["mode_used"],"text");
+    assert_eq!(actual.body["coverage"]["text"]["messages"],1);
+    assert_eq!(actual.body["coverage"]["text"]["conversations"],1);
+    assert_eq!(actual.body["semantic"],reply.body["semantic"]);
+    assert_eq!(runtime.serve_private_configured_request("POST", ROUTE, &HEADERS).status,403);
+    assert_eq!(runtime.serve_private_configured_request("GET", ROUTE, &[]).status,503);
     assert_eq!(runtime.dependency_state(), ReadDependencyState::Unverified);
     assert_eq!(fs::read(&path).unwrap(), before);
 }
@@ -231,6 +240,8 @@ fn actual_auth_target_and_read_capability_refusals_precede_query() {
             body: json!({"error":"read_capability_disabled"})
         }
     );
+    assert_eq!(runtime.serve_private_configured_request("GET", ROUTE, &HEADERS),
+        NativeReadReply { status:403,body:json!({"error":"read_capability_disabled"}) });
 }
 
 #[test]

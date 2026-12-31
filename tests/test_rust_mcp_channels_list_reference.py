@@ -154,3 +154,43 @@ def test_actual_primary_socket_uses_same_read_snapshot_stored_list_and_tool_rece
     # Neither the configured HTTP GET enrichment nor provider registry calls
     # are substituted for the exact primary StoredChannelAdapter list body.
     assert "ScopedConversationListEffects" not in stored_list
+
+
+def test_sms_plain_list_is_provider_backed_not_the_unqualified_stored_list():
+    store = fixture()
+    principal = UserPrincipal("a", "fixture", "owner")
+    calls = []
+    service = SimpleNamespace(sms_gateway=None, sms_user_id="a")
+    surface = UserIOMcpSurface(store, service, principal=principal)
+
+    def list_chats(arguments):
+        reply = json_rpc_response(surface, {"jsonrpc": "2.0", "id": 1,
+            "method": "tools/call", "params": {"name": "userio.channels.list",
+            "arguments": arguments}}, principal=principal, compact=False)
+        return reply["result"]["structuredContent"]
+
+    try:
+        # Seed a unique foreign SMS chat in the disposable fixture, then
+        # restore its read-only query guard before the actual legacy call.
+        store._connection.execute("PRAGMA query_only=OFF")
+        store._connection.execute("INSERT INTO conversations VALUES "
+            "('b','foreign-sms','sms','foreign',NULL,999,'sms:b','foreign')")
+        store._connection.execute("PRAGMA query_only=ON")
+        with patch.dict(os.environ, {}, clear=True):
+            plain = list_chats({"limit": 100})
+            assert plain["ok"] is True
+            assert [row["id"] for row in plain["chats"] if row["channel"] == "sms"] == ["blank"]
+            assert "foreign-sms" not in [row["id"] for row in plain["chats"]]
+            assert list_chats({"channel": "sms", "limit": 100}) == {
+                "ok": False, "error": "Android SMS adapter is not configured for this UserIO user"}
+            # Configured legacy selection really invokes the gateway before
+            # the stored list, not a pure retained read. Synthetic no-message
+            # gateway and account list here; no provider or network access.
+            service.sms_gateway = SimpleNamespace(inbound=lambda: calls.append("inbound") or [])
+            with patch.object(store, "accounts", return_value=[]):
+                selected = list_chats({"channel": "sms", "limit": 100})
+            assert calls == ["inbound"]
+            assert selected == {"ok": True, "chats": [
+                row for row in plain["chats"] if row["channel"] == "sms"]}
+    finally:
+        store._connection.close()

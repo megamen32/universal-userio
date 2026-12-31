@@ -363,10 +363,11 @@ fn raw_selected_stage_exact_conversation_search_ranks_current_complete_contacts_
     assert_eq!(message_list.status,200);
     assert_eq!(message_list.body["result"]["structuredContent"]["scope"],"message");
     assert!(message_list.body["result"]["structuredContent"].get("chats").is_none());
-    let plain=list(json!({"channel":"sms","limit":10}));
-    assert_eq!(plain.status,200);
-    assert!(plain.body["result"]["structuredContent"]["chats"].as_array().is_some());
-    assert!(plain.body["result"]["structuredContent"].get("results").is_none());
+    let plain=list(json!({"limit":10}));assert_eq!(plain.status,200); // Unqualified stored adapter.
+    let plain=&plain.body["result"]["structuredContent"];assert_eq!(plain["ok"],true);assert!(plain.get("results").is_none());
+    let mut ids=plain["chats"].as_array().unwrap().iter().map(|chat|chat["id"].as_str().unwrap()).collect::<Vec<_>>();ids.sort_unstable();
+    assert_eq!(ids,["attachment-chat","contact-chat","message-chat","stale-chat"]);
+    assert_eq!(list(json!({"channel":"sms","limit":10})).status,403); // Explicit SMS requires provider sync.
     assert_ne!(call("userio.channels.list",list_args,"fictional-conversation-search").body["result"]["structuredContent"]["ok"],true);
     let mut stale=args;stale["query"]=json!("stale token");
     assert_eq!(search(stale).status,503);
