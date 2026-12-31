@@ -223,6 +223,10 @@ impl BoundProviderCredentialCustody<'_, '_, '_, '_, '_> {
     }
 }
 
+#[cfg(feature = "semantic-provider-endpoint")]
+#[path = "semantic_provider_client_spec.rs"]
+mod provider_client_spec;
+
 #[cfg(test)]
 mod tests {
     use super::super::super::super::super::super::tests::{
@@ -234,7 +238,7 @@ mod tests {
     use rusqlite::Connection;
     use std::{fs, path::Path};
 
-    fn setup_with_token_columns(path: &Path) {
+    pub(super) fn setup_with_token_columns(path: &Path) {
         setup(path);
         let db = Connection::open(path).unwrap();
         let columns: Vec<String> = {

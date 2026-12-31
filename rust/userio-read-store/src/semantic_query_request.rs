@@ -138,6 +138,9 @@ struct ObservedRequestMetadata {
     // Keep private for the actual embedding identity precedence source.
     embedding_model: String,
     embedding_dimensions: String,
+    // Selected endpoint values remain private in the same bound metadata.
+    qdrant_url: String,
+    embedding_url: String,
 }
 
 // Fixed same retained SQLite snapshot projection, also used by the private
@@ -173,6 +176,8 @@ fn observe_bound_snapshot(
         request,
         embedding_model: effective_coverage_field(&saved, &defaults.identity, 3).to_owned(),
         embedding_dimensions: canonical_dimensions(&saved.dimensions, &defaults.identity.values[4]),
+        qdrant_url: effective_coverage_field(&saved, &defaults.identity, 0).to_owned(),
+        embedding_url: effective_coverage_field(&saved, &defaults.identity, 2).to_owned(),
     })
 }
 
