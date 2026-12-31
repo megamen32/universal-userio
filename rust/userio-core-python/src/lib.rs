@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_turn_playback_gate_binding;
+use voice_turn_playback_gate_binding::{voice_turn_playback_gate,NativeVoiceTurnPlaybackGate};
 mod voice_gateway_lifecycle_binding;
 mod voice_prepared_registry_binding;
 mod voice_speech_pcm_binding;
@@ -1083,6 +1085,8 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_function(wrap_pyfunction!(voice_control_request, module)?)?;
     module.add_function(wrap_pyfunction!(voice_session_policy, module)?)?;
+    module.add_class::<NativeVoiceTurnPlaybackGate>()?;
+    module.add_function(wrap_pyfunction!(voice_turn_playback_gate, module)?)?;
     module.add_class::<NativeVoiceGatewayLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_gateway_lifecycle, module)?)?;
     module.add_function(wrap_pyfunction!(speech_warm_tts_http, module)?)?;

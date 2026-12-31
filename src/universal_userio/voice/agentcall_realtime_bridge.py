@@ -3657,16 +3657,32 @@ class TurnPlaybackGate(asyncio.Event):
     """
     def __init__(self):
         super().__init__()
-        self.pending = 0
+        from universal_userio.voice.agentcall_turn_playback_gate import create_turn_playback_gate
+        self._state = create_turn_playback_gate()
         self.resolved = asyncio.Event()
         self.resolved.set()
 
+    @property
+    def pending(self):
+        return self._state.pending
+
+    def is_set(self):
+        return self._state.stopped
+
+    def set(self):
+        self._state.set_stop()
+        super().set()
+
+    def clear(self):
+        self._state.clear_stop()
+        super().clear()
+
     def begin_utterance(self):
-        self.pending += 1
+        self._state.begin()
         self.resolved.clear()
 
     def finish_utterance(self):
-        self.pending = max(0, self.pending - 1)
+        self._state.finish()
         if not self.pending:
             self.resolved.set()
 

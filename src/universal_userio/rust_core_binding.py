@@ -269,6 +269,12 @@ def native_voice_gateway_lifecycle_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_turn_playback_gate_for(evaluate):
+    """Fixed per-call pending and confirmed-stop state factory."""
+    selected = _native_companion_for(evaluate, "voice_turn_playback_gate")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_session_policy_for(evaluate):
     """Fixed policy after original consumed prepared session receipt."""
     selected = _native_companion_for(evaluate, "voice_session_policy")
