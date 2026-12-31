@@ -203,6 +203,43 @@ struct ProtectedBackendRoleSpecs {
     specs: backend_process_topology::BackendRoleSpecs,
 }
 
+// Existing native supervisor custody constructed with no child registrations.
+// Unported generated roles remain inert; no initial reservation, start or readiness.
+struct ProtectedBackendSupervisor {
+    protected: ProtectedBackendRoleSpecs,
+    supervisor: crate::worker_lifecycle::WorkerSupervisor<crate::owned_child::OwnedChild>,
+}
+
+impl ProtectedBackendRoleSpecs {
+    fn into_unstarted_supervisor(self) -> Result<ProtectedBackendSupervisor, CustodyError> {
+        self.metadata.recheck()?;
+        let identity = current_process_identity()?;
+        let slots = self
+            .specs
+            .slot_names()
+            .map_err(|_| CustodyError::InvalidManifest)?;
+        let supervisor =
+            crate::worker_lifecycle::WorkerSupervisor::<crate::owned_child::OwnedChild>::new(
+                slots, "core",
+            )
+            .map_err(|_| CustodyError::InvalidManifest)?;
+        self.metadata.recheck()?;
+        if current_process_identity()? != identity {
+            return Err(CustodyError::Changed);
+        }
+        Ok(ProtectedBackendSupervisor {
+            protected: self,
+            supervisor,
+        })
+    }
+}
+
+/// Dormant construction only. No handle or mutable supervisor can escape.
+fn select_current_process_unstarted_backend_supervisor(
+) -> Result<ProtectedBackendSupervisor, CustodyError> {
+    select_current_process_backend_role_specs()?.into_unstarted_supervisor()
+}
+
 fn current_process_identity() -> Result<((u32, u32), Vec<u32>), CustodyError> {
     let owner = effective_owner();
     // SAFETY: identity queries only. Refuse differing real/effective credentials.

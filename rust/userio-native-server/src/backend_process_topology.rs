@@ -230,6 +230,25 @@ pub(super) struct BackendRoleSpecs {
 }
 
 #[cfg(target_os = "linux")]
+impl BackendRoleSpecs {
+    /// Names only, exact original generated order. No environment, command or
+    /// launcher object can leave this private role model.
+    pub(super) fn slot_names(&self) -> Result<Vec<String>, ()> {
+        self.specs
+            .iter()
+            .map(|spec| match spec {
+                PrivateRoleSpec::Telegram(_) => Ok("telegram".to_owned()),
+                PrivateRoleSpec::Unported { role, .. } => ROLES
+                    .iter()
+                    .find(|(_, _, selected)| selected == role)
+                    .map(|(name, _, _)| (*name).to_owned())
+                    .ok_or(()),
+            })
+            .collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn matching_groups(worker: &Worker, owner: (u32, u32), groups: &[u32]) -> Result<Vec<u32>, ()> {
     let (uid, gid) = owner;
     if uid == 0

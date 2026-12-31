@@ -90,3 +90,45 @@ fn bounded_exact_read_decodes_only_unchanged_fictional_manifest() {
         Err(CustodyError::InvalidManifest)
     ));
 }
+
+#[test]
+fn actual_owned_supervisor_is_unstarted_in_exact_protected_manifest_order() {
+    let f = Fixture::new();
+    if effective_owner().0 == 0 {
+        return;
+    }
+    let ((uid, gid), groups) = current_process_identity().unwrap();
+    let rows = [
+        serde_json::json!({"name":"telegram","command":["/usr/local/bin/userio-telegram-grammers"],"cwd":"/opt/universal-userio","uid":uid,"gid":gid,"groups":groups,"environment":{}}),
+        serde_json::json!({"name":"core","command":["python","-m","universal_userio.runtime"],"cwd":"/opt/universal-userio","uid":uid,"gid":gid,"groups":groups,"environment":{}}),
+        serde_json::json!({"name":"sms","command":["python","-m","universal_userio.sms_ingress"],"cwd":"/opt/universal-userio","uid":uid,"gid":gid,"groups":groups,"environment":{}}),
+    ];
+    fs::write(
+        f.file(),
+        serde_json::to_vec(&serde_json::json!({"processes":rows})).unwrap(),
+    )
+    .unwrap();
+    let protected = f
+        .observe()
+        .unwrap()
+        .read_known_manifest()
+        .unwrap()
+        .into_matching_backend_role_specs()
+        .unwrap()
+        .into_unstarted_supervisor()
+        .unwrap();
+    let report = protected.supervisor.report();
+    assert_eq!(
+        report
+            .workers
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["telegram", "core", "sms"]
+    );
+    assert!(report.workers.iter().all(|row| row.generation.is_none()
+        && !row.initial_start_pending
+        && !row.replacement_pending
+        && row.status == crate::worker_lifecycle::WorkerStatus::NotStarted));
+    assert_eq!(protected.protected.metadata.recheck(), Ok(()));
+}

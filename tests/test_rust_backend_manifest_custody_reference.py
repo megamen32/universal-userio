@@ -32,6 +32,10 @@ def test_fixed_metadata_custody_has_no_content_or_launch_effect():
     assert "select_current_process_backend_manifest" not in main
     assert "select_current_process_telegram_spec" not in main
     assert "select_current_process_backend_role_specs" not in main
+    assert "select_current_process_unstarted_backend_supervisor" not in main
+    assert "WorkerSupervisor::<crate::owned_child::OwnedChild>::new(" in source
+    assert re.search(r"self\s*\.specs\s*\.slot_names\(\)", source) and '"core"' in source
+    assert ".register(" not in source and "reserve_initial(" not in source
     assert "PrivateRoleSpec::Unported" in (NATIVE / "backend_process_topology.rs").read_text()
     assert "libc::getgroups" in source and "libc::getuid()" in source
     topology = (NATIVE / "backend_process_topology.rs").read_text()
