@@ -340,6 +340,25 @@ pub(crate) fn prepare_semantic_message_parameters<'a, 'r>(
     })
 }
 
+/// Reuse the exact ordered semantic syntax boundary, including the first
+/// q value and legacy strip behavior. Produce only an opaque body shape;
+/// no raw query getter or effect. The retained caller supplies selected
+/// model metadata, never a request-supplied model or owner.
+pub(crate) fn prepare_semantic_embedding_request_shape<'a, 'r>(
+    fact: VerifiedSearchQuery<'a, 'r>,
+    query: &'r [(&'r str, &'r str)],
+    selected_model: &str,
+) -> Result<userio_core::semantic_embedding_request::SemanticEmbeddingQueryShape, SearchRequestError>
+{
+    let parameters = prepare_semantic_message_parameters(fact, query)?;
+    if !parameters.has_query_terms {
+        return Err(SearchRequestError::UnsupportedScopeOrMode);
+    }
+    let text = python_strip(first(query, "q", ""));
+    userio_core::semantic_embedding_request::single_query_embedding_shape(selected_model, text)
+        .ok_or(SearchRequestError::UnsupportedScopeOrMode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,6 +423,68 @@ mod tests {
             )
             .err(),
             Some(SearchRequestError::Denied)
+        );
+    }
+
+    #[test]
+    fn opaque_embedding_shape_from_exact_first_query_and_semantic_gate() {
+        let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();
+        let pairs = [
+            ("scope", "message"),
+            ("mode", "semantic"),
+            ("q", "  First Fixture  "),
+            ("q", "ignored"),
+            ("model", "foreign-model"),
+        ];
+        let shape = prepare_semantic_embedding_request_shape(
+            VerifiedSearchQuery {
+                owner: &owner,
+                read: true,
+                decoded_query: &pairs,
+            },
+            &pairs,
+            "Qwen3-Embedding-fixture",
+        )
+        .unwrap();
+        assert!(
+            shape
+                == userio_core::semantic_embedding_request::single_query_embedding_shape(
+                    "Qwen3-Embedding-fixture",
+                    "First Fixture"
+                )
+                .unwrap()
+        );
+        let other = [
+            ("scope", "message"),
+            ("mode", "semantic"),
+            ("q", "different"),
+        ];
+        assert_eq!(
+            prepare_semantic_embedding_request_shape(
+                VerifiedSearchQuery {
+                    owner: &owner,
+                    read: true,
+                    decoded_query: &pairs
+                },
+                &other,
+                "fixture-model"
+            )
+            .err(),
+            Some(SearchRequestError::Denied)
+        );
+        let blank = [("scope", "message"), ("mode", "semantic"), ("q", " ")];
+        assert_eq!(
+            prepare_semantic_embedding_request_shape(
+                VerifiedSearchQuery {
+                    owner: &owner,
+                    read: true,
+                    decoded_query: &blank
+                },
+                &blank,
+                "fixture-model"
+            )
+            .err(),
+            Some(SearchRequestError::UnsupportedScopeOrMode)
         );
     }
 }

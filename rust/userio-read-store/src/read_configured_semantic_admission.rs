@@ -4,7 +4,8 @@
 //! No provider, query execution, settings, route activation or readiness.
 use super::*;
 use crate::search_request_params::{
-    prepare_semantic_message_parameters, SemanticMessageParameters,
+    prepare_semantic_embedding_request_shape, prepare_semantic_message_parameters,
+    SemanticMessageParameters,
 };
 
 pub(super) struct BoundConfiguredSemanticMessage<'store, 'request> {
@@ -28,6 +29,34 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
     > {
         runtime.recheck_private_retained_semantic_message(self)?;
         Ok((configured_only(&self.observed.inner)?, &self.parameters))
+    }
+
+    /// Backend-only opaque body shape from the actual same retained semantic
+    /// proof. The internal caller derives model from the selected embedding
+    /// identity; no request model, general owner or raw query can escape.
+    pub(super) fn rechecked_embedding_request_shape(
+        &self,
+        runtime: &PrivateCombinedReadRuntime,
+        selected_model: &str,
+    ) -> Result<userio_core::semantic_embedding_request::SemanticEmbeddingQueryShape, NativeReadReply>
+    {
+        let (verified, _) = self.rechecked_metadata_inputs(runtime)?;
+        let (retained, _) = runtime.retained_pair();
+        let facts = verified
+            .current_identity(retained.service().store())
+            .map_err(|_| unavailable())?;
+        let owner = AdmittedOwner::from_admission(facts.user_id()).ok_or_else(unavailable)?;
+        let pairs = self.observed.parsed.query_pairs();
+        prepare_semantic_embedding_request_shape(
+            VerifiedSearchQuery {
+                owner: &owner,
+                read: self.observed.capabilities.read,
+                decoded_query: &pairs,
+            },
+            &pairs,
+            selected_model,
+        )
+        .map_err(request_error)
     }
 }
 

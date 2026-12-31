@@ -134,6 +134,9 @@ impl BoundSemanticHttpAgents<'_, '_, '_, '_, '_, '_, '_, '_> {
     }
 }
 
+#[path = "semantic_provider_embedding_request.rs"]
+mod embedding_request;
+
 #[cfg(test)]
 mod tests {
     use super::super::super::super::super::super::super::super::super::tests::{

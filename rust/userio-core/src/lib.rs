@@ -166,6 +166,8 @@ mod search_distance;
 mod semantic_chunk;
 // Pure embedding-response identity and normalization, no provider or route.
 pub mod semantic_embedding_response;
+// Pure model-specific query formatting and opaque single-query request shape.
+pub mod semantic_embedding_request;
 // Untrusted semantic candidate response metadata; no admission or provider.
 pub mod semantic_qdrant_response;
 // Untrusted candidate vs current metadata decisions, no authority or effects.
