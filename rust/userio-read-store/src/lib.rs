@@ -30,6 +30,9 @@ mod secretary_schema_migration;
 // Private rollback-only ordinary startup prefix observation.
 #[allow(dead_code)]
 mod ordinary_schema_prefix;
+// Unactivated fixed reconciliation lease table metadata; no lease operation.
+#[allow(dead_code)]
+mod reconciliation_lease_base_schema;
 // Unactivated fixed initial auth schema DDL, no credential or owner rows.
 #[allow(dead_code)]
 mod auth_base_schema;
