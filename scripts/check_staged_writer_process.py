@@ -120,6 +120,15 @@ def check_activated_primary(binary: Path) -> None:
             INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
             INSERT INTO users VALUES('foreign-user','foreign-fixture',X'01',X'02',1,'user',2,2,'password');
             INSERT INTO provider_accounts VALUES('foreign-user','email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa','email','foreign-fixture',1,0,'connector:aaaaaaaaaaaaaaaaaaaaaaaa',1);
+            INSERT INTO provider_accounts VALUES('fictional-owner','sms:fixture','sms','Fictional SMS',1,1,'sms-agent:fixture',1);
+            CREATE TABLE conversations(user_id TEXT NOT NULL,id TEXT NOT NULL,conversation_key TEXT NOT NULL,
+                route_id TEXT NOT NULL,source TEXT NOT NULL,sender TEXT NOT NULL,
+                identity_id TEXT,response_mode TEXT NOT NULL DEFAULT 'approve',updated_at REAL NOT NULL,
+                account_ref TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,id),UNIQUE(user_id,conversation_key));
+            INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref)
+              VALUES('fictional-owner','fixture-chat','sms:sms:fixture:fixture-peer','route','sms','fixture-peer',1,'sms:fixture'),
+              ('foreign-user','foreign-chat','email:foreign','route','email','foreign-peer',1,'email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+
             INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
             INSERT INTO user_preferences VALUES('fictional-owner','capability:read','1',1);
             """)
@@ -348,6 +357,27 @@ def check_activated_primary(binary: Path) -> None:
             assert preference_post(send,{"enabled":False},200)=={"send_enabled":False}
             assert draft_patch({"body":"new body"},404)=={"error":"'draft not found'"}
             assert preference_post(send,{"enabled":True},200)=={"send_enabled":True}
+            def prepare(payload,expected,headers=None):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    connection.request("POST","/v1/messages/prepare",json.dumps(payload),{"Content-Type":"application/json",**(headers or {"Cookie":value})})
+                    r=connection.getresponse(); result=json.loads(r.read())
+                    assert r.status==expected
+                    return result
+                finally: connection.close()
+            request_id="fixture-request-0001"
+            payload={"conversation_id":"fixture-chat","account_ref":"sms:fixture","text":"  fictional compose  ","request_id":request_id}
+            draft=prepare(payload,202)
+            assert draft["ok"] and draft["body"]=="fictional compose" and draft["status"]=="proposed" and draft["approval_required"] is True
+            assert draft["draft_id"]=="draft_web_"+hashlib.sha256(("fictional-owner:"+request_id).encode()).hexdigest()
+            assert prepare(payload,202)==draft
+            assert prepare(dict(payload,text="other body"),400)["error"]
+            prepare(dict(payload,conversation_id="foreign-chat"),400)
+            prepare(dict(payload,account_ref="foreign-account"),400)
+            prepare(dict(payload,unknown=True),400)
+            prepare(payload,403,{"Authorization":"Bearer fictional-readonly"})
+            assert web_lifecycle("GET","/v1/drafts/pending",{"Cookie":value})[0]==200
+            assert web_lifecycle("DELETE","/v1/drafts/"+draft["draft_id"],{"Cookie":value})[0]==200
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):
@@ -359,17 +389,17 @@ def check_activated_primary(binary: Path) -> None:
                     return result
                 finally: connection.close()
             assert configured_get("/v1/preferences/capabilities",200)=={"capabilities":{"read":True,"subscribe":True,"download":True,"send":True}}
-            assert configured_get("/v1/accounts",200)=={"accounts":[]}
+            assert [row["id"] for row in configured_get("/v1/accounts",200)["accounts"]]==["sms:fixture"]
             assert isinstance(configured_get("/v1/preferences/context",200),dict)
             configured_get("/v1/accounts",503,"fictional-wrong")
 
-            assert configured_get("/v1/accounts",200,issued["token"])=={"accounts":[]}
+            assert [row["id"] for row in configured_get("/v1/accounts",200,issued["token"])["accounts"]]==["sms:fixture"]
             assert configured_get("/v1/preferences/capabilities",200,issued["token"])=={"capabilities":{"read":True,"subscribe":True,"download":True,"send":True}}
             assert isinstance(configured_get("/v1/preferences/context",200,issued["token"]),dict)
             connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
             connection.request("GET","/v1/accounts",headers={"Cookie":value})
             reply=connection.getresponse()
-            assert reply.status==200 and json.loads(reply.read())=={"accounts":[]}
+            assert reply.status==200 and [row["id"] for row in json.loads(reply.read())["accounts"]]==["sms:fixture"]
             connection.close()
 
             issued_digest=hashlib.sha256(issued["token"].encode()).digest()
