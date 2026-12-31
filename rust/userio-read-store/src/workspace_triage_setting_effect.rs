@@ -1,15 +1,27 @@
 //! Execute the existing owner-bound MCP workspace.triage.set.
 //! The caller supplies already-admitted owner, exact operation admission
 //! and its selected writable store. Never issue authority or activate a route.
-use super::{propose, ObservedTriage, ProposalError, TRIAGE_SETTINGS_UPSERT};
-use crate::{owner_read_router::project_capability_status, AdmittedOwner};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use super::{
+    propose, ObservedTriage, ProposalError, TriageSettingProposal, TRIAGE_SETTINGS_UPSERT,
+};
+use crate::{
+    owner_read_router::{project_capability_status, validate_preference_schema},
+    private_stored_token::{
+        match_stored_bearer, Scope, StoredGateObservation, VerifiedStoredToken,
+    },
+    AdmittedOwner,
+};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+use userio_core::{RestrictionRefusalObservation, StoredHttpStage};
 
 #[derive(Debug)]
 pub(crate) enum TriageEffectError {
     Proposal(ProposalError),
     SendDisabled,
+    StoredAdmission,
+    InvalidPatch,
+    PreferenceUnavailable,
     RecordChanged,
     UnexpectedReadback,
     Projection(super::super::WorkspacePolicyReadError),
@@ -39,9 +51,21 @@ pub(crate) fn apply_triage_settings(
     patch: &Value,
     now: f64,
 ) -> Result<Value, TriageEffectError> {
-    use TriageEffectError::*;
     let plan = propose(owner, observed, patch, now)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = apply_triage_settings_in_transaction(&tx, owner, observed, &plan, now)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+fn apply_triage_settings_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    observed: &ObservedTriage<'_>,
+    plan: &TriageSettingProposal,
+    now: f64,
+) -> Result<Value, TriageEffectError> {
+    use TriageEffectError::*;
     let user = owner.user_id();
     let send: Option<String> = tx
         .query_row(
@@ -111,8 +135,112 @@ pub(crate) fn apply_triage_settings(
     if after.as_ref() != Some(&expected) {
         return Err(UnexpectedReadback);
     }
-    tx.commit()?;
     Ok(json!({"ok":true,"settings":expected}))
+}
+
+fn admitted_stored_triage_token<'a>(
+    db: &'a Connection,
+    bearer: &str,
+    now: f64,
+) -> Result<VerifiedStoredToken<'a>, TriageEffectError> {
+    let token = match_stored_bearer(db, bearer, now)
+        .map_err(|_| TriageEffectError::StoredAdmission)?
+        .ok_or(TriageEffectError::StoredAdmission)?;
+    check_stored_triage_token(db, &token, now)?;
+    Ok(token)
+}
+
+fn check_stored_triage_token(
+    db: &Connection,
+    token: &VerifiedStoredToken<'_>,
+    now: f64,
+) -> Result<(), TriageEffectError> {
+    use RestrictionRefusalObservation::NoRefusalObserved;
+    use TriageEffectError::StoredAdmission;
+    if !matches!(token.metadata().scope(), Scope::PersonalFull)
+        || !matches!(
+            token
+                .observe_http_refusal(db, now, StoredHttpStage::PostOuter, "/mcp")
+                .map_err(|_| StoredAdmission)?,
+            StoredGateObservation::Observed(NoRefusalObserved)
+        )
+        || !matches!(
+            token
+                .observe_mcp_tail_refusal(db, now, "userio.workspace.triage.set")
+                .map_err(|_| StoredAdmission)?,
+            StoredGateObservation::Observed(NoRefusalObserved)
+        )
+    {
+        return Err(StoredAdmission);
+    }
+    Ok(())
+}
+
+fn checked_send(db: &Connection, owner: &str) -> Result<(), TriageEffectError> {
+    validate_preference_schema(db).map_err(|_| TriageEffectError::PreferenceUnavailable)?;
+    let send: Option<String> = db
+        .query_row(
+            include_str!("owner_send_preference_value.sql"),
+            [owner],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if !project_capability_status(send.as_deref()) {
+        return Err(TriageEffectError::SendDisabled);
+    }
+    Ok(())
+}
+
+/// Operation-specific effect on an already-owned writable connection. The
+/// eventual primary dispatcher must supply the actual framed POST /mcp
+/// bearer and its normalized triage.set patch, not an owner or a read-side
+/// receipt. This does not open or activate that writer. Actual stored full
+/// personal admission, capability and readback are all inside this one
+/// immediate transaction, with current admission rechecked before commit.
+pub(crate) fn apply_primary_stored_triage_request(
+    connection: &mut Connection,
+    bearer: &str,
+    patch: &Value,
+    mut clock: impl FnMut() -> f64,
+) -> Result<Value, TriageEffectError> {
+    use TriageEffectError::*;
+    if !patch.as_object().is_some_and(|fields| {
+        fields
+            .keys()
+            .all(|key| matches!(key.as_str(), "enabled" | "threshold" | "min_confidence"))
+    }) {
+        return Err(InvalidPatch);
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let started = clock();
+    let result = {
+        let outer = admitted_stored_triage_token(&tx, bearer, started)?;
+        let inner = admitted_stored_triage_token(&tx, bearer, started)?;
+        if outer.metadata() != inner.metadata() {
+            return Err(StoredAdmission);
+        }
+        let owner =
+            AdmittedOwner::from_admission(inner.metadata().owner_id()).ok_or(StoredAdmission)?;
+        checked_send(&tx, owner.user_id())?;
+        let current = super::super::observe_triage_row(&tx, &owner).map_err(Projection)?;
+        let observed = ObservedTriage {
+            owner_id: owner.user_id(),
+            send_gate: Some(true),
+            current: current.as_ref(),
+        };
+        let plan = propose(&owner, &observed, patch, started)?;
+        let result = apply_triage_settings_in_transaction(&tx, &owner, &observed, &plan, started)?;
+        let finished = clock();
+        if !finished.is_finite() || finished < started {
+            return Err(StoredAdmission);
+        }
+        check_stored_triage_token(&tx, &outer, finished)?;
+        check_stored_triage_token(&tx, &inner, finished)?;
+        checked_send(&tx, owner.user_id())?;
+        result
+    };
+    tx.commit()?;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -125,6 +253,127 @@ mod tests {
         ))
         .unwrap();
         db
+    }
+    fn auth_fixture() -> Connection {
+        let db = fixture();
+        db.execute_batch("DROP TABLE user_preferences;
+            CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
+            INSERT INTO user_preferences VALUES('a','capability:send','1',1),('b','capability:send','1',1);
+            CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+            CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+            INSERT INTO users VALUES('a','fixture-a','user'),('b','fixture-b','user');").unwrap();
+        for (id, bearer, owner, scope, revoked) in [
+            ("id-a", "synthetic-a", "a", "full_access", None),
+            ("id-b", "synthetic-b", "b", "full_access", None),
+            ("id-ro", "synthetic-ro", "a", "read_only", None),
+            (
+                "id-revoked",
+                "synthetic-revoked",
+                "a",
+                "full_access",
+                Some(1.0),
+            ),
+        ] {
+            db.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,expires_at,revoked_at) VALUES(?1,?2,?3,'personal','access',?4,50,?5)",
+                params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice(),scope,revoked]).unwrap();
+        }
+        db
+    }
+    fn revision(db: &Connection, user: &str) -> Option<i64> {
+        db.query_row(
+            "SELECT revision FROM workspace_triage_settings WHERE user_id=?1",
+            [user],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+    }
+    #[test]
+    fn stored_bearer_dispatch_commits_only_its_actual_owner() {
+        let mut db = auth_fixture();
+        let reply = apply_primary_stored_triage_request(
+            &mut db,
+            "synthetic-a",
+            &json!({"enabled":false}),
+            || 10.,
+        )
+        .unwrap();
+        assert_eq!(
+            reply,
+            json!({"ok":true,"settings":{"enabled":false,"threshold":0.75,"min_confidence":0.65,"revision":2,"updated_at":10.,"policy_version":"workspace-triage-v1:r2"}})
+        );
+        assert_eq!(revision(&db, "a"), Some(2));
+        assert_eq!(revision(&db, "b"), Some(9));
+        let reply = apply_primary_stored_triage_request(
+            &mut db,
+            "synthetic-b",
+            &json!({"min_confidence":0.7}),
+            || 11.,
+        )
+        .unwrap();
+        assert_eq!(reply["settings"]["revision"], 10);
+        assert_eq!(reply["settings"]["threshold"], 0.2);
+        assert_eq!(revision(&db, "a"), Some(2));
+        assert_eq!(revision(&db, "b"), Some(10));
+    }
+    #[test]
+    fn stored_bearer_dispatch_refusals_do_not_mutate() {
+        let mut db = auth_fixture();
+        for (bearer, patch, now) in [
+            ("wrong", json!({"enabled":false}), 10.),
+            ("id-a", json!({"enabled":false}), 10.),
+            ("synthetic-ro", json!({"enabled":false}), 10.),
+            ("synthetic-revoked", json!({"enabled":false}), 10.),
+            ("synthetic-a", json!({"enabled":false}), 50.),
+            ("synthetic-a", json!({"enabled":false,"owner_id":"b"}), 10.),
+            ("synthetic-a", json!({"threshold":2.}), 10.),
+        ] {
+            assert!(apply_primary_stored_triage_request(&mut db, bearer, &patch, || now).is_err());
+            assert_eq!(revision(&db, "a"), None);
+            assert_eq!(revision(&db, "b"), Some(9));
+        }
+        db.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='a'")
+            .unwrap();
+        assert!(matches!(
+            apply_primary_stored_triage_request(
+                &mut db,
+                "synthetic-a",
+                &json!({"enabled":false}),
+                || 10.
+            ),
+            Err(TriageEffectError::SendDisabled)
+        ));
+        assert_eq!(revision(&db, "a"), None);
+    }
+    #[test]
+    fn stored_bearer_dispatch_expiry_and_in_transaction_revoke_roll_back() {
+        let mut db = auth_fixture();
+        let mut times = [10., 50.].into_iter();
+        assert!(apply_primary_stored_triage_request(
+            &mut db,
+            "synthetic-a",
+            &json!({"enabled":false}),
+            || times.next().unwrap()
+        )
+        .is_err());
+        assert_eq!(revision(&db, "a"), None);
+        db.execute_batch("CREATE TRIGGER revoke_on_write AFTER INSERT ON workspace_triage_settings WHEN NEW.user_id='a' BEGIN UPDATE api_tokens SET revoked_at=10 WHERE id='id-a'; END").unwrap();
+        assert!(apply_primary_stored_triage_request(
+            &mut db,
+            "synthetic-a",
+            &json!({"enabled":false}),
+            || 10.
+        )
+        .is_err());
+        assert_eq!(revision(&db, "a"), None);
+        let revoked: Option<f64> = db
+            .query_row(
+                "SELECT revoked_at FROM api_tokens WHERE id='id-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(revoked, None);
     }
     fn obs(current: Option<&Value>) -> ObservedTriage<'_> {
         ObservedTriage {
