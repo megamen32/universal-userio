@@ -18,6 +18,7 @@ use userio_core::{RestrictionRefusalObservation, StoredHttpStage};
 pub(crate) enum PrimaryWriteOperation {
     TriageSet,
     PolicyDefaultSet,
+    PolicyChatSet,
     MessagesPrepare,
     DraftStatus,
     DraftUpdate,
@@ -35,6 +36,7 @@ impl PrimaryWriteOperation {
         match self {
             Self::TriageSet => "userio.workspace.triage.set",
             Self::PolicyDefaultSet => "userio.workspace.policy.set_default",
+            Self::PolicyChatSet => "userio.workspace.policy.chats.set",
             Self::MessagesPrepare => "userio.messages.prepare",
             Self::DraftStatus => "userio.draft.status",
             Self::DraftUpdate => "userio.draft.update",

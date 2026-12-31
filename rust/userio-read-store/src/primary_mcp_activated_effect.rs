@@ -25,6 +25,9 @@ use crate::{
         apply_primary_configured_default_request, apply_primary_stored_default_request,
         DefaultEffectError,
     },
+    workspace_chat_policy_reader::mcp_evaluate::proposal::effect::{
+        apply_primary_configured_chat_setting, apply_primary_stored_chat_setting, ChatEffectError,
+    },
     workspace_triage_base_schema::settings_read::proposal::effect::{
         apply_primary_configured_triage_request, apply_primary_stored_triage_request,
         TriageEffectError,
@@ -49,6 +52,13 @@ fn triage_error(error: TriageEffectError) -> WriteRefusal {
 fn default_error(error: DefaultEffectError) -> WriteRefusal {
     match error {
         DefaultEffectError::SendDisabled => Disabled,
+        _ => Unavailable,
+    }
+}
+fn chat_error(error: ChatEffectError) -> WriteRefusal {
+    match error {
+        ChatEffectError::Admission(PrimaryWriteError::SendDisabled)
+        | ChatEffectError::SendDisabled => Disabled,
         _ => Unavailable,
     }
 }
@@ -115,6 +125,11 @@ pub(super) fn execute(
             apply_primary_stored_default_request,
             apply_primary_configured_default_request,
             default_error
+        ),
+        PrimaryWriteOperation::PolicyChatSet => invoke!(
+            apply_primary_stored_chat_setting,
+            apply_primary_configured_chat_setting,
+            chat_error
         ),
         PrimaryWriteOperation::MessagesPrepare => invoke!(
             apply_primary_stored_prepare_request,

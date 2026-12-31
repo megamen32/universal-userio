@@ -10,10 +10,17 @@ use serde_json::{json, Value};
 #[derive(Debug)]
 pub(crate) enum ChatEffectError {
     Proposal(ProposalError),
+    Admission(crate::primary_write_transaction::PrimaryWriteError),
+    InvalidRequest,
     SendDisabled,
     RecordChanged,
     UnexpectedReadback,
     Storage(rusqlite::Error),
+}
+impl From<crate::primary_write_transaction::PrimaryWriteError> for ChatEffectError {
+    fn from(error: crate::primary_write_transaction::PrimaryWriteError) -> Self {
+        Self::Admission(error)
+    }
 }
 impl From<rusqlite::Error> for ChatEffectError {
     fn from(error: rusqlite::Error) -> Self {
@@ -100,6 +107,23 @@ fn account_disabled(
     Ok(stored.as_deref() == Some("1"))
 }
 
+fn observed_revision(tx: &Transaction<'_>, user: &str) -> Result<i64, ChatEffectError> {
+    use ChatEffectError::*;
+    let revision_sql = include_str!("workspace_exclusion_effect_revision.sql");
+    let prior_revision: Option<(String, f64)> = tx
+        .query_row(revision_sql, [user], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(match prior_revision {
+        None => 0,
+        Some((raw, at)) if at.is_finite() => raw
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n >= 0 && n.to_string() == raw)
+            .ok_or(RecordChanged)?,
+        _ => return Err(RecordChanged),
+    })
+}
+
 /// Recheck selected chat scope, prior policy revision and the legacy send
 /// gate under the transaction that owns rule, exclusion, retirement, and
 /// revision changes. Return the exact existing mutation metadata only after
@@ -112,9 +136,21 @@ pub(crate) fn apply_chat_setting(
     now: f64,
     revision_now: f64,
 ) -> Result<Value, ChatEffectError> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = apply_chat_setting_in_transaction(&tx, owner, observed, args, now, revision_now)?;
+    tx.commit()?;
+    Ok(result)
+}
+fn apply_chat_setting_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    observed: &ObservedChat<'_>,
+    args: &Value,
+    now: f64,
+    revision_now: f64,
+) -> Result<Value, ChatEffectError> {
     use ChatEffectError::*;
     let plan = propose(owner, observed, args, now, revision_now)?;
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let user = owner.user_id();
     let send: Option<String> = tx
         .query_row(
@@ -126,18 +162,18 @@ pub(crate) fn apply_chat_setting(
     if !project_capability_status(send.as_deref()) {
         return Err(SendDisabled);
     }
-    let canonical = alias(&tx, user, observed.requested_id)?
-        .unwrap_or_else(|| observed.requested_id.to_owned());
-    if canonical != plan.canonical_id || alias(&tx, user, &canonical)?.is_some() {
+    let canonical =
+        alias(tx, user, observed.requested_id)?.unwrap_or_else(|| observed.requested_id.to_owned());
+    if canonical != plan.canonical_id || alias(tx, user, &canonical)?.is_some() {
         return Err(RecordChanged);
     }
     let chat = canonical.as_str();
-    let before = scope(&tx, user, chat)?.ok_or(RecordChanged)?;
+    let before = scope(tx, user, chat)?.ok_or(RecordChanged)?;
     let (source, account, peer, name, kind) = &before;
     if source != &plan.source {
         return Err(RecordChanged);
     }
-    let default = default_enabled(&tx, user, kind)?;
+    let default = default_enabled(tx, user, kind)?;
     if observed
         .default_enabled
         .is_some_and(|stored| stored != default)
@@ -145,26 +181,15 @@ pub(crate) fn apply_chat_setting(
         return Err(RecordChanged);
     }
     let revision_sql = include_str!("workspace_exclusion_effect_revision.sql");
-    let prior_revision: Option<(String, f64)> = tx
-        .query_row(revision_sql, [user], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()?;
-    let revision = match prior_revision {
-        None => 0,
-        Some((raw, at)) if at.is_finite() => raw
-            .parse::<i64>()
-            .ok()
-            .filter(|n| *n >= 0 && n.to_string() == raw)
-            .ok_or(RecordChanged)?,
-        _ => return Err(RecordChanged),
-    };
+    let revision = observed_revision(tx, user)?;
     if revision != plan.prior_revision {
         return Err(RecordChanged);
     }
-    let disabled = account_disabled(&tx, user, account)?;
+    let disabled = account_disabled(tx, user, account)?;
     let rule_sql = include_str!("workspace_exclusion_effect_rule.sql");
     let target_sql = include_str!("workspace_exclusion_effect_target.sql");
-    let prior_rule = meta(&tx, rule_sql, user, chat)?;
-    let prior_exclusion = meta(&tx, target_sql, user, chat)?;
+    let prior_rule = meta(tx, rule_sql, user, chat)?;
+    let prior_exclusion = meta(tx, target_sql, user, chat)?;
     let expected_rule = if plan.action == "inherit" {
         None
     } else {
@@ -236,15 +261,15 @@ pub(crate) fn apply_chat_setting(
         .query_row(revision_sql, [user], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     if final_revision != Some((plan.next_revision.to_string(), revision_now))
-        || meta(&tx, rule_sql, user, chat)? != expected_rule
-        || meta(&tx, target_sql, user, chat)? != expected_exclusion
-        || scope(&tx, user, chat)?.as_ref() != Some(&before)
-        || alias(&tx, user, observed.requested_id)?
+        || meta(tx, rule_sql, user, chat)? != expected_rule
+        || meta(tx, target_sql, user, chat)? != expected_exclusion
+        || scope(tx, user, chat)?.as_ref() != Some(&before)
+        || alias(tx, user, observed.requested_id)?
             .unwrap_or_else(|| observed.requested_id.to_owned())
             != canonical
-        || alias(&tx, user, chat)?.is_some()
-        || default_enabled(&tx, user, kind)? != default
-        || account_disabled(&tx, user, account)? != disabled
+        || alias(tx, user, chat)?.is_some()
+        || default_enabled(tx, user, kind)? != default
+        || account_disabled(tx, user, account)? != disabled
     {
         return Err(UnexpectedReadback);
     }
@@ -273,8 +298,115 @@ pub(crate) fn apply_chat_setting(
         "peer_id":peer,"chat_name":name,"conversation_kind":kind,"action":plan.action,
         "reason":reason,"allowed":allowed,"account_ai_disabled":disabled,
         "effective_action":if allowed{"allow"}else{"ignore"},"policy_revision":plan.next_revision}});
-    tx.commit()?;
     Ok(result)
+}
+
+pub(crate) fn parse_chat_setting(args: &Value) -> Result<&str, ChatEffectError> {
+    let fields = args.as_object().ok_or(ChatEffectError::InvalidRequest)?;
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "conversation_id" | "action" | "reason"))
+    {
+        return Err(ChatEffectError::InvalidRequest);
+    }
+    let requested = fields
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .map(|s| {
+            s.trim_matches(|c: char| c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c))
+        })
+        .filter(|s| !s.is_empty() && s.chars().count() <= 128)
+        .ok_or(ChatEffectError::InvalidRequest)?;
+    let action = fields.get("action").and_then(Value::as_str).map(|s| {
+        s.trim_matches(|c: char| c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c))
+    });
+    if !matches!(action, Some("allow" | "ignore" | "inherit")) {
+        return Err(ChatEffectError::InvalidRequest);
+    }
+    match fields.get("reason") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(s))
+            if s.trim_matches(|c: char| {
+                c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c)
+            })
+            .chars()
+            .count()
+                <= 500 => {}
+        _ => return Err(ChatEffectError::InvalidRequest),
+    }
+    Ok(requested)
+}
+fn primary_chat_effect(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    args: &Value,
+    now: f64,
+) -> Result<Value, ChatEffectError> {
+    let request = parse_chat_setting(args)?;
+    let user = owner.user_id();
+    let canonical = alias(tx, user, request)?.unwrap_or_else(|| request.to_owned());
+    if alias(tx, user, &canonical)?.is_some() {
+        return Err(ChatEffectError::RecordChanged);
+    }
+    let (source, _, _, _, kind) =
+        scope(tx, user, &canonical)?.ok_or(ChatEffectError::RecordChanged)?;
+    let default = default_enabled(tx, user, &kind)?;
+    let revision = observed_revision(tx, user)?;
+    // The enclosing real shared operation admission already checked send;
+    // observation is from this same held writer, not caller assertions.
+    let observed = ObservedChat {
+        owner_id: user,
+        send_gate: Some(true),
+        requested_id: request,
+        canonical_id: &canonical,
+        terminal_alias_verified: true,
+        source: &source,
+        default_enabled: Some(default),
+        revision: Some(revision),
+    };
+    apply_chat_setting_in_transaction(tx, owner, &observed, args, now, now)
+}
+pub(crate) fn apply_primary_stored_chat_setting(
+    connection: &mut Connection,
+    bearer: &str,
+    outer: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    inner: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    args: &Value,
+    clock: impl FnMut() -> f64,
+) -> Result<Value, ChatEffectError> {
+    parse_chat_setting(args)?;
+    crate::primary_write_transaction::execute_stored_write(
+        connection,
+        bearer,
+        outer,
+        inner,
+        crate::primary_write_transaction::PrimaryWriteOperation::PolicyChatSet,
+        clock,
+        |tx, owner, now| primary_chat_effect(tx, owner, args, now),
+    )
+}
+pub(crate) fn apply_primary_configured_chat_setting(
+    connection: &mut Connection,
+    policy: &crate::auth_startup_config::SelectedAuthStartup,
+    authorization: &str,
+    store: &crate::ReadStore,
+    outer: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    inner: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    args: &Value,
+    clock: impl FnMut() -> f64,
+) -> Result<Value, ChatEffectError> {
+    parse_chat_setting(args)?;
+    crate::primary_write_transaction::execute_configured_write(
+        connection,
+        policy,
+        authorization,
+        store,
+        outer,
+        inner,
+        crate::primary_write_transaction::PrimaryWriteOperation::PolicyChatSet,
+        clock,
+        |tx, owner, now| primary_chat_effect(tx, owner, args, now),
+    )
 }
 
 #[cfg(test)]

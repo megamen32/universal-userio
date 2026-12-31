@@ -20,6 +20,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
     match request.pointer("/params/name").and_then(Value::as_str)? {
         "userio.workspace.triage.set" => Some(PrimaryWriteOperation::TriageSet),
         "userio.workspace.policy.set_default" => Some(PrimaryWriteOperation::PolicyDefaultSet),
+        "userio.workspace.policy.chats.set" => Some(PrimaryWriteOperation::PolicyChatSet),
         "userio.messages.prepare" => Some(PrimaryWriteOperation::MessagesPrepare),
         "userio.draft.status" => Some(PrimaryWriteOperation::DraftStatus),
         "userio.draft.update" => Some(PrimaryWriteOperation::DraftUpdate),
@@ -115,6 +116,13 @@ pub(super) fn serve_write(
         ),
         PrimaryWriteOperation::PolicyDefaultSet => {
             (normalize_default(request)?, "conversation_kind, enabled")
+        }
+        PrimaryWriteOperation::PolicyChatSet => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::workspace_chat_policy_reader::mcp_evaluate::proposal::effect::parse_chat_setting(args).map_err(|_| invalid_frame())?;
+            (args.clone(), "conversation_id, action, reason")
         }
         PrimaryWriteOperation::MessagesPrepare => {
             let args = request
