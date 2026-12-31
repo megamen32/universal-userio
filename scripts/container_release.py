@@ -806,6 +806,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/configured_inbound_body.rs',
     'rust/userio-read-store/src/configured_inbound_cursor.rs',
     'rust/userio-read-store/src/configured_inbound_page.rs',
+    'rust/userio-read-store/src/configured_inbound_page_provider_tests.rs',
+    'rust/userio-read-store/src/configured_inbound_page_realtime_tests.rs',
     'rust/userio-read-store/src/configured_inbound_page_tests.rs',
     'rust/userio-read-store/src/configured_inbound_workspace.rs',
     'rust/userio-read-store/src/configured_max_ingress_stage_tests.rs',
