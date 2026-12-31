@@ -103,6 +103,9 @@ mod draft_context_base_schema;
 // Private fixed summary schema only; no contents, maintenance or activation.
 #[allow(dead_code)]
 mod conversation_summary_base_schema;
+// Private fixed empty webhook schema; no values or delivery.
+#[allow(dead_code)]
+mod webhook_settings_base_schema;
 // Private pure summary anchor ordering; no row/content access or activation.
 #[allow(dead_code)]
 mod summary_anchor_order;
