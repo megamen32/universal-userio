@@ -361,6 +361,29 @@ fn actual_primary_conversation_get_ordinary_complete_and_owner_expiry() {
             .unwrap(),
         1
     );
+    assert_eq!(
+        apply_primary_stored_conversation_get(
+            &mut writer,
+            &read,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &json!({"conversation_id":"sms-detail","ignored_chats":[" sms-detail "]}),
+            || 3000000.
+        )
+        .unwrap(),
+        json!({"ok":true,"conversation":null})
+    );
+    assert_eq!(
+        writer
+            .query_row(
+                "SELECT count(*) FROM drafts WHERE id='stale-primary'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
     let response = apply_primary_stored_conversation_get(
         &mut writer,
         &read,
@@ -374,6 +397,20 @@ fn actual_primary_conversation_get_ordinary_complete_and_owner_expiry() {
     let chat = &response["conversation"];
     assert_eq!(chat["id"], "sms-detail");
     assert_eq!(chat["source"], "sms");
+    let cases: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/ordinary_history_completion.json"
+    ))
+    .unwrap();
+    let expected = cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "sms-detail")
+        .unwrap();
+    let mut exact = chat.clone();
+    exact.as_object_mut().unwrap().remove("drafts");
+    assert_eq!(exact, expected["body"]);
+
     assert!(chat["messages"].as_array().is_some_and(|v| !v.is_empty()));
     assert!(chat["drafts"]
         .as_array()
