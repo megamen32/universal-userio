@@ -703,3 +703,88 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
     assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE id='owned-expiry'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE id='foreign-expiry'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
 }
+
+#[cfg(feature = "raw-http-transport")]
+#[test]
+fn raw_selected_stage_literal_first_contact_prepares_canonical_draft_once() {
+    if !isolated_child("raw_selected_stage_literal_first_contact_prepares_canonical_draft_once") {return;}
+    use crate::read_process_startup::raw_configured_transport::NativeConfiguredMetadataTransport;
+    use serde_json::{json,Value};
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let source=Fixture::new();
+    let backup=Fixture::new();
+    let path=source.0.join("candidate.sqlite3");
+    let db=source.connection();
+    db.execute_batch("CREATE TABLE users (
+        id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+        password_salt BLOB NOT NULL,password_hash BLOB NOT NULL,password_iterations INTEGER NOT NULL,
+        role TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,
+        auth_kind TEXT NOT NULL DEFAULT 'password');
+        CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
+        INSERT INTO users VALUES('fictional-other','other',X'03',X'04',1,'user',1,1,'password');
+        INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');").unwrap();
+    let mut primary=stage_fixture_wal(db,&path,&backup.0,123,select(Some("9_991"),None,None))
+        .unwrap().activate_selected().unwrap().attach_read_store().unwrap();
+    primary.with_primary(|_,writer|{
+        writer.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+          ('fictional-owner','capability:send','1',0) ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
+          INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES
+          ('fictional-owner','whatsapp:fixture','whatsapp','fixture WA',1,1,'fixture-only',1),
+          ('fictional-owner','whatsapp:other','whatsapp','other WA',1,1,'fixture-only',1),
+          ('fictional-owner','sms:fixture','sms','fixture SMS',1,1,'sms-native:default',1),
+          ('fictional-owner','sms:disabled','sms','disabled',1,1,'fixture-only',0),
+          ('fictional-owner','telegram:fixture','telegram','fixture live',1,1,'fixture-only',1),
+          ('fictional-other','sms:foreign','sms','foreign',1,1,'fixture-only',1);
+          INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref) VALUES
+          ('fictional-owner','conflict-chat','whatsapp:79990000001','whatsapp-reply','whatsapp','79990000001',NULL,'approve',1,'direct','79990000001','whatsapp:other');").unwrap();
+        for (id,bearer,scope) in [("fixture-prepare-full","fictional-prepare-full","full_access"),("fixture-prepare-ro","fictional-prepare-ro","read_only")] {
+            writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope) VALUES(?1,'fictional-owner',?2,1,'personal','access',?3)",rusqlite::params![id,crate::private_token_digest::credential_digest(bearer).as_slice(),scope]).unwrap();
+        }
+    }).unwrap();
+    let policy=crate::auth_startup_config::fictional_auth_startup("fictional-prepare-service","").unwrap();
+    let transport=NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
+    let prepare=|arguments:Value,auth:&str|{
+        let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.messages.prepare","arguments":arguments}}).to_string();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let mut client=TcpStream::connect(addr).unwrap();
+        write!(client,"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {auth}\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let (mut stream,_)=listener.accept().unwrap();
+        match transport.receive_dispatch_request(&mut stream) {Ok(req)=>transport.serve_dispatch_received(req).unwrap(),Err(reply)=>reply}
+    };
+    let wa=json!({"account_ref":"whatsapp:fixture","identifier":"+7 (999) 000-00-00","text":"  fixture text  ","request_id":"fixture-wa-request-01"});
+    let first=prepare(wa.clone(),"fictional-prepare-full");
+    assert_eq!(first.status,200);
+    let first=&first.body["result"]["structuredContent"];
+    assert_eq!(first["ok"],true);
+    assert_eq!(first["conversation_id"],"conv_416c4258fdf1cff6f2c641f7");
+    assert_eq!(first["draft_id"],"draft_web_ae96c27a2c96366c355f8b20cc3a494b355e42c82830d0643efaae445a928679");
+    assert_eq!(first["peer"]["peer_id"],"79990000000");
+    assert_eq!(first["body"],"fixture text");
+    assert_eq!(first["status"],"proposed");
+    assert_eq!(first["approval_required"],true);
+    assert_eq!(prepare(wa.clone(),"fictional-prepare-full").body["result"]["structuredContent"],*first);
+    assert_eq!(prepare(wa.clone(),"fictional-prepare-service").body["result"]["structuredContent"]["draft_id"],first["draft_id"]);
+    let sms=prepare(json!({"account_ref":"sms:fixture","identifier":"8 (999) 000-00-00","text":"fixture sms text","request_id":"fixture-sms-request-01"}),"fictional-prepare-full");
+    assert_eq!(sms.status,200);
+    let sms=&sms.body["result"]["structuredContent"];
+    assert_eq!(sms["conversation_id"],"conv_18aa474e266ed03bbc1bf313");
+    assert_eq!(sms["draft_id"],"draft_web_d563d0da08d57141519b6dc151eac416c15b68cd9262273b74110a0fdbf72617");
+    assert_eq!(sms["peer"]["peer_id"],"+79990000000");
+    assert_ne!(prepare(wa.clone(),"fictional-prepare-ro").body["result"]["structuredContent"]["ok"],true);
+    for args in [
+        json!({"account_ref":"whatsapp:fixture","identifier":"79990000002","text":"fixture text","request_id":"fixture-wa-request-01"}),
+        json!({"account_ref":"whatsapp:fixture","identifier":"79990000001","text":"fixture text","request_id":"fixture-conflict-01"}),
+        json!({"account_ref":"sms:foreign","identifier":"79990000000","text":"fixture text","request_id":"fixture-foreign-01"}),
+        json!({"account_ref":"sms:disabled","identifier":"79990000000","text":"fixture text","request_id":"fixture-disabled-01"}),
+        json!({"account_ref":"telegram:fixture","identifier":"@fixture","text":"fixture text","request_id":"fixture-telegram-01"}),
+        json!({"account_ref":"sms:fixture","identifier":"79990000000","text":"fixture text","request_id":"fixture-media-01","media":[]}),
+    ] { assert_ne!(prepare(args,"fictional-prepare-full").body["result"]["structuredContent"]["ok"],true); }
+    drop(transport);
+    let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM conversations",[],|row|row.get::<_,i64>(0)).unwrap(),3);
+    assert_eq!(db.query_row("SELECT account_ref FROM conversations WHERE id='conflict-chat'",[],|row|row.get::<_,String>(0)).unwrap(),"whatsapp:other");
+    assert_eq!(db.query_row("SELECT count(*) FROM conversations WHERE id='conv_8aab34a4d96727fb25cbc398'",[],|row|row.get::<_,i64>(0)).unwrap(),0);
+    assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE status='proposed' AND outbox_receipt IS NULL",[],|row|row.get::<_,i64>(0)).unwrap(),2);
+}
