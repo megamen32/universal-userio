@@ -4,6 +4,9 @@ use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
 mod read_store_startup;
 mod voice_runtime_selection;
+// Actual nonsecret selection for future full constructor only.
+#[allow(dead_code)]
+mod process_bootstrap_selection;
 pub use read_store_startup::BootstrapRuntime;
 
 #[cfg(target_os = "linux")]
