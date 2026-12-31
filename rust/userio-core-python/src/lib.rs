@@ -1123,6 +1123,11 @@ fn voice_command_queue_complete<'py>(py:Python<'py>,jobs:&Bound<'_,PyAny>,job:&B
         .map_err(PyValueError::new_err)?.map(|value|to_python(py,value)).transpose()
 }
 
+#[pyfunction]
+fn voice_phrase_cut(text:&str,first:bool,final_chunk:bool,protected:Vec<(usize,usize)>)->PyResult<i64>{
+    userio_core::voice_phrase_cut(text,first,final_chunk,&protected).map_err(PyValueError::new_err)
+}
+
 /// Actual admitted private control line, no socket or caller authority.
 #[pyfunction]
 fn voice_control_request<'py>(py:Python<'py>,raw:&Bound<'_,PyBytes>)
@@ -1151,6 +1156,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_control_request, module)?)?;
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
     module.add_class::<NativeVoiceSdkTurnLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_sdk_turn_lifecycle, module)?)?;
     module.add_class::<NativeTelegramConnectorRpc>()?;

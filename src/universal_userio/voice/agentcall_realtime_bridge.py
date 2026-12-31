@@ -910,6 +910,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
 
     def _run_stream_cli(self, command, *, env, cwd, timeout, stream_path, on_phrase, process=None):
         """Keep the supported CLI/results path, observe its public card hooks."""
+        phrases = SpeechPhrases()
         cli_started = time.monotonic()
         persistent = process is not None
         if process is None:
@@ -925,7 +926,6 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 if not persistent:process.communicate()
         waiter = threading.Thread(target=finish)
         waiter.start()
-        phrases = SpeechPhrases()
         emitted, pending = 0, ''
         round_first_text_at = None
         round_started = None
@@ -1753,23 +1753,18 @@ class SpeechPhrases:
         self.fence = ''
         self.fence_tail = ''
         self.first_phrase = True
+        from universal_userio.voice.agentcall_phrase_boundary import phrase_cut_selector
+        self._cut=phrase_cut_selector()
 
     def reset(self):
         self.pending = self.fence = self.fence_tail = ''
         self.first_phrase = True
 
-    def first_word_boundary(self):
-        # Never cut inside a complete inline-markup span or URL/identifier
-        # token. An unfinished last word is held until its delimiter arrives.
-        protected = list(re.finditer(r'!?\[[^\]]+\]\([^\n]*?\)|`+[^`]+`+|'
-            r'\*\*.+?\*\*|__.+?__|\*[^*]+\*|<[^>]+>.*?</[^>]+>', self.pending, re.DOTALL))
-        for count, word in enumerate(re.finditer(r'\S+\s+', self.pending), 1):
-            cut = word.start() + len(word[0].rstrip())
-            if count > 6 or cut > 45:
-                break
-            if count >= 3 and cut >= 20 and not any(span.start() < cut < span.end() for span in protected):
-                return cut
-        return 0
+    def _protected_spans(self):
+        # Original renderer's protected inline markup spans.
+        protected = re.finditer(r'!?\[[^\]]+\]\([^\n]*?\)|`+[^`]+`+|'
+            r'\*\*.+?\*\*|__.+?__|\*[^*]+\*|<[^>]+>.*?</[^>]+>', self.pending, re.DOTALL)
+        return [(span.start(),span.end()) for span in protected]
 
     def push(self, text, final=False):
         if self.fence:
@@ -1810,14 +1805,8 @@ class SpeechPhrases:
             if not final:
                 return result
         while self.pending:
-            boundary = re.search(r'[.!?](?=\s)', self.pending)
-            cut = boundary.end() if boundary else 0
-            early = self.first_word_boundary() if self.first_phrase and not final else 0
-            if early and (not cut or early < cut):
-                cut = early
-            if (not cut or cut > 160) and len(self.pending) > 120:
-                clause = re.search(r'[,;](?=\s)', self.pending[60:160])
-                cut = clause.end()+60 if clause else self.pending.rfind(' ', 60, 120)
+            protected=self._protected_spans() if self.first_phrase and not final else []
+            cut=self._cut(self.pending,self.first_phrase,final,protected)
             if not cut:
                 break
             phrase, self.pending = self.pending[:cut], self.pending[cut:].lstrip()
@@ -3961,9 +3950,10 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                 return fixed_answer
             if callable(reply_stream):
                 return await asyncio.to_thread(reply_stream, text, phrase_ready)
+            phrase_state=SpeechPhrases()
             answer = await asyncio.to_thread(brain.reply, text)
             timing.setdefault('first_phrase', time.monotonic())
-            for phrase in SpeechPhrases().push(answer, final=True):
+            for phrase in phrase_state.push(answer, final=True):
                 await bounded_put(phrases, phrase, 'assistant phrase')
             return answer
         finally:
