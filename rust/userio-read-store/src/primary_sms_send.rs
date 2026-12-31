@@ -297,6 +297,17 @@ fn run_claimed(
     }
 }
 
+/// Actual direct personal HTTP caller shares the exact selected claim and
+/// original attempt engine. No new provider route or caller-selected endpoint.
+pub(crate) struct DirectSmsPlan(SendPlan);
+pub(crate) fn stage_direct_sms_claim(tx:&Transaction<'_>,owner:&AdmittedOwner<'_>,request:&ApprovedReplayRequest<'_>,policy:&SelectedAuthStartup,now:f64)->Result<DirectSmsPlan,PrepareTextError>{
+    let gateway=policy.selected_sms_gateway().ok_or(PrepareTextError::Unsupported)?;
+    claim_draft(tx,owner,request,&gateway,now).map(DirectSmsPlan)
+}
+pub(crate) fn run_direct_sms_claim(connection:&mut Connection,policy:&SelectedAuthStartup,plan:DirectSmsPlan,clock:&mut impl FnMut()->f64)->Result<Value,PrepareTextError>{
+    let gateway=policy.selected_sms_gateway().ok_or(PrepareTextError::Unsupported)?;
+    run_claimed(connection,&gateway,plan.0,clock)
+}
 pub(crate) fn apply_primary_stored_sms_send(
     connection: &mut Connection,
     policy: &SelectedAuthStartup,

@@ -388,6 +388,21 @@ def check_activated_primary(binary: Path) -> None:
             connection.close()
             assert json.loads(web_lifecycle("DELETE","/v1/drafts/"+draft["draft_id"],{"Cookie":value})[3])=={"deleted":True}
             assert json.loads(web_lifecycle("GET",exact_status,{"Cookie":value})[3])=={"state":"absent"}
+            def immediate_send(headers,expected):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    connection.request("POST","/v1/conversations/fixture-chat/send",json.dumps({"body":"fictional send","request_id":"fixture-send-000123"}),{"Content-Type":"application/json",**headers})
+                    r=connection.getresponse(); result=json.loads(r.read())
+                    assert r.status==expected
+                    return result
+                finally: connection.close()
+            immediate_send({"Authorization":"Bearer fictional-stage-service"},403)
+            immediate_send({"Authorization":"Bearer fictional-readonly"},403)
+            # This staged fixture has no selected SMS gateway. No draft or
+            # external effect may be created by an unsupported route.
+            immediate_send({"Cookie":value},503)
+            refused_status=web_lifecycle("GET","/v1/drafts/status?conversation_id=fixture-chat&request_id=fixture-send-000123",{"Cookie":value})
+            assert refused_status[0]==200 and json.loads(refused_status[3])=={"state":"absent"}
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):
