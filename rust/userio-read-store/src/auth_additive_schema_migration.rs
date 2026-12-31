@@ -131,6 +131,50 @@ fn column_exists(db: &Connection, column: &Column) -> Result<bool, AuthBaseSchem
     }
 }
 
+pub(super) struct AdditivePlan {
+    columns: Vec<bool>,
+    index: bool,
+}
+
+pub(super) fn preflight(db: &Connection) -> Result<AdditivePlan, AuthBaseSchemaError> {
+    require_base(db)?;
+    let columns = COLUMNS
+        .iter()
+        .map(|column| column_exists(db, column))
+        .collect::<Result<Vec<_>, _>>()?;
+    let index = compatible_exists(db, &MANDATE_INDEX)?;
+    Ok(AdditivePlan { columns, index })
+}
+
+pub(super) fn apply(
+    db: &Connection,
+    plan: AdditivePlan,
+) -> Result<AuthAdditiveSchemaOutcome, AuthBaseSchemaError> {
+    let AdditivePlan { columns, index } = plan;
+    let mut result = AuthAdditiveSchemaOutcome {
+        columns_added: 0,
+        index_created: false,
+    };
+    for (column, exists) in COLUMNS.iter().zip(columns) {
+        if !exists {
+            db.execute_batch(column.ddl)?;
+            result.columns_added += 1;
+        }
+        if !column_exists(db, column)? {
+            return Err(AuthBaseSchemaError::IncompatibleObject(column.table));
+        }
+    }
+    if !index {
+        db.execute_batch(MANDATE_INDEX.ddl)?;
+        result.index_created = true;
+    }
+    require_base(db)?;
+    if !compatible_exists(db, &MANDATE_INDEX)? {
+        return Err(AuthBaseSchemaError::IncompatibleObject(MANDATE_INDEX.name));
+    }
+    Ok(result)
+}
+
 /// Stage exactly the fixed legacy additions in order on the caller transaction.
 /// Preflight requires the already-created compatible base, every present
 /// column and any existing index definition. No data repair or other changes.
@@ -138,34 +182,9 @@ pub(crate) fn stage_auth_additive_schema(
     tx: &mut Transaction<'_>,
 ) -> Result<AuthAdditiveSchemaOutcome, AuthBaseSchemaError> {
     require_isolated(tx)?;
-    require_base(tx)?;
-    let columns = COLUMNS
-        .iter()
-        .map(|column| column_exists(tx, column))
-        .collect::<Result<Vec<_>, _>>()?;
-    let index = compatible_exists(tx, &MANDATE_INDEX)?;
+    let plan = preflight(tx)?;
     let phase = tx.savepoint()?;
-    let mut result = AuthAdditiveSchemaOutcome {
-        columns_added: 0,
-        index_created: false,
-    };
-    for (column, exists) in COLUMNS.iter().zip(columns) {
-        if !exists {
-            phase.execute_batch(column.ddl)?;
-            result.columns_added += 1;
-        }
-        if !column_exists(&phase, column)? {
-            return Err(AuthBaseSchemaError::IncompatibleObject(column.table));
-        }
-    }
-    if !index {
-        phase.execute_batch(MANDATE_INDEX.ddl)?;
-        result.index_created = true;
-    }
-    require_base(&phase)?;
-    if !compatible_exists(&phase, &MANDATE_INDEX)? {
-        return Err(AuthBaseSchemaError::IncompatibleObject(MANDATE_INDEX.name));
-    }
+    let result = apply(&phase, plan)?;
     phase.commit()?;
     Ok(result)
 }

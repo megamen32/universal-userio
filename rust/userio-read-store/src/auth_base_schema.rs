@@ -335,6 +335,29 @@ fn compatible_exists(db: &Connection, object: &Object) -> Result<bool, AuthBaseS
     Ok(true)
 }
 
+fn preflight_auth_base(db: &Connection) -> Result<Vec<bool>, AuthBaseSchemaError> {
+    OBJECTS
+        .iter()
+        .map(|object| compatible_exists(db, object))
+        .collect()
+}
+
+fn apply_auth_base(db: &Connection, present: Vec<bool>) -> Result<usize, AuthBaseSchemaError> {
+    let mut created = 0;
+    for (object, exists) in OBJECTS.iter().zip(present) {
+        if !exists {
+            db.execute_batch(object.ddl)?;
+            created += 1;
+        }
+    }
+    for object in OBJECTS {
+        if !compatible_exists(db, object)? {
+            return Err(AuthBaseSchemaError::IncompatibleObject(object.name));
+        }
+    }
+    Ok(created)
+}
+
 /// Execute precisely the initial fixed CREATE block, in legacy order, under
 /// existing caller transaction custody. All existing objects are preflighted;
 /// a failed stage releases no partial schema. Subsequent schema additions,
@@ -343,25 +366,36 @@ pub(crate) fn stage_auth_base_schema(
     tx: &mut Transaction<'_>,
 ) -> Result<usize, AuthBaseSchemaError> {
     require_isolated(tx)?;
-    let present = OBJECTS
-        .iter()
-        .map(|object| compatible_exists(tx, object))
-        .collect::<Result<Vec<_>, _>>()?;
+    let present = preflight_auth_base(tx)?;
     let phase = tx.savepoint()?;
-    let mut created = 0;
-    for (object, exists) in OBJECTS.iter().zip(present) {
-        if !exists {
-            phase.execute_batch(object.ddl)?;
-            created += 1;
-        }
-    }
-    for object in OBJECTS {
-        if !compatible_exists(&phase, object)? {
-            return Err(AuthBaseSchemaError::IncompatibleObject(object.name));
-        }
-    }
+    let created = apply_auth_base(&phase, present)?;
     phase.commit()?;
     Ok(created)
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct AuthSchemaOutcome {
+    pub(crate) base_objects_created: usize,
+    pub(crate) additive: additive::AuthAdditiveSchemaOutcome,
+}
+
+/// Exact initial auth schema CREATE then additive stage under one shared
+/// savepoint. Failure in the later stage rolls back even earlier creation.
+/// Only schema is initialized; no owner, grant or readiness is inferred.
+pub(crate) fn stage_auth_schema(
+    tx: &mut Transaction<'_>,
+) -> Result<AuthSchemaOutcome, AuthBaseSchemaError> {
+    require_isolated(tx)?;
+    let present = preflight_auth_base(tx)?;
+    let phase = tx.savepoint()?;
+    let base_objects_created = apply_auth_base(&phase, present)?;
+    let plan = additive::preflight(&phase)?;
+    let additive = additive::apply(&phase, plan)?;
+    phase.commit()?;
+    Ok(AuthSchemaOutcome {
+        base_objects_created,
+        additive,
+    })
 }
 
 #[cfg(test)]

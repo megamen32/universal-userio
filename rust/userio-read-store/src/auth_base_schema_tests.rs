@@ -87,3 +87,101 @@ fn attached_schema_refuses_before_creates() {
     ));
     assert!(catalogue(&tx).is_empty());
 }
+
+#[test]
+fn grouped_auth_schema_is_real_base_then_additions_and_outer_rollback() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        stage_auth_schema(&mut tx).unwrap(),
+        AuthSchemaOutcome {
+            base_objects_created: 16,
+            additive: additive::AuthAdditiveSchemaOutcome {
+                columns_added: 2,
+                index_created: true
+            }
+        }
+    );
+    let first = catalogue(&tx);
+    let actual = first
+        .iter()
+        .filter(|(_, _, sql)| sql.is_some())
+        .map(|(name, _, _)| name.as_str())
+        .collect::<Vec<_>>();
+    let mut expected = OBJECTS.iter().map(|object| object.name).collect::<Vec<_>>();
+    expected.push("api_tokens_task_mandate_idx");
+    assert_eq!(actual, expected);
+    assert_eq!(
+        stage_auth_schema(&mut tx).unwrap(),
+        AuthSchemaOutcome {
+            base_objects_created: 0,
+            additive: additive::AuthAdditiveSchemaOutcome {
+                columns_added: 0,
+                index_created: false
+            }
+        }
+    );
+    assert_eq!(catalogue(&tx), first);
+    assert!(!tx.is_autocommit());
+    tx.rollback().unwrap();
+    assert!(catalogue(&db).is_empty());
+}
+
+#[test]
+fn additive_conflict_rolls_back_even_new_base_objects_and_preserves_caller() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE api_tokens_task_mandate_idx(v TEXT)")
+        .unwrap();
+    let before = catalogue(&db);
+    let mut tx = db.transaction().unwrap();
+    tx.execute_batch("CREATE TABLE toy_caller(v TEXT)").unwrap();
+    let staged = catalogue(&tx);
+    assert!(matches!(
+        stage_auth_schema(&mut tx),
+        Err(AuthBaseSchemaError::IncompatibleObject(
+            "api_tokens_task_mandate_idx"
+        ))
+    ));
+    assert_eq!(catalogue(&tx), staged);
+    assert!(!tx.is_autocommit());
+    tx.rollback().unwrap();
+    assert_eq!(catalogue(&db), before);
+}
+
+#[test]
+fn grouped_preadditive_schema_preserves_original_tables_without_rebuild() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE users (
+       id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+       password_salt BLOB NOT NULL,password_hash BLOB NOT NULL,password_iterations INTEGER NOT NULL,
+       role TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL);
+       CREATE TABLE api_tokens (
+       id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
+       created_at REAL NOT NULL,revoked_at REAL);",
+    )
+    .unwrap();
+    let before = catalogue(&db);
+    let roots = |db: &Connection| {
+        let mut stmt=db.prepare("SELECT name,rootpage FROM sqlite_schema WHERE name IN ('users','api_tokens') ORDER BY name").unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .unwrap();
+        rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    };
+    let old_roots = roots(&db);
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        stage_auth_schema(&mut tx).unwrap(),
+        AuthSchemaOutcome {
+            base_objects_created: 14,
+            additive: additive::AuthAdditiveSchemaOutcome {
+                columns_added: 8,
+                index_created: true
+            }
+        }
+    );
+    assert_eq!(roots(&tx), old_roots);
+    tx.rollback().unwrap();
+    assert_eq!(catalogue(&db), before);
+}
