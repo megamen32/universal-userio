@@ -190,6 +190,7 @@ mod owner_read_service;
 mod owner_read_router;
 mod primary_write_transaction;
 mod primary_draft_status;
+mod primary_draft_mutation;
 mod primary_approved_replay;
 #[cfg(feature = "whatsapp-native-draft-send")]
 mod primary_whatsapp_send;
