@@ -1,0 +1,1 @@
+UPDATE main.conversations SET conversation_kind=?1 WHERE user_id=?2 COLLATE BINARY AND id=?3 COLLATE BINARY AND source=?4 COLLATE BINARY AND account_ref=?5 COLLATE BINARY AND peer_id=?6 COLLATE BINARY AND conversation_kind='unknown' COLLATE BINARY

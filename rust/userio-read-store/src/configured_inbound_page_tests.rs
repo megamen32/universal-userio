@@ -383,3 +383,22 @@ fn actual_max_attachment_metadata_replace_replay_and_stale_delete() {
         0
     );
 }
+
+#[test]
+fn actual_existing_unknown_kind_promotes_then_workspace_and_replays(){
+    let mut db=fixture();
+    db.execute("UPDATE conversations SET conversation_kind='unknown'",[]).unwrap();
+    let tx=db.transaction().unwrap();
+    let rows=[row("max:10|20:30",false)];
+    stage_complete_text_rows(&tx,"owner",account(),&rows,&mut ||Ok(10.0)).unwrap();
+    assert_eq!(tx.query_row("SELECT conversation_kind FROM conversations",[],|r|r.get::<_,String>(0)).unwrap(),"direct");
+    assert_eq!(tx.query_row("SELECT eligible FROM workspace_events",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    stage_complete_text_rows(&tx,"owner",account(),&rows,&mut ||Ok(20.0)).unwrap();
+    assert_eq!(tx.query_row("SELECT COUNT(*) FROM workspace_events",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    let mut conflicting=row("max:10|20:31",false);conflicting.conversation_kind="group";
+    assert!(stage_complete_text_rows(&tx,"owner",account(),&[conflicting],&mut ||Ok(30.0)).is_err());
+    assert_eq!(tx.query_row("SELECT conversation_kind FROM conversations",[],|r|r.get::<_,String>(0)).unwrap(),"direct");
+    tx.rollback().unwrap();
+    assert_eq!(db.query_row("SELECT conversation_kind FROM conversations",[],|r|r.get::<_,String>(0)).unwrap(),"unknown");
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM messages",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+}

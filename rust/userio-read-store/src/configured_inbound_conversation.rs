@@ -100,8 +100,12 @@ fn require_scope(
         || actual.source != account.source()
         || actual.account != account.account_ref()
         || !peer_matches
-        || !matches!(actual.kind.as_str(), "direct" | "group" | "channel")
-        || matches!(account, SelectedIngressAccount::Gmail { .. }) && actual.kind != "direct"
+        || !matches!(
+            actual.kind.as_str(),
+            "direct" | "group" | "channel" | "unknown"
+        )
+        || matches!(account, SelectedIngressAccount::Gmail { .. })
+            && !matches!(actual.kind.as_str(), "direct" | "unknown")
     {
         return Err(Scope);
     }
@@ -152,9 +156,11 @@ pub(super) fn conversation(
     account: SelectedIngressAccount<'_>,
     peer: &str,
 ) -> Result<String, InboundWriteError> {
-    resolve(db, owner, account, peer)?
-        .map(|r| r.id)
-        .ok_or(InboundWriteError::Unsupported)
+    let existing = resolve(db, owner, account, peer)?.ok_or(InboundWriteError::Unsupported)?;
+    if existing.kind == "unknown" {
+        return Err(InboundWriteError::Unsupported);
+    }
+    Ok(existing.id)
 }
 
 #[derive(PartialEq)]
@@ -205,6 +211,49 @@ fn deterministic_id(owner: &str, key: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(format!("{owner}\0{key}").as_bytes()));
     format!("conv_{}", &digest[..24])
 }
+fn presentation_policy(
+    db: &Connection,
+    owner: &str,
+    cid: &str,
+) -> Result<(String, Option<String>, String, f64, String), InboundWriteError> {
+    Ok(db.query_row("SELECT route_id,identity_id,response_mode,updated_at,sender FROM main.conversations WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY",params![owner,cid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?)
+}
+/// Actual legacy _message_kind promotion, only the previously unknown row.
+/// No reply-policy change, account aliasing or historical event rewrite.
+fn promote_unknown_kind(
+    db: &Connection,
+    owner: &str,
+    account: SelectedIngressAccount<'_>,
+    peer: &str,
+    mut existing: ExistingConversation,
+    kind: &str,
+) -> Result<String, InboundWriteError> {
+    use InboundWriteError::{Conflict, Readback};
+    let prior = presentation_policy(db, owner, &existing.id)?;
+    if existing.kind != "unknown"
+        || db.execute(
+            include_str!("inbound_conversation_kind_promote.sql"),
+            params![
+                kind,
+                owner,
+                existing.id,
+                existing.source,
+                existing.account,
+                existing.peer
+            ],
+        )? != 1
+    {
+        return Err(Conflict);
+    }
+    existing.kind = kind.to_owned();
+    if resolve(db, owner, account, peer)?.as_ref() != Some(&existing)
+        || presentation_policy(db, owner, &existing.id)? != prior
+    {
+        return Err(Readback);
+    }
+    Ok(existing.id)
+}
+
 /// Exact selected worker first-contact storage branch. Existing conversation
 /// policy stays unchanged; only current stored reply rule chooses a new row.
 pub(super) fn ensure_first_contact(
@@ -227,6 +276,9 @@ pub(super) fn ensure_first_contact(
         return Err(Scope);
     }
     if let Some(existing) = resolve(db, owner, account, row.peer_id)? {
+        if existing.kind == "unknown" {
+            return promote_unknown_kind(db, owner, account, row.peer_id, existing, kind);
+        }
         if existing.kind != kind {
             return Err(Scope);
         }
