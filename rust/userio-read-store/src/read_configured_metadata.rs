@@ -32,6 +32,7 @@ enum ConfiguredMetadataTarget {
     WorkspaceEvents,
     Accounts,
     SecretaryJob,
+    SecretaryJobs,
 }
 
 impl ConfiguredMetadataTarget {
@@ -47,9 +48,13 @@ impl ConfiguredMetadataTarget {
             "/v1/conversations" => Some(Self::Conversations),
             "/v1/workspace/events" => Some(Self::WorkspaceEvents),
             "/v1/accounts" => Some(Self::Accounts),
+            "/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs),
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
+            _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs?") => {
+                Some(Self::SecretaryJobs)
+            }
             _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs/") => {
                 Some(Self::SecretaryJob)
             }
@@ -73,6 +78,7 @@ impl ConfiguredMetadataTarget {
             Self::WorkspaceEvents => "/v1/workspace/events",
             Self::Accounts => "/v1/accounts",
             Self::SecretaryJob => "/v1/workspace/secretary/deep-jobs/",
+            Self::SecretaryJobs => "/v1/workspace/secretary/deep-jobs",
             // Dynamic paths are checked by the existing classifier first.
             Self::AnalysisPolicy => "/analysis-policy",
         }
@@ -92,7 +98,7 @@ impl ConfiguredMetadataTarget {
         // All other metadata still requires a literal, query-free target.
         matches!(
             self,
-            Self::Conversations | Self::WorkspaceEvents | Self::Accounts
+            Self::Conversations | Self::WorkspaceEvents | Self::Accounts | Self::SecretaryJobs
         ) || (raw_target == self.raw_target() && parsed.decoded_query.is_empty())
     }
 
@@ -114,7 +120,8 @@ impl ConfiguredMetadataTarget {
             | Self::IncomingWebhookStatus
             | Self::AnalysisPolicy
             | Self::WorkspaceEvents
-            | Self::SecretaryJob => None,
+            | Self::SecretaryJob
+            | Self::SecretaryJobs => None,
         }
     }
 }
@@ -137,7 +144,8 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::AnalysisPolicy
             | ConfiguredMetadataTarget::WorkspaceEvents
             | ConfiguredMetadataTarget::Accounts
-            | ConfiguredMetadataTarget::SecretaryJob,
+            | ConfiguredMetadataTarget::SecretaryJob
+            | ConfiguredMetadataTarget::SecretaryJobs,
         ) => true,
         None => false,
     }
@@ -439,6 +447,69 @@ impl NativeReadRuntimeHandle {
                 Err(_) => unavailable(),
             };
             return Ok(reply);
+        }
+        // The existing service-only list shares the configured receipt (not
+        // direct-user or delegated authority). Retain legacy parse_qs blank
+        // handling, singleton recognized fields, and validation ordering.
+        if bound.target == ConfiguredMetadataTarget::SecretaryJobs {
+            use crate::{
+                read_contract::parse_bounded_python_integer,
+                secretary_store_read::SecretaryReadError,
+            };
+            if !capabilities.read {
+                return Ok(NativeReadReply {
+                    status: 403,
+                    body: json!({"error":"read_capability_disabled"}),
+                });
+            }
+            let (mut status, mut limit) = (None, None);
+            let invalid_query = || NativeReadReply {
+                status: 400,
+                body: json!({"error":"invalid secretary job query"}),
+            };
+            let pairs = bound.parsed.query_pairs();
+            for (key, value) in pairs {
+                if value.is_empty() {
+                    continue;
+                }
+                let slot = match key {
+                    "status" => &mut status,
+                    "limit" => &mut limit,
+                    _ => return Ok(invalid_query()),
+                };
+                if slot.replace(value).is_some() {
+                    return Ok(invalid_query());
+                }
+            }
+            // Legacy converts int() before calling the store, where status
+            // is validated before its bounded limit. Saturation preserves
+            // that ordering without allocating an arbitrary big integer.
+            let limit = match parse_bounded_python_integer(limit.unwrap_or("20")) {
+                Ok(value) => value,
+                Err(error) => {
+                    return Ok(NativeReadReply {
+                        status: error.status,
+                        body: json!({"error":error.error}),
+                    })
+                }
+            };
+            return Ok(
+                match store.secretary_jobs(&owner, status.unwrap_or("accepted"), limit) {
+                    Ok(jobs) => NativeReadReply {
+                        status: 200,
+                        body: json!({"jobs":jobs}),
+                    },
+                    Err(SecretaryReadError::InvalidStatus) => NativeReadReply {
+                        status: 400,
+                        body: json!({"error":"unsupported secretary job status"}),
+                    },
+                    Err(SecretaryReadError::InvalidLimit) => NativeReadReply {
+                        status: 400,
+                        body: json!({"error":"secretary job limit must be between 1 and 100"}),
+                    },
+                    Err(_) => unavailable(),
+                },
+            );
         }
         // The resource decision carries the exact immutable decoded selection
         // from the original authenticated raw target. The concrete dispatcher

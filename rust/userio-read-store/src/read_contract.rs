@@ -95,7 +95,10 @@ fn invalid_int(value: &str) -> HttpError {
     HttpError { status: 400, error: format!("invalid literal for int() with base 10: {bounded}") }
 }
 
-fn parse_limit(raw: &str) -> Result<u16, HttpError> {
+/// Python integer syntax and bounded magnitude for existing 1..100 store
+/// validators. Preserve parse errors; saturate valid out-of-range integers
+/// to +/-101 so the caller can apply its original validation precedence.
+pub(crate) fn parse_bounded_python_integer(raw: &str) -> Result<i64, HttpError> {
     let text = raw.trim();
     let (negative, digits) = if let Some(rest) = text.strip_prefix('-') {
         (true, rest)
@@ -123,10 +126,15 @@ fn parse_limit(raw: &str) -> Result<u16, HttpError> {
             "Exceeds the limit (4300) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit"
         ) });
     }
-    if negative || !(1..=100).contains(&value) {
+    Ok(if negative { -i64::from(value) } else { i64::from(value) })
+}
+
+fn parse_limit(raw: &str) -> Result<u16, HttpError> {
+    let value = parse_bounded_python_integer(raw)?;
+    if !(1..=100).contains(&value) {
         return Err(failure_response(PhoneHistoryFailure::InvalidCursor));
     }
-    Ok(value)
+    Ok(value as u16)
 }
 
 /// Input is already-decoded query pairs from the future admitted HTTP adapter.
@@ -171,6 +179,16 @@ pub(crate) fn bounded_page<M>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_decimal_preserves_parse_error_before_store_validation() {
+        for (raw, expected) in [("+01", 1), ("2_0", 20), ("١٠", 10), ("-1", -1),
+                                ("99999999999999999999999", 101), ("-999", -101), ("0", 0)] {
+            assert_eq!(parse_bounded_python_integer(raw).unwrap(), expected);
+        }
+        assert_eq!(parse_bounded_python_integer("oops").unwrap_err().error,
+                   "invalid literal for int() with base 10: 'oops'");
+    }
 
     #[test]
     fn first_nonblank_values_and_defaults_match_parse_qs() {

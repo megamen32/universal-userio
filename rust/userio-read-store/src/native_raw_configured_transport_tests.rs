@@ -1293,6 +1293,16 @@ fn raw_secretary_job_detail_requires_actual_configured_service_owner_and_read() 
     db.execute_batch(&sql).unwrap();
     drop(db);
     let good = format!("Authorization: {AUTH}\r\n");
+    let list = "/v1/workspace/secretary/deep-jobs";
+    for target in [
+        list,
+        "/v1/workspace/secretary/deep-jobs?owner=fictional-other-owner",
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 403);
+        assert_eq!(reply.body, json!({"error":"read_capability_disabled"}));
+    }
     let base = "/v1/workspace/secretary/deep-jobs/";
     let own = format!("{base}secretary-{}", "a".repeat(32));
     let foreign = format!("{base}secretary-{}", "d".repeat(32));
@@ -1311,6 +1321,71 @@ fn raw_secretary_job_detail_requires_actual_configured_service_owner_and_read() 
         "../tests/fixtures/secretary_store_read_reference.json"
     ))
     .unwrap();
+    for (target, key) in [
+        (list, "accepted:100"),
+        (
+            "/v1/workspace/secretary/deep-jobs?status=accepted&limit=1",
+            "accepted:1",
+        ),
+        (
+            "/v1/workspace/secretary/deep-jobs?status=accepted&status=&limit=%2B01&owner=",
+            "accepted:1",
+        ),
+        (
+            "/v1/workspace/secretary/deep-jobs?status=completed&limit=2_0",
+            "completed:20",
+        ),
+        (
+            "/v1/workspace/secretary/deep-jobs?status=running",
+            "running:20",
+        ),
+        (
+            "/v1/workspace/secretary/deep-jobs?status=failed",
+            "failed:20",
+        ),
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, json!({"jobs":reference[key]}));
+    }
+    for (target, error) in [
+        (
+            "/v1/workspace/secretary/deep-jobs?owner=fictional-other-owner",
+            "invalid secretary job query",
+        ),
+        (
+            "/v1/workspace/secretary/deep-jobs?limit=1&limit=2",
+            "invalid secretary job query",
+        ),
+        (
+            "/v1/workspace/secretary/deep-jobs?status=bad&limit=101",
+            "unsupported secretary job status",
+        ),
+        (
+            "/v1/workspace/secretary/deep-jobs?status=bad&limit=oops",
+            "invalid literal for int() with base 10: 'oops'",
+        ),
+        (
+            "/v1/workspace/secretary/deep-jobs?limit=-1",
+            "secretary job limit must be between 1 and 100",
+        ),
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.body, json!({"error":error}));
+    }
+    let req = request(&transport, "POST", list, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 403);
+    let req = request(
+        &transport,
+        "GET",
+        list,
+        "Authorization: Bearer fictional-other\r\n",
+    )
+    .unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 503);
     for target in [
         own.clone(),
         format!("{own}?unused="),

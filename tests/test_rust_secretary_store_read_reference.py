@@ -114,3 +114,44 @@ def test_legacy_secretary_job_detail_actual_service_gate_and_path_query():
         assert request(base+"%2573ecretary-"+"a"*32)==(400,{"error":"invalid secretary job id"})
     finally:
         fixture.close()
+
+
+def test_configured_service_secretary_list_actual_read_caller():
+    source=(ROOT / "src/read_configured_metadata.rs").read_text()
+    assert '"/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs)' in source
+    gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
+    assert "ConfiguredMetadataTarget::SecretaryJobs" in gate
+    branch=source.split("if bound.target == ConfiguredMetadataTarget::SecretaryJobs",1)[1]
+    assert branch.index("!capabilities.read") < branch.index("store.secretary_jobs(")
+    assert "bound.parsed" in branch and "configured_receipt(&bound.inner)" in source
+
+
+def test_legacy_secretary_list_service_gate_query_and_error_precedence():
+    import ast
+    from urllib.parse import parse_qs
+    tree=ast.parse((ROOT.parents[1] / "src/universal_userio/http_api.py").read_text())
+    handler,=[node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name=="do_GET"]
+    condition=ast.parse('path == "/v1/workspace/secretary/deep-jobs"',mode="eval").body
+    branch,=[node for node in handler.body if isinstance(node,ast.If) and ast.dump(node.test)==ast.dump(condition)]
+    wrapper=ast.parse("def admitted(self, service, principal, user_id, query):\n    pass\n").body[0]
+    wrapper.body=branch.body
+    scope={}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper],type_ignores=[])),"<legacy admitted secretary job list>","exec"),scope)
+    fixture=store.__wrapped__()
+    db,stub=next(fixture)
+    try:
+        stub.conversation_secretary_jobs=lambda *,status,limit,user_id: SQLiteUserIOStore.conversation_secretary_jobs(stub,status=status,limit=limit,user_id=user_id)
+        def request(query,service_account=True,read=True):
+            stub.capability_enabled=lambda name,*,user_id:read
+            replies=[]
+            scope["admitted"](SimpleNamespace(_reply=lambda status,body:replies.append((status,body))),SimpleNamespace(_store=stub),SimpleNamespace(service_account=service_account),OWNER,parse_qs(query))
+            assert len(replies)==1
+            return replies[0]
+        assert request("",False)==(403,{"error":"service account required"})
+        assert request("owner=foreign",read=False)==(403,{"error":"read_capability_disabled"})
+        for query,key in [("","accepted:100"),("status=accepted&limit=1","accepted:1"),("status=accepted&status=&limit=%2B01&owner=","accepted:1"),("status=completed&limit=2_0","completed:20"),("status=running","running:20"),("status=failed","failed:20")]:
+            assert request(query)==(200,{"jobs":REFERENCE[key]})
+        for query,error in [("owner=foreign","invalid secretary job query"),("limit=1&limit=2","invalid secretary job query"),("status=bad&limit=101","unsupported secretary job status"),("status=bad&limit=oops","invalid literal for int() with base 10: 'oops'"),("limit=-1","secretary job limit must be between 1 and 100")]:
+            assert request(query)==(400,{"error":error})
+    finally:
+        fixture.close()
