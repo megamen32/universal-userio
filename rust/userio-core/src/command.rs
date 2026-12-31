@@ -110,6 +110,22 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("telemost.plan_stop_receipt") => {
+            if !keys(input, &["acknowledged", "marker", "status"]) {
+                return error(id, "invalid_request");
+            }
+            let (Some(acknowledged), Some(marker), Some(status)) = (
+                input["acknowledged"].as_bool(),
+                input["marker"].as_str(),
+                input["status"].as_str(),
+            ) else {
+                return error(id, "invalid_request");
+            };
+            let Some(decision) = crate::telemost_stop_receipt::decide(acknowledged, marker, status) else {
+                return error(id, "invalid_request");
+            };
+            json!({"decision":decision})
+        }
         Some("telemost.plan_watch_tracks") => {
             use crate::telemost_watch_tracks::{prior_indices, TrackKey};
             if !keys(input, &["previous", "current"]) {

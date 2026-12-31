@@ -166,30 +166,66 @@ class Meetings:
                 threading.Thread(target=self._watch,args=(identity,user_id),daemon=True,name='telemost-status').start()
             return record
 
+    @staticmethod
+    def _stop_receipt_facts(current):
+        status=current.get('status')
+        if type(status) is not str or status not in TERMINAL|{'accepted','waiting','recording','finalizing'}:
+            raise ValueError('invalid meeting stop receipt status')
+        if 'stop_requested' not in current:marker='missing'
+        elif current['stop_requested'] is True:marker='requested'
+        elif current['stop_requested'] is False:marker='not_requested'
+        else:raise ValueError('invalid meeting stop receipt marker')
+        return marker,status
+
+    def _stop_receipt_decision(self,current,acknowledged):
+        marker,status=self._stop_receipt_facts(current)
+        verified=marker=='requested' or status in TERMINAL-{'unknown'}
+        legacy=acknowledged and marker=='missing'
+        retry=marker=='not_requested' and status in {'accepted','waiting','recording','finalizing'}
+        evaluator=configured_read_evaluator()
+        if evaluator is None:
+            # Explicit Python rollback only (REMOVE_AFTER 2027-03-14).
+            return 'verified' if verified else 'legacy_ack' if legacy else 'retry' if retry else 'unverified'
+        result=evaluate_result(evaluator,'telemost.plan_stop_receipt',
+                               {'acknowledged':acknowledged,'marker':marker,'status':status})
+        decision=result.get('decision') if type(result) is dict else None
+        if (type(result) is not dict or set(result)!={'decision'} or type(decision) is not str
+                or decision not in ('verified','legacy_ack','retry','unverified')
+                or (decision=='verified' and not verified)
+                or (decision=='legacy_ack' and (not legacy or verified))
+                or (decision=='retry' and (not retry or verified or legacy))):
+            raise ValueError('invalid_core_response')
+        return decision
+
     def stop(self,identity,owner):
+        identity=str(uuid.UUID(identity))
         record=self.get(identity,owner)
-        payload={'op':'stop','id':record['id'],'owner':owner}
+        if type(record) is not dict or record.get('id')!=identity or record.get('owner')!=owner:
+            raise ValueError('meeting stop receipt binding mismatch')
+        payload={'op':'stop','id':identity,'owner':owner}
         # A stop is accepted only after reading the durable worker record.
         for attempt in range(2):
             acknowledged=False
+            invalid_ack=False
             try:
-                self._remote(payload)
-                acknowledged=True
-            except Exception:pass
-            current=self._remote(dict(payload,op='get'))
-            if current.get('id')!=record['id'] or current.get('owner')!=owner:
-                raise ValueError('meeting stop receipt binding mismatch')
-            if current.get('stop_requested') is True or current.get('status') in TERMINAL-{'unknown'}:
+                reply=self._remote(payload)
+            except Exception:
+                pass # unknown delivery; a matching GET may settle it
+            else:
+                try:
+                    self._match(reply,record)
+                    self._stop_receipt_facts(reply)
+                except (ValueError,TypeError):
+                    invalid_ack=True
+                else:
+                    acknowledged=True
+            current=self._match(self._remote(dict(payload,op='get')),record)
+            decision=self._stop_receipt_decision(current,acknowledged)
+            if decision in {'verified','legacy_ack'}:
                 return current
-            if acknowledged and 'stop_requested' not in current:
-                # Legacy worker: its successful RPC accepted the stop, but
-                # GET has no durable marker. Return its actual status without
-                # inventing the marker or repeating the request.
-                return current
-            # A read showing the explicit stop marker is absent can only
-            # authorize a repeat for the same active meeting.
-            if not (current.get('stop_requested') is False and
-                    current.get('status') in {'accepted','waiting','recording','finalizing'}):
+            # Explicit false on the same active meeting can authorize one
+            # repeat after a lost response, never after a malformed/foreign ACK.
+            if decision!='retry' or invalid_ack:
                 break
         raise RuntimeError('meeting stop not verified')
 
