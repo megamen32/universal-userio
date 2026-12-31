@@ -24,7 +24,7 @@ fn fixture(fixture: &Fixture) -> (NativeConfiguredMetadataTransport, std::path::
         .unwrap()
         .open_combined_read_runtime()
         .unwrap();
-    (NativeConfiguredMetadataTransport { runtime }, path)
+    (NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) }, path)
 }
 
 fn request<'a>(
@@ -204,7 +204,7 @@ fn raw_context_route_owns_legacy_context_and_retained_model_labels() {
             .unwrap()
             .open_combined_read_runtime()
             .unwrap();
-        NativeConfiguredMetadataTransport { runtime }
+        NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) }
     };
     let transport = open(false);
     let unavailable = open(true);
@@ -710,7 +710,7 @@ fn raw_configured_webhook_metadata_has_no_resource_read_grant() {
         .unwrap()
         .open_combined_read_runtime()
         .unwrap();
-    let transport = NativeConfiguredMetadataTransport { runtime };
+    let transport = NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) };
     let other_f = Fixture::new();
     let (other, _) = fixture(&other_f);
     let target = "/v1/webhooks/incoming";
@@ -911,7 +911,7 @@ fn raw_conversation_list_retains_owner_query_and_actual_read_policy() {
         .unwrap()
         .open_combined_read_runtime()
         .unwrap();
-    let transport = NativeConfiguredMetadataTransport { runtime };
+    let transport = NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) };
     let other_f = Fixture::new();
     let (other, _) = fixture(&other_f);
     let good = format!("Authorization: {AUTH}\r\n");
@@ -1973,7 +1973,7 @@ fn raw_runtime_release_identity_uses_retained_startup_fact_without_readiness() {
             .unwrap()
             .open_combined_read_runtime()
             .unwrap();
-        let transport = NativeConfiguredMetadataTransport { runtime };
+        let transport = NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) };
         let before = fs::read(&path).unwrap();
         // This fixture has read=false; release display is not resource read.
         for target in ["/v1/runtime", "/v1/runtime?owner=fictional-other-owner"] {
@@ -1997,7 +1997,7 @@ fn raw_runtime_release_identity_uses_retained_startup_fact_without_readiness() {
         let req = request(&transport, "GET", "/v1/runtime", &good).unwrap();
         assert_eq!(other.serve_received(req).unwrap().status, 403);
         assert_eq!(
-            transport.runtime.dependency_state(),
+            transport.runtime.read().unwrap().dependency_state(),
             crate::read_startup_config::ReadDependencyState::Unverified
         );
         assert_eq!(fs::read(path).unwrap(), before);
@@ -2366,7 +2366,7 @@ fn actual_raw_context_wire_keeps_same_owned_snapshot_order_or_refuses() {
         .unwrap()
         .open_combined_read_runtime()
         .unwrap();
-    let transport = NativeConfiguredMetadataTransport { runtime };
+    let transport = NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) };
     let good = format!("Authorization: {AUTH}\r\n");
     let before = fs::read(&path).unwrap();
     let wire = transport

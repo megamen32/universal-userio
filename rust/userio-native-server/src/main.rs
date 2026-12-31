@@ -112,6 +112,18 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         return Ok(());
     }
 
+    #[cfg(all(
+        target_os = "linux", target_pointer_width = "64", any(target_env = "gnu", target_env = "musl"),
+        feature = "audited-writer-sqlite", feature = "configured-metadata-transport"
+    ))]
+    if let ["--serve-staged-writer", backup, digest, stage, evidence, "--port", port] = args.as_slice() {
+        let port = userio_native_server::parse_port(&["--port", port]).map_err(io::Error::other)?;
+        install_shutdown_signals()?;
+        return configured_raw_listener::run_staged(
+            port, std::path::Path::new(backup), digest, std::path::Path::new(stage), std::path::Path::new(evidence),
+        );
+    }
+
     #[cfg(all(unix, feature = "configured-metadata-transport"))]
     if matches!(
         args.as_slice(),

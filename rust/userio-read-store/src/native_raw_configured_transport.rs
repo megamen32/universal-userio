@@ -16,10 +16,38 @@ use raw_http_head::{
     receive_configured_raw_request, receive_dispatch_raw, RawDispatch, RawHeadError, RawRequestHead,
 };
 
-/// Opaque deployment-selected readonly/auth owner. Construct only through
-/// the existing process selection and readonly opener, never request inputs.
+/// Opaque ordinary read transport or explicitly selected protected restored
+/// stage with actual committed writer. Never constructed from request inputs.
 pub struct NativeConfiguredMetadataTransport {
-    runtime: PrivateCombinedReadRuntime,
+    runtime: TransportRuntime,
+}
+enum TransportRuntime {
+    Read(PrivateCombinedReadRuntime),
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_env = "gnu", target_env = "musl"),
+        feature = "audited-writer-sqlite"
+    ))]
+    Staged {
+        primary: std::cell::RefCell<super::trusted_composition::ActivatedPrimaryStage>,
+        policy: crate::auth_startup_config::SelectedAuthStartup,
+    },
+}
+
+impl TransportRuntime {
+    fn read(&self) -> Option<&PrivateCombinedReadRuntime> {
+        match self {
+            Self::Read(runtime) => Some(runtime),
+            #[cfg(all(
+                target_os = "linux",
+                target_pointer_width = "64",
+                any(target_env = "gnu", target_env = "musl"),
+                feature = "audited-writer-sqlite"
+            ))]
+            Self::Staged { .. } => None,
+        }
+    }
 }
 
 /// Exact single-use actual raw TCP request observation, bound to the same
@@ -97,7 +125,42 @@ impl NativeConfiguredMetadataTransport {
         let runtime = selection
             .open_combined_read_runtime()
             .map_err(|_| "configured_metadata_unavailable")?;
-        Ok(Self { runtime })
+        Ok(Self {
+            runtime: TransportRuntime::Read(runtime),
+        })
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_env = "gnu", target_env = "musl"),
+        feature = "audited-writer-sqlite"
+    ))]
+    /// Operator-selected new restored stage only. No configured live DB path
+    /// or deployment writer publisher is consulted by this constructor.
+    pub fn from_restored_stage(
+        backup: &std::path::Path,
+        expected_digest: &str,
+        stage_directory: &std::path::Path,
+        evidence_directory: &std::path::Path,
+    ) -> Result<Self, &'static str> {
+        let policy = crate::auth_startup_config::select_current_process_auth_startup()
+            .map_err(|_| "staged auth unavailable")?;
+        if policy.empty_inbound_registration_witness().is_none() {
+            return Err("staged inbound registration unavailable");
+        }
+        let primary = super::trusted_composition::activate_restored_writer_stage(
+            backup,
+            expected_digest,
+            stage_directory,
+            evidence_directory,
+        )?;
+        Ok(Self {
+            runtime: TransportRuntime::Staged {
+                primary: std::cell::RefCell::new(primary),
+                policy,
+            },
+        })
     }
 
     /// The actual stream supplies local and remote addresses and exact raw
@@ -148,11 +211,10 @@ impl NativeConfiguredMetadataTransport {
             return Err(forbidden());
         }
         let headers: Vec<_> = head.header_pairs().collect();
-        self.runtime.serve_private_configured_context_wire(
-            head.method(),
-            head.raw_target(),
-            &headers,
-        )
+        let Some(runtime) = self.runtime.read() else {
+            return Err(forbidden());
+        };
+        runtime.serve_private_configured_context_wire(head.method(), head.raw_target(), &headers)
     }
 
     /// Consume that same opaque request once. An exact primary request
@@ -174,10 +236,29 @@ impl NativeConfiguredMetadataTransport {
                 transport: request.transport,
                 head,
             }),
-            RawDispatch::Primary(pending) => {
-                let (runtime, policy) = self.runtime.retained_pair();
-                Some(runtime.serve_private_primary_mcp_pending(policy, pending))
-            }
+            RawDispatch::Primary(pending) => Some(match &self.runtime {
+                TransportRuntime::Read(runtime) => {
+                    let (runtime, policy) = runtime.retained_pair();
+                    runtime.serve_private_primary_mcp_pending(policy, pending)
+                }
+                #[cfg(all(
+                    target_os = "linux",
+                    target_pointer_width = "64",
+                    any(target_env = "gnu", target_env = "musl"),
+                    feature = "audited-writer-sqlite"
+                ))]
+                TransportRuntime::Staged { primary, policy } => match primary.try_borrow_mut() {
+                    Ok(mut writer) => super::trusted_composition::serve_staged_primary_pending(
+                        &mut writer,
+                        policy,
+                        pending,
+                    ),
+                    Err(_) => NativeReadReply {
+                        status: 503,
+                        body: json!({"error":"primary MCP writer unavailable"}),
+                    },
+                },
+            }),
         }
     }
 
@@ -196,7 +277,10 @@ impl NativeConfiguredMetadataTransport {
             return None;
         }
         let headers: Vec<_> = request.head.header_pairs().collect();
-        Some(self.runtime.serve_private_configured_request(
+        let Some(runtime) = self.runtime.read() else {
+            return None;
+        };
+        Some(runtime.serve_private_configured_request(
             request.head.method(),
             request.head.raw_target(),
             &headers,

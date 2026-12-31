@@ -604,163 +604,182 @@ impl NativeReadRuntimeHandle {
         policy: &SelectedAuthStartup,
         pending: PendingPrimaryMcp<'_>,
     ) -> NativeReadReply {
-        match self.finish_private_primary_mcp_pending(policy, pending) {
+        match finish_private_primary_mcp_pending(self.service().store(), None, policy, pending) {
             Ok(reply) | Err(reply) => reply,
         }
     }
+}
 
-    fn finish_private_primary_mcp_pending(
-        &self,
-        policy: &SelectedAuthStartup,
-        pending: PendingPrimaryMcp<'_>,
-    ) -> Result<NativeReadReply, NativeReadReply> {
-        // The raw dispatch has already consumed and retained the only head
-        // on this exact stream. Never re-read it or classify another socket.
+fn finish_private_primary_mcp_pending(
+    store: &ReadStore,
+    writer: Option<&mut Connection>,
+    policy: &SelectedAuthStartup,
+    pending: PendingPrimaryMcp<'_>,
+) -> Result<NativeReadReply, NativeReadReply> {
+    // The raw dispatch has already consumed and retained the only head
+    // on this exact stream. Never re-read it or classify another socket.
 
-        // Legacy POST first checks configured inbound OR account-link inbound.
-        // Empty configured registrations are the existing retained positive
-        // observation for static nonmatches. Link-shaped raw credentials
-        // need the missing real link verifier, never a fallback principal.
-        let inbound = policy
-            .empty_inbound_registration_witness()
-            .ok_or_else(unavailable)?;
+    // Legacy POST first checks configured inbound OR account-link inbound.
+    // Empty configured registrations are the existing retained positive
+    // observation for static nonmatches. Link-shaped raw credentials
+    // need the missing real link verifier, never a fallback principal.
+    let inbound = policy
+        .empty_inbound_registration_witness()
+        .ok_or_else(unavailable)?;
+    if !inbound.proves_no_inbound_match_for(policy) {
+        return Err(unavailable());
+    }
+    let presented = header(pending.head(), "Authorization").ok_or_else(unavailable)?;
+    if possible_link_bearer(presented) {
+        return Err(unavailable());
+    }
+    // Exact legacy absent/empty-Origin early return; any actual Origin
+    // must await trusted deployment base provenance. No Host/Forwarded
+    // interpretation or trusted-proxy shortcut is used here.
+    if header(pending.head(), "Origin").is_some_and(|origin| !origin.is_empty()) {
+        return Err(forbidden());
+    }
+    // The narrow caller currently returns one JSON response, not SSE.
+    if header(pending.head(), "Accept").is_some_and(|accept| accept.contains("text/event-stream")) {
+        return Err(unavailable());
+    }
+
+    let now = current_time()?;
+    // Exact legacy primary POST has both outer restricted and inner
+    // authenticated principal observations, neither allows proxy.
+    let headers: Vec<_> = pending.head().header_pairs().collect();
+    let outer = store
+        .observe_http_credentials(policy, &headers, now, Some(ProxyRouteEligibility::Denied))
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?;
+    let inner = store
+        .observe_http_credentials(policy, &headers, now, Some(ProxyRouteEligibility::Denied))
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?;
+    let pair = PrimaryPrincipalPair::from_observations(&outer, &inner)?;
+    pair.current_owner(store, now, None)?;
+    // Both actual matched observations must describe one permitted
+    // principal before waiting for this same single-use TCP body.
+    drop(headers);
+    let received = pending.read_body().map_err(receive_refusal)?;
+    let head = received.head();
+    let declared_len = header(head, "Content-Length")
+        .and_then(|value| value.trim_end_matches([' ', '\t']).parse::<u64>().ok())
+        .ok_or_else(invalid_frame)?;
+    let request = observe_frame_without_origin(
+        FrameHeaders {
+            origin: header(head, "Origin"),
+            version: header(head, "Mcp-Protocol-Version"),
+            content_type: header(head, "Content-Type"),
+            method: header(head, "Mcp-Method"),
+            name: header(head, "Mcp-Name"),
+            proxy_allowed: false,
+        },
+        declared_len,
+        received.body(),
+    )
+    .map_err(|_| invalid_frame())?;
+    if let Some(reply) = runtime_methods::maybe_runtime_reply(store, &pair, &request)? {
         if !inbound.proves_no_inbound_match_for(policy) {
             return Err(unavailable());
         }
-        let presented = header(pending.head(), "Authorization").ok_or_else(unavailable)?;
-        if possible_link_bearer(presented) {
+        return Ok(reply);
+    }
+    if let Some(operation) = triage_write::select_write(&request) {
+        if !inbound.proves_no_inbound_match_for(policy) {
             return Err(unavailable());
         }
-        // Exact legacy absent/empty-Origin early return; any actual Origin
-        // must await trusted deployment base provenance. No Host/Forwarded
-        // interpretation or trusted-proxy shortcut is used here.
-        if header(pending.head(), "Origin").is_some_and(|origin| !origin.is_empty()) {
-            return Err(forbidden());
+        // The ordinary runtime supplies no writer; the selected restored
+        // stage supplies its actual committed and custody-checked writer.
+        // Both preserve the same operation admission and send gate.
+        let reply = triage_write::serve_write(
+            store,
+            &pair,
+            &request,
+            operation,
+            header(head, "Authorization").ok_or_else(unavailable)?,
+            header(head, "Sec-Fetch-Site") != Some("same-origin"),
+            policy,
+            writer,
+        )?;
+        if !inbound.proves_no_inbound_match_for(policy) {
+            return Err(unavailable());
         }
-        // The narrow caller currently returns one JSON response, not SSE.
-        if header(pending.head(), "Accept")
-            .is_some_and(|accept| accept.contains("text/event-stream"))
+        return Ok(reply);
+    }
+    let tool = PrimaryReadTool::select(&request)?;
+    if !pair.accepts_tool(tool) {
+        return Err(forbidden());
+    }
+    if let Some(uri) = tool.resource_uri() {
+        if !inbound.proves_no_inbound_match_for(policy) {
+            return Err(unavailable());
+        }
+        let body = read_primary_body(store, &pair, tool, &json!({}))?;
+        return Ok(resource_response(&request, uri, body));
+    }
+
+    // A service identity is not a PersonalFull token. The exact service
+    // allowlist above binds pure argument validation separately from the
+    // stored-token restricted-tail branch. No owner in request arguments.
+    let (arguments, ignored) = if pair.is_configured() {
+        normalize_read_tool_call_arguments(&request)
+    } else {
+        normalize_tool_call(&request, StoredRestrictionScope::PersonalFull)
+    }
+    .map_err(|_| invalid_frame())?;
+    match (tool, arguments.as_object()) {
+        (
+            PrimaryReadTool::Triage
+            | PrimaryReadTool::WorkspaceExclusionsList
+            | PrimaryReadTool::WorkspacePolicyGet
+            | PrimaryReadTool::ProfileShareList,
+            Some(args),
+        ) if args.is_empty() => (),
+        (PrimaryReadTool::WorkspaceClaimLog, Some(args))
+            if args.len() == 1 && args.contains_key("event_seq") =>
         {
-            return Err(unavailable());
+            ()
         }
+        (PrimaryReadTool::WorkspacePolicyEvaluate, Some(args))
+            if args.len() == 1 && args.contains_key("conversation_id") =>
+        {
+            ()
+        }
+        (
+            PrimaryReadTool::StoredChannelsList
+            | PrimaryReadTool::StoredChannelRead
+            | PrimaryReadTool::WorkspacePolicyChatsList
+            | PrimaryReadTool::StoredInbox
+            | PrimaryReadTool::WorkspacePoll,
+            Some(_),
+        ) => (),
+        _ => return Err(forbidden()),
+    }
+    if !inbound.proves_no_inbound_match_for(policy) {
+        return Err(unavailable());
+    }
+    let body = read_primary_body(store, &pair, tool, &arguments)?;
+    let compact = header(head, "Sec-Fetch-Site") != Some("same-origin");
+    response(&request, tool, body, &ignored, compact)
+}
 
-        let store = self.service().store();
-        let now = current_time()?;
-        // Exact legacy primary POST has both outer restricted and inner
-        // authenticated principal observations, neither allows proxy.
-        let headers: Vec<_> = pending.head().header_pairs().collect();
-        let outer = store
-            .observe_http_credentials(policy, &headers, now, Some(ProxyRouteEligibility::Denied))
-            .map_err(|_| unavailable())?
-            .ok_or_else(unavailable)?;
-        let inner = store
-            .observe_http_credentials(policy, &headers, now, Some(ProxyRouteEligibility::Denied))
-            .map_err(|_| unavailable())?
-            .ok_or_else(unavailable)?;
-        let pair = PrimaryPrincipalPair::from_observations(&outer, &inner)?;
-        pair.current_owner(store, now, None)?;
-        // Both actual matched observations must describe one permitted
-        // principal before waiting for this same single-use TCP body.
-        drop(headers);
-        let received = pending.read_body().map_err(receive_refusal)?;
-        let head = received.head();
-        let declared_len = header(head, "Content-Length")
-            .and_then(|value| value.trim_end_matches([' ', '\t']).parse::<u64>().ok())
-            .ok_or_else(invalid_frame)?;
-        let request = observe_frame_without_origin(
-            FrameHeaders {
-                origin: header(head, "Origin"),
-                version: header(head, "Mcp-Protocol-Version"),
-                content_type: header(head, "Content-Type"),
-                method: header(head, "Mcp-Method"),
-                name: header(head, "Mcp-Name"),
-                proxy_allowed: false,
-            },
-            declared_len,
-            received.body(),
-        )
-        .map_err(|_| invalid_frame())?;
-        if let Some(reply) = runtime_methods::maybe_runtime_reply(store, &pair, &request)? {
-            if !inbound.proves_no_inbound_match_for(policy) {
-                return Err(unavailable());
-            }
-            return Ok(reply);
-        }
-        if let Some(operation) = triage_write::select_write(&request) {
-            if !inbound.proves_no_inbound_match_for(policy) {
-                return Err(unavailable());
-            }
-            // This selected runtime has no activated writer. Actual
-            // operation admission can still reject the legacy send gate
-            // correctly and never advertises a write capability.
-            let reply = triage_write::serve_write_without_writer(
-                store,
-                &pair,
-                &request,
-                operation,
-                header(head, "Authorization").ok_or_else(unavailable)?,
-                header(head, "Sec-Fetch-Site") != Some("same-origin"),
-            )?;
-            if !inbound.proves_no_inbound_match_for(policy) {
-                return Err(unavailable());
-            }
-            return Ok(reply);
-        }
-        let tool = PrimaryReadTool::select(&request)?;
-        if !pair.accepts_tool(tool) {
-            return Err(forbidden());
-        }
-        if let Some(uri) = tool.resource_uri() {
-            if !inbound.proves_no_inbound_match_for(policy) {
-                return Err(unavailable());
-            }
-            let body = read_primary_body(store, &pair, tool, &json!({}))?;
-            return Ok(resource_response(&request, uri, body));
-        }
-
-        // A service identity is not a PersonalFull token. The exact service
-        // allowlist above binds pure argument validation separately from the
-        // stored-token restricted-tail branch. No owner in request arguments.
-        let (arguments, ignored) = if pair.is_configured() {
-            normalize_read_tool_call_arguments(&request)
-        } else {
-            normalize_tool_call(&request, StoredRestrictionScope::PersonalFull)
-        }
-        .map_err(|_| invalid_frame())?;
-        match (tool, arguments.as_object()) {
-            (
-                PrimaryReadTool::Triage
-                | PrimaryReadTool::WorkspaceExclusionsList
-                | PrimaryReadTool::WorkspacePolicyGet
-                | PrimaryReadTool::ProfileShareList,
-                Some(args),
-            ) if args.is_empty() => (),
-            (PrimaryReadTool::WorkspaceClaimLog, Some(args))
-                if args.len() == 1 && args.contains_key("event_seq") =>
-            {
-                ()
-            }
-            (PrimaryReadTool::WorkspacePolicyEvaluate, Some(args))
-                if args.len() == 1 && args.contains_key("conversation_id") =>
-            {
-                ()
-            }
-            (
-                PrimaryReadTool::StoredChannelsList
-                | PrimaryReadTool::StoredChannelRead
-                | PrimaryReadTool::WorkspacePolicyChatsList
-                | PrimaryReadTool::StoredInbox
-                | PrimaryReadTool::WorkspacePoll,
-                Some(_),
-            ) => (),
-            _ => return Err(forbidden()),
-        }
-        if !inbound.proves_no_inbound_match_for(policy) {
-            return Err(unavailable());
-        }
-        let body = read_primary_body(store, &pair, tool, &arguments)?;
-        let compact = header(head, "Sec-Fetch-Site") != Some("same-origin");
-        response(&request, tool, body, &ignored, compact)
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite"
+))]
+pub(in super::super) fn serve_staged_primary_pending(
+    writer: &mut super::ActivatedPrimaryStage,
+    policy: &SelectedAuthStartup,
+    pending: PendingPrimaryMcp<'_>,
+) -> NativeReadReply {
+    match writer.with_primary(|store, connection| {
+        finish_private_primary_mcp_pending(store, Some(connection), policy, pending)
+    }) {
+        Ok(Ok(reply) | Err(reply)) => reply,
+        Err(_) => unavailable(),
     }
 }
 

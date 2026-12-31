@@ -208,6 +208,24 @@ pub(super) fn run(port: u16) -> Result<(), Box<dyn std::error::Error + Send + Sy
     // policy/store. No writable owner, provider or full readiness signal.
     let runtime =
         NativeConfiguredMetadataTransport::from_current_process().map_err(io::Error::other)?;
+    run_transport(port, runtime, "configured_metadata_unverified")
+}
+
+#[cfg(all(
+    target_os = "linux", target_pointer_width = "64", any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite"
+))]
+pub(super) fn run_staged(
+    port: u16, backup: &std::path::Path, digest: &str,
+    stage: &std::path::Path, evidence: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let runtime = NativeConfiguredMetadataTransport::from_restored_stage(backup, digest, stage, evidence).map_err(io::Error::other)?;
+    run_transport(port, runtime, "selected_stage_writer_not_deployment_ready")
+}
+
+fn run_transport(
+    port: u16, runtime: NativeConfiguredMetadataTransport, status: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if STOP.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -222,7 +240,7 @@ pub(super) fn run(port: u16) -> Result<(), Box<dyn std::error::Error + Send + Sy
     if STOP.load(Ordering::Relaxed) {
         return Ok(());
     }
-    eprintln!("userio-native-server: read_startup=configured_metadata_unverified");
+    eprintln!("userio-native-server: read_startup={status}");
     {
         let mut stdout = io::stdout().lock();
         writeln!(stdout, "USERIO_NATIVE_LISTEN={bound}")?;

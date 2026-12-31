@@ -608,3 +608,9 @@ pub(crate) use writer_startup_descriptor::rehearse_restored_writer_stage;
     feature = "audited-writer-sqlite", feature = "raw-http-transport"
 ))]
 pub(crate) use writer_startup_descriptor::{activate_restored_writer_stage, ActivatedPrimaryStage};
+
+#[cfg(all(
+    target_os = "linux", target_pointer_width = "64", any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite", feature = "raw-http-transport"
+))]
+pub(super) use primary_mcp_admission::serve_staged_primary_pending;

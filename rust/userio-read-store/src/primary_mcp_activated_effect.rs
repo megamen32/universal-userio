@@ -1,0 +1,113 @@
+//! Actual finite selected-stage dispatcher. The parent only supplies its
+//! already-owned activated writer, actual framed bearer and matched read pair.
+use super::{current_time, PrimaryPrincipalPair, PrimaryWriteOperation};
+use crate::{
+    auth_startup_config::SelectedAuthStartup,
+    draft_prepare_store::{
+        apply_primary_configured_prepare_request, apply_primary_stored_prepare_request,
+        PrepareTextError,
+    },
+    primary_approved_replay::{
+        apply_primary_configured_approved_replay, apply_primary_stored_approved_replay,
+    },
+    primary_draft_status::{
+        apply_primary_configured_status_request, apply_primary_stored_status_request,
+    },
+    primary_write_transaction::PrimaryWriteError,
+    workspace_chat_policy_reader::defaults::proposal::effect::{
+        apply_primary_configured_default_request, apply_primary_stored_default_request,
+        DefaultEffectError,
+    },
+    workspace_triage_base_schema::settings_read::proposal::effect::{
+        apply_primary_configured_triage_request, apply_primary_stored_triage_request,
+        TriageEffectError,
+    },
+    ReadStore,
+};
+use rusqlite::Connection;
+use serde_json::Value;
+
+pub(super) enum WriteRefusal {
+    Disabled,
+    Unavailable,
+}
+use WriteRefusal::*;
+fn triage_error(error: TriageEffectError) -> WriteRefusal {
+    match error {
+        TriageEffectError::SendDisabled => Disabled,
+        _ => Unavailable,
+    }
+}
+fn default_error(error: DefaultEffectError) -> WriteRefusal {
+    match error {
+        DefaultEffectError::SendDisabled => Disabled,
+        _ => Unavailable,
+    }
+}
+fn draft_error(error: PrepareTextError) -> WriteRefusal {
+    match error {
+        PrepareTextError::Admission(PrimaryWriteError::SendDisabled) => Disabled,
+        _ => Unavailable,
+    }
+}
+
+pub(super) fn execute(
+    writer: &mut Connection,
+    store: &ReadStore,
+    policy: &SelectedAuthStartup,
+    pair: &PrimaryPrincipalPair<'_, '_>,
+    authorization: &str,
+    operation: PrimaryWriteOperation,
+    args: &Value,
+) -> Result<Value, WriteRefusal> {
+    let clock = || current_time().unwrap_or(f64::NAN);
+    macro_rules! invoke {
+        ($stored:path, $configured:path, $error:path) => {
+            match pair {
+                PrimaryPrincipalPair::Stored(outer, inner) => {
+                    let bearer = crate::bearer_header_text::stored_bearer_text(authorization)
+                        .ok_or(Unavailable)?;
+                    $stored(writer, bearer, outer, inner, args, clock).map_err($error)
+                }
+                PrimaryPrincipalPair::Configured(outer, inner) => $configured(
+                    writer,
+                    policy,
+                    authorization,
+                    store,
+                    outer,
+                    inner,
+                    args,
+                    clock,
+                )
+                .map_err($error),
+            }
+        };
+    }
+    match operation {
+        PrimaryWriteOperation::TriageSet => invoke!(
+            apply_primary_stored_triage_request,
+            apply_primary_configured_triage_request,
+            triage_error
+        ),
+        PrimaryWriteOperation::PolicyDefaultSet => invoke!(
+            apply_primary_stored_default_request,
+            apply_primary_configured_default_request,
+            default_error
+        ),
+        PrimaryWriteOperation::MessagesPrepare => invoke!(
+            apply_primary_stored_prepare_request,
+            apply_primary_configured_prepare_request,
+            draft_error
+        ),
+        PrimaryWriteOperation::DraftStatus => invoke!(
+            apply_primary_stored_status_request,
+            apply_primary_configured_status_request,
+            draft_error
+        ),
+        PrimaryWriteOperation::MessagesApprovedReplay => invoke!(
+            apply_primary_stored_approved_replay,
+            apply_primary_configured_approved_replay,
+            draft_error
+        ),
+    }
+}

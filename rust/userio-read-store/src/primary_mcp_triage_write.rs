@@ -103,18 +103,23 @@ fn send_gate(db: &Connection, owner: &str) -> Result<bool, NativeReadReply> {
     Ok(project_capability_status(value.as_deref()))
 }
 
-pub(super) fn serve_write_without_writer(
+#[path = "primary_mcp_activated_effect.rs"]
+mod activated_effect;
+
+pub(super) fn serve_write(
     store: &ReadStore,
     pair: &PrimaryPrincipalPair<'_, '_>,
     request: &Value,
     operation: PrimaryWriteOperation,
     authorization: &str,
     compact: bool,
+    policy: &crate::auth_startup_config::SelectedAuthStartup,
+    writer: Option<&mut Connection>,
 ) -> Result<NativeReadReply, NativeReadReply> {
     if select_write(request) != Some(operation) {
         return Err(invalid_frame());
     }
-    let (_normalized_patch, searched_fields) = match operation {
+    let (normalized_patch, searched_fields) = match operation {
         PrimaryWriteOperation::TriageSet => (
             normalize_patch(request)?,
             "enabled, threshold, min_confidence",
@@ -221,15 +226,36 @@ pub(super) fn serve_write_without_writer(
             compact,
         );
     }
-    // A positive read-side send observation is not writable authority.
-    // The existing apply_triage_settings effect needs the activated
-    // same-open writable connection, an operation-bound writable owner
-    // admission and its exact observed triage row; the PrivateDeploymentPathWriter
-    // is still preflight-only and cannot provide that receipt. The selected
-    // NativeReadRuntimeHandle owns only this read store. No fallback open,
-    // fabricated grant, effect call or success/ready signal.
-    Ok(NativeReadReply {
-        status: 503,
-        body: json!({"error":"primary MCP writer unavailable"}),
-    })
+    // A positive read-side send observation is never writer authority.
+    // The activated staged caller supplies the real same-store retained
+    // connection; the ordinary configured runtime passes None.
+    let Some(writer) = writer else {
+        return Ok(NativeReadReply {
+            status: 503,
+            body: json!({"error":"primary MCP writer unavailable"}),
+        });
+    };
+    let body = match activated_effect::execute(
+        writer,
+        store,
+        policy,
+        pair,
+        authorization,
+        operation,
+        &normalized_patch,
+    ) {
+        Ok(body) => body,
+        Err(activated_effect::WriteRefusal::Disabled) => {
+            json!({"ok":false,"error":"send_capability_disabled"})
+        }
+        Err(activated_effect::WriteRefusal::Unavailable) => return Err(unavailable()),
+    };
+    tool_response(
+        request,
+        operation.tool(),
+        searched_fields,
+        body,
+        &[],
+        compact,
+    )
 }
