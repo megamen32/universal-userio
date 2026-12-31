@@ -188,3 +188,7 @@ pub(crate) fn summary_anchor_ordering(
 #[cfg(test)]
 #[path = "summary_anchor_order_tests.rs"]
 mod tests;
+
+// Private exact observed-only summary work candidate stage.
+#[path = "summary_work_arrival_frontier.rs"]
+pub(crate) mod work;
