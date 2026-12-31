@@ -78,13 +78,25 @@ fn actual_same_connection_snapshot_copies_complete_fixture_and_is_read_only() {
         INSERT INTO fixture VALUES('fixture-owner',1,X'0102'),('fixture-other',1,X'03');").unwrap();
     let copied = copy_bounded_snapshot(&source, 1024 * 1024).unwrap();
     let rows = |db: &rusqlite::Connection| {
-        let mut stmt = db.prepare("SELECT owner,row_id,body FROM fixture ORDER BY owner,row_id").unwrap();
-        stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Vec<u8>>(2)?)))
-            .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        let mut stmt = db
+            .prepare("SELECT owner,row_id,body FROM fixture ORDER BY owner,row_id")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .unwrap();
+        rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
     };
     assert_eq!(rows(&copied), rows(&source));
     assert!(copied.execute("DELETE FROM fixture", []).is_err());
-    source.execute("DELETE FROM fixture WHERE owner='fixture-other'", []).unwrap();
+    source
+        .execute("DELETE FROM fixture WHERE owner='fixture-other'", [])
+        .unwrap();
     assert_eq!(rows(&copied).len(), 2);
     assert_eq!(rows(&source).len(), 1);
 }
@@ -92,11 +104,45 @@ fn actual_same_connection_snapshot_copies_complete_fixture_and_is_read_only() {
 #[test]
 fn actual_snapshot_refuses_active_source_transaction_and_excess_bytes() {
     let source = rusqlite::Connection::open_in_memory().unwrap();
-    source.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('unchanged');").unwrap();
-    assert!(matches!(copy_bounded_snapshot(&source, 1), Err(SnapshotError::TooLarge)));
-    source.execute_batch("BEGIN IMMEDIATE; INSERT INTO fixture VALUES('not committed');").unwrap();
-    assert!(matches!(copy_bounded_snapshot(&source, 1024 * 1024), Err(SnapshotError::UnsafeSource)));
+    source
+        .execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('unchanged');")
+        .unwrap();
+    assert!(matches!(
+        copy_bounded_snapshot(&source, 1),
+        Err(SnapshotError::TooLarge)
+    ));
+    source
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO fixture VALUES('not committed');")
+        .unwrap();
+    assert!(matches!(
+        copy_bounded_snapshot(&source, 1024 * 1024),
+        Err(SnapshotError::UnsafeSource)
+    ));
     source.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(source.query_row("SELECT count(*) FROM fixture", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(
+        source
+            .query_row("SELECT count(*) FROM fixture", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
     assert!(source.is_autocommit());
+}
+
+#[test]
+fn actual_snapshot_preserves_nondefault_page_size_across_multiple_steps() {
+    let source = rusqlite::Connection::open_in_memory().unwrap();
+    source.execute_batch("PRAGMA page_size=1024; CREATE TABLE fixture(body BLOB NOT NULL); INSERT INTO fixture VALUES(zeroblob(196608));").unwrap();
+    let shape = snapshot_shape(&source, 1024 * 1024).unwrap();
+    assert!(shape.0 > 128);
+    assert_eq!(shape.1, 1024);
+    let copied = copy_bounded_snapshot(&source, 1024 * 1024).unwrap();
+    assert_eq!(snapshot_shape(&copied, 1024 * 1024).unwrap(), shape);
+    assert_eq!(
+        copied
+            .query_row("SELECT length(body) FROM fixture", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        196608
+    );
 }

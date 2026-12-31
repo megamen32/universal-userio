@@ -242,6 +242,148 @@ impl PendingBackupRecovery<'_, '_, '_> {
     }
 }
 
+// The scoped legacy repair copies the currently held SQLite connection
+// using the backup API in 128-page steps and requires exact quick_check.
+// This private preflight copy deliberately uses bounded anonymous memory:
+// no arbitrary path, durable backup, provider payload or global rollback.
+use rusqlite::{
+    backup::{Backup, StepResult},
+    Connection,
+};
+
+const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+const BACKUP_STEP_PAGES: i32 = 128;
+
+#[derive(Debug)]
+pub(in super::super::super::super::super) enum SnapshotError {
+    Runtime(RuntimeIdentityError),
+    UnsafeSource,
+    TooLarge,
+    ChangedSource,
+    Busy,
+    Storage,
+    InvalidSnapshot,
+}
+
+fn snapshot_shape(db: &Connection, max_bytes: u64) -> Result<(u64, u64), SnapshotError> {
+    if !db.is_autocommit() {
+        return Err(SnapshotError::UnsafeSource);
+    }
+    let pages: u64 = db
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .map_err(|_| SnapshotError::Storage)?;
+    let page_size: u64 = db
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .map_err(|_| SnapshotError::Storage)?;
+    if pages == 0 || !(512..=65536).contains(&page_size) || !page_size.is_power_of_two() {
+        return Err(SnapshotError::UnsafeSource);
+    }
+    if pages
+        .checked_mul(page_size)
+        .ok_or(SnapshotError::TooLarge)?
+        > max_bytes
+    {
+        return Err(SnapshotError::TooLarge);
+    }
+    Ok((pages, page_size))
+}
+
+fn copy_bounded_snapshot(source: &Connection, max_bytes: u64) -> Result<Connection, SnapshotError> {
+    let shape = snapshot_shape(source, max_bytes.min(MAX_SNAPSHOT_BYTES))?;
+    let mut copy = Connection::open_in_memory().map_err(|_| SnapshotError::Storage)?;
+    copy.pragma_update(None, "page_size", shape.1 as i64)
+        .map_err(|_| SnapshotError::Storage)?;
+    {
+        let backup = Backup::new(source, &mut copy).map_err(|_| SnapshotError::Storage)?;
+        let mut completed = false;
+        // Bounded number of steps. A restart, BUSY or LOCKED is refused,
+        // rather than waiting on or repeatedly copying a changing source.
+        for _ in 0..shape.0.div_ceil(BACKUP_STEP_PAGES as u64) {
+            match backup
+                .step(BACKUP_STEP_PAGES)
+                .map_err(|_| SnapshotError::Storage)?
+            {
+                StepResult::Done => {
+                    completed = true;
+                    break;
+                }
+                StepResult::More => {
+                    let progress = backup.progress();
+                    if u64::try_from(progress.pagecount).ok() != Some(shape.0) {
+                        return Err(SnapshotError::ChangedSource);
+                    }
+                }
+                StepResult::Busy | StepResult::Locked => return Err(SnapshotError::Busy),
+                _ => return Err(SnapshotError::Storage),
+            }
+        }
+        if !completed {
+            return Err(SnapshotError::ChangedSource);
+        }
+    }
+    if snapshot_shape(source, max_bytes.min(MAX_SNAPSHOT_BYTES))? != shape {
+        return Err(SnapshotError::ChangedSource);
+    }
+    if snapshot_shape(&copy, max_bytes.min(MAX_SNAPSHOT_BYTES))? != shape {
+        return Err(SnapshotError::InvalidSnapshot);
+    }
+    {
+        let mut statement = copy
+            .prepare("PRAGMA quick_check")
+            .map_err(|_| SnapshotError::Storage)?;
+        let mut rows = statement.query([]).map_err(|_| SnapshotError::Storage)?;
+        let first = rows
+            .next()
+            .map_err(|_| SnapshotError::Storage)?
+            .ok_or(SnapshotError::InvalidSnapshot)?;
+        if first
+            .get::<_, String>(0)
+            .map_err(|_| SnapshotError::Storage)?
+            != "ok"
+            || rows.next().map_err(|_| SnapshotError::Storage)?.is_some()
+        {
+            return Err(SnapshotError::InvalidSnapshot);
+        }
+    }
+    copy.pragma_update(None, "query_only", true)
+        .map_err(|_| SnapshotError::Storage)?;
+    if !copy
+        .pragma_query_value(None, "query_only", |row| row.get::<_, bool>(0))
+        .map_err(|_| SnapshotError::Storage)?
+    {
+        return Err(SnapshotError::InvalidSnapshot);
+    }
+    Ok(copy)
+}
+
+// Own the actual coherent copy while retaining the exact verified live
+// predecessor. No path, owner, raw data or authority is returned.
+pub(in super::super::super::super::super) struct SameConnectionSnapshot<
+    'a,
+    'plan,
+    'scope,
+    'recovery,
+> {
+    _recovery: &'recovery PendingBackupRecovery<'a, 'plan, 'scope>,
+    _copy: Connection,
+}
+
+impl<'a, 'plan, 'scope> PendingBackupRecovery<'a, 'plan, 'scope> {
+    pub(in super::super::super::super::super) fn observe_bounded_same_connection_snapshot(
+        &self,
+    ) -> Result<SameConnectionSnapshot<'a, 'plan, 'scope, '_>, SnapshotError> {
+        self.runtime.recheck().map_err(SnapshotError::Runtime)?;
+        let scope = &self.runtime.plan.busy.scope;
+        let copy = copy_bounded_snapshot(&scope.connection, MAX_SNAPSHOT_BYTES)?;
+        // Exact path/descriptor/header/owner checks after all backup steps.
+        self.runtime.recheck().map_err(SnapshotError::Runtime)?;
+        Ok(SameConnectionSnapshot {
+            _recovery: self,
+            _copy: copy,
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "private_path_writer_wal_backup_tests.rs"]
 mod tests;
