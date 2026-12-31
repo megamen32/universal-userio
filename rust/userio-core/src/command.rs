@@ -106,6 +106,36 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("telemost.plan_watch_tracks") => {
+            use crate::telemost_watch_tracks::{prior_indices, TrackKey};
+            if !keys(input, &["previous", "current"]) {
+                return error(id, "invalid_request");
+            }
+            let decode = |rows: &Value| -> Option<Vec<TrackKey>> {
+                let rows = rows.as_array()?;
+                if rows.len() > 8 {
+                    return None;
+                }
+                rows.iter().map(|row| {
+                    if !keys(row, &["index", "filename"]) {
+                        return None;
+                    }
+                    Some(TrackKey {
+                        index: row["index"].as_u64()?,
+                        filename: row["filename"].as_str()?.to_owned(),
+                    })
+                }).collect()
+            };
+            let (Some(previous), Some(current)) = (
+                decode(&input["previous"]), decode(&input["current"])
+            ) else {
+                return error(id, "invalid_request");
+            };
+            let Some(indices) = prior_indices(&previous, &current) else {
+                return error(id, "invalid_request");
+            };
+            json!({"previous_indices":indices})
+        }
         Some("telemost.plan_archive_resume") => {
             if !keys(input, &["pending_offset", "total_frames"]) {
                 return error(id, "invalid_request");

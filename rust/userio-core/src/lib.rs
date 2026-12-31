@@ -120,6 +120,7 @@ pub mod gmail_role_aliases;
 #[allow(dead_code)]
 mod yandex_messenger_adapter_core;
 mod telemost_archive_resume;
+mod telemost_watch_tracks;
 #[allow(dead_code)]
 mod telemost_metadata_adapter;
 #[allow(dead_code)]

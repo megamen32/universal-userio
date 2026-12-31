@@ -175,7 +175,7 @@ class CoreContainerPackaging(unittest.TestCase):
 
     def test_voice_receive_and_telemost_archive_resume_are_provenance_inputs(self):
         for name in ("voice_incoming_receive.rs", "voice_incoming_receive_tests.rs",
-                     "telemost_archive_resume.rs"):
+                     "telemost_archive_resume.rs", "telemost_watch_tracks.rs"):
             path = "rust/userio-core/src/" + name
             with self.subTest(path=path):
                 self.assertTrue(runtime_release.native_core_source(path))

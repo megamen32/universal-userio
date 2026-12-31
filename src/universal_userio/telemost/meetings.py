@@ -106,7 +106,7 @@ class Meetings:
                 or reply.get('owner')!=record['owner']):
             raise RuntimeError('meeting lookup binding mismatch')
         if reply.get('found') is True:
-            return self._match(reply.get('meeting'),record)
+            return self._merge_watch_receipt(record,reply.get('meeting'))
         if reply.get('found') is False and 'meeting' not in reply:
             return None
         raise RuntimeError('invalid meeting lookup receipt')
@@ -126,8 +126,9 @@ class Meetings:
             try:
                 current=self._remote({'op':'get','id':record['id'],'owner':record['owner']})
             except Exception:
-                current=self._lookup(record)
-            return self._match(current,record)
+                # The same-id lookup already merges backend-owned state.
+                return self._match(self._lookup(record),record)
+            return self._merge_watch_receipt(record,current)
         raise RuntimeError('meeting submission not reconciled')
 
     def start(self,*,user_id,url,request_id,max_seconds=3600,confirm=None):
@@ -201,13 +202,81 @@ class Meetings:
             reconciliation=True),route_id='telemost',user_id=record['owner'],account_ref='telemost')
         record['conversation_id']=cid
 
+    @staticmethod
+    def _watch_track_keys(record):
+        # The recorder creates at most eight numbered track-N.wav slots. Read
+        # only their nonsecret identifiers, never transcript or media payloads.
+        tracks=record.get('tracks')
+        if type(tracks) is not list or len(tracks)>8:raise ValueError('invalid meeting track inventory')
+        keys=[]
+        for track in tracks:
+            if type(track) is not dict:raise ValueError('invalid meeting track inventory')
+            index,filename=track.get('index'),track.get('filename')
+            if type(index) is not int or not 1<=index<=8 or filename!=f'track-{index}.wav':
+                raise ValueError('invalid meeting track identity')
+            keys.append({'index':index,'filename':filename})
+        if len({key['index'] for key in keys})!=len(keys):raise ValueError('duplicate meeting track')
+        return keys
+
+    def _merge_watch_receipt(self,previous,observed):
+        observed=self._match(observed,previous)
+        status=observed.get('status')
+        if type(status) is not str or status not in TERMINAL|{'accepted','waiting','recording','finalizing'}:
+            raise ValueError('invalid meeting worker status')
+        old_keys=self._watch_track_keys(previous)
+        new_keys=self._watch_track_keys(observed)
+        evaluator=configured_read_evaluator()
+        if evaluator is None:
+            # Explicit Python rollback only (REMOVE_AFTER 2027-03-14).
+            indices=[old_keys.index(key) if key in old_keys else None for key in new_keys]
+        else:
+            result=evaluate_result(evaluator,'telemost.plan_watch_tracks',
+                                   {'previous':old_keys,'current':new_keys})
+            indices=result.get('previous_indices') if type(result) is dict else None
+            if type(result) is not dict or set(result)!={'previous_indices'}:
+                raise ValueError('invalid_core_response')
+        if type(indices) is not list or len(indices)!=len(new_keys):
+            raise ValueError('invalid meeting track plan')
+        matched=[]
+        for key,index in zip(new_keys,indices):
+            if index is None:
+                if key in old_keys:raise ValueError('invalid meeting track plan')
+            elif type(index) is not int or not 0<=index<len(old_keys) or old_keys[index]!=key:
+                raise ValueError('invalid meeting track plan')
+            else:matched.append(index)
+        if sorted(matched)!=list(range(len(old_keys))):
+            raise ValueError('meeting track inventory lost')
+
+        # The worker owns transport metadata, not our durable ASR cursor,
+        # transcript, archive or chat binding. Never trust a worker copy of
+        # those backend-only fields, even if the worker adds one later.
+        local_fields=('pending_offset','transcripts','live_transcription_status',
+                      'live_transcription_error','archived','transcription_status','transcription_error')
+        merged=dict(observed)
+        merged.pop('conversation_id',None)
+        merged.pop('processing_error',None)
+        if 'conversation_id' in previous:merged['conversation_id']=previous['conversation_id']
+        tracks=[]
+        for remote,index in zip(observed['tracks'],indices):
+            track={key:value for key,value in remote.items() if key not in local_fields}
+            if index is not None:
+                retained=previous['tracks'][index]
+                track.update({key:retained[key] for key in local_fields if key in retained})
+            tracks.append(track)
+        merged['tracks']=tracks
+        return merged
+
     def _watch(self,identity,owner):
-        record=self.get(identity,owner)
+        record=None
         try:
+            local=self.get(identity,owner)
+            if type(local) is not dict or local.get('id')!=identity or local.get('owner')!=owner:
+                raise ValueError('meeting watcher binding mismatch')
+            record=local
             deadline=time.monotonic()+record['max_seconds']+60
             last=''
             while time.monotonic()<deadline:
-                record=self._remote({'op':'get','id':identity,'owner':owner})
+                record=self._merge_watch_receipt(record,self._remote({'op':'get','id':identity,'owner':owner}))
                 if record['status']!=last:
                     last=record['status']
                     self._emit(record,{'waiting':'Ожидаю допуска организатора встречи.',
@@ -221,11 +290,15 @@ class Meetings:
             if record['status'] in {'recorded','failed'}:
                 self._archive(record)
         except Exception as error:
-            record.update(status='unknown' if record.get('status') not in TERMINAL else record['status'],
-                          processing_error=type(error).__name__)
+            if record is not None:
+                status=record.get('status')
+                record.update(status=status if type(status) is str and status in TERMINAL else 'unknown',
+                              processing_error=type(error).__name__)
         finally:
-            self._save(record)
-            with self.lock:self.active.discard(identity)
+            try:
+                if record is not None:self._save(record)
+            finally:
+                with self.lock:self.active.discard(identity)
 
     def _pending(self,record,track,offset):
         """Raw PCM already written by the recorder but not yet transcribed."""
