@@ -62,7 +62,7 @@ pub(super) fn read_credential(store:&ReadStore,policy:&SelectedAuthStartup,heade
     read_credential_for(store,policy,headers,path,now,DirectStage::Post)
 }
 pub(crate) fn read_expiring_owner_get_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
-    if !crate::primary_write_transaction::expiring_owner_get_target(path){return Err(unavailable());}
+    if !crate::primary_write_transaction::expiring_owner_get_target(path)&&crate::primary_write_transaction::direct_phone_audio_target(path).is_none(){return Err(unavailable());}
     read_credential_for(store,policy,headers,path,now,DirectStage::Get)
 }
 pub(crate) fn read_delete_draft_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
@@ -109,7 +109,7 @@ pub(super) fn same_writer_credential(tx:&Transaction<'_>,policy:&SelectedAuthSta
     same_writer_credential_for(tx,policy,headers,path,now,expected,DirectStage::Post)
 }
 pub(crate) fn same_writer_expiring_owner_get_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
-    if !crate::primary_write_transaction::expiring_owner_get_target(path){return Err(unavailable());}
+    if !crate::primary_write_transaction::expiring_owner_get_target(path)&&crate::primary_write_transaction::direct_phone_audio_target(path).is_none(){return Err(unavailable());}
     same_writer_credential_for(tx,policy,headers,path,now,expected,DirectStage::Get)
 }
 pub(crate) fn same_writer_delete_draft_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{

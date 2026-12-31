@@ -412,7 +412,7 @@ pub(crate) use direct_http_local_create::serve_direct_http_local_create;
 #[path="primary_direct_http_conversation.rs"]
 mod direct_http_conversation;
 #[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
-pub(crate) use direct_http_conversation::{expiring_owner_get_target,serve_direct_http_expiring_owner_get,direct_delete_draft_id,serve_direct_http_delete_draft};
+pub(crate) use direct_http_conversation::{direct_phone_audio_target,serve_direct_phone_audio,expiring_owner_get_target,serve_direct_http_expiring_owner_get,direct_delete_draft_id,serve_direct_http_delete_draft};
 
 #[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="primary_direct_http_draft_patch.rs"]

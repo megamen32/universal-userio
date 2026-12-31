@@ -71,6 +71,11 @@ pub enum NativeWebSessionReply {
     Json(NativeReadReply),
 }
 
+/// Exact one admitted archive response, never a generic file or path.
+pub enum NativePhoneAudioReply{
+    Stream(crate::phone_archive_read::NativePhoneAudioStream),
+    Json{reply:NativeReadReply,unsatisfied_size:Option<u64>},
+}
 enum TransportRuntime {
     Read(PrivateCombinedReadRuntime),
     #[cfg(all(
@@ -342,6 +347,34 @@ impl NativeConfiguredMetadataTransport {
             TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut() {
                 Ok(mut stage)=>stage.with_primary(|store,_|web_session_login::serve_web_lifecycle(&head,policy,store)).unwrap_or_else(|_|unavailable()),
                 Err(_)=>unavailable(),
+            },
+        }
+    }
+
+    pub fn is_phone_audio_target(raw:&str)->bool{
+        #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+        {crate::primary_write_transaction::direct_phone_audio_target(raw).is_some()}
+        #[cfg(not(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite")))]
+        {let _=raw;false}
+    }
+    pub fn serve_phone_audio_received(&self,request:NativeConfiguredDispatchRequest<'_,'_>)->NativePhoneAudioReply{
+        let error=|status,error:&str|NativePhoneAudioReply::Json{reply:NativeReadReply{status,body:json!({"error":error})},unsatisfied_size:None};
+        if !std::ptr::eq(self,request.transport)||self.passive_only(){return error(403,"forbidden");}
+        let RawDispatch::Metadata(head)=request.request else{return error(405,"method not allowed");};
+        if head.method()!="GET"||!Self::is_phone_audio_target(head.raw_target()){return error(404,"not found");}
+        match &self.runtime{
+            TransportRuntime::Read(_)=>error(503,"call recording unavailable"),
+            #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+            TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut(){
+                Ok(mut stage)=>{
+                    let headers:Vec<_>=head.header_pairs().collect();
+                    match stage.with_primary(|store,writer|crate::primary_write_transaction::serve_direct_phone_audio(store,writer,policy,head.raw_target(),&headers)){
+                        Ok(Ok(stream))=>NativePhoneAudioReply::Stream(stream),
+                        Ok(Err((reply,unsatisfied_size)))=>NativePhoneAudioReply::Json{reply,unsatisfied_size},
+                        Err(_)=>error(503,"call recording unavailable"),
+                    }
+                }
+                Err(_)=>error(503,"call recording unavailable"),
             },
         }
     }

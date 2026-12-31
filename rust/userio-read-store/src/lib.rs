@@ -339,7 +339,7 @@ pub fn audited_writer_sqlite_compiled_check() -> bool {
 pub use read_process_startup::{read_current_process_startup, ProcessSelectedReadStartup};
 #[cfg(all(unix, feature = "raw-http-transport"))]
 pub use read_process_startup::raw_configured_transport::{
-    NativeConfiguredDispatchRequest, NativeConfiguredMetadataTransport, NativeConfiguredRequest, NativeWebSessionReply,
+    NativeConfiguredDispatchRequest, NativeConfiguredMetadataTransport, NativeConfiguredRequest, NativeWebSessionReply, NativePhoneAudioReply,
 };
 #[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 pub(crate) use read_process_startup::raw_configured_transport::{read_expiring_owner_get_credential,same_writer_expiring_owner_get_credential,read_delete_draft_credential,same_writer_delete_draft_credential,read_patch_draft_credential,same_writer_patch_draft_credential,read_prepare_credential,same_writer_prepare_credential,read_local_create_credential,same_writer_local_create_credential,read_personal_send_credential,same_writer_personal_send_credential,read_local_read_credential,same_writer_local_read_credential};
@@ -477,6 +477,8 @@ mod phone_archive_receipt_decoder;
 mod phone_archive_claim_decoder;
 #[cfg(unix)]
 mod phone_archive_read;
+#[cfg(unix)]
+pub use phone_archive_read::NativePhoneAudioStream;
 mod phone_history_response;
 mod phone_history_handler;
 mod phone_history_admission;
