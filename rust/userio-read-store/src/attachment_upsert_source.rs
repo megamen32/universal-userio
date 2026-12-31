@@ -173,3 +173,7 @@ impl PreparedAttachment<'_> {
 #[cfg(test)]
 #[path = "attachment_upsert_source_tests.rs"]
 mod tests;
+
+// Private MAX ordinal sequence; stale candidates require observed upserts.
+#[path = "max_attachment_ordinal_plan.rs"]
+pub(crate) mod max_ordinals;
