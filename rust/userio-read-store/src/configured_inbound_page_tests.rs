@@ -203,7 +203,7 @@ fn actual_first_contact_creates_exact_policy_and_replays_same_conversation() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
-    assert_eq!(actual.0,"conv_fb75bef35181a5d4011d5ad8");
+    assert_eq!(actual.0, "conv_fb75bef35181a5d4011d5ad8");
     assert_eq!(
         (&actual.1, &actual.2, &actual.3),
         (
@@ -260,4 +260,38 @@ fn actual_modern_gmail_first_contact_empty_peer_and_refuses_foreign_alias() {
     stage_complete_text_rows(&tx, "owner", account, &[mail], &mut || Ok(10.0)).unwrap();
     assert_eq!(tx.query_row("SELECT route_id,identity_id,peer_id FROM conversations WHERE source='email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa'",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?))).unwrap(),("email-read-only".to_owned(),None,String::new()));
     tx.rollback().unwrap();
+}
+
+#[test]
+fn actual_page_evidence_after_commit_detects_workspace_and_cursor_tamper() {
+    let mut db = fixture();
+    let tx = db.transaction().unwrap();
+    let rows = [row("max:10|20:30", false)];
+    let evidence =
+        stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(100.0)).unwrap();
+    let cursor = prepare_cursor(
+        &tx,
+        "owner",
+        account(),
+        SelectedPageCursor::Max {
+            prior: Some("1"),
+            candidate: Some(2),
+        },
+        &rows,
+    )
+    .unwrap();
+    let readback = apply_cursor(&tx, "owner", cursor, 101.0).unwrap();
+    tx.commit().unwrap();
+    assert!(db.is_autocommit());
+    evidence.recheck(&db, "owner", account()).unwrap();
+    cursor::verify_cursor_readback(&db, "owner", &readback).unwrap();
+    db.execute("UPDATE workspace_events SET eligible=0", [])
+        .unwrap();
+    assert!(evidence.recheck(&db, "owner", account()).is_err());
+    db.execute(
+        "UPDATE user_preferences SET updated_at=102 WHERE key='max-personal:max:10:20'",
+        [],
+    )
+    .unwrap();
+    assert!(cursor::verify_cursor_readback(&db, "owner", &readback).is_err());
 }

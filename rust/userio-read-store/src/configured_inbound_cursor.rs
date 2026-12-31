@@ -28,6 +28,7 @@ pub(super) struct CursorReadback {
     pub(super) key: String,
     pub(super) value: Option<String>,
     pub(super) changed: bool,
+    updated_at: Option<f64>,
 }
 fn read_cursor(
     db: &Connection,
@@ -176,7 +177,23 @@ pub(super) fn apply_cursor(
     }
     Ok(CursorReadback {
         key: prepared.key,
+        updated_at: expected.as_ref().map(|v| v.updated_at),
         value: expected.map(|v| v.value),
         changed,
     })
+}
+
+/// Reobserve the exact value and timestamp in a committed read snapshot.
+pub(super) fn verify_cursor_readback(
+    db: &Connection,
+    owner: &str,
+    expected: &CursorReadback,
+) -> Result<(), InboundWriteError> {
+    let actual = read_cursor(db, owner, &expected.key)?;
+    if actual.as_ref().map(|v| v.value.as_str()) != expected.value.as_deref()
+        || actual.as_ref().map(|v| v.updated_at) != expected.updated_at
+    {
+        return Err(InboundWriteError::Readback);
+    }
+    Ok(())
 }

@@ -8,7 +8,7 @@ mod cursor;
 #[path = "configured_inbound_workspace.rs"]
 mod workspace;
 pub(in crate::configured_owner_principal) use cursor::SelectedPageCursor;
-use cursor::{apply_cursor, prepare_cursor};
+use cursor::{apply_cursor, prepare_cursor, verify_cursor_readback};
 use workspace::{
     apply_contact, apply_conversation, apply_workspace, contact_state, conversation_state,
     event_state,
@@ -20,14 +20,148 @@ pub(in crate::configured_owner_principal) struct CompleteTextIngressRow<'a> {
     pub(in crate::configured_owner_principal) conversation_title: &'a str,
     pub(in crate::configured_owner_principal) conversation_kind: &'a str,
 }
+/// Retain the exact selected identities and the same Connection address.
+/// Addresses are compared only, never dereferenced or used as authority.
+struct ReceiptScope {
+    writer: usize,
+    reader: usize,
+    owner_proof: usize,
+    owner: String,
+    username: String,
+    role: String,
+    account: String,
+    provider: String,
+    source: String,
+    credential_reference: String,
+    peer: Option<String>,
+}
+impl ReceiptScope {
+    fn capture(
+        db: &Connection,
+        store: &ReadStore,
+        owner: &VerifiedConfiguredOwner<'_>,
+        selected: &crate::configured_owner_principal::ConfiguredOwnerFacts,
+        account: SelectedIngressAccount<'_>,
+    ) -> Self {
+        Self {
+            writer: db as *const Connection as usize,
+            reader: store as *const ReadStore as usize,
+            owner_proof: owner as *const _ as usize,
+            owner: selected.user_id().to_owned(),
+            username: selected.username().to_owned(),
+            role: selected.role().to_owned(),
+            account: account.account_ref().to_owned(),
+            provider: account.provider().to_owned(),
+            source: account.source().to_owned(),
+            credential_reference: account.credential_ref().to_owned(),
+            peer: match account {
+                SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id.to_owned()),
+                SelectedIngressAccount::Gmail { .. } => None,
+            },
+        }
+    }
+    fn matches(
+        &self,
+        db: &Connection,
+        store: &ReadStore,
+        owner: &VerifiedConfiguredOwner<'_>,
+        selected: &crate::configured_owner_principal::ConfiguredOwnerFacts,
+        account: SelectedIngressAccount<'_>,
+    ) -> bool {
+        self.writer == db as *const Connection as usize
+            && self.reader == store as *const ReadStore as usize
+            && self.owner_proof == owner as *const _ as usize
+            && self.owner == selected.user_id()
+            && self.username == selected.username()
+            && self.role == selected.role()
+            && self.account == account.account_ref()
+            && self.provider == account.provider()
+            && self.source == account.source()
+            && self.credential_reference == account.credential_ref()
+            && self.peer.as_deref()
+                == match account {
+                    SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id),
+                    SelectedIngressAccount::Gmail { .. } => None,
+                }
+    }
+}
 /// Staged all ordinary text effects and cursor CAS in the same savepoint.
 /// Durable completion additionally requires the actual active writer's commit
 /// and exact post-commit readback; never returned as an external ACK.
 pub(in crate::configured_owner_principal) struct StagedCompleteTextPage {
+    evidence: PageEvidence,
+    cursor: cursor::CursorReadback,
+    scope: ReceiptScope,
+}
+impl StagedCompleteTextPage {
+    pub(in crate::configured_owner_principal) fn counts(&self) -> (usize, usize, usize) {
+        self.evidence.rows.counts()
+    }
+    pub(in crate::configured_owner_principal) fn cursor_readback(
+        &self,
+    ) -> (&str, Option<&str>, bool) {
+        (
+            &self.cursor.key,
+            self.cursor.value.as_deref(),
+            self.cursor.changed,
+        )
+    }
+
+    /// Consume the staged receipt only after the actual retained writer has
+    /// committed. Re-read all persisted effects in coherent snapshots on both
+    /// original writer and selected readonly reader. Callback gets only the
+    /// selected readonly connection, before its snapshot (no nested tx).
+    pub(in crate::configured_owner_principal) fn verify_committed(
+        self,
+        db: &Connection,
+        store: &ReadStore,
+        owner: &VerifiedConfiguredOwner<'_>,
+        account: SelectedIngressAccount<'_>,
+        after: impl FnOnce(&Connection) -> Result<(), InboundWriteError>,
+    ) -> Result<DurableTextPageReceipt, InboundWriteError> {
+        use InboundWriteError::Scope;
+        let selected = owner.current_identity(store).map_err(|_| Scope)?;
+        let query_only: bool = db.query_row("PRAGMA query_only", [], |r| r.get(0))?;
+        if !self.scope.matches(db, store, owner, selected, account)
+            || !db.is_autocommit()
+            || !store.connection.is_autocommit()
+            || query_only
+            || db.is_readonly("main")?
+        {
+            return Err(Scope);
+        }
+        after(&store.connection)?;
+        if !db.is_autocommit() || !store.connection.is_autocommit() {
+            return Err(Scope);
+        }
+        let writer_snapshot = db.unchecked_transaction()?;
+        let reader_snapshot = store.connection.unchecked_transaction()?;
+        if lookup_owner_rows(&writer_snapshot).map_err(|_| Scope)? != *selected
+            || owner.current_identity(store).map_err(|_| Scope)? != selected
+        {
+            return Err(Scope);
+        }
+        self.evidence
+            .recheck(&writer_snapshot, selected.user_id(), account)?;
+        verify_cursor_readback(&writer_snapshot, selected.user_id(), &self.cursor)?;
+        self.evidence
+            .recheck(&reader_snapshot, selected.user_id(), account)?;
+        verify_cursor_readback(&reader_snapshot, selected.user_id(), &self.cursor)?;
+        reader_snapshot.rollback()?;
+        writer_snapshot.rollback()?;
+        Ok(DurableTextPageReceipt {
+            rows: self.evidence.rows,
+            cursor: self.cursor,
+        })
+    }
+}
+/// Private outcome counts from proven committed storage; never contains the
+/// retained message bodies, selected credentials, or a transport ACK grant.
+pub(in crate::configured_owner_principal) struct DurableTextPageReceipt {
     rows: StagedMessageRows,
     cursor: cursor::CursorReadback,
 }
-impl StagedCompleteTextPage {
+impl DurableTextPageReceipt {
     pub(in crate::configured_owner_principal) fn counts(&self) -> (usize, usize, usize) {
         self.rows.counts()
     }
@@ -221,6 +355,7 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     {
         return Err(InboundWriteError::Scope);
     }
+    let scope = ReceiptScope::capture(&**tx, store, owner, selected, account);
     let phase = tx.savepoint()?;
     let cursor = prepare_cursor(&phase, selected.user_id(), account, cursor, rows)?;
     let result =
@@ -242,8 +377,9 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     }
     phase.commit()?;
     Ok(StagedCompleteTextPage {
-        rows: result.rows,
+        evidence: result,
         cursor: readback,
+        scope,
     })
 }
 #[cfg(test)]
