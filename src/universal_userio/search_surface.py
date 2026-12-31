@@ -145,23 +145,37 @@ def _search_tool_response(store: Any, arguments: Mapping[str, Any], *, user_id: 
         raise SearchArgumentsInvalid("search requires query, conversation_id or message_id")
 
     if options["scope"] == "message":
-        found = search_messages(
-            store, text, source=source, account_ref=options["account_ref"] or None,
-            limit=options["limit"], user_id=user_id, match_type=options["match_type"],
-            offset=options["offset"], conversation_ids=options["conversation_ids"],
-            mode=options["mode"],
-        )
-        results = [row for row in found["results"] if row["conversation_id"] not in blocked]
+        # Search broadly, then page the visible rows. Filtering after a limited
+        # query lets hidden matches consume the caller's page.
+        probe = max(100, options["offset"] + options["limit"])
+        while True:
+            found = search_messages(
+                store, text, source=source, account_ref=options["account_ref"] or None,
+                limit=probe, user_id=user_id, match_type=options["match_type"],
+                offset=0, conversation_ids=options["conversation_ids"],
+                mode=options["mode"],
+            )
+            visible = [row for row in found["results"] if row["conversation_id"] not in blocked]
+            if len(visible) >= options["offset"] + options["limit"] or len(found["results"]) < probe or probe >= 10000:
+                break
+            probe = min(probe * 2, 10000)
+        results = visible[options["offset"]:options["offset"] + options["limit"]]
         return _envelope("message", results, options, found["semantic"], found["coverage"],
                          mode_used=found["mode_used"])
 
-    rows = search_conversations(
-        store, text, source=source, account_ref=options["account_ref"] or None,
-        limit=options["limit"], user_id=user_id, match_type=options["match_type"],
-        offset=options["offset"],
-    )
-    results = [row for row in rows
-               if row["id"] not in blocked and (not allowed or str(row["id"]) in allowed)]
+    probe = max(100, options["offset"] + options["limit"])
+    while True:
+        rows = search_conversations(
+            store, text, source=source, account_ref=options["account_ref"] or None,
+            limit=probe, user_id=user_id, match_type=options["match_type"],
+            offset=0,
+        )
+        visible = [row for row in rows
+                   if row["id"] not in blocked and (not allowed or str(row["id"]) in allowed)]
+        if len(visible) >= options["offset"] + options["limit"] or len(rows) < probe or probe >= 10000:
+            break
+        probe = min(probe * 2, 10000)
+    results = visible[options["offset"]:options["offset"] + options["limit"]]
     coverage = search_coverage_payload(store, user_id=user_id,
                                        conversation_ids=options["conversation_ids"])
     return _envelope("conversation", results, options, semantic, coverage, mode_used="text")
