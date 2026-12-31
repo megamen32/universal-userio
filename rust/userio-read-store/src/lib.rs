@@ -88,6 +88,9 @@ mod contact_draft_base_schema;
 // Private fixed account/preference CREATE only, no values or admission.
 #[allow(dead_code)]
 mod account_preference_base_schema;
+// Private fixed empty settings schema, no values/model/provider or activation.
+#[allow(dead_code)]
+mod ai_search_settings_base_schema;
 // Private fixed reconciliation events table/index schema only.
 #[allow(dead_code)]
 mod reconciliation_events_base_schema;
