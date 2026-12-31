@@ -7,6 +7,7 @@ import stat
 import sys
 import types
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -256,7 +257,7 @@ def test_the_answer_leg_uses_the_server_speech_profile():
     bridge = load("agentcall_realtime_bridge", "universal_userio.voice.agentcall_realtime_bridge")
 
     telephone = bridge.BackendConfig.from_environment()
-    telephone = bridge.replace(telephone, tts_provider='android-phone',
+    telephone = replace(telephone, tts_provider='android-phone',
                                 tts_engine='silero',
                                 tts_url='http://127.0.0.1:30802/synthesize')
     server = worker.server_voice_config(telephone)
@@ -676,9 +677,9 @@ def test_the_incident_worker_environment_carries_the_module_path():
     assert "PYTHONPATH" in environment
     assert "PATH" in environment and "LANG" in environment
     # The worker is really created with this environment.
-    bridge_source = (ROOT / "src/universal_userio/voice/agentcall_realtime_bridge.py").read_text(
+    worker_source = (ROOT / "src/universal_userio/voice/agentcall_bridge/incident_cli.py").read_text(
         encoding="utf-8")
-    assert "environment=worker_environment(api_key)" in bridge_source
+    assert "environment=worker_environment(api_key)" in worker_source
 
 
 def test_every_mcp_server_of_the_worker_keeps_the_module_path():

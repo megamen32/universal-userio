@@ -84,10 +84,10 @@ class RTCTransport:
             raise RuntimeError('a voice transport is already active')
         self._matrix_transport_busy = True
         try:
-            try:
-                from .matrix_call_answer_worker import answer_incoming_call
-            except ImportError:  # pragma: no cover - the flat runtime layout
+            if __package__ == 'agentcall_bridge':  # Standalone voice payload.
                 from matrix_call_answer_worker import answer_incoming_call
+            else:
+                from ..matrix_call_answer_worker import answer_incoming_call
             receipt = await answer_incoming_call(
                 request, self.config, broker=self.event_broker,
                 writer=writer, control_reader=reader)
