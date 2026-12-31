@@ -51,6 +51,9 @@ mod ordinary_message_base_schema;
 // Unactivated fixed empty workspace policy base schema.
 #[allow(dead_code)]
 mod workspace_policy_base_schema;
+// Private fixed empty triage schema; no operation or activation.
+#[allow(dead_code)]
+mod workspace_triage_base_schema;
 // Private primary MCP stored list body, no authority or route activation.
 #[allow(dead_code)]
 mod mcp_channels_list;
