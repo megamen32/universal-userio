@@ -1,0 +1,170 @@
+[
+  {
+    "source": "matrix:fixture",
+    "message": {
+      "room_id": "!fixture:example.invalid",
+      "event_id": "$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 0.0,
+      "direction": "incoming"
+    },
+    "cursor_presence": "missing",
+    "fallback": 1000.25,
+    "expected": {
+      "source": "matrix:fixture",
+      "message_id": "!fixture:example.invalid:$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 1000.25,
+      "peer_id": "!fixture:example.invalid",
+      "conversation_kind": "unknown",
+      "direction": "incoming",
+      "reconciliation": true,
+      "route_id": "matrix-read-only",
+      "account_ref": "matrix:fixture"
+    }
+  },
+  {
+    "source": "matrix:fixture",
+    "message": {
+      "room_id": "!fixture:example.invalid",
+      "event_id": "$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 0.0,
+      "direction": "incoming"
+    },
+    "cursor_presence": "present-empty",
+    "fallback": 1000.5,
+    "expected": {
+      "source": "matrix:fixture",
+      "message_id": "!fixture:example.invalid:$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 1000.5,
+      "peer_id": "!fixture:example.invalid",
+      "conversation_kind": "unknown",
+      "direction": "incoming",
+      "reconciliation": false,
+      "route_id": "matrix-read-only",
+      "account_ref": "matrix:fixture"
+    }
+  },
+  {
+    "source": "matrix:fixture",
+    "message": {
+      "room_id": "!fixture:example.invalid",
+      "event_id": "$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 0.0,
+      "direction": "outgoing"
+    },
+    "cursor_presence": "present",
+    "fallback": 1001.0,
+    "expected": {
+      "source": "matrix:fixture",
+      "message_id": "!fixture:example.invalid:$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 1001.0,
+      "peer_id": "!fixture:example.invalid",
+      "conversation_kind": "unknown",
+      "direction": "outgoing",
+      "reconciliation": false,
+      "route_id": "matrix-read-only",
+      "account_ref": "matrix:fixture"
+    }
+  },
+  {
+    "source": "matrix:fixture",
+    "message": {
+      "room_id": "!fixture:example.invalid",
+      "event_id": "$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 123.5,
+      "direction": "outgoing"
+    },
+    "cursor_presence": "missing",
+    "fallback": null,
+    "expected": {
+      "source": "matrix:fixture",
+      "message_id": "!fixture:example.invalid:$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 123.5,
+      "peer_id": "!fixture:example.invalid",
+      "conversation_kind": "unknown",
+      "direction": "outgoing",
+      "reconciliation": true,
+      "route_id": "matrix-read-only",
+      "account_ref": "matrix:fixture"
+    }
+  },
+  {
+    "source": "matrix:fixture",
+    "message": {
+      "room_id": "!fixture:example.invalid",
+      "event_id": "$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 123.5,
+      "direction": "incoming"
+    },
+    "cursor_presence": "present-empty",
+    "fallback": null,
+    "expected": {
+      "source": "matrix:fixture",
+      "message_id": "!fixture:example.invalid:$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 123.5,
+      "peer_id": "!fixture:example.invalid",
+      "conversation_kind": "unknown",
+      "direction": "incoming",
+      "reconciliation": false,
+      "route_id": "matrix-read-only",
+      "account_ref": "matrix:fixture"
+    }
+  },
+  {
+    "source": "matrix:fixture",
+    "message": {
+      "room_id": "!fixture:example.invalid",
+      "event_id": "$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": -1.25,
+      "direction": "incoming"
+    },
+    "cursor_presence": "present",
+    "fallback": null,
+    "expected": {
+      "source": "matrix:fixture",
+      "message_id": "!fixture:example.invalid:$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": -1.25,
+      "peer_id": "!fixture:example.invalid",
+      "conversation_kind": "unknown",
+      "direction": "incoming",
+      "reconciliation": false,
+      "route_id": "matrix-read-only",
+      "account_ref": "matrix:fixture"
+    }
+  },
+  {
+    "source": "matrix:fixture",
+    "message": {
+      "room_id": "!fixture:example.invalid",
+      "event_id": "$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": -0.0,
+      "direction": "incoming"
+    },
+    "cursor_presence": "missing",
+    "fallback": 1002.0,
+    "expected": {
+      "source": "matrix:fixture",
+      "message_id": "!fixture:example.invalid:$fixture:event",
+      "sender": "@fixture:example.invalid",
+      "received_at": 1002.0,
+      "peer_id": "!fixture:example.invalid",
+      "conversation_kind": "unknown",
+      "direction": "incoming",
+      "reconciliation": true,
+      "route_id": "matrix-read-only",
+      "account_ref": "matrix:fixture"
+    }
+  }
+]

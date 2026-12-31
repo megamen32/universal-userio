@@ -75,6 +75,7 @@ mod draft_formatting;
 mod email_read_adapter;
 #[allow(dead_code)]
 mod matrix_adapter_core;
+mod matrix_connected_metadata;
 pub mod matrix_bound_gap;
 #[allow(dead_code)]
 mod whatsapp_read_adapter;
