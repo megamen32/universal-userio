@@ -242,7 +242,7 @@ fn apply_row(
     body_policy: BodyPolicy,
 ) -> Result<RowEffect, InboundWriteError> {
     use InboundWriteError::{Conflict, Readback, Scope, Unsupported};
-    if row.attachments_present {
+    if row.attachments_present && matches!(body_policy, BodyPolicy::RequireUnchanged) {
         return Err(Unsupported);
     }
     if matches!(account, SelectedIngressAccount::Gmail { .. }) && row.sender != row.peer_id {

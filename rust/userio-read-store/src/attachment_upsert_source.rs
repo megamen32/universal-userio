@@ -5,7 +5,7 @@ use crate::AdmittedOwner;
 // Exact legacy SQL source. The actual writer, normalized values and parent
 // receipt are missing; no accessor/executor is provided. REPLACE can delete
 // an existing row, so a replacement decision is withheld here.
-const UPSERT_ATTACHMENT: &str = "INSERT OR REPLACE INTO message_attachments
+pub(crate) const UPSERT_ATTACHMENT: &str = "INSERT OR REPLACE INTO message_attachments
     (user_id,source,message_id,idx,kind,content_type,filename,size,src,attachment_id,provider_ref,
      transcript,transcription_status,transcription_model,provider_media_id)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
@@ -107,7 +107,17 @@ pub(crate) fn prepare_attachment<'a>(
     scope: AttachmentScope<'a>,
     p: AttachmentDefaultLexemes<'a>,
 ) -> Result<PreparedAttachment<'a>, AttachmentFactsError> {
-    if scope.owner != owner.user_id()
+    prepare_attachment_for_owner(owner.user_id(), scope, p)
+}
+
+/// Pure legacy defaults for the selected writer's transaction-owned scope.
+/// This creates no attachment or owner authority.
+pub(crate) fn prepare_attachment_for_owner<'a>(
+    expected_owner_id: &str,
+    scope: AttachmentScope<'a>,
+    p: AttachmentDefaultLexemes<'a>,
+) -> Result<PreparedAttachment<'a>, AttachmentFactsError> {
+    if scope.owner != expected_owner_id
         || scope.source.is_empty()
         || scope.message_id.is_empty()
         || scope.conversation_id.is_empty()

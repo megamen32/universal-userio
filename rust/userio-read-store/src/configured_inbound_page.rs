@@ -1,8 +1,14 @@
 //! Complete ordinary text-only selected ingress page. Exact existing or
-//! first-contact conversations; attachment-bearing or stale MAX rows need
-//! their separate canonical provider effect and never advance this cursor.
+//! first-contact conversations and exact ordinary MAX attachment metadata;
+//! enriched/unsupported attachment branches refuse before cursor.
 use super::*;
 use std::collections::BTreeMap;
+#[path = "configured_inbound_attachment.rs"]
+mod attachments;
+pub(in crate::configured_owner_principal) use attachments::MaxIngressAttachment;
+use attachments::{
+    apply_attachment_page, prepare_attachment_page, verify_attachment_page, AttachmentState,
+};
 #[path = "configured_inbound_cursor.rs"]
 mod cursor;
 #[path = "configured_inbound_workspace.rs"]
@@ -19,6 +25,7 @@ pub(in crate::configured_owner_principal) struct CompleteTextIngressRow<'a> {
     pub(in crate::configured_owner_principal) sender_name: &'a str,
     pub(in crate::configured_owner_principal) conversation_title: &'a str,
     pub(in crate::configured_owner_principal) conversation_kind: &'a str,
+    pub(in crate::configured_owner_principal) attachments: &'a [MaxIngressAttachment<'a>],
 }
 /// Retain the exact selected identities and the same Connection address.
 /// Addresses are compared only, never dereferenced or used as authority.
@@ -175,17 +182,9 @@ impl DurableTextPageReceipt {
         )
     }
 }
-fn attachment_count(
-    db: &Connection,
-    owner: &str,
-    source: &str,
-    id: &str,
-) -> Result<i64, InboundWriteError> {
-    Ok(db.query_row("SELECT COUNT(*) FROM main.message_attachments WHERE user_id=?1 COLLATE BINARY AND source=?2 COLLATE BINARY AND message_id=?3 COLLATE BINARY",params![owner,source,id],|r|r.get(0))?)
-}
 struct PageEvidence {
     rows: StagedMessageRows,
-    messages: Vec<(String, String, MessageState, i64)>,
+    messages: Vec<(String, String, MessageState, Vec<AttachmentState>)>,
     conversations: BTreeMap<String, workspace::ConversationState>,
     events: Vec<(String, Option<workspace::EventState>)>,
     contacts: BTreeMap<String, Option<workspace::ContactState>>,
@@ -205,10 +204,10 @@ impl PageEvidence {
         for (id, peer, state, attachments) in &self.messages {
             if message(db, owner, source, id)?.as_ref() != Some(state)
                 || conversation(db, owner, account, peer)? != state.conversation
-                || attachment_count(db, owner, source, id)? != *attachments
             {
                 return Err(Readback);
             }
+            verify_attachment_page(db, owner, source, id, attachments)?;
         }
         for (cid, state) in &self.conversations {
             if &conversation_state(db, owner, cid)? != state {
@@ -254,19 +253,13 @@ fn stage_complete_text_rows(
         if !ids.insert(msg.message_id) {
             return Err(Conflict);
         }
-        if msg.attachments_present {
-            return Err(Unsupported);
-        }
-        let prior_attachments = attachment_count(db, owner, source, msg.message_id)?;
-        if matches!(account, SelectedIngressAccount::Max { .. }) && prior_attachments != 0 {
-            return Err(Unsupported);
-        }
         let now = clock()?;
         if !now.is_finite() {
             return Err(Scope);
         }
         let cid = ensure_first_contact(db, owner, account, msg, row.conversation_kind, now)?;
         let before = conversation_state(db, owner, &cid)?;
+        let attachment_plan = prepare_attachment_page(db, owner, account, &cid, row)?;
         let inserted_before = receipt.inserted;
         let outcome = apply_row(
             db,
@@ -298,6 +291,8 @@ fn stage_complete_text_rows(
             )?;
             contacts.insert(contact_sender, contact);
         }
+        let persisted_attachments =
+            apply_attachment_page(db, owner, account, &cid, msg.message_id, attachment_plan)?;
         let next = apply_conversation(
             db,
             owner,
@@ -313,7 +308,7 @@ fn stage_complete_text_rows(
             msg.message_id.to_owned(),
             msg.peer_id.to_owned(),
             outcome.state,
-            prior_attachments,
+            persisted_attachments,
         ));
     }
     let evidence = PageEvidence {

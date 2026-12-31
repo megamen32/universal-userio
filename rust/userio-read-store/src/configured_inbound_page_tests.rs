@@ -2,7 +2,7 @@ use super::*;
 use rusqlite::Connection;
 fn fixture() -> Connection {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,enabled INTEGER,can_read INTEGER,credential_ref TEXT,PRIMARY KEY(user_id,id));INSERT INTO provider_accounts VALUES('owner','max:10','max',1,1,'connector:fixture');CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,conversation_key TEXT,sender TEXT,updated_at REAL,route_id TEXT,identity_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,id));INSERT INTO conversations VALUES('owner','c','max','max:10','20','direct','max:max:10:20','old',1,'route','identity','approve');CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,sender_is_bot INTEGER,edited_at REAL,provider_read INTEGER,outbox_receipt TEXT,provider_reply_to TEXT,provider_thread_id TEXT,deleted_at REAL,seen_at REAL,PRIMARY KEY(user_id,source,message_id));CREATE TABLE conversation_summaries(user_id TEXT,conversation_id TEXT,through_message_rowid INTEGER);CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,eligible INTEGER,reconciled INTEGER,queued_at REAL,UNIQUE(user_id,source,message_id));CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,PRIMARY KEY(user_id,conversation_kind));CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,PRIMARY KEY(user_id,old_id));CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER);CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));CREATE TABLE identities(user_id TEXT,source TEXT,external_id TEXT,identity_id TEXT,PRIMARY KEY(user_id,source,external_id));CREATE TABLE reply_rules(user_id TEXT,identity_id TEXT,source TEXT,route_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,identity_id,source));CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id TEXT,PRIMARY KEY(user_id,address));INSERT INTO user_preferences VALUES('owner','max-personal:max:10:20','1',1);").unwrap();
+    db.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,enabled INTEGER,can_read INTEGER,credential_ref TEXT,PRIMARY KEY(user_id,id));INSERT INTO provider_accounts VALUES('owner','max:10','max',1,1,'connector:fixture');CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,conversation_key TEXT,sender TEXT,updated_at REAL,route_id TEXT,identity_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,id));INSERT INTO conversations VALUES('owner','c','max','max:10','20','direct','max:max:10:20','old',1,'route','identity','approve');CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,sender_is_bot INTEGER,edited_at REAL,provider_read INTEGER,outbox_receipt TEXT,provider_reply_to TEXT,provider_thread_id TEXT,deleted_at REAL,seen_at REAL,PRIMARY KEY(user_id,source,message_id));CREATE TABLE conversation_summaries(user_id TEXT,conversation_id TEXT,through_message_rowid INTEGER);CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,eligible INTEGER,reconciled INTEGER,queued_at REAL,UNIQUE(user_id,source,message_id));CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,PRIMARY KEY(user_id,conversation_kind));CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,PRIMARY KEY(user_id,old_id));CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER,kind TEXT NOT NULL,content_type TEXT NOT NULL,filename TEXT NOT NULL,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,PRIMARY KEY(user_id,source,message_id,idx));CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));CREATE TABLE identities(user_id TEXT,source TEXT,external_id TEXT,identity_id TEXT,PRIMARY KEY(user_id,source,external_id));CREATE TABLE reply_rules(user_id TEXT,identity_id TEXT,source TEXT,route_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,identity_id,source));CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id TEXT,PRIMARY KEY(user_id,address));INSERT INTO user_preferences VALUES('owner','max-personal:max:10:20','1',1);").unwrap();
     db
 }
 fn row<'a>(id: &'a str, reconciliation: bool) -> CompleteTextIngressRow<'a> {
@@ -25,6 +25,7 @@ fn row<'a>(id: &'a str, reconciliation: bool) -> CompleteTextIngressRow<'a> {
         sender_name: "",
         conversation_title: "",
         conversation_kind: "direct",
+        attachments: &[],
     }
 }
 fn account() -> SelectedIngressAccount<'static> {
@@ -94,7 +95,7 @@ fn actual_complete_text_workspace_and_cursor_atomic_rollback() {
 fn actual_complete_text_refuses_attachment_and_stale_cursor_without_advancement() {
     let mut db = fixture();
     db.execute(
-        "INSERT INTO message_attachments VALUES('owner','max','max:10|20:30',0)",
+        "INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,transcript) VALUES('owner','max','max:10|20:30',0,'voice','audio/ogg','old.ogg','enriched')",
         [],
     )
     .unwrap();
@@ -294,4 +295,91 @@ fn actual_page_evidence_after_commit_detects_workspace_and_cursor_tamper() {
     )
     .unwrap();
     assert!(cursor::verify_cursor_readback(&db, "owner", &readback).is_err());
+}
+
+#[test]
+fn actual_max_attachment_metadata_replace_replay_and_stale_delete() {
+    let mut db = fixture();
+    let tx = db.transaction().unwrap();
+    let first = [
+        MaxIngressAttachment {
+            kind: "photo",
+            content_type: None,
+            filename: None,
+            size: Some(42),
+            src: None,
+            attachment_id: Some("7"),
+        },
+        MaxIngressAttachment {
+            kind: "file",
+            content_type: Some("text/plain"),
+            filename: Some("a.txt"),
+            size: None,
+            src: None,
+            attachment_id: Some("8"),
+        },
+    ];
+    let mut message = row("max:10|20:30", true);
+    message.message.attachments_present = true;
+    message.attachments = &first;
+    stage_complete_text_rows(&tx, "owner", account(), &[message], &mut || Ok(10.0)).unwrap();
+    let observed: (i64, String, String, String) = tx
+        .query_row(
+            "SELECT rowid,filename,content_type,provider_ref FROM message_attachments WHERE idx=0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (&observed.1, &observed.2, &observed.3),
+        (
+            &"attachment-0".to_owned(),
+            &"application/octet-stream".to_owned(),
+            &"{'chat_id': '20', 'message_id': '30'}".to_owned()
+        )
+    );
+    let mut replay = row("max:10|20:30", true);
+    replay.message.attachments_present = true;
+    replay.attachments = &first;
+    stage_complete_text_rows(&tx, "owner", account(), &[replay], &mut || Ok(20.0)).unwrap();
+    assert_eq!(
+        tx.query_row(
+            "SELECT rowid FROM message_attachments WHERE idx=0",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        observed.0
+    );
+    let next = [MaxIngressAttachment {
+        kind: "photo",
+        content_type: Some("image/jpeg"),
+        filename: Some("new.jpg"),
+        size: Some(42),
+        src: None,
+        attachment_id: Some("7"),
+    }];
+    let mut change = row("max:10|20:30", true);
+    change.message.attachments_present = true;
+    change.attachments = &next;
+    stage_complete_text_rows(&tx, "owner", account(), &[change], &mut || Ok(30.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT filename FROM message_attachments", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "new.jpg"
+    );
+    assert_eq!(
+        tx.query_row("SELECT COUNT(*) FROM message_attachments", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM message_attachments", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
