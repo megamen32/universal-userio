@@ -19,6 +19,7 @@ import re
 import selectors
 import shutil
 import signal
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -76,12 +77,14 @@ def native_child(tracer_pid, binary):
     return pid
 
 
-def request(port, method, path, status, expected, *, host=None):
+def request(port, method, path, status, expected, *, host=None, authorization=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     try:
         headers = {"Connection": "close", "Accept": "application/json"}
         if host is not None:
             headers["Host"] = host
+        if authorization is not None:
+            headers["Authorization"] = authorization
         connection.request(method, path, headers=headers)
         response = connection.getresponse()
         require(response.status == status, f"{method} {path}: expected HTTP {status}, got {response.status}")
@@ -110,7 +113,44 @@ def verify_exec_trace(trace_path, binary):
     require(expected in execs[0] and re.search(r"= 0\s*$", execs[0]), "trace does not prove exact native service execve")
 
 
-def smoke(binary):
+def configured_fixture(scratch):
+    """Use exactly the existing synthetic schema; no deployed files or tokens."""
+    database = scratch / "configured.sqlite"
+    schema_path = Path(__file__).resolve().parents[1] / "rust/userio-read-store/tests/fixtures/core_read_schema.json"
+    with sqlite3.connect(database) as db:
+        for table in json.loads(schema_path.read_text()):
+            db.executescript(table["ddl"])
+        db.executescript("""
+        CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+        CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
+            revoked_at REAL, kind TEXT NOT NULL, token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+        CREATE TABLE oauth_sessions(session_hash BLOB PRIMARY KEY,user_id TEXT NOT NULL,expires_at REAL NOT NULL);
+        INSERT INTO users VALUES('fictional-configured-owner','fictional-owner','owner'),
+                                ('fictional-other-owner','fictional-other','owner');
+        INSERT INTO settings VALUES('service_owner_user_id','fictional-configured-owner');
+        INSERT INTO user_preferences VALUES
+            ('fictional-configured-owner','auto_read','false',0),
+            ('fictional-configured-owner','capability:read','0',0),
+            ('fictional-other-owner','auto_read','true',0);
+        """)
+    database.chmod(0o600)
+    return database
+
+
+def configured_requests(port):
+    auth = "Bearer fictional-native-raw"
+    route = "/v1/connection-principal"
+    request(port, "GET", route, 200,
+            {"user_id": "fictional-configured-owner", "username": "fictional-owner", "can_manage": False},
+            authorization=auth)
+    request(port, "GET", "/v1/preferences/reading", 200, {"auto_read": False}, authorization=auth)
+    for wrong in (None, "Bearer fictional-wrong"):
+        request(port, "GET", route, 503, {"error": "read service unavailable"}, authorization=wrong)
+    request(port, "POST", route, 403, {"error": "forbidden"}, authorization=auth)
+
+
+def smoke(binary, configured=False):
     binary = binary.resolve(strict=True)
     require(binary.is_file() and os.access(binary, os.X_OK), "expected actual compiled executable")
     with binary.open("rb") as stream:
@@ -124,9 +164,20 @@ def smoke(binary):
         empty_path = scratch / "empty-path"
         empty_path.mkdir()
         env = {"PATH": str(empty_path), "HOME": str(scratch), "LANG": "C", "LC_ALL": "C"}
+        args = ["--port", "0"]
+        if configured:
+            database = configured_fixture(scratch)
+            before = database.read_bytes()
+            args = ["--configured-metadata", *args]
+            # Missing auth must fail closed even with a valid selected fixture.
+            missing_auth = subprocess.run([str(binary), *args], cwd=scratch,
+                env={**env, "USERIO_DB_PATH": str(database)}, capture_output=True, timeout=5)
+            require(missing_auth.returncode != 0 and not LISTEN.search(missing_auth.stdout),
+                    "configured mode accepted missing authentication selection")
+            env.update(USERIO_DB_PATH=str(database), USERIO_API_TOKEN="fictional-native-raw", USERIO_INBOUND_CONNECTORS="[]")
         with stderr.open("wb") as errors:
             process = subprocess.Popen(
-                [tracer, "-f", "-qq", "-s", "4096", "-e", "trace=execve,execveat", "-o", str(trace), str(binary), "--port", "0"],
+                [tracer, "-f", "-qq", "-s", "4096", "-e", "trace=execve,execveat", "-o", str(trace), str(binary), *args],
                 cwd=scratch, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=errors, start_new_session=True,
             )
@@ -138,13 +189,16 @@ def smoke(binary):
                 pid = native_child(process.pid, binary)
                 health = request(port, "GET", "/healthz", 200, {"status": "ok", "service": "userio-native-server"})
                 readiness = request(port, "GET", "/readyz", 503, {"status": "unavailable", "error": "dependencies_unavailable"})
-                request(port, "GET", "/v1/conversations", 404, {"error": "route_not_available"})
-                request(port, "GET", "/mcp", 404, {"error": "route_not_available"})
-                request(port, "POST", "/healthz", 405, {"error": "method_not_allowed"})
-                request(port, "POST", "/readyz", 405, {"error": "method_not_allowed"})
-                request(port, "POST", "/v1/accounts", 405, {"error": "method_not_allowed"})
-                # Still connected only to loopback; verify the exact host gate.
-                request(port, "GET", "/healthz", 400, {"error": "local_request_required"}, host="other.invalid")
+                if configured:
+                    configured_requests(port)
+                else:
+                    request(port, "GET", "/v1/conversations", 404, {"error": "route_not_available"})
+                    request(port, "GET", "/mcp", 404, {"error": "route_not_available"})
+                    request(port, "POST", "/healthz", 405, {"error": "method_not_allowed"})
+                    request(port, "POST", "/readyz", 405, {"error": "method_not_allowed"})
+                    request(port, "POST", "/v1/accounts", 405, {"error": "method_not_allowed"})
+                    # Still connected only to loopback; verify the exact host gate.
+                    request(port, "GET", "/healthz", 400, {"error": "local_request_required"}, host="other.invalid")
                 require(native_child(process.pid, binary) == pid, "native process changed during HTTP checks")
             finally:
                 if pid is not None and process.poll() is None:
@@ -163,6 +217,8 @@ def smoke(binary):
             require(requested_stop and not forced_stop and process.returncode == 0,
                     "native listener did not exit cleanly after SIGTERM")
         verify_exec_trace(trace, binary)
+        if configured:
+            require(database.read_bytes() == before, "configured read process mutated fixture")
     digest = hashlib.sha256()
     with binary.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -171,15 +227,18 @@ def smoke(binary):
         "binary_sha256": digest.hexdigest(),
         "process_native_elf": True, "execve_count": 1, "libpython_mapped": False,
         "health": health, "readiness": readiness,
-        "protected_routes_not_activated": True, "graceful_sigterm": True,
-        "userio_data_read_parity": "pending: no admitted fixture-backed data route in this transport slice",
+        "protected_routes_not_activated": not configured, "graceful_sigterm": True,
+        "userio_data_read_parity": ("configured synthetic owner metadata read/refusal passed; full parity pending" if configured
+            else "pending: no admitted fixture-backed data route in this transport slice"),
     }, sort_keys=True))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    smoke(parser.parse_args().binary)
+    parser.add_argument("--configured", action="store_true", help="exercise explicit fixture-owned configured transport")
+    args = parser.parse_args()
+    smoke(args.binary, args.configured)
 
 
 if __name__ == "__main__":
