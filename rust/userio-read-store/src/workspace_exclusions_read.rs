@@ -25,6 +25,18 @@ impl ReadStore {
     ) -> Result<Value, WorkspacePolicyReadError> {
         require_verified_read(read)?;
         let snapshot = self.connection.unchecked_transaction()?;
+        let body = Self::workspace_exclusions_list_in_snapshot(owner, read, &snapshot)?;
+        snapshot.commit()?;
+        Ok(body)
+    }
+
+    /// The caller retains the actual read admission and same-store snapshot.
+    pub(crate) fn workspace_exclusions_list_in_snapshot(
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, WorkspacePolicyReadError> {
+        require_verified_read(read)?;
         let rows: Vec<ExclusionRow> = {
             let mut statement = snapshot.prepare(include_str!("workspace_exclusions_read.sql"))?;
             let rows = statement.query_map([owner.user_id()], |r| {
@@ -49,7 +61,6 @@ impl ReadStore {
             exclusions.push(json!({"conversation_id":row.conversation_id,"source":row.source,
                 "chat_name":row.chat_name,"reason":row.reason,"created_at":row.created_at,"updated_at":row.updated_at}));
         }
-        snapshot.commit()?;
         Ok(json!({"ok":true,"exclusions":exclusions}))
     }
 }

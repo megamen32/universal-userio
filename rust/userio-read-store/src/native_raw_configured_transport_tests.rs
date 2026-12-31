@@ -961,3 +961,73 @@ fn raw_workspace_events_retains_owner_cursor_and_read_permission() {
     assert_eq!(other.serve_received(req).unwrap().status, 403);
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn actual_primary_exclusions_list_same_owner_orphans_and_refusal() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+          ('fictional-other-owner','same','own','route','telegram','Own chat',1,'telegram:10','peer1'),
+          ('fictional-configured-owner','same','foreign','route','telegram','Foreign same id',999,'telegram:10','peer2'),
+          ('fictional-configured-owner','orphan','foreign-orphan','route','telegram','Foreign orphan',999,'telegram:10','peer3');
+         INSERT INTO workspace_exclusions(user_id,conversation_id,source,reason,created_at,updated_at) VALUES
+          ('fictional-other-owner','same','telegram','Own reason',1,5),
+          ('fictional-other-owner','orphan','sms','Own orphan',2,9),
+          ('fictional-configured-owner','same','telegram','Foreign reason',1,99);"
+    ).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |arguments: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.workspace.exclusions.list","arguments":arguments}})
+    };
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"user_id":"fictional-configured-owner"})),
+        true,
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body["result"]["structuredContent"],
+        json!({"ok":true,"exclusions":[
+        {"conversation_id":"orphan","source":"sms","chat_name":null,"reason":"Own orphan","created_at":2.0,"updated_at":9.0},
+        {"conversation_id":"same","source":"telegram","chat_name":"Own chat","reason":"Own reason","created_at":1.0,"updated_at":5.0}
+    ],"warnings":["field user_id is unknown and was ignored; known: "]})
+    );
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &call(json!({})),
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"],
+        json!({"ok":false,"error":"read_capability_disabled"})
+    );
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &call(json!({})), false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE workspace_exclusions RENAME TO old_workspace_exclusions;
+        CREATE TABLE workspace_exclusions(user_id TEXT COLLATE NOCASE NOT NULL,conversation_id TEXT NOT NULL,source TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',created_at REAL NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,conversation_id));").unwrap();
+    drop(db);
+    let modified = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call(json!({})), true);
+    assert_eq!(reply.status, 503);
+    assert!(reply.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), modified);
+}

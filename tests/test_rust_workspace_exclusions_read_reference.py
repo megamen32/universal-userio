@@ -43,3 +43,11 @@ def test_existing_read_gate_and_no_mutation():
     assert "require_verified_read(read)?" in source and "unchecked_transaction()" in source
     assert "Option<String>" in source and "owner.user_id()" in source
     assert all(x not in source for x in ("execute(", "execute_batch(", "from_admission(", "OpenFlags::"))
+
+def test_native_primary_transport_dispatches_exact_existing_exclusion_read():
+    surface=(ROOT/"src/universal_userio/mcp_surface.py").read_text()
+    assert '"userio.workspace.exclusions.list": "read"' in surface
+    assert '"exclusions": self._store.workspace_exclusions(user_id=user_id)' in surface
+    source=(RUST/"src/primary_mcp_admission.rs").read_text()
+    assert 'Some("userio.workspace.exclusions.list")' in source
+    assert "workspace_exclusions_list_in_snapshot(" in source

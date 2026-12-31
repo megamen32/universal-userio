@@ -36,6 +36,7 @@ const MODERN: &str = "2026-07-28";
 enum PrimaryReadTool {
     Triage,
     StoredChannelsList,
+    WorkspaceExclusionsList,
 }
 
 impl PrimaryReadTool {
@@ -43,6 +44,7 @@ impl PrimaryReadTool {
         match request.pointer("/params/name").and_then(Value::as_str) {
             Some("userio.workspace.triage.get") => Ok(Self::Triage),
             Some("userio.channels.list") => Ok(Self::StoredChannelsList),
+            Some("userio.workspace.exclusions.list") => Ok(Self::WorkspaceExclusionsList),
             _ => Err(forbidden()),
         }
     }
@@ -51,6 +53,7 @@ impl PrimaryReadTool {
         match self {
             Self::Triage => "userio.workspace.triage.get",
             Self::StoredChannelsList => "userio.channels.list",
+            Self::WorkspaceExclusionsList => "userio.workspace.exclusions.list",
         }
     }
 
@@ -59,7 +62,7 @@ impl PrimaryReadTool {
     // choose an owner or widen the selected stored adapter scope.
     fn known_arguments(self) -> &'static str {
         match self {
-            Self::Triage => "",
+            Self::Triage | Self::WorkspaceExclusionsList => "",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -238,6 +241,24 @@ fn read_primary_body(
                         )
                         .map_err(|_| unavailable())?;
                     json!({"ok":true,"settings":settings})
+                }
+                PrimaryReadTool::WorkspaceExclusionsList => {
+                    // The exclusion and optional chat name join require the
+                    // same exact owner collation and keys as the core schema.
+                    if !store
+                        .inspect_core_read_schema()
+                        .map_err(|_| unavailable())?
+                        .issues()
+                        .is_empty()
+                    {
+                        return Err(unavailable());
+                    }
+                    ReadStore::workspace_exclusions_list_in_snapshot(
+                        &owner,
+                        ReadCapabilityFact::Enabled,
+                        &snapshot,
+                    )
+                    .map_err(|_| unavailable())?
                 }
                 PrimaryReadTool::StoredChannelsList => {
                     // Exact legacy primary plain-list selection, not the
