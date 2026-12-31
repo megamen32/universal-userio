@@ -33,12 +33,15 @@ LINK_TOOLS = {op if op.startswith('userio.') else 'userio.messenger.' + op for o
 
 
 def connected(store, principal):
+    """`(shadow user, account)` of every account this key got: by a person's link or by the broker."""
     token = getattr(principal, 'token_id', None)
     if not token or principal.messenger_accounts is None or principal.read_only:
         return []
+    from .assigned_accounts import connected as assigned
     with store._lock:
-        return store._connection.execute(
+        rows = store._connection.execute(
             "SELECT id,account FROM account_links WHERE token=? AND state='connected'", (token,)).fetchall()
+    return [('link_' + row['id'], row['account']) for row in rows] + assigned(store, token)
 
 
 def linked_principal(store, principal, operation, args):
@@ -55,8 +58,7 @@ def linked_principal(store, principal, operation, args):
         table, value = 'conversations', args.get('conversation_id')
     if not isinstance(value, str):
         return principal
-    for row in connected(store, principal):
-        profile, ref = 'link_' + row['id'], row['account']
+    for profile, ref in connected(store, principal):
         if table:
             with store._lock:
                 if not store._table_exists(table) or not store._connection.execute(
@@ -72,8 +74,8 @@ def linked_principal(store, principal, operation, args):
 
 def scoped_accounts(store, principal):
     accounts = [a for a in store.accounts(user_id=principal.user_id) if a['id'] in principal.messenger_accounts]
-    for row in connected(store, principal):
-        accounts.extend(a for a in store.accounts(user_id='link_' + row['id']) if a['id'] == row['account'])
+    for profile, ref in connected(store, principal):
+        accounts.extend(a for a in store.accounts(user_id=profile) if a['id'] == ref)
     return {'ok': True, 'accounts': [{k: v for k, v in a.items() if k != 'credential_ref'} for a in accounts]}
 
 

@@ -1,18 +1,8 @@
 use anyhow::{bail, Context, Result};
 use reqwest::blocking::Client;
-use serde::Deserialize;
+use serde_json::Value as V;
 
 use crate::settings::BrokerSettings;
-
-#[derive(Debug, Deserialize)]
-struct Account {
-    id: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct AccountPage {
-    accounts: Vec<Account>,
-}
 
 pub(super) fn read(client: &Client, settings: &BrokerSettings) -> Result<Vec<String>> {
     let url = format!(
@@ -28,8 +18,21 @@ pub(super) fn read(client: &Client, settings: &BrokerSettings) -> Result<Vec<Str
     if !response.status().is_success() {
         bail!("broker accounts returned {}", response.status());
     }
-    let page: AccountPage = response.json().context("broker accounts response")?;
-    Ok(page.accounts.into_iter().map(|account| account.id).collect())
+    let page: V = response.json().context("broker accounts response")?;
+    // The broker answers a bare array; a page under `accounts` is taken too.
+    let rows = page
+        .as_array()
+        .or_else(|| page["accounts"].as_array())
+        .context("broker accounts response")?;
+    rows.iter()
+        .map(|row| {
+            row["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .context("account id")
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -72,6 +75,13 @@ mod tests {
     fn empty_page_is_an_empty_list() {
         let (settings, server) = broker_response("200 OK", r#"{"accounts":[]}"#);
         assert!(read(&Client::new(), &settings).unwrap().is_empty());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn the_brokers_bare_array_is_listed_too() {
+        let (settings, server) = broker_response("200 OK", r#"[{"id":"one"},{"id":"two"}]"#);
+        assert_eq!(read(&Client::new(), &settings).unwrap(), ["one", "two"]);
         server.join().unwrap();
     }
 }

@@ -21,11 +21,11 @@ const REQUESTS: usize = 256;
 /// One stuck account must not take every request thread.
 const REQUESTS_PER_LINK: usize = 16;
 
-struct Running {
-    app: Arc<AccountApp>,
-    reader: JoinHandle<()>,
-    failing: Arc<AtomicBool>,
-    calls: Arc<AtomicUsize>,
+pub(super) struct Running {
+    pub(super) app: Arc<AccountApp>,
+    pub(super) reader: JoinHandle<()>,
+    pub(super) failing: Arc<AtomicBool>,
+    pub(super) calls: Arc<AtomicUsize>,
 }
 
 pub(super) struct Links {
@@ -51,10 +51,10 @@ pub(super) fn is_id(id: &str) -> bool {
 }
 
 /// Takes a place for as long as it lives, if there is one.
-struct Place(Arc<AtomicUsize>);
+pub(super) struct Place(Arc<AtomicUsize>);
 
 impl Place {
-    fn take(count: &Arc<AtomicUsize>, most: usize) -> Option<Self> {
+    pub(super) fn take(count: &Arc<AtomicUsize>, most: usize) -> Option<Self> {
         let place = Self(count.clone());
         (count.fetch_add(1, SeqCst) < most).then_some(place)
     }
@@ -68,7 +68,7 @@ impl Drop for Place {
 
 impl AccountApp {
     /// The grant goes back at once, so that the host can let the account go.
-    fn stop(&self) {
+    pub(super) fn stop(&self) {
         self.stopped.store(true, SeqCst);
         let grant = std::mem::take(&mut *self.grant.lock().unwrap());
         if let Some(handle) = grant["account_handle"].as_str() {
@@ -78,7 +78,8 @@ impl AccountApp {
     }
 }
 
-fn read(app: &AccountApp, link: &str, failing: &AtomicBool) {
+/// Reads the account's events until it is stopped; `name` is what the log calls it.
+pub(super) fn read(app: &AccountApp, name: &str, failing: &AtomicBool) {
     let mut pause = 1;
     while !app.stopped.load(SeqCst) {
         let failed = app.poll().is_err();
@@ -86,7 +87,7 @@ fn read(app: &AccountApp, link: &str, failing: &AtomicBool) {
         if !failed {
             pause = 1;
         } else if !app.stopped.load(SeqCst) {
-            eprintln!("link {link}: stream paused; cursor retained");
+            eprintln!("{name}: stream paused; cursor retained");
             thread::sleep(Duration::from_secs(pause));
             pause = (pause * 2).min(30);
         }
@@ -141,7 +142,7 @@ impl Links {
             stopped: AtomicBool::new(false),
         });
         let failing = Arc::new(AtomicBool::new(false));
-        let (reads, flag, name) = (app.clone(), failing.clone(), link.to_owned());
+        let (reads, flag, name) = (app.clone(), failing.clone(), format!("link {link}"));
         let reader = thread::Builder::new().spawn(move || read(&reads, &name, &flag))?;
         Ok(Running {
             app,
