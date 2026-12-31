@@ -331,3 +331,25 @@ fn actual_dispatch_keeps_primary_head_and_body_or_old_bodyless_metadata() {
         assert!(receive_dispatch_raw(&mut stream).is_err());
     }
 }
+
+#[test]
+fn actual_rest_workspace_claim_pending_body_and_finite_paths() {
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"worker_id":"worker"}"#;
+    for (path,route) in [("/v1/workspace/claims",WorkspaceClaimRoute::Claim),("/v1/workspace/claims/7/renew",WorkspaceClaimRoute::Renew(7)),("/v1/workspace/claims/7/complete",WorkspaceClaimRoute::Complete(7)),("/v1/workspace/claims/7/fail",WorkspaceClaimRoute::Fail(7))] {
+        let mut client=TcpStream::connect(address).unwrap();
+        write!(client,"POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+        let (mut stream,_)=listener.accept().unwrap();
+        let RawDispatch::WorkspaceClaim(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("rest body lost")};
+        assert_eq!(workspace_claim_route(pending.head().raw_target()),Some(route));
+        client.write_all(body).unwrap();
+        assert_eq!(pending.read_body().unwrap().body(),body);
+    }
+    for path in ["/v1/workspace/claims/0/renew","/v1/workspace/claims/01/fail","/v1/workspace/claims/7/other","/v1/workspace/claims?x=1","/v1/workspace/claims/7%2Frenew"] {
+        assert_eq!(workspace_claim_route(path),None);
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::WorkspaceClaim).is_err());
+    }
+}

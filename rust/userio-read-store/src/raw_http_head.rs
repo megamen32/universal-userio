@@ -36,6 +36,7 @@ enum BodyPolicy {
     PrimaryMcp,
     PasswordLogin,
     WebSessionLogin,
+    WorkspaceClaim,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -158,6 +159,7 @@ fn parse_head_for(
             BodyPolicy::PrimaryMcp if method!="POST" || target!="/mcp" => return Err(UnsupportedRoute),
             BodyPolicy::PasswordLogin if method!="POST" || target!="/auth/login" => return Err(UnsupportedRoute),
             BodyPolicy::WebSessionLogin if method!="POST" || target!="/auth/session" => return Err(UnsupportedRoute),
+            BodyPolicy::WorkspaceClaim if method!="POST" || workspace_claim_route(target).is_none() => return Err(UnsupportedRoute),
             _=>{},
         }
         let mut header_spans = Vec::with_capacity(parsed.headers.len());
@@ -202,7 +204,7 @@ fn parse_head_for(
                 }
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
@@ -241,7 +243,7 @@ fn parse_head_for(
         let body_len = match (policy, body_len) {
             (BodyPolicy::Empty, None) => 0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -470,11 +472,33 @@ impl PendingPrimaryMcp<'_> {
 /// request line can select the distinct bounded primary body policy; the
 /// full raw parser still independently validates path, method and headers.
 /// This is parser selection, never principal/permission admission.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub(in super::super) enum WorkspaceClaimRoute { Claim, Renew(i64), Complete(i64), Fail(i64) }
+pub(in super::super) fn workspace_claim_route(target:&str)->Option<WorkspaceClaimRoute>{
+    if target=="/v1/workspace/claims"{return Some(WorkspaceClaimRoute::Claim);}
+    let (seq,action)=target.strip_prefix("/v1/workspace/claims/")?.split_once('/')?;
+    let parsed=seq.parse::<i64>().ok().filter(|v|*v>0&&v.to_string()==seq)?;
+    match action{
+        "renew"=>Some(WorkspaceClaimRoute::Renew(parsed)),
+        "complete"=>Some(WorkspaceClaimRoute::Complete(parsed)),
+        "fail"=>Some(WorkspaceClaimRoute::Fail(parsed)),
+        _=>None,
+    }
+}
+fn workspace_claim_request_line(head:&[u8])->bool{
+    let Ok(text)=std::str::from_utf8(head) else{return false};
+    let Some(line)=text.split("\r\n").next() else{return false};
+    let mut parts=line.split(' ');
+    matches!((parts.next(),parts.next(),parts.next(),parts.next()),
+        (Some("POST"),Some(path),Some("HTTP/1.0"|"HTTP/1.1"),None) if workspace_claim_route(path).is_some())
+}
+
 pub(super) enum RawDispatch<'s> {
     Metadata(RawRequestHead),
     Primary(PendingPrimaryMcp<'s>),
     PasswordLogin(PendingPrimaryMcp<'s>),
     WebSessionLogin(PendingPrimaryMcp<'s>),
+    WorkspaceClaim(PendingPrimaryMcp<'s>),
 }
 
 pub(super) fn receive_dispatch_raw(
@@ -503,6 +527,10 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::WebSessionLogin)?;
         if Instant::now() >= deadline { return Err(RawHeadError::Deadline); }
         Ok(RawDispatch::WebSessionLogin(PendingPrimaryMcp {stream,deadline,pending}))
+    } else if workspace_claim_request_line(&head) {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::WorkspaceClaim)?;
+        if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
+        Ok(RawDispatch::WorkspaceClaim(PendingPrimaryMcp{stream,deadline,pending}))
     } else {
         let bytes = bodyless_head(head, prefix)?;
         if Instant::now() >= deadline {
