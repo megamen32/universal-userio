@@ -94,24 +94,31 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn python_trim(value: &str) -> &str {
-    value.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}'))
+pub(crate) fn python_whitespace(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}')
+}
+
+pub(crate) fn python_trim(value: &str) -> &str {
+    value.trim_matches(python_whitespace)
 }
 
 /// Preserve ordinary Python str(value or default). Arbitrary object repr and
 /// floating-point textual reference coercions are not typed provider IDs;
 /// refuse unsupported forms rather than invent a different stable reference.
-fn text(value: Option<&Value>, default: &str) -> Result<String, DecodeError> {
+pub(crate) fn raw_scalar_text(value: Option<&Value>, default: &str) -> Result<String, DecodeError> {
     let Some(value) = value.filter(|v| truthy(v)) else {
         return Ok(default.to_owned());
     };
-    let text = match value {
-        Value::String(v) => v.clone(),
-        Value::Bool(true) => "True".to_owned(),
-        Value::Number(v) if v.is_i64() || v.is_u64() => v.to_string(),
-        _ => return Err(DecodeError::UnsupportedMetadataValue),
-    };
-    Ok(python_trim(&text).to_owned())
+    match value {
+        Value::String(v) => Ok(v.clone()),
+        Value::Bool(true) => Ok("True".to_owned()),
+        Value::Number(v) if v.is_i64() || v.is_u64() => Ok(v.to_string()),
+        _ => Err(DecodeError::UnsupportedMetadataValue),
+    }
+}
+
+fn text(value: Option<&Value>, default: &str) -> Result<String, DecodeError> {
+    Ok(python_trim(&raw_scalar_text(value, default)?).to_owned())
 }
 
 fn source_supported(source: &str) -> bool {
