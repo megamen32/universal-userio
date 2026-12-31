@@ -46,6 +46,8 @@ mod search_fuzzy_rank;
 // Narrow pure live-score reuse across the internal read-store crate.
 pub use search_fuzzy_rank::matches_ranked_fuzzy_distance;
 mod search_fuzzy_coordinator;
+// Pure driver over scoped index batches; output is untrusted candidate metadata.
+pub mod search_fuzzy_driver;
 // Internal accessible HTML event projection; tokenizer not activated.
 #[allow(dead_code)]
 mod search_html_text;
