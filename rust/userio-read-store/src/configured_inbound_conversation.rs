@@ -34,6 +34,10 @@ fn canonical_key(
             }
             (peer, "", "")
         }
+        SelectedIngressAccount::Vk{peer_id,..}=>{
+            if peer!=peer_id || !super::vk_peer(peer){return Err(Scope);}
+            (peer,"","")
+        }
         SelectedIngressAccount::Sms => {
             if peer.is_empty() || peer.chars().any(char::is_control) {return Err(Scope);}
             ("",peer,folded.as_str())
@@ -99,7 +103,7 @@ fn require_scope(
 ) -> Result<(), InboundWriteError> {
     use InboundWriteError::Scope;
     let peer_matches = match account {
-        SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } => {
+        SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Vk{..} => {
             actual.peer == peer
         }
         SelectedIngressAccount::Sms => actual.peer.is_empty() || actual.peer==peer,
@@ -208,6 +212,7 @@ fn policy_for(
                 SelectedIngressAccount::Gmail { .. } => "email-read-only",
                 SelectedIngressAccount::Matrix { .. } => "matrix-read-only",
                 SelectedIngressAccount::Sms => "sms",
+                SelectedIngressAccount::Vk{..}=>"vk-personal-read-only",
             }
             .to_owned(),
             "approve".to_owned(),
@@ -322,7 +327,7 @@ pub(super) fn ensure_first_contact(
     }
     let policy = policy_for(db, owner, account, row.sender)?;
     let stored_peer = match account {
-        SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } => row.peer_id,
+        SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Vk{..} => row.peer_id,
         SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Sms => "",
     };
     if db.execute(

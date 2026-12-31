@@ -27,6 +27,7 @@ pub(in crate::configured_owner_principal) enum SelectedPageCursor<'a> {
         prior:Option<&'a str>,
         page:&'a userio_core::sms_native_history::HistoryPage,
     },
+    Vk{prior:Option<&'a str>,candidate:u64},
 }
 #[derive(Clone, PartialEq)]
 struct CursorState {
@@ -212,6 +213,21 @@ pub(super) fn prepare_cursor(
                 v.attachments_present || !row.attachments.is_empty() || !row.sender_name.is_empty() || !row.conversation_title.is_empty()
             }) {return Err(Scope);}
             ("source_cursor:sms-native-history:sms".into(),prior,Some(selected.cursor))
+        }
+        (SelectedIngressAccount::Vk{account_ref,peer_id,..},SelectedPageCursor::Vk{prior,candidate})=>{
+            let previous=prior.filter(|v|!v.is_empty()).unwrap_or("0");
+            let previous=previous.parse::<u64>().ok().filter(|v|v.to_string()==previous).ok_or(Scope)?;
+            let prefix=format!("{account_ref}|{peer_id}:");
+            let mut ids=Vec::new();
+            for row in rows {
+                if row.message.peer_id!=peer_id || row.message.attachments_present || !row.attachments.is_empty() {
+                    return Err(Scope);
+                }
+                let id=row.message.message_id.strip_prefix(&prefix).and_then(|v|v.parse::<u64>().ok().filter(|n|n.to_string()==v && *n>previous)).ok_or(Scope)?;
+                ids.push(id);
+            }
+            if candidate<=previous || ids.last().copied()!=Some(candidate) || !ids.windows(2).all(|pair|pair[0]<pair[1]){return Err(Scope);}
+            (format!("vk-personal:message-cursor:{account_ref}:{peer_id}"),prior,Some(candidate.to_string()))
         }
         _ => return Err(Scope),
     };

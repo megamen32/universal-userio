@@ -49,13 +49,14 @@ pub(super) enum SelectedIngressAccount<'a> {
         own_user: &'a str,
     },
     Sms,
+    Vk{account_ref:&'a str,credential_ref:&'a str,peer_id:&'a str},
 }
 impl SelectedIngressAccount<'_> {
     fn account_ref(&self) -> &str {
         match self {
             Self::Max { account_ref, .. }
             | Self::Gmail { account_ref, .. }
-            | Self::Matrix { account_ref, .. } => account_ref,
+            | Self::Matrix { account_ref, .. } | Self::Vk{account_ref,..} => account_ref,
             Self::Sms => "sms",
         }
     }
@@ -63,7 +64,7 @@ impl SelectedIngressAccount<'_> {
         match self {
             Self::Max { credential_ref, .. }
             | Self::Gmail { credential_ref, .. }
-            | Self::Matrix { credential_ref, .. } => credential_ref,
+            | Self::Matrix { credential_ref, .. } | Self::Vk{credential_ref,..} => credential_ref,
             Self::Sms => "sms-native:default",
         }
     }
@@ -73,17 +74,22 @@ impl SelectedIngressAccount<'_> {
             Self::Gmail { .. } => "email",
             Self::Matrix { .. } => "matrix",
             Self::Sms => "sms",
+            Self::Vk{..}=>"vk",
         }
     }
     fn source(&self) -> &str {
         match self {
             Self::Max { .. } => "max",
             Self::Sms => "sms",
+            Self::Vk{..}=>"vk",
             Self::Gmail { account_ref, .. } | Self::Matrix { account_ref, .. } => account_ref,
         }
     }
     fn valid_key(&self, peer: &str, id: &str) -> bool {
         match self {
+            Self::Vk{account_ref,peer_id,..}=>account_ref.strip_prefix("vk:").is_some_and(canonical_positive)
+                && peer==*peer_id && vk_peer(peer)
+                && id.strip_prefix(&format!("{account_ref}|{peer}:")).is_some_and(canonical_positive),
             Self::Sms => !peer.is_empty() && peer.len()<=1024 && !peer.chars().any(char::is_control)
                 && id.strip_prefix("sms-native:").is_some_and(canonical_positive),
             Self::Max {
@@ -136,6 +142,7 @@ impl SelectedIngressAccount<'_> {
         }
     }
 }
+fn vk_peer(raw:&str)->bool{raw.parse::<i64>().is_ok_and(|v|v!=0&&v.to_string()==raw)}
 fn canonical_positive(raw: &str) -> bool {
     raw.parse::<u64>()
         .is_ok_and(|v| v > 0 && v.to_string() == raw)
@@ -316,6 +323,9 @@ fn apply_row(
         return Err(Scope);
     }
 
+    if matches!(account,SelectedIngressAccount::Vk{..}) && (!vk_peer(row.sender) || row.attachments_present) {
+        return Err(Scope);
+    }
     if let SelectedIngressAccount::Matrix { own_user, .. } = account {
         if !canonical_matrix_user(row.sender)
             || (row.direction == "outgoing") != (row.sender == own_user)

@@ -750,3 +750,26 @@ fn actual_sms_outgoing_history_receipt_candidate_and_conflict_preserve_cursor(){
     assert_eq!(db.query_row("SELECT value FROM user_preferences WHERE key='source_cursor:sms-native-history:sms'",[],|r|r.get::<_,String>(0)).unwrap(),prior.unwrap());
     assert_eq!(db.query_row("SELECT outbox_receipt FROM messages WHERE message_id='sms-native:21'",[],|r|r.get::<_,String>(0)).unwrap(),"fixture-original");
 }
+
+#[test]
+fn actual_vk_personal_text_page_and_exact_peer_cursor(){
+    let mut db=fixture();
+    db.execute("INSERT INTO main.provider_accounts(user_id,id,provider,enabled,can_read,credential_ref) VALUES('owner','vk:42','vk',1,1,'connector:fixture')",[]).unwrap();
+    let account=SelectedIngressAccount::Vk{account_ref:"vk:42",credential_ref:"connector:fixture",peer_id:"111"};
+    let rows=[
+        CompleteTextIngressRow{message:InboundMessageRow{message_id:"vk:42|111:11",peer_id:"111",sender:"111",body:"  fiction  ",direction:"incoming",received_at:1001.,sender_is_bot:false,edited_at:None,provider_read:Some(true),provider_reply_to:"",provider_thread_id:"",reconciliation:true,attachments_present:false},sender_name:"Fixture",conversation_title:"Fixture",conversation_kind:"direct",attachments:&[]},
+        CompleteTextIngressRow{message:InboundMessageRow{message_id:"vk:42|111:12",peer_id:"111",sender:"42",body:"answer",direction:"outgoing",received_at:1002.,sender_is_bot:false,edited_at:None,provider_read:None,provider_reply_to:"",provider_thread_id:"",reconciliation:true,attachments_present:false},sender_name:"",conversation_title:"Fixture",conversation_kind:"direct",attachments:&[]},
+    ];
+    let tx=db.transaction().unwrap();
+    assert!(prepare_cursor(&tx,"owner",account,SelectedPageCursor::Vk{prior:None,candidate:13},&rows).is_err());
+    let cursor=prepare_cursor(&tx,"owner",account,SelectedPageCursor::Vk{prior:None,candidate:12},&rows).unwrap();
+    let staged=stage_complete_text_rows(&tx,"owner",account,&rows,&mut ||Ok(1100.)).unwrap();
+    let cursor=apply_cursor(&tx,"owner",cursor,1100.).unwrap();
+    staged.recheck(&tx,"owner",account).unwrap();
+    verify_cursor_readback(&tx,"owner",&cursor).unwrap();
+    tx.commit().unwrap();
+    staged.recheck(&db,"owner",account).unwrap();
+    verify_cursor_readback(&db,"owner",&cursor).unwrap();
+    assert_eq!(db.query_row("SELECT conversation_key FROM conversations WHERE account_ref='vk:42'",[],|r|r.get::<_,String>(0)).unwrap(),"vk:vk:42:111");
+    assert_eq!(db.query_row("SELECT value FROM user_preferences WHERE key='vk-personal:message-cursor:vk:42:111'",[],|r|r.get::<_,String>(0)).unwrap(),"12");
+}

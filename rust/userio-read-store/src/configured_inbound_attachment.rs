@@ -116,7 +116,7 @@ pub(super) fn prepare_attachment_page(
     }
     if matches!(
         account,
-        SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms
+        SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms | SelectedIngressAccount::Vk{..}
     ) {
         if msg.attachments_present || !row.attachments.is_empty() {
             return Err(Unsupported);

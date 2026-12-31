@@ -68,7 +68,7 @@ impl ReceiptScope {
             source: account.source().to_owned(),
             credential_reference: account.credential_ref().to_owned(),
             peer: match account {
-                SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id.to_owned()),
+                SelectedIngressAccount::Max { peer_id, .. } | SelectedIngressAccount::Vk{peer_id,..} => Some(peer_id.to_owned()),
                 SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms => {
                     None
                 }
@@ -99,7 +99,7 @@ impl ReceiptScope {
             && self.credential_reference == account.credential_ref()
             && self.peer.as_deref()
                 == match account {
-                    SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id),
+                    SelectedIngressAccount::Max { peer_id, .. } | SelectedIngressAccount::Vk{peer_id,..} => Some(peer_id),
                     SelectedIngressAccount::Gmail { .. }
                     | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms => None,
                 }
@@ -345,7 +345,7 @@ fn stage_complete_text_rows_with_sms(
             account,
             msg,
             &mut receipt,
-            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::SmsObservedHistory}else{BodyPolicy::LegacyOrdinary(now)},
+            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::SmsObservedHistory}else if matches!(account,SelectedIngressAccount::Vk{..}){BodyPolicy::RequireUnchanged}else{BodyPolicy::LegacyOrdinary(now)},
         )?;
         if let Some(observed)=sms_row {
             if stage_sms_history_receipt(db,owner,msg,&mut outcome.state,observed.outbox_receipt)? {
@@ -367,7 +367,7 @@ fn stage_complete_text_rows_with_sms(
                 apply_contact(db, owner, source, msg.sender, row.sender_name, now, false)?;
             contacts.insert(msg.sender.to_owned(), contact);
         }
-        if matches!(account, SelectedIngressAccount::Max { .. })
+        if matches!(account, SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Vk{..})
             && !row.conversation_title.is_empty()
         {
             let contact_sender = format!("chat:{}:{}", account.account_ref(), msg.peer_id);
