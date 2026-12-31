@@ -35,5 +35,8 @@ def test_same_store_private_primary_process_gateway_config_source_only():
     assert 'select("USERIO_SMS_GATEWAY_URL")' in source and 'select("USERIO_SMS_GATEWAY_TOKEN")' in source
     assert "same_config(&config, &reselected)" in source
     assert "ct_eq" in source and ".checked()" in source
-    assert "ExistingInboundScope" not in source and "SmsInboundHttpClient" not in source
-    assert "from_existing_config(" not in source
+    assert "ExistingInboundScope::GatewayAccount" in source and "SmsInboundHttpClient::from_existing_config" in source
+    bound=source.split("fn bind_checked(",1)[1].split("#[cfg(test)]",1)[0]
+    assert bound.index("check_current_default") < bound.index("SmsInboundHttpClient::from_existing_config")
+    assert bound.index("self.check_read_capability()") < bound.index("SmsInboundHttpClient::from_existing_config")
+    assert "read_native_history(" not in source and "set_cursor(" not in source

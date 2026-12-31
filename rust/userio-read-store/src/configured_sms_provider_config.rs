@@ -1,16 +1,21 @@
 //! Same-store configured owner and exact current default enrollment retain the
-//! current primary-process legacy gateway config. No gateway scope or sink
-//! authority is created; no client or transport operation can escape here.
-use super::{ObservedConfiguredSmsDefault, SmsEnrollmentObservationError};
+//! current primary-process legacy gateway config and private fixed history
+//! client binding. No sink authority, transport operation or client export.
+use super::{
+    check_current_default, selected_legacy_owner, LegacyOwnerSelection,
+    ObservedConfiguredSmsDefault, SmsEnrollmentObservationError,
+};
 use std::ffi::OsString;
 use subtle::ConstantTimeEq;
-use userio_provider_http::sms_inbound::ExistingSmsReadConfig;
+use userio_core::sms_gateway_inbound::ExistingInboundScope;
+use userio_provider_http::sms_inbound::{ExistingSmsReadConfig, SmsInboundHttpClient};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SmsConfigSelectionError {
     Enrollment(SmsEnrollmentObservationError),
     InvalidConfiguration,
     Changed,
+    ReadUnavailable,
 }
 
 fn select_checked_gateway(
@@ -86,6 +91,84 @@ impl CheckedConfiguredSmsProvider<'_, '_, '_> {
     }
 }
 
+/// Retain the checked source and exact existing client internally, not an
+/// exported scope/handle or a sink. Future read caller must recheck the whole
+/// proof before any effect; this stage has no read operation.
+pub(crate) struct BoundConfiguredSmsHistoryClient<'a, 'owner, 'store> {
+    proof: CheckedConfiguredSmsProvider<'a, 'owner, 'store>,
+    client: SmsInboundHttpClient,
+}
+
+impl<'a, 'owner, 'store> CheckedConfiguredSmsProvider<'a, 'owner, 'store> {
+    fn check_read_capability(&self) -> Result<(), SmsConfigSelectionError> {
+        let observation = self
+            .enrollment
+            .store
+            .observe_configured_capabilities(self.enrollment.owner)
+            .map_err(|_| SmsConfigSelectionError::ReadUnavailable)?;
+        if !observation
+            .current_values()
+            .map_err(|_| SmsConfigSelectionError::ReadUnavailable)?
+            .read()
+        {
+            return Err(SmsConfigSelectionError::ReadUnavailable);
+        }
+        Ok(())
+    }
+
+    /// The actual fixed primary-process source is the only production
+    /// entry point. No request-derived owner, credential or scope.
+    pub(crate) fn bind_current_process_history_client(
+        self,
+    ) -> Result<BoundConfiguredSmsHistoryClient<'a, 'owner, 'store>, SmsConfigSelectionError> {
+        self.recheck()?;
+        let owner_selection = selected_legacy_owner(std::env::var_os("USERIO_SMS_USER_ID"))
+            .map_err(SmsConfigSelectionError::Enrollment)?;
+        let current = select_checked_gateway(|name| std::env::var_os(name))?;
+        let bound = self.bind_checked(owner_selection, current)?;
+        bound.proof.recheck()?;
+        bound.proof.check_read_capability()?;
+        Ok(bound)
+    }
+
+    fn bind_checked(
+        self,
+        owner_selection: LegacyOwnerSelection,
+        current: ExistingSmsReadConfig,
+    ) -> Result<BoundConfiguredSmsHistoryClient<'a, 'owner, 'store>, SmsConfigSelectionError> {
+        if owner_selection != self.enrollment.selection || !same_config(&self.config, &current) {
+            return Err(SmsConfigSelectionError::Changed);
+        }
+        check_current_default(
+            self.enrollment.store,
+            self.enrollment.owner,
+            &owner_selection,
+        )
+        .map_err(SmsConfigSelectionError::Enrollment)?;
+        self.check_read_capability()?;
+        // Existing legacy native default account is the gateway-wide native
+        // history branch, not APK/device scope. Exact account category and
+        // selected same-store owner were reobserved above; no arbitrary
+        // scope parameter or acknowledgement is accepted.
+        let client = SmsInboundHttpClient::from_existing_config(
+            current,
+            ExistingInboundScope::GatewayAccount,
+        )
+        .map_err(|_| SmsConfigSelectionError::InvalidConfiguration)?;
+        check_current_default(
+            self.enrollment.store,
+            self.enrollment.owner,
+            &owner_selection,
+        )
+        .map_err(SmsConfigSelectionError::Enrollment)?;
+        self.check_read_capability()?;
+        Ok(BoundConfiguredSmsHistoryClient {
+            proof: self,
+            client,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +206,67 @@ mod tests {
             (Some("https://fixture.invalid"), Some("fictional\r\nvalue")),
         ] {
             assert!(selected(url, token).is_err());
+        }
+    }
+    #[test]
+    fn actual_same_store_owner_default_and_read_gate_required_before_client_construction() {
+        use crate::{configured_auth_match::configured_service_match, ReadStore};
+        use rusqlite::Connection;
+        fn fixture(read: &str) -> ReadStore {
+            let connection = Connection::open_in_memory().unwrap();
+            connection.execute_batch("CREATE TABLE users(id TEXT,username TEXT,role TEXT,created_at REAL);
+                CREATE TABLE settings(key TEXT,value TEXT);
+                CREATE TABLE legacy_default_account_enrollments(user_id TEXT,provider TEXT);
+                CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,can_reply INTEGER,enabled INTEGER,credential_ref TEXT);
+                CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,key));
+                INSERT INTO users VALUES('fictional-owner','fixture-display','owner',1);
+                INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
+                INSERT INTO legacy_default_account_enrollments VALUES('fictional-owner','sms');
+                INSERT INTO provider_accounts VALUES('fictional-owner','sms','sms',1,1,1,'sms-native:default');").unwrap();
+            connection
+                .execute(
+                    "INSERT INTO user_preferences VALUES('fictional-owner','capability:read',?1,0)",
+                    [read],
+                )
+                .unwrap();
+            connection.execute_batch("PRAGMA query_only=ON").unwrap();
+            ReadStore { connection }
+        }
+        for read in ["true", "false"] {
+            let store = fixture(read);
+            let matched = configured_service_match("Bearer fictional-sms", "fictional-sms")
+                .unwrap()
+                .unwrap();
+            let owner = store.observe_configured_owner(matched).unwrap();
+            let observed = owner
+                .observe_selected_sms_default(&store, LegacyOwnerSelection::Default)
+                .unwrap();
+            let make = || {
+                selected(Some("https://fixture.invalid/sms"), Some("fictional"))
+                    .ok()
+                    .unwrap()
+            };
+            let proof = CheckedConfiguredSmsProvider {
+                enrollment: &observed,
+                config: make(),
+            };
+            let result = proof.bind_checked(LegacyOwnerSelection::Default, make());
+            if read == "true" {
+                assert!(result.is_ok());
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(SmsConfigSelectionError::ReadUnavailable)
+                ));
+            }
+            let proof = CheckedConfiguredSmsProvider {
+                enrollment: &observed,
+                config: make(),
+            };
+            assert!(matches!(
+                proof.bind_checked(LegacyOwnerSelection::Explicit("other".into()), make()),
+                Err(SmsConfigSelectionError::Changed)
+            ));
         }
     }
 }
