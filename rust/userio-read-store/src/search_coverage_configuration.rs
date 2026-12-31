@@ -131,20 +131,26 @@ struct ConfiguredCoverageIdentity {
     collection: String,
 }
 
+fn effective_coverage_field<'a>(
+    saved: &'a SavedCoverageFields,
+    deployment: &'a SelectedCoverageDefaults,
+    index: usize,
+) -> &'a str {
+    let own = python_strip(&saved.endpoints[index]);
+    if own.is_empty() {
+        python_strip(&deployment.values[index])
+    } else {
+        own
+    }
+}
+
 fn effective_identity(
     saved: &SavedCoverageFields,
     deployment: &SelectedCoverageDefaults,
 ) -> Result<Option<ConfiguredCoverageIdentity>, NativeReadReply> {
     // Configured service principal is exactly legacy store.owner(): its
     // saved empty values inherit the selected deployment defaults.
-    let fields: [&str; 4] = std::array::from_fn(|i| {
-        let own = python_strip(&saved.endpoints[i]);
-        if own.is_empty() {
-            python_strip(&deployment.values[i])
-        } else {
-            own
-        }
-    });
+    let fields: [&str; 4] = std::array::from_fn(|i| effective_coverage_field(saved, deployment, i));
     if fields.iter().any(|field| field.is_empty()) {
         return Ok(None);
     }

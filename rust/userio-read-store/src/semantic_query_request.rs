@@ -4,7 +4,8 @@
 //! No vector, query body, endpoint, credential, transport or response receipt.
 use super::super::configured_semantic_admission::BoundConfiguredSemanticMessage;
 use super::{
-    effective_identity, read_saved_fields, select_defaults,
+    canonical_dimensions, effective_coverage_field, effective_identity, read_saved_fields,
+    select_defaults,
     semantic_namespace_observation::{observe_snapshot, NamespaceObservationError, ObservedOrigin},
     ConfiguredCoverageIdentity, PrivateCombinedReadRuntime, SelectedCoverageDefaults,
 };
@@ -133,6 +134,10 @@ struct ObservedRequestMetadata {
     identity: ConfiguredCoverageIdentity,
     origin: ObservedOrigin,
     request: QdrantQueryMetadata,
+    // These are already selected identity fields from this very snapshot.
+    // Keep private for the actual embedding identity precedence source.
+    embedding_model: String,
+    embedding_dimensions: String,
 }
 
 fn observe(
@@ -171,6 +176,11 @@ fn observe(
             identity,
             origin,
             request,
+            embedding_model: effective_coverage_field(&saved, &defaults.identity, 3).to_owned(),
+            embedding_dimensions: canonical_dimensions(
+                &saved.dimensions,
+                &defaults.identity.values[4],
+            ),
         })
     })();
     snapshot.rollback().map_err(|_| Unavailable)?;
@@ -234,6 +244,9 @@ impl BoundQdrantQueryMetadata<'_, '_, '_> {
     }
 }
 
+#[path = "semantic_embedding_selection.rs"]
+mod embedding_selection;
+
 #[cfg(test)]
 mod tests {
     use super::super::super::super::tests::{configured_metadata::configured_fixture, Fixture};
@@ -245,11 +258,12 @@ mod tests {
     use rusqlite::Connection;
     use std::{fs, path::Path};
 
-    const OWNER: &str = "fictional-configured-owner";
-    const HEADERS: [(&str, &str); 1] = [("authorization", "Bearer fictional-semantic-query")];
-    const ROUTE:&str="/v1/search?q=fixture&scope=message&mode=semantic&limit=5&offset=2&conversation_ids=a,b,a&source=telegram&account_ref=fixture&user_id=fictional-other";
+    pub(super) const OWNER: &str = "fictional-configured-owner";
+    pub(super) const HEADERS: [(&str, &str); 1] =
+        [("authorization", "Bearer fictional-semantic-query")];
+    pub(super) const ROUTE:&str="/v1/search?q=fixture&scope=message&mode=semantic&limit=5&offset=2&conversation_ids=a,b,a&source=telegram&account_ref=fixture&user_id=fictional-other";
 
-    fn retained(path: &Path) -> PrivateCombinedReadRuntime {
+    pub(super) fn retained(path: &Path) -> PrivateCombinedReadRuntime {
         let read = select_startup(|name| match name {
             "USERIO_DB_PATH" => Some(path.as_os_str().to_owned()),
             "USERIO_RELEASE_FILE" | "USERIO_AI_MODEL" | "USERIO_AI_IMAGE_MODEL" => None,
@@ -275,7 +289,7 @@ mod tests {
         })
         .unwrap()
     }
-    fn setup(path: &Path) {
+    pub(super) fn setup(path: &Path) {
         let db = Connection::open(path).unwrap();
         db.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read';
         UPDATE user_preferences SET value='0' WHERE user_id='fictional-configured-owner' AND key='capability:download';
@@ -283,7 +297,7 @@ mod tests {
         CREATE TABLE IF NOT EXISTS search_vector_namespace_v2(user_id TEXT NOT NULL,fingerprint TEXT NOT NULL,collection TEXT NOT NULL,checkpoint INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,fingerprint),UNIQUE(user_id,collection));
         CREATE TABLE IF NOT EXISTS search_vector_meta(name TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at REAL NOT NULL);").unwrap();
     }
-    fn register(path: &Path, owner: &str, selected: &SelectedSemanticQueryDefaults) {
+    pub(super) fn register(path: &Path, owner: &str, selected: &SelectedSemanticQueryDefaults) {
         let identity = effective_identity(&Default::default(), &selected.identity)
             .unwrap()
             .unwrap();
