@@ -5,10 +5,9 @@
 //! opens a file, constructs a connector or creates a registry/route grant.
 
 use super::OpaqueRegistryConfig;
-use serde_json::Value;
+
 #[cfg(test)]
 use std::ffi::OsString;
-use userio_core::exact_registry_http_entry_limits;
 
 #[path = "../../userio-core/src/registry_process_snapshot.rs"]
 mod snapshot;
@@ -49,55 +48,19 @@ impl SelectedRegistryProcessConfig {
         {
             return Err(SelectionError::ScopeMismatch);
         }
-        let row = self
-            .entries
-            .as_array()
-            .and_then(|rows| rows.get(witness.entry_slot))
-            .and_then(Value::as_object)
-            .ok_or(SelectionError::EntryMissing)?;
-        let owner = row
-            .get("user_id")
-            .and_then(Value::as_str)
-            .ok_or(SelectionError::InvalidShape)?;
-        let account = row
-            .get("account_ref")
-            .and_then(Value::as_str)
-            .ok_or(SelectionError::InvalidShape)?;
-        if owner != witness.owner_ref || account != witness.account_ref {
-            return Err(SelectionError::ScopeMismatch);
-        }
-        let local: Vec<&str> = self
-            .declared_local_adapters
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let (max_bytes, max_index) = exact_registry_http_entry_limits(
-            &self.entries,
-            &local,
-            owner,
-            account,
+        let source = self.retain_exact_http_entry(
+            witness.owner_ref,
+            witness.account_ref,
             witness.entry_slot,
-        )
-        .map_err(|_| SelectionError::InvalidShape)?
-        .ok_or(SelectionError::NotHttpEntry)?;
-        // Exact same structurally validated HTTP entry; no alternate slot,
-        // normalization, endpoint getter, credential read or file operation.
-        let endpoint = row
-            .get("url")
-            .and_then(Value::as_str)
-            .ok_or(SelectionError::InvalidShape)?;
-        let token_file = row
-            .get("token_file")
-            .and_then(Value::as_str)
-            .ok_or(SelectionError::InvalidShape)?;
+        )?;
         Ok(OpaqueRegistryConfig {
-            owner_ref: owner,
-            account_ref: account,
-            entry_slot: witness.entry_slot,
-            endpoint,
-            token_file,
-            max_bytes,
-            max_index,
+            owner_ref: source.owner_ref,
+            account_ref: source.account_ref,
+            entry_slot: source.entry_slot,
+            endpoint: source.endpoint,
+            token_file: source.token_file,
+            max_bytes: source.max_bytes,
+            max_index: source.max_index,
         })
     }
 }

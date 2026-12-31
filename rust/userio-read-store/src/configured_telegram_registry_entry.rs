@@ -94,6 +94,10 @@ impl RetainedRegistryEntry<'_, '_, '_, '_> {
     }
 }
 
+#[cfg(unix)]
+#[path = "configured_telegram_registry_token.rs"]
+mod token_custody;
+
 #[cfg(test)]
 #[path = "configured_telegram_registry_entry_tests.rs"]
 mod tests;

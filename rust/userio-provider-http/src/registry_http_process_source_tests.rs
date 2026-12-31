@@ -28,7 +28,7 @@ fn exact_legacy_fixed_process_key_default_and_shape() {
             Some("shape") => assert!(matches!(result, Err(SelectionError::InvalidShape))),
             None => {
                 let selected = result.ok().expect("fictional shape");
-                assert_eq!(selected.entries, case["parsed"]);
+                assert_eq!(*selected.fixture_entries(), case["parsed"]);
                 assert!(matches!(
                     selected.retain_http_entry(None),
                     Err(SelectionError::MissingBinding)

@@ -1,0 +1,14 @@
+[
+{"raw":"","valid":false},
+{"raw":" ","valid":false},
+{"raw":"fictional-token","valid":true,"trimmed":"fictional-token"},
+{"raw":"  fictional-token  ","valid":true,"trimmed":"fictional-token"},
+{"raw":"\nfictional-token\r\n","valid":true,"trimmed":"fictional-token"},
+{"raw":"\u001cfictional-token\u001f","valid":true,"trimmed":"fictional-token"},
+{"raw":"fictional token","valid":false},
+{"raw":"fictional\ttext","valid":false},
+{"raw":"fictional\ntext","valid":false},
+{"raw":" fictional-ю ","valid":true,"trimmed":"fictional-ю"},
+{"raw":" fictional ","valid":true,"trimmed":"fictional"},
+{"raw":" ","valid":false}
+]

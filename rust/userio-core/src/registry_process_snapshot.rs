@@ -22,9 +22,18 @@ pub(crate) enum SelectionError {
 
 /// No raw config access or Debug. Keep the exact immutable selected JSON and
 /// predeclared local factory names solely to revalidate the same entry shape.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SelectionOrigin {
+    UnverifiedInput,
+    FixedCurrentProcess,
+    #[cfg(test)]
+    FictionalProcessFixture,
+}
+
 pub(crate) struct SelectedRegistryProcessConfig {
-    pub(super) entries: Value,
-    pub(super) declared_local_adapters: Vec<String>,
+    entries: Value,
+    declared_local_adapters: Vec<String>,
+    origin: SelectionOrigin,
 }
 
 /// Actual fixed process source entry, deliberately uncalled. Only the exact
@@ -32,7 +41,9 @@ pub(crate) struct SelectedRegistryProcessConfig {
 pub(super) fn select_current_process_registry_config(
     declared_local_adapters: &[&str],
 ) -> Result<SelectedRegistryProcessConfig, SelectionError> {
-    select_process(|name| Ok(std::env::var_os(name)), declared_local_adapters)
+    let mut selected = select_process(|name| Ok(std::env::var_os(name)), declared_local_adapters)?;
+    selected.origin = SelectionOrigin::FixedCurrentProcess;
+    Ok(selected)
 }
 
 pub(super) fn select_process(
@@ -50,6 +61,7 @@ pub(super) fn select_process(
         .map_err(|_| SelectionError::InvalidShape)?;
     Ok(SelectedRegistryProcessConfig {
         entries,
+        origin: SelectionOrigin::UnverifiedInput,
         declared_local_adapters: declared_local_adapters
             .iter()
             .map(|s| (*s).to_owned())
@@ -104,5 +116,129 @@ impl SelectedRegistryProcessConfig {
             max_bytes,
             max_index,
         })
+    }
+}
+
+impl SelectedRegistryProcessConfig {
+    /// Actual documented operator-controlled process source only. A JSON
+    /// snapshot from arbitrary input is not the fixed backend selection.
+    fn has_fixed_process_origin(&self) -> bool {
+        match self.origin {
+            SelectionOrigin::FixedCurrentProcess => true,
+            SelectionOrigin::UnverifiedInput => false,
+            #[cfg(test)]
+            SelectionOrigin::FictionalProcessFixture => true,
+        }
+    }
+}
+
+/// Fictional source marker is compiled only in native tests, never a
+/// production constructor or a way to bless request-supplied configuration.
+#[cfg(test)]
+pub(super) fn select_fictional_process_fixture(
+    select: impl FnMut(&str) -> Result<Option<OsString>, SelectionError>,
+    declared_local_adapters: &[&str],
+) -> Result<SelectedRegistryProcessConfig, SelectionError> {
+    let mut selected = select_process(select, declared_local_adapters)?;
+    selected.origin = SelectionOrigin::FictionalProcessFixture;
+    Ok(selected)
+}
+
+/// Internal exact same-entry constructor metadata for the previous private
+/// provider-http caller. No public raw output or mutable snapshot access.
+pub(super) struct PrivateHttpEntry<'a> {
+    pub(super) owner_ref: &'a str,
+    pub(super) account_ref: &'a str,
+    pub(super) entry_slot: usize,
+    pub(super) endpoint: &'a str,
+    pub(super) token_file: &'a str,
+    pub(super) max_bytes: u64,
+    pub(super) max_index: u64,
+}
+
+impl SelectedRegistryProcessConfig {
+    pub(super) fn retain_exact_http_entry(
+        &self,
+        owner: &str,
+        account: &str,
+        slot: usize,
+    ) -> Result<PrivateHttpEntry<'_>, SelectionError> {
+        let row = self
+            .entries
+            .as_array()
+            .and_then(|rows| rows.get(slot))
+            .and_then(Value::as_object)
+            .ok_or(SelectionError::EntryMissing)?;
+        let stored_owner = row
+            .get("user_id")
+            .and_then(Value::as_str)
+            .ok_or(SelectionError::InvalidShape)?;
+        let stored_account = row
+            .get("account_ref")
+            .and_then(Value::as_str)
+            .ok_or(SelectionError::InvalidShape)?;
+        if stored_owner != owner || stored_account != account {
+            return Err(SelectionError::ScopeMismatch);
+        }
+        let local: Vec<&str> = self
+            .declared_local_adapters
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let (max_bytes, max_index) =
+            exact_registry_http_entry_limits(&self.entries, &local, owner, account, slot)
+                .map_err(|_| SelectionError::InvalidShape)?
+                .ok_or(SelectionError::NotHttpEntry)?;
+        Ok(PrivateHttpEntry {
+            owner_ref: stored_owner,
+            account_ref: stored_account,
+            entry_slot: slot,
+            endpoint: row
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or(SelectionError::InvalidShape)?,
+            token_file: row
+                .get("token_file")
+                .and_then(Value::as_str)
+                .ok_or(SelectionError::InvalidShape)?,
+            max_bytes,
+            max_index,
+        })
+    }
+
+    /// Private retained-source reference for the same-crate protected reader
+    /// only. No raw export outside the immediate private consumer, no caller
+    /// path, no token read or grant. Unverified generic input stays blocked.
+    pub(super) fn protected_token_file_reference(
+        &self,
+        owner: &str,
+        account: &str,
+        entry: UniqueHttpEntryMetadata,
+    ) -> Result<&str, SelectionError> {
+        if !self.has_fixed_process_origin() {
+            return Err(SelectionError::MissingBinding);
+        }
+        if self.unique_http_entry_metadata(owner, account)? != entry {
+            return Err(SelectionError::ScopeMismatch);
+        }
+        let selected = self.retain_exact_http_entry(owner, account, entry.slot)?;
+        let reference = selected.token_file;
+        // Documentation requires a distinct token per registration. Reject
+        // exact reference overlap before opening any selected file.
+        let rows = self
+            .entries
+            .as_array()
+            .ok_or(SelectionError::InvalidShape)?;
+        if rows.iter().enumerate().any(|(slot, row)| {
+            slot != entry.slot && row.get("token_file").and_then(Value::as_str) == Some(reference)
+        }) {
+            return Err(SelectionError::AmbiguousEntry);
+        }
+        Ok(reference)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_entries(&self) -> &Value {
+        &self.entries
     }
 }
