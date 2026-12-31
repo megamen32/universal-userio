@@ -442,3 +442,53 @@ fn actual_connected_multipart_gmail_text_only_legacy_page_commits_without_attach
     assert_eq!(n, 0);
     assert_eq!(cursor(&writer, &account), "42:22");
 }
+
+#[test]
+fn actual_selected_initial_empty_gmail_commits_only_epoch_zero_then_no_replay() {
+    let (_fixture, mut writer, store, account) = fixture();
+    writer.execute("DELETE FROM user_preferences", []).unwrap();
+    let owner = selected_owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained=crate::configured_owner_principal::configured_gmail_connected_source::retain_selected_gmail(&store,&owner,batch.email_slot(0).unwrap().unwrap()).unwrap();
+    let p = project_observation(
+        &account,
+        GmailImapObservation {
+            uid_validity: 42,
+            initial: true,
+            messages: vec![],
+            candidate_cursor: Some("42:0".into()),
+        },
+        1730000000.0,
+    )
+    .unwrap();
+    let mut tx = writer.transaction().unwrap();
+    let staged = retained
+        .stage_complete_gmail_page(&mut tx, None, &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(staged.counts(), (0, 0, 0));
+    assert_eq!(staged.cursor_readback().1, Some("42:0"));
+    tx.rollback().unwrap();
+    assert!(retained
+        .verify_complete_gmail_page(staged, &writer, &p, &mut |_| Ok(()))
+        .is_err());
+    let mut tx = writer.transaction().unwrap();
+    let staged = retained
+        .stage_complete_gmail_page(&mut tx, None, &p, &mut |_| Ok(()))
+        .unwrap();
+    tx.commit().unwrap();
+    let durable = retained
+        .verify_complete_gmail_page(staged, &writer, &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(durable.counts(), (0, 0, 0));
+    assert_eq!(cursor(&writer, &account), "42:0");
+    assert_eq!(count(&writer), 0);
+    let mut tx = writer.transaction().unwrap();
+    assert!(retained
+        .stage_complete_gmail_page(&mut tx, Some("42:0"), &p, &mut |_| Ok(()))
+        .is_err());
+    tx.rollback().unwrap();
+}

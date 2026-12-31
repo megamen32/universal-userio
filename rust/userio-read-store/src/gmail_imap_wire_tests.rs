@@ -177,3 +177,27 @@ fn selected_scope_refusal_prevents_actual_uid_search() {
         .is_err());
     assert_eq!(session.io.get_ref().count, 3);
 }
+
+#[test]
+fn actual_legacy_empty_mailbox_initial_reset_and_repeat_wire() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/gmail_imap_empty_legacy_wire.json"
+    ))
+    .unwrap();
+    let account = expected_account();
+    let identity = selected(&account, "fixture-password").unwrap();
+    for (name, prior, expected) in [
+        ("initial", None, Some("42:0")),
+        ("reset", Some("41:999"), Some("42:0")),
+        ("existing", Some("42:0"), None),
+    ] {
+        let case: Case = serde_json::from_value(fixture[name].clone()).unwrap();
+        let mut session = GmailImapSession::open(MockStream::case(case), &identity).unwrap();
+        let observed = session.observe(prior).unwrap();
+        assert_eq!(observed.initial, name != "existing");
+        assert!(observed.messages.is_empty());
+        assert_eq!(observed.candidate_cursor.as_deref(), expected);
+        session.logout().unwrap();
+        assert!(session.io.get_ref().turns.is_empty());
+    }
+}

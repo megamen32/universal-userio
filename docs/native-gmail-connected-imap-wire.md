@@ -59,8 +59,10 @@ same-account explicit address alias only. It stages the full message,
 conversation/contact/workspace effects and cursor CAS in a held savepoint.
 The private selected-slot runner commits complete pages on the retained
 activated writer and consumes the exact post-commit readback before reporting
-counts. Scheduler/operator activation remains separate. Empty or
-unsupported MIME observations do not advance this candidate. Standalone
+counts. Scheduler/operator activation remains separate. An actual sealed
+initial or changed-UIDVALIDITY empty mailbox commits only its canonical
+positive UIDVALIDITY:0 preference and exact postcommit receipt; subsequent
+empty observations are no-ops. Unsupported MIME never advances its candidate. Standalone
 nonmultipart attachment/binary repr and related/unknown MIME roots still refuse.
 
 Independent Python fixtures exercise the actual legacy poll worker and

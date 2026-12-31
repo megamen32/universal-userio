@@ -369,7 +369,31 @@ impl RetainedGmailImap<'_, '_, '_> {
         parsed: &ParsedGmailObservation,
         guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
     ) -> Result<StagedCompleteTextPage, InboundWriteError> {
-        let rows = selected_rows(&self.row.account_id, prior, parsed)?;
+        let (rows, cursor) = if parsed.messages.is_empty() {
+            // Actual sealed IMAP observation may prove an initial empty
+            // mailbox or a changed UIDVALIDITY with no messages. Only the
+            // canonical positive UIDVALIDITY:0 candidate can advance.
+            let expected = format!("{}:0", parsed.uid_validity);
+            let candidate = parsed
+                .candidate_cursor
+                .as_deref()
+                .ok_or(InboundWriteError::Unsupported)?;
+            if !parsed.initial || parsed.uid_validity == 0 || candidate != expected {
+                return Err(InboundWriteError::Unsupported);
+            }
+            (
+                Vec::new(),
+                SelectedPageCursor::GmailEmptyInitial { prior, candidate },
+            )
+        } else {
+            (
+                selected_rows(&self.row.account_id, prior, parsed)?,
+                SelectedPageCursor::Gmail {
+                    prior,
+                    candidate: parsed.candidate_cursor.as_deref(),
+                },
+            )
+        };
         self.recheck().map_err(|_| InboundWriteError::Scope)?;
         if self
             .read_cursor()
@@ -400,10 +424,7 @@ impl RetainedGmailImap<'_, '_, '_> {
                 credential_ref: &self.row.reference,
             },
             &rows,
-            SelectedPageCursor::Gmail {
-                prior,
-                candidate: parsed.candidate_cursor.as_deref(),
-            },
+            cursor,
             |db| {
                 self.recheck().map_err(|_| InboundWriteError::Scope)?;
                 if self
@@ -566,13 +587,15 @@ pub(crate) fn run_selected_gmail_slot<'a, 'owner, 'store>(
             _ => Failure::ObservationFailed,
         })
     })?;
-    if observation.parsed.messages.is_empty() {
-        if !observation.parsed.initial && observation.parsed.candidate_cursor.is_none() {
-            verified.empty_pages += 1;
-            return Ok(verified);
-        }
-        return Err(verified.failure(Failure::UnsupportedObservation));
+    if observation.parsed.messages.is_empty()
+        && !observation.parsed.initial
+        && observation.parsed.candidate_cursor.is_none()
+    {
+        verified.empty_pages += 1;
+        return Ok(verified);
     }
+    // A sealed initial empty UIDVALIDITY:0 is a real preference effect,
+    // not a no-op; it follows the exact same writer commit/readback path.
     let mut tx = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
