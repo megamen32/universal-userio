@@ -104,3 +104,16 @@ def test_actual_matrix_https_and_admin_split_dns_source_fake_only():
     assert "MAX_SYNC_BYTES + 1" in rust and "MatrixSyncHttpClient::with_runner" in rust
     assert "../../userio-provider-http/src/matrix_gap.rs" in rust
     assert "MissingVerifiedIngressReceipt" in rust
+
+
+def test_private_fixed_sync_single_attempt_receipt_source():
+    source=(ROOT/"rust/userio-read-store/src/configured_matrix_endpoint_binding.rs").read_text()
+    compact=re.sub(r"\s+","",source)
+    assert re.search(r"read_verified_once\(&mutself.attempted,\|\|endpoint.recheck\(\),\|\|self.client.read\(\),?\)",compact)
+    assert compact.index("check().map_err(PrivateMatrixSyncError::Proof)?;") < compact.index("*attempted=true;") < compact.index("letresponse=effect()")
+    assert "check().map_err(PrivateMatrixSyncError::Proof)?;Ok(response)" in compact
+    assert "CapturedMatrixSync" in source and "response: MatrixSyncReceipt" in source
+    assert "next_batch getter" in source and "set_cursor(" not in source and "pub fn " not in source
+    provider=(ROOT/"rust/userio-provider-http/src/matrix_gap.rs").read_text()
+    assert "/_matrix/client/v3/sync?timeout=0" in provider and 'url.push_str("&since=")' in provider
+    assert "pub(super) fn with_runner" in provider

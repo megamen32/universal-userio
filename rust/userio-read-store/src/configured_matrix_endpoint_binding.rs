@@ -161,7 +161,7 @@ mod http_endpoint_shape;
 mod matrix_transport;
 use matrix_transport::{
     ExistingMatrixReadConfig, ExistingMatrixSyncScope, MatrixGapRunner, MatrixHttpError,
-    MatrixHttpRequest, MatrixHttpResponse, MatrixSyncHttpClient,
+    MatrixHttpRequest, MatrixHttpResponse, MatrixSyncHttpClient, MatrixSyncReceipt,
 };
 use std::{
     io::{self, Read},
@@ -253,6 +253,7 @@ struct MissingVerifiedIngressReceipt;
 pub(crate) struct BoundMatrixSyncClient<'a, 'endpoint, 'r, 'owner, 'store> {
     endpoint: &'a RetainedMatrixEndpoint<'endpoint, 'r, 'owner, 'store>,
     client: MatrixSyncHttpClient,
+    attempted: bool,
     ingress_receipt: MissingVerifiedIngressReceipt,
 }
 impl<'endpoint, 'r, 'owner, 'store> RetainedMatrixEndpoint<'endpoint, 'r, 'owner, 'store> {
@@ -282,8 +283,65 @@ impl<'endpoint, 'r, 'owner, 'store> RetainedMatrixEndpoint<'endpoint, 'r, 'owner
         Ok(BoundMatrixSyncClient {
             endpoint: self,
             client,
+            attempted: false,
             ingress_receipt: MissingVerifiedIngressReceipt,
         })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PrivateMatrixSyncError {
+    Proof(Error),
+    Attempted,
+    Provider(MatrixHttpError),
+}
+// This helper sequences one read only. It cannot issue a bound receipt;
+// the real caller below supplies the existing retained proof and fixed client.
+fn read_verified_once<T>(
+    attempted: &mut bool,
+    mut check: impl FnMut() -> Result<(), Error>,
+    effect: impl FnOnce() -> Result<T, MatrixHttpError>,
+) -> Result<T, PrivateMatrixSyncError> {
+    if *attempted {
+        return Err(PrivateMatrixSyncError::Attempted);
+    }
+    check().map_err(PrivateMatrixSyncError::Proof)?;
+    // No implicit replay after an uncertain transport or stale post-check.
+    *attempted = true;
+    let response = effect().map_err(PrivateMatrixSyncError::Provider)?;
+    check().map_err(PrivateMatrixSyncError::Proof)?;
+    Ok(response)
+}
+/// Opaque fixed sync response, tied to the exact pinned client and retained
+/// cursor/account/endpoint. No event, content or next_batch getter; later gap
+/// and genuine writer receipt remain mandatory before progress.
+pub(crate) struct CapturedMatrixSync<'read, 'a, 'endpoint, 'r, 'owner, 'store> {
+    binding: &'read BoundMatrixSyncClient<'a, 'endpoint, 'r, 'owner, 'store>,
+    response: MatrixSyncReceipt,
+}
+impl<'a, 'endpoint, 'r, 'owner, 'store> BoundMatrixSyncClient<'a, 'endpoint, 'r, 'owner, 'store> {
+    pub(crate) fn read_current_private_sync<'read>(
+        &'read mut self,
+    ) -> Result<CapturedMatrixSync<'read, 'a, 'endpoint, 'r, 'owner, 'store>, PrivateMatrixSyncError>
+    {
+        let endpoint = self.endpoint;
+        let response = read_verified_once(
+            &mut self.attempted,
+            || endpoint.recheck(),
+            || self.client.read(),
+        )?;
+        Ok(CapturedMatrixSync {
+            binding: self,
+            response,
+        })
+    }
+}
+impl CapturedMatrixSync<'_, '_, '_, '_, '_, '_> {
+    pub(crate) fn recheck(&self) -> Result<(), PrivateMatrixSyncError> {
+        self.binding
+            .endpoint
+            .recheck()
+            .map_err(PrivateMatrixSyncError::Proof)
     }
 }
 
@@ -352,5 +410,104 @@ mod tests {
         assert!(resolver.resolve("other.invalid:443").is_err());
         // Construct an inert agent only. No request or DNS call.
         let _agent = pinned_sync_agent(resolver, Duration::from_secs(30));
+    }
+    #[test]
+    fn exact_existing_fixed_sync_fake_runner_and_no_replay_after_failure_only() {
+        use std::{cell::RefCell, rc::Rc};
+        struct Fake {
+            trace: Rc<RefCell<Vec<String>>>,
+            refuse: bool,
+        }
+        impl MatrixGapRunner for Fake {
+            fn fetch(
+                &mut self,
+                req: &MatrixHttpRequest,
+                token: &str,
+            ) -> Result<MatrixHttpResponse, MatrixHttpError> {
+                assert_eq!(token, "fictional-token");
+                assert_eq!(req.timeout, Duration::from_secs(30));
+                self.trace.borrow_mut().push(req.url.clone());
+                if self.refuse {
+                    return Err(MatrixHttpError::Transport);
+                }
+                Ok(MatrixHttpResponse {
+                    status: 200,
+                    body: br#"{"next_batch":"fictional-next","rooms":{"join":{}}}"#.to_vec(),
+                })
+            }
+        }
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let mut client = MatrixSyncHttpClient::with_runner(
+            ExistingMatrixReadConfig {
+                homeserver: "https://fixture.invalid".into(),
+                token: "fictional-token".into(),
+            },
+            ExistingMatrixSyncScope {
+                room_ids: vec!["*".into()],
+                prior_sync: Some("old /?".into()),
+            },
+            Box::new(Fake {
+                trace: trace.clone(),
+                refuse: false,
+            }),
+        )
+        .ok()
+        .unwrap();
+        let mut attempted = false;
+        let mut checks = 0;
+        let receipt = read_verified_once(
+            &mut attempted,
+            || {
+                checks += 1;
+                Ok(())
+            },
+            || client.read(),
+        )
+        .unwrap();
+        assert_eq!(receipt.next_batch, "fictional-next");
+        assert_eq!(checks, 2);
+        assert_eq!(
+            trace.borrow().as_slice(),
+            ["https://fixture.invalid/_matrix/client/v3/sync?timeout=0&since=old+%2F%3F"]
+        );
+        assert!(matches!(
+            read_verified_once(&mut attempted, || panic!("replay check"), || client.read()),
+            Err(PrivateMatrixSyncError::Attempted)
+        ));
+
+        let mut refused = false;
+        assert!(matches!(
+            read_verified_once::<()>(
+                &mut refused,
+                || Err(Error::Changed),
+                || panic!("stale precheck")
+            ),
+            Err(PrivateMatrixSyncError::Proof(Error::Changed))
+        ));
+        assert!(!refused);
+        let mut failed = false;
+        assert!(matches!(
+            read_verified_once::<()>(&mut failed, || Ok(()), || Err(MatrixHttpError::Transport)),
+            Err(PrivateMatrixSyncError::Provider(MatrixHttpError::Transport))
+        ));
+        assert!(failed);
+        let mut changed = false;
+        let mut rechecks = 0;
+        assert!(matches!(
+            read_verified_once(
+                &mut changed,
+                || {
+                    rechecks += 1;
+                    if rechecks == 1 {
+                        Ok(())
+                    } else {
+                        Err(Error::Changed)
+                    }
+                },
+                || Ok(())
+            ),
+            Err(PrivateMatrixSyncError::Proof(Error::Changed))
+        ));
+        assert!(changed);
     }
 }
