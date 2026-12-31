@@ -1,4 +1,4 @@
-//! Shared exact primary write admission. Only these two existing send-gated
+//! Shared exact primary write admission. Only the fixed existing send-gated
 //! operations may use the retained raw principal and transaction effect.
 //! No writer opening, activation, listener/route or owner receipt escapes.
 use crate::{
@@ -18,12 +18,14 @@ use userio_core::{RestrictionRefusalObservation, StoredHttpStage};
 pub(crate) enum PrimaryWriteOperation {
     TriageSet,
     PolicyDefaultSet,
+    MessagesPrepare,
 }
 impl PrimaryWriteOperation {
     pub(crate) fn tool(self) -> &'static str {
         match self {
             Self::TriageSet => "userio.workspace.triage.set",
             Self::PolicyDefaultSet => "userio.workspace.policy.set_default",
+            Self::MessagesPrepare => "userio.messages.prepare",
         }
     }
 }

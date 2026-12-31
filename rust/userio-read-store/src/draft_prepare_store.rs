@@ -2,13 +2,27 @@
 //! the admitted owner, already resolved canonical chat, account/channel,
 //! validated request-derived ID and normalized text. This module neither
 //! exposes a route nor chooses identity, notification, provider or delivery.
-use crate::AdmittedOwner;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde_json::Value;
+use crate::{
+    auth_startup_config::SelectedAuthStartup,
+    configured_owner_principal::VerifiedConfiguredOwner,
+    conversation_identity::{lookup_conversation_identity, ConversationIdentity},
+    primary_write_transaction::{
+        execute_configured_write, execute_stored_write, PrimaryWriteError, PrimaryWriteOperation,
+    },
+    private_stored_token::VerifiedStoredToken,
+    AdmittedOwner, ReadStore,
+};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug)]
 pub(crate) enum PrepareTextError {
     BindingChanged,
+    InvalidRequest,
+    Unsupported,
+    AccountUnavailable,
+    Admission(PrimaryWriteError),
     MediaConflict,
     RequestConflict,
     InFlight,
@@ -17,6 +31,11 @@ pub(crate) enum PrepareTextError {
     Storage(rusqlite::Error),
 }
 
+impl From<PrimaryWriteError> for PrepareTextError {
+    fn from(error: PrimaryWriteError) -> Self {
+        Self::Admission(error)
+    }
+}
 impl From<rusqlite::Error> for PrepareTextError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Storage(error)
@@ -79,6 +98,30 @@ pub(crate) fn prepare_text_draft(
     now: f64,
 ) -> Result<PreparedTextDraft, PrepareTextError> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = prepare_text_draft_in_transaction(
+        &tx,
+        owner,
+        draft_id,
+        conversation_id,
+        account_ref,
+        channel,
+        text,
+        now,
+    )?;
+    tx.commit()?;
+    Ok(result)
+}
+
+fn prepare_text_draft_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    draft_id: &str,
+    conversation_id: &str,
+    account_ref: &str,
+    channel: &str,
+    text: &str,
+    now: f64,
+) -> Result<PreparedTextDraft, PrepareTextError> {
     let binding: Option<(String, String)> = tx
         .query_row(
             include_str!("draft_prepare_store_binding.sql"),
@@ -127,8 +170,273 @@ pub(crate) fn prepare_text_draft(
         receipt,
         created,
     };
-    tx.commit()?;
     Ok(prepared)
+}
+
+/// The existing known-conversation plain-text MCP compose subset. No new
+/// recipient resolution, media, formatting write, reply anchor or provider.
+pub(crate) struct KnownTextPrepare<'a> {
+    conversation_id: &'a str,
+    account_ref: Option<&'a str>,
+    text: &'a str,
+    request_id: &'a str,
+}
+
+fn python_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c)
+}
+
+pub(crate) fn parse_known_text_prepare(
+    args: &Value,
+) -> Result<KnownTextPrepare<'_>, PrepareTextError> {
+    let fields = args.as_object().ok_or(PrepareTextError::InvalidRequest)?;
+    if fields
+        .keys()
+        .any(|k| matches!(k.as_str(), "identifier" | "media" | "reply_to" | "entities"))
+    {
+        return Err(PrepareTextError::Unsupported);
+    }
+    if fields.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "conversation_id" | "account_ref" | "text" | "request_id"
+        )
+    }) {
+        return Err(PrepareTextError::InvalidRequest);
+    }
+    let conversation_id = fields
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(PrepareTextError::InvalidRequest)?;
+    let raw_text = fields
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|s| s.chars().count() <= 65536)
+        .ok_or(PrepareTextError::InvalidRequest)?;
+    let text = raw_text.trim_matches(python_space);
+    if text.is_empty() {
+        return Err(PrepareTextError::InvalidRequest);
+    }
+    let request_id = fields
+        .get("request_id")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            (16..=80).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        .ok_or(PrepareTextError::InvalidRequest)?;
+    let account_ref = fields
+        .get("account_ref")
+        .map(|v| {
+            v.as_str()
+                .filter(|s| s.chars().count() <= 128)
+                .ok_or(PrepareTextError::InvalidRequest)
+        })
+        .transpose()?;
+    Ok(KnownTextPrepare {
+        conversation_id,
+        account_ref,
+        text,
+        request_id,
+    })
+}
+
+// Exact legacy ContactStart.account selects enabled owner account with
+// stored can_reply, not a live provider/connector capability. Reobserve
+// on this transaction before and after the write; stable alias only.
+fn observe_known_chat(
+    tx: &Connection,
+    owner: &AdmittedOwner<'_>,
+    request: &KnownTextPrepare<'_>,
+) -> Result<ConversationIdentity, PrepareTextError> {
+    let chat = lookup_conversation_identity(tx, owner, request.conversation_id)?
+        .ok_or(PrepareTextError::BindingChanged)?;
+    let canonical = lookup_conversation_identity(tx, owner, &chat.id)?
+        .ok_or(PrepareTextError::BindingChanged)?;
+    if chat != canonical
+        || chat.account_ref.is_empty()
+        || chat.account_ref.trim_matches(python_space) != chat.account_ref
+        || request
+            .account_ref
+            .is_some_and(|a| !a.is_empty() && a != chat.account_ref)
+    {
+        return Err(PrepareTextError::BindingChanged);
+    }
+    // The existing VK compose path invokes its upload factory even for
+    // ordinary text; that is not this provider-free operation.
+    if chat.source.is_empty() || chat.source == "vk" {
+        return Err(PrepareTextError::Unsupported);
+    }
+    let mut statement=tx.prepare("SELECT enabled,can_reply FROM main.provider_accounts WHERE user_id=?1 AND id=?2 COLLATE BINARY LIMIT 2")?;
+    let mut rows = statement.query(params![owner.user_id(), chat.account_ref])?;
+    let Some(row) = rows.next()? else {
+        return Err(PrepareTextError::AccountUnavailable);
+    };
+    let flags = (row.get::<_, i64>(0)?, row.get::<_, i64>(1)?);
+    if rows.next()?.is_some() || flags.0 == 0 || flags.1 == 0 {
+        return Err(PrepareTextError::AccountUnavailable);
+    }
+    Ok(chat)
+}
+
+fn has_table(tx: &Connection, name: &str) -> Result<bool, PrepareTextError> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?1 COLLATE BINARY",
+            [name],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn ensure_plain_readback(
+    tx: &Connection,
+    owner: &AdmittedOwner<'_>,
+    draft_id: &str,
+) -> Result<(), PrepareTextError> {
+    for (table, sql) in [
+        (
+            "vk_web_files",
+            "SELECT 1 FROM main.vk_web_files WHERE user_id=?1 AND draft_id=?2 LIMIT 1",
+        ),
+        (
+            "max_web_files",
+            "SELECT 1 FROM main.max_web_files WHERE user_id=?1 AND draft_id=?2 LIMIT 1",
+        ),
+        (
+            "draft_reply_origins",
+            "SELECT 1 FROM main.draft_reply_origins WHERE user_id=?1 AND draft_id=?2 LIMIT 1",
+        ),
+    ] {
+        if has_table(tx, table)?
+            && tx
+                .query_row(sql, params![owner.user_id(), draft_id], |_| Ok(()))
+                .optional()?
+                .is_some()
+        {
+            return Err(PrepareTextError::Unsupported);
+        }
+    }
+    if has_table(tx, "draft_formatting")? {
+        let entities: Option<String> = tx
+            .query_row(
+                "SELECT entities FROM main.draft_formatting WHERE user_id=?1 AND draft_id=?2",
+                params![owner.user_id(), draft_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(raw) = entities {
+            if serde_json::from_str::<Value>(&raw).map_err(PrepareTextError::InvalidMedia)?
+                != json!([])
+            {
+                return Err(PrepareTextError::Unsupported);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_admitted_prepare(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    request: &KnownTextPrepare<'_>,
+    now: f64,
+) -> Result<Value, PrepareTextError> {
+    if !now.is_finite() {
+        return Err(PrepareTextError::InvalidRequest);
+    }
+    let chat = observe_known_chat(tx, owner, request)?;
+    let hash = Sha256::digest(format!("{}:{}", owner.user_id(), request.request_id).as_bytes());
+    let draft_id = format!("draft_web_{hash:x}");
+    ensure_plain_readback(tx, owner, &draft_id)?;
+    let prepared = prepare_text_draft_in_transaction(
+        tx,
+        owner,
+        &draft_id,
+        &chat.id,
+        &chat.account_ref,
+        &chat.source,
+        request.text,
+        now,
+    )?;
+    if observe_known_chat(tx, owner, request)? != chat {
+        return Err(PrepareTextError::BindingChanged);
+    }
+    let created_at: f64 = tx.query_row(
+        "SELECT created_at FROM main.drafts WHERE user_id=?1 AND id=?2",
+        params![owner.user_id(), draft_id],
+        |r| r.get(0),
+    )?;
+    if !created_at.is_finite() || (prepared.created && created_at != now) {
+        return Err(PrepareTextError::Changed);
+    }
+    ensure_plain_readback(tx, owner, &draft_id)?;
+    let delivery = userio_core::command::execute_pure(
+        &json!({"version":1,"request_id":"prepare","operation":"delivery.present_receipt","input":{"receipt":prepared.receipt}}),
+    );
+    if delivery["ok"] != true {
+        return Err(PrepareTextError::Changed);
+    }
+    let mut response = json!({"ok":true,"conversation_id":chat.id,"channel":chat.source,"peer":null,"draft_id":draft_id,"body":request.text,"status":prepared.status,"expected_attachments":[],"reply_to":null,"entities":[],"approval_required":prepared.status=="proposed"});
+    response
+        .as_object_mut()
+        .ok_or(PrepareTextError::Changed)?
+        .extend(
+            delivery["result"]
+                .as_object()
+                .ok_or(PrepareTextError::Changed)?
+                .clone(),
+        );
+    Ok(response)
+}
+
+/// Actual retained stored bearer and writable transaction, using the
+/// already-owned writer connection only. No provider/notification/send.
+pub(crate) fn apply_primary_stored_prepare_request(
+    connection: &mut Connection,
+    bearer: &str,
+    read_outer: &VerifiedStoredToken<'_>,
+    read_inner: &VerifiedStoredToken<'_>,
+    args: &Value,
+    clock: impl FnMut() -> f64,
+) -> Result<Value, PrepareTextError> {
+    let request = parse_known_text_prepare(args)?;
+    execute_stored_write(
+        connection,
+        bearer,
+        read_outer,
+        read_inner,
+        PrimaryWriteOperation::MessagesPrepare,
+        clock,
+        |tx, owner, now| apply_admitted_prepare(tx, owner, &request, now),
+    )
+}
+
+pub(crate) fn apply_primary_configured_prepare_request(
+    connection: &mut Connection,
+    policy: &SelectedAuthStartup,
+    authorization: &str,
+    read_store: &ReadStore,
+    read_outer: &VerifiedConfiguredOwner<'_>,
+    read_inner: &VerifiedConfiguredOwner<'_>,
+    args: &Value,
+    clock: impl FnMut() -> f64,
+) -> Result<Value, PrepareTextError> {
+    let request = parse_known_text_prepare(args)?;
+    execute_configured_write(
+        connection,
+        policy,
+        authorization,
+        read_store,
+        read_outer,
+        read_inner,
+        PrimaryWriteOperation::MessagesPrepare,
+        clock,
+        |tx, owner, now| apply_admitted_prepare(tx, owner, &request, now),
+    )
 }
 
 #[cfg(test)]
@@ -139,6 +447,198 @@ mod tests {
         db.execute_batch(include_str!("../tests/fixtures/draft_prepare_storage.sql"))
             .unwrap();
         db
+    }
+    fn primary_fixture() -> Connection {
+        let db = fixture();
+        db.execute_batch("ALTER TABLE conversations ADD COLUMN peer_id TEXT NOT NULL DEFAULT 'peer';
+          UPDATE conversations SET source='telegram';
+          INSERT INTO conversations VALUES('fictional-other','foreign-chat','fixture-account','telegram','other-peer');
+          CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,canonical_id TEXT,PRIMARY KEY(user_id,old_id));
+          INSERT INTO phone_conversation_aliases VALUES('fictional-owner','alias','fixture-chat');
+          CREATE TABLE provider_accounts(user_id TEXT NOT NULL,id TEXT NOT NULL,enabled INTEGER NOT NULL,can_reply INTEGER NOT NULL,PRIMARY KEY(user_id,id));
+          INSERT INTO provider_accounts VALUES('fictional-owner','fixture-account',1,1),('fictional-other','fixture-account',1,1);
+          CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
+          INSERT INTO user_preferences VALUES('fictional-owner','capability:send','1',1);
+          CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+          INSERT INTO users VALUES('fictional-owner','fixture','owner'),('fictional-other','other','user');
+          CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+          INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
+          CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+          CREATE TABLE draft_formatting(user_id TEXT,draft_id TEXT,entities TEXT,PRIMARY KEY(user_id,draft_id));
+          CREATE TABLE vk_web_files(user_id TEXT,draft_id TEXT,upload_id TEXT);
+          CREATE TABLE max_web_files(user_id TEXT,draft_id TEXT,upload_id TEXT);
+          CREATE TABLE draft_reply_origins(user_id TEXT,draft_id TEXT,PRIMARY KEY(user_id,draft_id));").unwrap();
+        for (id, bearer, scope) in [
+            ("id-full", "synthetic-full", "full_access"),
+            ("id-ro", "synthetic-ro", "read_only"),
+        ] {
+            db.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,expires_at) VALUES(?1,'fictional-owner',?2,'personal','access',?3,50)",
+              params![id,crate::private_token_digest::credential_digest(bearer).as_slice(),scope]).unwrap();
+        }
+        db
+    }
+    fn count(db: &Connection) -> i64 {
+        db.query_row("SELECT count(*) FROM drafts", [], |row| row.get(0))
+            .unwrap()
+    }
+    #[test]
+    fn actual_known_chat_primary_prepare_retries_exact_owner_draft() {
+        let read = primary_fixture();
+        let outer = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+            .unwrap()
+            .unwrap();
+        let inner = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+            .unwrap()
+            .unwrap();
+        let ro = crate::private_stored_token::match_stored_bearer(&read, "synthetic-ro", 10.)
+            .unwrap()
+            .unwrap();
+        let args = serde_json::json!({"conversation_id":"alias","text":"  fictional text \n","request_id":"fictional-request"});
+        let mut writer = primary_fixture();
+        assert!(apply_primary_stored_prepare_request(
+            &mut writer,
+            "synthetic-ro",
+            &ro,
+            &ro,
+            &args,
+            || 10.
+        )
+        .is_err());
+        assert!(apply_primary_stored_prepare_request(&mut writer,"synthetic-full",&outer,&inner,&serde_json::json!({"conversation_id":"foreign-chat","text":"fictional text","request_id":"fictional-request"}),||10.).is_err());
+        assert!(apply_primary_stored_prepare_request(&mut writer,"synthetic-full",&outer,&inner,&serde_json::json!({"conversation_id":"fixture-chat","account_ref":"foreign-account","text":"fictional text","request_id":"fictional-request"}),||10.).is_err());
+        writer
+            .execute_batch(
+                "UPDATE provider_accounts SET can_reply=0 WHERE user_id='fictional-owner'",
+            )
+            .unwrap();
+        assert!(apply_primary_stored_prepare_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .is_err());
+        writer
+            .execute_batch(
+                "UPDATE provider_accounts SET can_reply=1 WHERE user_id='fictional-owner'",
+            )
+            .unwrap();
+        let mut times = [10., 50.].into_iter();
+        assert!(apply_primary_stored_prepare_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || times.next().unwrap()
+        )
+        .is_err());
+        assert_eq!(count(&writer), 0);
+        let first = apply_primary_stored_prepare_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 10.,
+        )
+        .unwrap();
+        assert_eq!(first["conversation_id"], "fixture-chat");
+        assert_eq!(first["body"], "fictional text");
+        assert_eq!(first["approval_required"], true);
+        assert_eq!(first["sent"], false);
+        assert_eq!(first["expected_attachments"], serde_json::json!([]));
+        assert_eq!(count(&writer), 1);
+        let retry = apply_primary_stored_prepare_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 11.,
+        )
+        .unwrap();
+        assert_eq!(retry, first);
+        assert_eq!(count(&writer), 1);
+        let created: f64 = writer
+            .query_row("SELECT created_at FROM drafts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(created, 10.);
+        let changed = serde_json::json!({"conversation_id":"alias","text":"changed","request_id":"fictional-request"});
+        assert!(apply_primary_stored_prepare_request(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &changed,
+            || 12.
+        )
+        .is_err());
+        assert_eq!(count(&writer), 1);
+    }
+    #[test]
+    fn actual_configured_prepare_account_change_and_attachment_conflict_roll_back() {
+        let read_db = primary_fixture();
+        read_db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let read = crate::ReadStore {
+            connection: read_db,
+        };
+        let policy =
+            crate::auth_startup_config::fictional_auth_startup("synthetic-service", "").unwrap();
+        let raw = "Bearer synthetic-service";
+        let outer = read
+            .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+            .unwrap();
+        let inner = read
+            .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
+            .unwrap();
+        let args = serde_json::json!({"conversation_id":"alias","text":"fictional text","request_id":"fictional-request"});
+        let mut writer = primary_fixture();
+        writer.execute_batch("CREATE TRIGGER revoke_account AFTER INSERT ON drafts BEGIN UPDATE provider_accounts SET enabled=0 WHERE user_id=NEW.user_id; END").unwrap();
+        assert!(apply_primary_configured_prepare_request(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .is_err());
+        assert_eq!(count(&writer), 0);
+        writer.execute_batch("DROP TRIGGER revoke_account").unwrap();
+        let first = apply_primary_configured_prepare_request(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &args,
+            || 10.,
+        )
+        .unwrap();
+        writer
+            .execute(
+                "INSERT INTO max_web_files VALUES('fictional-owner',?,'upload')",
+                [first["draft_id"].as_str().unwrap()],
+            )
+            .unwrap();
+        assert!(apply_primary_configured_prepare_request(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &args,
+            || 11.
+        )
+        .is_err());
+        assert_eq!(count(&writer), 1);
     }
     fn prepare(db: &mut Connection) -> Result<PreparedTextDraft, PrepareTextError> {
         let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();

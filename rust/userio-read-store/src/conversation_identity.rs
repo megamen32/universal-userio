@@ -30,7 +30,7 @@ impl ReadStore {
 
 /// Same fixed query for the read store and the caller-owned write transaction.
 /// No second alias hop, caller-supplied owner or broader lookup.
-fn lookup_conversation_identity(
+pub(crate) fn lookup_conversation_identity(
     connection: &Connection,
     owner: &AdmittedOwner<'_>,
     conversation_id: &str,
