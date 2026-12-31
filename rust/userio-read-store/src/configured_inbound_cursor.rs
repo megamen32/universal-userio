@@ -220,7 +220,7 @@ pub(super) fn prepare_cursor(
             let prefix=format!("{account_ref}|{peer_id}:");
             let mut ids=Vec::new();
             for row in rows {
-                if row.message.peer_id!=peer_id || row.message.attachments_present || !row.attachments.is_empty() {
+                if row.message.peer_id!=peer_id {
                     return Err(Scope);
                 }
                 let id=row.message.message_id.strip_prefix(&prefix).and_then(|v|v.parse::<u64>().ok().filter(|n|n.to_string()==v && *n>previous)).ok_or(Scope)?;

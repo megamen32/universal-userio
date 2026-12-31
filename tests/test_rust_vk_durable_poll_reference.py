@@ -66,5 +66,8 @@ def test_actual_vk_photo_document_metadata_and_cursor(monkeypatch,tmp_path):
         source=(ROOT/"rust/userio-read-store/src/configured_vk_personal_source.rs").read_text()
         storage=(ROOT/"rust/userio-read-store/src/configured_inbound_attachment.rs").read_text()
         assert "project_vk_attachment" in source and "vk_attachment_reference" in storage
+        cursor=(ROOT/"rust/userio-read-store/src/configured_inbound_cursor.rs").read_text().split("SelectedPageCursor::Vk{prior,candidate}",1)[1].split("\n        }",1)[0]
+        assert "row.message.attachments_present" not in cursor and "!row.attachments.is_empty()" not in cursor
+        assert "row.message.peer_id!=peer_id" in cursor
     finally:
         store.close()
