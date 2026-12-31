@@ -326,19 +326,25 @@ fn configured_context_exact_private_route_labels_and_refusals() {
 }
 #[cfg(feature = "raw-http-transport")]
 #[test]
-fn configured_context_remains_outside_raw_transport() {
+fn configured_raw_transport_keeps_exact_metadata_targets() {
     for target in [
         READING_ROUTE,
         AI_ROUTE,
         CAPABILITIES_ROUTE,
         SEND_ROUTE,
+        CONTEXT_ROUTE,
         PRINCIPAL_ROUTE,
     ] {
         assert!(super::super::configured_metadata_target_supported(target));
     }
-    assert!(!super::super::configured_metadata_target_supported(
-        CONTEXT_ROUTE
-    ));
+    for target in [
+        "/v1/preferences/context?owner=other",
+        "/v1/preferences/context?",
+        "/v1/accounts",
+        "/v1/workspace/events",
+    ] {
+        assert!(!super::super::configured_metadata_target_supported(target));
+    }
 }
 
 #[test]

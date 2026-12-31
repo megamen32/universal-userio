@@ -63,8 +63,9 @@ impl ConfiguredMetadataTarget {
     }
 }
 
-// The raw transport accepts only the explicit metadata allowlist, including
-// configured bearer self-display. Context remains outside this transport.
+// The opt-in raw transport accepts only explicitly reviewed metadata. Context
+// uses the existing same-store owner proof and retained public startup labels;
+// no model call, credential projection or new readiness signal.
 #[cfg(feature = "raw-http-transport")]
 pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
     match ConfiguredMetadataTarget::from_raw(raw_target) {
@@ -73,9 +74,10 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::Ai
             | ConfiguredMetadataTarget::Capabilities
             | ConfiguredMetadataTarget::Send
+            | ConfiguredMetadataTarget::Context
             | ConfiguredMetadataTarget::ConnectionPrincipal,
         ) => true,
-        Some(ConfiguredMetadataTarget::Context) | None => false,
+        None => false,
     }
 }
 

@@ -21,7 +21,7 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
         assert f'Self::{variant} => "{route}"' in source
         assert f'Self::{variant} => Some(VerifiedOwnerTarget::{verified} {{ query: &[] }})' in source
     assert '_ => None,' in source
-    assert "Some(ConfiguredMetadataTarget::Context) | None => false" in source
+    assert "None => false" in source
     assert 'method != "GET"' in source
     assert 'ConfiguredMetadataTarget::from_raw(raw_target).ok_or_else(forbidden)?' in source
     assert 'parsed.path != target.raw_target() || !parsed.decoded_query.is_empty()' in source
@@ -60,3 +60,16 @@ def test_legacy_configured_service_self_has_actual_closed_native_dispatch():
     assert '"can_manage": false' in source
     assert '"username": inner_facts.username()' in source
     assert '"user_id": inner_facts.user_id()' in source
+
+
+def test_exact_context_route_reaches_actual_opt_in_raw_dispatch():
+    # The retained model-label context is already verified by the existing
+    # configured owner runtime; this checks linkage of the actual raw path.
+    source = (ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
+    raw_gate = source.split("fn configured_metadata_target_supported", 1)[1].split("#[derive", 1)[0]
+    accepted = raw_gate.split(") => true", 1)[0]
+    assert "ConfiguredMetadataTarget::Context" in accepted
+    assert "Some(ConfiguredMetadataTarget::Context) | None => false" not in raw_gate
+    raw = (ROOT / "rust/userio-read-store/src/native_raw_configured_transport.rs").read_text()
+    assert "configured_metadata_target_supported(request.head.raw_target())" in raw
+    assert "self.runtime.serve_private_configured_request(" in raw

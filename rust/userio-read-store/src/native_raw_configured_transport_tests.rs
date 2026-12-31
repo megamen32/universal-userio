@@ -40,7 +40,7 @@ fn request<'a>(
 }
 
 #[test]
-fn raw_header_to_actual_verified_five_metadata_routes_and_no_others() {
+fn raw_header_to_actual_verified_six_metadata_routes_and_no_others() {
     let f = Fixture::new();
     let (transport, path) = fixture(&f);
     let before = fs::read(&path).unwrap();
@@ -50,6 +50,7 @@ fn raw_header_to_actual_verified_five_metadata_routes_and_no_others() {
         "/v1/preferences/ai",
         "/v1/preferences/capabilities",
         "/v1/preferences/send",
+        "/v1/preferences/context",
         "/v1/connection-principal",
     ] {
         let req = request(&transport, "GET", target, &good).unwrap();
@@ -168,5 +169,85 @@ fn configured_bearer_self_route_reports_exact_identity_not_manage_authority() {
     assert_eq!(reply.status, 200);
     assert_eq!(reply.body, expected);
     drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn raw_context_route_owns_legacy_context_and_retained_model_labels() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let f = Fixture::new();
+    let path = configured_fixture(&f, "raw-context.sqlite");
+    let edit = rusqlite::Connection::open(&path).unwrap();
+    edit.execute_batch(
+        "INSERT INTO user_preferences VALUES
+         ('fictional-configured-owner','context_message_count','9',0),
+         ('fictional-other-owner','context_message_count','2',0);",
+    )
+    .unwrap();
+    drop(edit);
+
+    let open = |invalid| {
+        let read = select_startup(|name| match name {
+            "USERIO_DB_PATH" => Some(path.as_os_str().to_owned()),
+            "USERIO_RELEASE_FILE" => None,
+            "USERIO_AI_MODEL" => Some(if invalid {
+                OsString::from_vec(vec![0xff])
+            } else {
+                OsString::from("  fictional-text  ")
+            }),
+            "USERIO_AI_IMAGE_MODEL" => Some(OsString::from("fictional-image")),
+            _ => panic!("unexpected fictional selector"),
+        })
+        .unwrap();
+        let auth = fictional_auth_startup("fictional-native-raw", "").unwrap();
+        let runtime = fictional_pair(read, auth)
+            .unwrap()
+            .open_combined_read_runtime()
+            .unwrap();
+        NativeConfiguredMetadataTransport { runtime }
+    };
+    let transport = open(false);
+    let unavailable = open(true);
+    let before = fs::read(&path).unwrap();
+    let target = "/v1/preferences/context";
+    let good = format!("Authorization: {AUTH}\r\n");
+
+    // Same exact own-context body as legacy; the fixture's read capability
+    // is false, and the foreign owner's context count is different.
+    let req = request(&transport, "GET", target, &good).unwrap();
+    let reply = transport.serve_received(req).unwrap();
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body,
+        json!({"context":{
+            "message_count":9,"max_message_count":150,"token_budget":1000,"max_token_budget":48000,
+            "summary_token_budget":1200,"summary_retention_days":90,
+            "cache_channels":{"telegram":true,"gmail":false,"whatsapp":false,"max":false,"sms":false,"chatgpt":false,"vk":false},
+            "cache_conversation_kinds":{"direct":true,"group":false,"channel":false,"unknown":false},
+            "models":{"text":"fictional-text","image":"fictional-image"}
+        }})
+    );
+
+    let req = request(&unavailable, "GET", target, &good).unwrap();
+    assert_eq!(unavailable.serve_received(req).unwrap().status, 503);
+    for headers in ["Authorization: Bearer fictional-other\r\n", ""] {
+        let req = request(&transport, "GET", target, headers).unwrap();
+        assert_eq!(transport.serve_received(req).unwrap().status, 503);
+    }
+    let req = request(&transport, "POST", target, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 403);
+    let req = request(&transport, "GET", target, &good).unwrap();
+    assert_eq!(unavailable.serve_received(req).unwrap().status, 403);
+    for alias in [
+        "/v1/preferences/context?owner=fictional-other-owner",
+        "/v1/preferences/context?",
+        "/v1/preferences/context/",
+        "/v1/preferences/%63ontext",
+    ] {
+        let req = request(&transport, "GET", alias, &good).unwrap();
+        assert!(transport.serve_received(req).is_none());
+    }
+    drop(transport);
+    drop(unavailable);
     assert_eq!(fs::read(&path).unwrap(), before);
 }
