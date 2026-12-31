@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_sdk_prompt_binding;
+use voice_sdk_prompt_binding::voice_sdk_prompt;
 mod voice_sdk_turn_lifecycle_binding;
 use voice_sdk_turn_lifecycle_binding::{voice_sdk_turn_lifecycle,NativeVoiceSdkTurnLifecycle};
 mod telegram_connector_rpc_binding;
@@ -1148,6 +1150,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_function(wrap_pyfunction!(voice_control_request, module)?)?;
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
     module.add_class::<NativeVoiceSdkTurnLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_sdk_turn_lifecycle, module)?)?;
     module.add_class::<NativeTelegramConnectorRpc>()?;

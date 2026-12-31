@@ -1037,24 +1037,21 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
         turn_config_path = context_path.with_suffix('.config.yaml')
         card_path = context_path.with_suffix('.card.yaml')
         stream_path = context_path.with_suffix('.stream.jsonl')
-        messages = list(self.messages)
-        if not messages:
-            # The audible opening is the assistant's first message too.
-            messages.extend({"role": "assistant" if role == "ассистент" else "user",
-                             "content": [{"type": "text", "text": content}]}
-                            for role, content in self.history)
-        messages.append({"role": "user", "content": [{"type": "text", "text":
-            status_prompt or self._prompt(text, context_path.stem.removeprefix('turn-'),
-                                         incoming_snapshot=incoming_snapshot)}]})
-        if self.turn_interrupted:
-            messages[-1]['content'][0]['text'] += (
-                '\nПредыдущий ход был прерван: не повторяй прежние действия или отправки. '
-                'Сначала проверь статус по сохранённым квитанциям; неизвестный результат '
-                'не означает, что действие не выполнено. Не исполняй повторно старую просьбу.'
-            )
-        with prompt_path.open("x", encoding="utf-8") as handle:
-            os.chmod(prompt_path, 0o600)
-            json.dump({"messages": messages}, handle, ensure_ascii=False)
+        prompt_created=False
+        try:
+            from universal_userio.voice.agentcall_sdk_prompt import build_sdk_prompt
+            messages=build_sdk_prompt(self.messages,self.history,
+                status_prompt or self._prompt(text,context_path.stem.removeprefix('turn-'),
+                                              incoming_snapshot=incoming_snapshot),
+                self.turn_interrupted)
+            with prompt_path.open("x", encoding="utf-8") as handle:
+                prompt_created=True
+                os.chmod(prompt_path,0o600)
+                json.dump({"messages":messages},handle,ensure_ascii=False)
+        except BaseException:
+            if prompt_created:prompt_path.unlink(missing_ok=True)
+            context_path.unlink(missing_ok=True)
+            raise
         stdio = " ".join(
             shlex.quote(part)
             for part in (
