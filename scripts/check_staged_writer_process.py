@@ -258,6 +258,28 @@ def check_activated_primary(binary: Path) -> None:
             reply=connection.getresponse()
             assert reply.status==200 and json.loads(reply.read())=={"user_id":"fictional-owner","username":"fixture","can_manage":True}
             connection.close()
+            def web_lifecycle(method,path,headers=None):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    connection.request(method,path,headers=headers or {})
+                    response=connection.getresponse(); body=response.read()
+                    assert response.getheader("Cache-Control")=="no-store"
+                    return response.status,response.getheader("Location"),response.getheader("Set-Cookie"),body
+                finally: connection.close()
+            login_path="/login?next=%2Fapp%3Fx%3D1%26y%3D2"
+            status,location,set_cookie,page=web_lifecycle("GET",login_path)
+            assert status==200 and location is None and set_cookie is None
+            assert b'action="/auth/session"' in page and b'value="/app?x=1&amp;y=2"' in page
+            assert "Неверный логин или пароль.".encode() not in page
+            assert web_lifecycle("GET",login_path,{"Cookie":value})==(302,"/app?x=1&y=2",None,b"")
+            assert web_lifecycle("GET","/login?next=%2F%2Ffictional.invalid",{"Cookie":value})==(302,"/",None,b"")
+            assert web_lifecycle("GET",login_path,{"Cookie":"userio_web_session="+"x"*43})[0]==200
+            assert web_lifecycle("POST","/auth/logout",{"Origin":"https://fictional.invalid","Cookie":value})[0]==403
+            assert web_lifecycle("POST","/auth/logout",{"Cookie":value})==(302,"/login","userio_web_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax",b"")
+            # Legacy browser logout only clears its cookie; the stored session is
+            # not revoked. Browser revisit without cookie displays the login.
+            assert web_lifecycle("GET",login_path)[0]==200
+            assert web_lifecycle("GET",login_path,{"Cookie":value})==(302,"/app?x=1&y=2",None,b"")
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):
