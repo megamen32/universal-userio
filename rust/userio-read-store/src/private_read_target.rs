@@ -46,12 +46,22 @@ fn hex(byte: u8) -> Option<u8> {
 /// decode, invalid percent syntax remains literal, invalid UTF-8 is replaced
 /// as in Python's unquote_plus(errors="replace"). Never recursively decode.
 fn decode_form(value: &str) -> String {
+    decode_percent(value, true)
+}
+
+/// One Python unquote pass over an already validated path component; plus
+/// remains literal, unlike query form decoding. No routing/authority implied.
+pub(crate) fn decode_path(value: &str) -> String {
+    decode_percent(value, false)
+}
+
+fn decode_percent(value: &str, form: bool) -> String {
     let source = value.as_bytes();
     let mut decoded = Vec::with_capacity(source.len());
     let mut i = 0;
     while i < source.len() {
         match source[i] {
-            b'+' => decoded.push(b' '),
+            b'+' if form => decoded.push(b' '),
             b'%' if i + 2 < source.len() => {
                 if let (Some(a), Some(b)) = (hex(source[i + 1]), hex(source[i + 2])) {
                     decoded.push(a * 16 + b);

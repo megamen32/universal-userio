@@ -10,7 +10,7 @@ use crate::{
     http_credential_dispatch::ObservedHttpCredential,
     owner_read_router::{decoded_conversation_id, is_analysis_policy_path},
     principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
-    private_read_target::{parse_read_target, ParsedReadTarget},
+    private_read_target::{decode_path, parse_read_target, ParsedReadTarget},
     verified_read_admission::{VerifiedCapabilityMask, VerifiedOwnerTarget, VerifiedReadDecision},
     AdmittedOwner, ReadStore,
 };
@@ -31,6 +31,7 @@ enum ConfiguredMetadataTarget {
     AnalysisPolicy,
     WorkspaceEvents,
     Accounts,
+    SecretaryJob,
 }
 
 impl ConfiguredMetadataTarget {
@@ -49,6 +50,9 @@ impl ConfiguredMetadataTarget {
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
+            _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs/") => {
+                Some(Self::SecretaryJob)
+            }
             _ if is_analysis_policy_path(raw_target.split('?').next().unwrap_or(raw_target)) => {
                 Some(Self::AnalysisPolicy)
             }
@@ -68,12 +72,16 @@ impl ConfiguredMetadataTarget {
             Self::Conversations => "/v1/conversations",
             Self::WorkspaceEvents => "/v1/workspace/events",
             Self::Accounts => "/v1/accounts",
+            Self::SecretaryJob => "/v1/workspace/secretary/deep-jobs/",
             // Dynamic paths are checked by the existing classifier first.
             Self::AnalysisPolicy => "/analysis-policy",
         }
     }
 
     fn matches_raw(self, raw_target: &str, parsed: &ParsedReadTarget<'_>) -> bool {
+        if self == Self::SecretaryJob {
+            return parsed.path.starts_with(self.raw_target());
+        }
         if self == Self::AnalysisPolicy {
             return is_analysis_policy_path(parsed.path);
         }
@@ -105,7 +113,8 @@ impl ConfiguredMetadataTarget {
             Self::ConnectionPrincipal
             | Self::IncomingWebhookStatus
             | Self::AnalysisPolicy
-            | Self::WorkspaceEvents => None,
+            | Self::WorkspaceEvents
+            | Self::SecretaryJob => None,
         }
     }
 }
@@ -127,7 +136,8 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::Conversations
             | ConfiguredMetadataTarget::AnalysisPolicy
             | ConfiguredMetadataTarget::WorkspaceEvents
-            | ConfiguredMetadataTarget::Accounts,
+            | ConfiguredMetadataTarget::Accounts
+            | ConfiguredMetadataTarget::SecretaryJob,
         ) => true,
         None => false,
     }
@@ -382,6 +392,54 @@ impl NativeReadRuntimeHandle {
         // the existing crate-private admitted owner. No self-display or
         // other route can reuse that target or substitute owner/mask.
         let owner = AdmittedOwner::from_admission(inner_facts.user_id()).ok_or_else(unavailable)?;
+        // Unlike a general direct owner, the verified configured service
+        // bearer is precisely the legacy service-account principal. Consume
+        // only its retained immutable detail target here; the generic owner
+        // router has no service-account fact and cannot mint this authority.
+        if bound.target == ConfiguredMetadataTarget::SecretaryJob {
+            use crate::secretary_store_read::SecretaryReadError;
+            if !capabilities.read {
+                return Ok(NativeReadReply {
+                    status: 403,
+                    body: json!({"error":"read_capability_disabled"}),
+                });
+            }
+            // Legacy parse_qs ignores blank entries. Nonblank query values
+            // are refused before selecting the once-unquoted job ID.
+            if bound
+                .parsed
+                .decoded_query
+                .iter()
+                .any(|(_, value)| !value.is_empty())
+            {
+                return Ok(NativeReadReply {
+                    status: 400,
+                    body: json!({"error":"invalid secretary job query"}),
+                });
+            }
+            let raw_id = bound
+                .parsed
+                .path
+                .strip_prefix(bound.target.raw_target())
+                .ok_or_else(forbidden)?;
+            let job_id = decode_path(raw_id);
+            let reply = match store.secretary_job(&owner, &job_id) {
+                Ok(job) => NativeReadReply {
+                    status: 200,
+                    body: json!({"job":job}),
+                },
+                Err(SecretaryReadError::InvalidJobId) => NativeReadReply {
+                    status: 400,
+                    body: json!({"error":"invalid secretary job id"}),
+                },
+                Err(SecretaryReadError::NotFound) => NativeReadReply {
+                    status: 404,
+                    body: json!({"error":"secretary job not found"}),
+                },
+                Err(_) => unavailable(),
+            };
+            return Ok(reply);
+        }
         // The resource decision carries the exact immutable decoded selection
         // from the original authenticated raw target. The concrete dispatcher
         // independently decodes that target and compares the same pairs

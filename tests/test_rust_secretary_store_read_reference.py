@@ -65,3 +65,52 @@ def test_legacy_rejects_bad_query(store, status, limit):
     _, stub = store
     with pytest.raises(ValueError):
         SQLiteUserIOStore.conversation_secretary_jobs(stub, status=status, limit=limit, user_id=OWNER)
+
+
+def test_configured_service_secretary_job_actual_read_caller():
+    source=(ROOT / "src/read_configured_metadata.rs").read_text()
+    assert '"/v1/workspace/secretary/deep-jobs/"' in source
+    gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
+    assert "ConfiguredMetadataTarget::SecretaryJob" in gate
+    branch=source.split("if bound.target == ConfiguredMetadataTarget::SecretaryJob",1)[1]
+    assert branch.index("!capabilities.read") < branch.index("store.secretary_job(")
+    assert "bound.parsed" in branch
+    assert "configured_receipt(&bound.inner)" in source
+    assert 'inner_facts.role() != "owner"' in source
+    assert "std::ptr::eq(self, bound.runtime)" in source
+
+
+def test_legacy_secretary_job_detail_actual_service_gate_and_path_query():
+    import ast
+    from urllib.parse import parse_qs, unquote, urlparse
+    tree=ast.parse((ROOT.parents[1] / "src/universal_userio/http_api.py").read_text())
+    handler,=[node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name=="do_GET"]
+    condition=ast.parse('path.startswith("/v1/workspace/secretary/deep-jobs/")',mode="eval").body
+    branch,=[node for node in handler.body if isinstance(node,ast.If) and ast.dump(node.test)==ast.dump(condition)]
+    wrapper=ast.parse("def admitted(self, service, principal, user_id, path, query):\n    pass\n").body[0]
+    wrapper.body=branch.body
+    scope={"unquote":unquote}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper],type_ignores=[])),"<legacy admitted secretary job detail>","exec"),scope)
+    fixture=store.__wrapped__()
+    db,stub=next(fixture)
+    try:
+        stub.conversation_secretary_job=lambda job_id,*,user_id: SQLiteUserIOStore.conversation_secretary_job(stub,job_id,user_id=user_id)
+        base="/v1/workspace/secretary/deep-jobs/"
+        own=base+"secretary-"+"a"*32
+        foreign=base+"secretary-"+"d"*32
+        def request(target,service_account=True,read=True):
+            stub.capability_enabled=lambda name,*,user_id: read
+            replies=[]
+            parsed=urlparse(target)
+            scope["admitted"](SimpleNamespace(_reply=lambda status,body:replies.append((status,body))),SimpleNamespace(_store=stub),SimpleNamespace(service_account=service_account),OWNER,parsed.path,parse_qs(parsed.query))
+            assert len(replies)==1
+            return replies[0]
+        assert request(own,False)==(403,{"error":"service account required"})
+        assert request(foreign+"?owner=foreign",read=False)==(403,{"error":"read_capability_disabled"})
+        for target in (own,own+"?unused=",base+"%73ecretary-"+"a"*32):
+            assert request(target)==(200,{"job":REFERENCE["get"]})
+        assert request(foreign)==(404,{"error":"secretary job not found"})
+        assert request(own+"?owner=foreign")== (400,{"error":"invalid secretary job query"})
+        assert request(base+"%2573ecretary-"+"a"*32)==(400,{"error":"invalid secretary job id"})
+    finally:
+        fixture.close()

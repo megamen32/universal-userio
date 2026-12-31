@@ -1281,3 +1281,78 @@ fn actual_primary_workspace_policy_get_own_defaults_revision_and_refusals() {
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), modified);
 }
+
+#[test]
+fn raw_secretary_job_detail_requires_actual_configured_service_owner_and_read() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let sql = include_str!("../tests/fixtures/secretary_store_read.sql")
+        .replace("fictional-owner", "fictional-configured-owner")
+        .replace("fictional-foreign", "fictional-other-owner");
+    db.execute_batch(&sql).unwrap();
+    drop(db);
+    let good = format!("Authorization: {AUTH}\r\n");
+    let base = "/v1/workspace/secretary/deep-jobs/";
+    let own = format!("{base}secretary-{}", "a".repeat(32));
+    let foreign = format!("{base}secretary-{}", "d".repeat(32));
+    let malformed = format!("{base}bad?owner=fictional-other-owner");
+    for target in [&own, &foreign, &malformed] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 403);
+        assert_eq!(reply.body, json!({"error":"read_capability_disabled"}));
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'",[]).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/secretary_store_read_reference.json"
+    ))
+    .unwrap();
+    for target in [
+        own.clone(),
+        format!("{own}?unused="),
+        format!("{base}%73ecretary-{}", "a".repeat(32)),
+    ] {
+        let req = request(&transport, "GET", &target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, json!({"job":reference["get"]}));
+    }
+    let req = request(&transport, "GET", &foreign, &good).unwrap();
+    let reply = transport.serve_received(req).unwrap();
+    assert_eq!(reply.status, 404);
+    assert_eq!(reply.body, json!({"error":"secretary job not found"}));
+    for (target, error) in [
+        (
+            format!("{own}?owner=fictional-other-owner"),
+            "invalid secretary job query",
+        ),
+        (
+            format!("{base}%2573ecretary-{}", "a".repeat(32)),
+            "invalid secretary job id",
+        ),
+        (
+            format!("{base}secretary-{}", "A".repeat(32)),
+            "invalid secretary job id",
+        ),
+    ] {
+        let req = request(&transport, "GET", &target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.body, json!({"error":error}));
+    }
+    for headers in ["", "Authorization: Bearer fictional-other\r\n"] {
+        let req = request(&transport, "GET", &own, headers).unwrap();
+        assert_eq!(transport.serve_received(req).unwrap().status, 503);
+    }
+    let req = request(&transport, "POST", &own, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 403);
+    let f2 = Fixture::new();
+    let (other, _) = fixture(&f2);
+    let req = request(&transport, "GET", &own, &good).unwrap();
+    assert_eq!(other.serve_received(req).unwrap().status, 403);
+    assert_eq!(fs::read(path).unwrap(), before);
+}
