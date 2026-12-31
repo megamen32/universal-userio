@@ -149,16 +149,17 @@ positive u64 message ID (not the SDK hash), signed peer including zero,
 original opaque client CID when present, preserved text whitespace,
 provider edit/reply/time/direction, group/direct/title and reconciliation
 based on the exact prior cursor and same-transaction stored-message fact.
-Attachment presence and skipped raw items are retained, never silently
-converted into a complete text receipt.
+Actual ordered attachment metadata is retained, including attachment-only
+messages, canonical provider ID precedence and public sticker thumbnails only.
+Skipped raw message items still prevent any complete receipt.
 
 The private selected owner/account/vault/CA observation can invoke the
 actual held-writer ordinary row stage with exact conversation key/kind,
 owner/account/reference and prior cursor checked before and after the
 savepoint. Row-only evidence never moves the cursor. For an entirely
-canonicalized, reached, supported ordinary text page, the separate
-complete-text stage checks every selected raw row, exact proposed
-timestamp maximum, and stages message/conversation/contact/workspace
+canonicalized supported ordinary page, including its attachment descriptors, the separate
+complete-page stage checks every selected raw row, exact proposed
+timestamp maximum, and stages message/conversation/contact/workspace/attachment
 effects and cursor CAS with their same-transaction readback. The exact
 observed MAX direct/group kind reaches the shared first-contact authority;
 a missing conversation is permitted only through its deterministic

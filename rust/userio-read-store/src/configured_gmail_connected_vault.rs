@@ -388,6 +388,7 @@ impl RetainedGmailImap<'_, '_, '_> {
                 sender_name: "",
                 conversation_title: "",
                 conversation_kind: "direct",
+                attachments: &[],
             })
             .collect::<Vec<_>>();
         stage_complete_text_page(

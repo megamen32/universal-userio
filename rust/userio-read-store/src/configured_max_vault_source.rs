@@ -217,7 +217,7 @@ fn make_session<C: ConnectSocket>(
 use super::super::configured_inbound_write::{
     page::{
         stage_complete_text_page, CompleteTextIngressRow, DurableTextPageReceipt,
-        SelectedPageCursor, StagedCompleteTextPage,
+        MaxIngressAttachment, SelectedPageCursor, StagedCompleteTextPage,
     },
     stage_message_ingress_checked, InboundMessageRow, InboundWriteError, SelectedIngressAccount,
     StagedMessageRows,
@@ -293,9 +293,10 @@ impl RetainedMaxPoll<'_, '_, '_> {
         db: &Connection,
         page: &'a ProjectedPersonalPage,
         peer: &'a str,
+        complete: bool,
     ) -> Result<Vec<InboundMessageRow<'a>>, InboundWriteError> {
         use InboundWriteError::{Scope, Unsupported};
-        if page.rows.is_empty() || page.rows.iter().any(|r| r.attachments_present) {
+        if page.rows.is_empty() || (!complete && page.rows.iter().any(|r| r.attachments_present)) {
             return Err(Unsupported);
         }
         let prior = match page.prior_cursor.as_deref() {
@@ -311,7 +312,8 @@ impl RetainedMaxPoll<'_, '_, '_> {
                 || !seen.insert(row.message_id.as_str())
                 || row.reconciliation_required
                     != (page.prior_cursor.is_none() || row.timestamp_ms < prior)
-                || row.body.is_empty()
+                || row.attachments_present != !row.attachments.is_empty()
+                || (row.body.is_empty() && !row.attachments_present)
                 || !row.received_at.is_finite()
                 || row.received_at <= 0.0
             {
@@ -368,7 +370,7 @@ impl RetainedMaxPoll<'_, '_, '_> {
         self.verify_personal_scope(tx, page, true)?;
         guard(tx)?;
         let peer = page.peer_id.to_string();
-        let rows = self.selected_rows(tx, page, &peer)?;
+        let rows = self.selected_rows(tx, page, &peer, false)?;
         stage_message_ingress_checked(
             tx,
             self.store,
@@ -387,7 +389,7 @@ impl RetainedMaxPoll<'_, '_, '_> {
     }
     /// A complete supported text-page CAS is staged inside the same held
     /// writer savepoint only AFTER all selected message/conversation/
-    /// contact/workspace effects and their readback. No external ACK,
+    /// contact/workspace/attachment effects and their readback. No external ACK,
     /// active writer commit, or durable post-commit readback is provided.
     fn stage_complete_personal_page(
         &self,
@@ -395,11 +397,7 @@ impl RetainedMaxPoll<'_, '_, '_> {
         page: &ProjectedPersonalPage,
         guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
     ) -> Result<StagedCompleteTextPage, InboundWriteError> {
-        if page.skipped != 0
-            || page.raw_count != page.rows.len()
-            || page.rows.is_empty()
-            || page.rows.iter().any(|r| r.attachments_present)
-        {
+        if page.skipped != 0 || page.raw_count != page.rows.len() || page.rows.is_empty() {
             return Err(InboundWriteError::Unsupported);
         }
         let prior = match page.prior_cursor.as_deref() {
@@ -421,14 +419,33 @@ impl RetainedMaxPoll<'_, '_, '_> {
         self.verify_personal_scope(tx, page, false)?;
         guard(tx)?;
         let peer = page.peer_id.to_string();
+        let attachments = page
+            .rows
+            .iter()
+            .map(|row| {
+                row.attachments
+                    .iter()
+                    .map(|att| MaxIngressAttachment {
+                        kind: &att.kind,
+                        content_type: att.content_type.as_deref(),
+                        filename: att.filename.as_deref(),
+                        size: att.size,
+                        src: att.src.as_deref(),
+                        attachment_id: att.attachment_id.as_deref(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
         let rows = self
-            .selected_rows(tx, page, &peer)?
+            .selected_rows(tx, page, &peer, true)?
             .into_iter()
-            .map(|message| CompleteTextIngressRow {
+            .zip(attachments.iter())
+            .map(|(message, attachments)| CompleteTextIngressRow {
                 message,
                 sender_name: "",
                 conversation_title: &page.title,
                 conversation_kind: page.kind,
+                attachments,
             })
             .collect::<Vec<_>>();
         stage_complete_text_page(

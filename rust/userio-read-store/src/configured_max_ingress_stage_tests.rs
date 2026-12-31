@@ -59,7 +59,7 @@ fn fixture() -> (Fixture, Connection, ReadStore) {
        CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));
        CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));
        CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,PRIMARY KEY(user_id,old_id));
-       CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER);
+       CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER,kind TEXT,content_type TEXT,filename TEXT,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,PRIMARY KEY(user_id,source,message_id,idx));
        CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));
        CREATE TABLE identities(user_id TEXT,source TEXT,external_id TEXT,identity_id TEXT,PRIMARY KEY(user_id,source,external_id));
        CREATE TABLE reply_rules(user_id TEXT,identity_id TEXT,source TEXT,route_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,identity_id,source));
@@ -276,7 +276,7 @@ fn complete_selected_max_page_stages_cursor_only_with_full_text_effect_readback(
     tx.commit().unwrap();
     let mut tx = writer.transaction().unwrap();
     assert!(matches!(
-        retained.stage_complete_personal_page(&mut tx, &page("attachment"), &mut |_| Ok(())),
+        retained.stage_personal_rows(&mut tx, &page("attachment"), &mut |_| Ok(())),
         Err(InboundWriteError::Unsupported)
     ));
     assert!(matches!(
@@ -405,4 +405,118 @@ fn selected_max_postcommit_requires_actual_commit_and_current_scope() {
     assert!(retained
         .verify_complete_personal_page(staged, &writer, &p, &mut |_| Err(InboundWriteError::Scope))
         .is_err());
+}
+
+#[test]
+fn actual_selected_max_attachment_page_commit_and_readback_normalized_rows() {
+    let (_fixture, mut writer, store) = fixture();
+    writer.execute("INSERT INTO user_preferences VALUES('fixture-owner','max-personal:max:77:-9','2000',0)",[]).unwrap();
+    let owner = owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained =
+        retain_selected_max(&store, &owner, batch.max_slot(0).unwrap().unwrap()).unwrap();
+    let case: Value = serde_json::from_str(include_str!(
+        "../../userio-max-adapter/tests/fixtures/max_personal_attachment_legacy.json"
+    ))
+    .unwrap();
+    let raw = ObservedPersonalPeer {
+        peer_id: case["peer"].as_i64().unwrap(),
+        raw_chat: wire(&case["chat"]),
+        raw_rows: case["raw_rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(wire)
+            .collect(),
+        prior_cursor: case["prior"].as_str().map(str::to_owned),
+        candidate_cursor: case["candidate"].as_i64(),
+        reached: true,
+    };
+    let p = project_personal_ingress(&raw, "max:77", "77").unwrap();
+    let mut tx = writer.transaction().unwrap();
+    let staged = retained
+        .stage_complete_personal_page(&mut tx, &p, &mut |_| Ok(()))
+        .unwrap();
+    let got: Vec<(
+        i64,
+        String,
+        String,
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        String,
+    )> = {
+        let mut statement=tx.prepare("SELECT idx,kind,content_type,filename,size,src,attachment_id,provider_ref FROM message_attachments WHERE user_id='fixture-owner' AND source='max' AND message_id='max:77|-9:22' ORDER BY idx").unwrap();
+        statement
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let expected = case["expected"][0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            (
+                i as i64,
+                a["kind"].as_str().unwrap().to_owned(),
+                a["content_type"]
+                    .as_str()
+                    .unwrap_or("application/octet-stream")
+                    .to_owned(),
+                a["filename"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("attachment-{i}")),
+                a["size"].as_i64(),
+                a["src"].as_str().map(str::to_owned),
+                a["attachment_id"].as_str().map(str::to_owned),
+                "{'chat_id': '-9', 'message_id': '22'}".to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(got, expected);
+    assert_eq!(
+        staged.cursor_readback(),
+        ("max-personal:max:77:-9", Some("3000"), true)
+    );
+    tx.commit().unwrap();
+    let receipt = retained
+        .verify_complete_personal_page(staged, &writer, &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(receipt.counts(), (2, 0, 0));
+    let body: String = writer
+        .query_row(
+            "SELECT body FROM messages WHERE message_id='max:77|-9:22'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(body, "");
+    let n: i64 = writer
+        .query_row(
+            "SELECT COUNT(*) FROM message_attachments WHERE message_id='max:77|-9:23'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
 }

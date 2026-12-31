@@ -5,7 +5,7 @@
     "type": "GROUP",
     "title": "Fixture"
   },
-  "prior": "1000",
+  "prior": "2000",
   "candidate": 3000,
   "raw_rows": [
     {
