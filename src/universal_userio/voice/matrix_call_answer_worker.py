@@ -33,6 +33,7 @@ try:  # the voice host runs the bridge as a script, not as a package
         LocalSpeechPipeline,
         OWNER_GREETING,
         PreparedCall,
+        create_prepared_call_registry,
         READY_SPEECH,
         UUID_KIND,
         handle_call,
@@ -48,6 +49,7 @@ except ImportError:  # pragma: no cover - the flat runtime layout
         LocalSpeechPipeline,
         OWNER_GREETING,
         PreparedCall,
+        create_prepared_call_registry,
         READY_SPEECH,
         UUID_KIND,
         handle_call,
@@ -476,6 +478,8 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
             matrix_inbound_transport=True,
             dot=matrix_dot(caller, own_user_id),
         )
+        prepared_calls = create_prepared_call_registry()
+        prepared_calls[engine_call_id] = prepared
         media_tasks.add(asyncio.create_task(watch_call(room, caller, hang_up, writer)))
         audio_reader.feed_data(pack_audiosocket_frame(UUID_KIND, uuid.UUID(engine_call_id).bytes))
         # The call id is the first frame of the reader; only now may the incoming
@@ -484,7 +488,7 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
         await asyncio.wait_for(
             handle_call(
                 audio_reader, _RtcWriter(source, stopped, broker=control_broker), control_broker, config,
-                {engine_call_id: prepared},
+                prepared_calls,
             ),
             timeout=max_seconds + 120)
     finally:

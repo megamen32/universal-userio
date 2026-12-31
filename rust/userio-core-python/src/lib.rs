@@ -26,6 +26,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 mod archive_recording_packets_tests;
 mod message_projection;
 mod voice_gateway_lifecycle_binding;
+mod voice_prepared_registry_binding;
+use voice_prepared_registry_binding::{voice_prepared_registry, NativeVoicePreparedRegistry};
 use voice_gateway_lifecycle_binding::{voice_gateway_lifecycle, NativeVoiceGatewayLifecycle};
 use message_projection::evaluate_message_pairs;
 
@@ -908,6 +910,8 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_class::<NativeVoiceGatewayLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_gateway_lifecycle, module)?)?;
+    module.add_class::<NativeVoicePreparedRegistry>()?;
+    module.add_function(wrap_pyfunction!(voice_prepared_registry, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_text_send, module)?)?;
     module.add_function(wrap_pyfunction!(vk_history, module)?)?;

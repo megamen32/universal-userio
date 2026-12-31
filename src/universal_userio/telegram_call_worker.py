@@ -153,7 +153,7 @@ async def run(request, input_stream):
     rpc = ConnectorRPC(input_stream)
     audio_kind = 0x16  # AgentCall AudioSocket: 48kHz mono PCM.
     reader = asyncio.StreamReader(limit=TelegramCallTransport.queue_bytes + 600)
-    prepared = {}
+    prepared = voice.create_prepared_call_registry()
     engine_task = None
     accepting_audio = False
     def receive(pcm):

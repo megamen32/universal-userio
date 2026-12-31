@@ -2390,6 +2390,11 @@ class PreparedCall:
     matrix_inbound_transport: bool = False
 
 
+def create_prepared_call_registry():
+    from universal_userio.voice.agentcall_prepared_registry import create_prepared_registry
+    return create_prepared_registry(PreparedCall)
+
+
 # REMOVE_AFTER 2027-03-28: retire the legacy Python call lifecycle controller implementation behind the Rust call owner;
 # preserve its prepare/answer/stop contracts, cold/warm readiness, quiet-call limits and no-silence safety.
 class CallController:
@@ -2398,7 +2403,7 @@ class CallController:
     def __init__(
         self,
         config: BackendConfig,
-        prepared_calls: dict[str, PreparedCall],
+        prepared_calls=None,
         *,
         synthesize=None,
         generate_opening=None,
@@ -2408,7 +2413,7 @@ class CallController:
         event_broker: EventBroker | None = None,
     ) -> None:
         self.config = config
-        self.prepared_calls = prepared_calls
+        self.prepared_calls = create_prepared_call_registry() if prepared_calls is None else prepared_calls
         self.synthesize = synthesize or LocalSpeechPipeline(config).synthesize
         self.primary_voice_slot = threading.BoundedSemaphore(1)
         self.generate_opening = generate_opening or LocalSpeechPipeline(config).opening
@@ -2490,10 +2495,8 @@ class CallController:
     def _prune(self) -> None:
         # 2026-09-27: 300s -- a prepared entry must survive the 120s S21
         # guard wait plus dial time before AudioSocket consumes it.
-        cutoff = time.time() - 300
-        for call_id, prepared in list(self.prepared_calls.items()):
-            if prepared.created_at < cutoff:
-                self.prepared_calls.pop(call_id, None)
+        from universal_userio.voice.agentcall_prepared_registry import prune_prepared_calls
+        prune_prepared_calls(self.prepared_calls, time.time())
 
     def _s21_registered(self) -> bool:
         try:
@@ -4482,7 +4485,7 @@ async def handle_call(
             facts = await asyncio.to_thread(owner_incidents)
             call_config = replace(call_config, system_prompt=call_config.system_prompt + OWNER_CALL_PROMPT + facts)
         pipeline = LocalSpeechPipeline(call_config)
-        speech = CallController(call_config, {}, synthesize=pipeline.synthesize)
+        speech = CallController(call_config, synthesize=pipeline.synthesize)
         native_secretary = False
         fast_agent = (
             FastAgentIncidentBrain(
@@ -5019,7 +5022,7 @@ OWNER_CALL_PROMPT = (
 
 async def prepare_fixed_speech(config: BackendConfig) -> None:
     """Speak the known phrases once, so that a call needs neither synthesis nor ffmpeg nor the disk for them."""
-    controller = CallController(config, {})
+    controller = CallController(config)
     greeting_wav = Path(config.incoming_greeting_wav)
     from agentcall_dot import dots
     about_dots = [phrase for dot in dots() for phrase in dot.words.values()]
@@ -5068,7 +5071,7 @@ async def run(host: str, port: int, socket_path: Path, control_socket_path: Path
             worker_python(config), worker_environment(config.llm_api_key), config.fast_agent_home)).start()
     os.chmod(socket_path, 0o660)
     os.chown(socket_path, -1, grp.getgrnam(config.control_group).gr_gid)
-    prepared_calls: dict[str, PreparedCall] = {}
+    prepared_calls = create_prepared_call_registry()
     controller = CallController(config, prepared_calls, audio_port=port, event_broker=broker)
     control_socket_path.unlink(missing_ok=True)
     control_server = await asyncio.start_unix_server(

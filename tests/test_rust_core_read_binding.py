@@ -420,3 +420,27 @@ def test_native_voice_gateway_lifecycle_actual_abi():
         state.end_audio()
     with pytest.raises(ValueError):
         state.maintenance("drain", 0)
+
+def test_native_voice_prepared_registry_actual_abi():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    registry = _userio_core.voice_prepared_registry()
+    call_id = "11111111-2222-4333-8444-555555555555"
+    peer = ("fixture-account", "fixture-peer", "fixture-label")
+    route = ("session", "codex", "incoming", None, None, True, False, "a"*64)
+    payload = object()
+    registry.put(call_id, 1000.0, peer, route, payload)
+    assert registry.get(call_id) == (1000.0, peer, route, payload)
+    assert registry.prune(1300.0) == 0
+    with pytest.raises(ValueError):
+        registry.put(call_id, 1001.0, peer, route, object())
+    with pytest.raises(ValueError):
+        registry.put(call_id, 1000.0, peer, ("foreign", *route[1:]), object())
+    updated = ("matrix-account", "matrix-room", "matrix-label")
+    new_payload = object()
+    registry.put(call_id, 1000.0, updated, route, new_payload)
+    assert registry.pop(call_id) == (1000.0, updated, route, new_payload)
+    assert registry.pop(call_id) is None
+    assert registry.len() == 0
