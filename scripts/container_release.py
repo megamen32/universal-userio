@@ -1000,11 +1000,16 @@ BACKEND_NATIVE_MAX_HASH_PATHS = (
     'rust/userio-max-adapter/src/max_wire_values.rs',
     'rust/userio-max-adapter/src/max_selected_tls.rs',
     'rust/userio-max-adapter/src/max_personal_poll.rs',
+    'rust/userio-max-adapter/src/max_sticker_metadata.rs',
+    'rust/userio-max-adapter/src/messenger_history_page.rs',
+    'rust/userio-max-adapter/src/messenger_history_projection.rs',
     'rust/userio-max-adapter/src/personal_ingress.rs',
 )
 BACKEND_NATIVE_YANDEX_HASH_PATHS = (
     'rust/userio-yandex-adapter/Cargo.lock',
     'rust/userio-yandex-adapter/Cargo.toml',
+    'rust/userio-yandex-adapter/src/delivery_readback.rs',
+    'rust/userio-yandex-adapter/src/delivery_readback_match.rs',
     'rust/userio-yandex-adapter/src/lib.rs',
     'rust/userio-yandex-adapter/src/selected_tls.rs',
 )
