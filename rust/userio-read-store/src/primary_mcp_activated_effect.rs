@@ -10,6 +10,10 @@ use crate::{
     primary_approved_replay::{
         apply_primary_configured_approved_replay, apply_primary_stored_approved_replay,
     },
+    primary_draft_mutation::{
+        apply_primary_configured_draft_delete, apply_primary_configured_draft_update,
+        apply_primary_stored_draft_delete, apply_primary_stored_draft_update, DraftMutationError,
+    },
     primary_draft_status::{
         apply_primary_configured_status_request, apply_primary_stored_status_request,
     },
@@ -47,6 +51,13 @@ fn default_error(error: DefaultEffectError) -> WriteRefusal {
 fn draft_error(error: PrepareTextError) -> WriteRefusal {
     match error {
         PrepareTextError::Admission(PrimaryWriteError::SendDisabled) => Disabled,
+        _ => Unavailable,
+    }
+}
+
+fn draft_mutation_error(error: DraftMutationError) -> WriteRefusal {
+    match error {
+        DraftMutationError::Admission(PrimaryWriteError::SendDisabled) => Disabled,
         _ => Unavailable,
     }
 }
@@ -103,6 +114,16 @@ pub(super) fn execute(
             apply_primary_stored_status_request,
             apply_primary_configured_status_request,
             draft_error
+        ),
+        PrimaryWriteOperation::DraftUpdate => invoke!(
+            apply_primary_stored_draft_update,
+            apply_primary_configured_draft_update,
+            draft_mutation_error
+        ),
+        PrimaryWriteOperation::DraftDelete => invoke!(
+            apply_primary_stored_draft_delete,
+            apply_primary_configured_draft_delete,
+            draft_mutation_error
         ),
         PrimaryWriteOperation::MessagesApprovedReplay => {
             let existing = invoke!(

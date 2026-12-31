@@ -3,7 +3,7 @@
 //! provider operation. The existing caller owns verified owner and selected
 //! writable connection. No active public route or production invocation.
 use crate::AdmittedOwner;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 #[derive(Debug)]
 pub(crate) enum DraftDeleteStoreError {
@@ -29,6 +29,16 @@ pub(crate) fn delete_draft(
     draft_id: &str,
 ) -> Result<bool, DraftDeleteStoreError> {
     let tx = connection.transaction()?;
+    let result = delete_draft_in_transaction(&tx, owner, draft_id)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn delete_draft_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    draft_id: &str,
+) -> Result<bool, DraftDeleteStoreError> {
     let selected: Option<(String, String, String)> = tx
         .query_row(
             include_str!("draft_delete_store_select.sql"),
@@ -37,7 +47,6 @@ pub(crate) fn delete_draft(
         )
         .optional()?;
     let Some((selected_owner, selected_id, status)) = selected else {
-        tx.commit()?;
         return Ok(false);
     };
     // Preserve the existing reviewed exact selected owner/raw ID guard.
@@ -54,6 +63,16 @@ pub(crate) fn delete_draft(
     if changed != 1 {
         return Err(DraftDeleteStoreError::Changed);
     }
-    tx.commit()?;
+    let remains = tx
+        .query_row(
+            "SELECT 1 FROM main.drafts WHERE user_id=?1 AND id=?2",
+            params![owner.user_id(), draft_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if remains {
+        return Err(DraftDeleteStoreError::Changed);
+    }
     Ok(true)
 }

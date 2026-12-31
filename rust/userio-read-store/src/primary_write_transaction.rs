@@ -20,6 +20,8 @@ pub(crate) enum PrimaryWriteOperation {
     PolicyDefaultSet,
     MessagesPrepare,
     DraftStatus,
+    DraftUpdate,
+    DraftDelete,
     MessagesApprovedReplay,
 }
 impl PrimaryWriteOperation {
@@ -29,6 +31,8 @@ impl PrimaryWriteOperation {
             Self::PolicyDefaultSet => "userio.workspace.policy.set_default",
             Self::MessagesPrepare => "userio.messages.prepare",
             Self::DraftStatus => "userio.draft.status",
+            Self::DraftUpdate => "userio.draft.update",
+            Self::DraftDelete => "userio.draft.delete",
             Self::MessagesApprovedReplay => "userio.messages.send",
         }
     }
@@ -84,6 +88,7 @@ fn stage_primary_draft_lifecycle(
         PrimaryWriteOperation::MessagesPrepare
             | PrimaryWriteOperation::DraftStatus
             | PrimaryWriteOperation::MessagesApprovedReplay
+            | PrimaryWriteOperation::DraftUpdate
     ) {
         // This runs only after real full-personal or configured-service and
         // exact send admission, inside the held transaction. No generic

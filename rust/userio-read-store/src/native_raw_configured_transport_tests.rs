@@ -519,6 +519,11 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         "params":{"name":"userio.draft.status","arguments":{"conversation_id":"fictional-chat","request_id":"fictional-request"}}});
     let replay_patch = json!({"jsonrpc":"2.0","id":13,"method":"tools/call",
         "params":{"name":"userio.messages.send","arguments":{"draft_id":"fictional-draft","confirm":true,"expected_chat_id":"fictional-chat","expected_text":"fictional message","expected_attachments":[]}}});
+    let edit_patch = json!({"jsonrpc":"2.0","id":14,"method":"tools/call",
+        "params":{"name":"userio.draft.update","arguments":{"draft_id":"fictional-draft","body":"changed"}}});
+    let delete_patch = json!({"jsonrpc":"2.0","id":15,"method":"tools/call",
+        "params":{"name":"userio.draft.delete","arguments":{"draft_id":"fictional-draft"}}});
+
 
 
 
@@ -551,6 +556,11 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         let reply = primary_request(&transport, headers, &replay_patch, true);
         assert_eq!(reply.status, 200);
         assert_eq!(reply.body["result"]["structuredContent"], json!({"ok":false,"error":"send_capability_disabled"}));
+        for patch in [&edit_patch,&delete_patch]{
+            let reply=primary_request(&transport,headers,patch,true);
+            assert_eq!(reply.status,200);
+            assert_eq!(reply.body["result"]["structuredContent"],json!({"ok":false,"error":"send_capability_disabled"}));
+        }
     }
     let readonly = primary_request(
         &transport,
@@ -589,6 +599,11 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
     let replay_refused = primary_request(&transport, &configured, &replay_patch, true);
     assert_eq!(replay_refused.status, 503);
     assert_eq!(replay_refused.body, json!({"error":"primary MCP writer unavailable"}));
+    for patch in [&edit_patch,&delete_patch]{
+        let refused=primary_request(&transport,&configured,patch,true);
+        assert_eq!(refused.status,503);
+        assert_eq!(refused.body,json!({"error":"primary MCP writer unavailable"}));
+    }
     let refused = primary_request(&transport, direct, &patch, true);
     assert_eq!(
         refused.body["result"]["structuredContent"]["error"],
@@ -608,6 +623,8 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
     assert!(!tools.body.to_string().contains("userio.messages.prepare"));
     assert!(!tools.body.to_string().contains("userio.draft.status"));
     assert!(!tools.body.to_string().contains("userio.messages.send"));
+    assert!(!tools.body.to_string().contains("userio.draft.update"));
+    assert!(!tools.body.to_string().contains("userio.draft.delete"));
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), enabled);
 }

@@ -5,10 +5,10 @@ use crate::{
     draft_expiry_effect::{apply_owner_expiry, AdmittedDraftExpiry, DraftExpiryError},
     AdmittedOwner,
 };
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use userio_core::draft_edit_transition::{
     plan_draft_edit_after_expiry, prepare_draft_edit_body, DraftEditError, DraftEditProjection,
-    DraftEditSnapshot,
+    DraftEditSnapshot, PreparedDraftEditBody,
 };
 
 #[derive(Debug)]
@@ -44,6 +44,19 @@ pub(crate) fn update_draft(
     let prepared = prepare_draft_edit_body(raw_body)?;
     apply_owner_expiry(connection, expiry, owner, now).map_err(DraftEditStoreError::Expiry)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = update_draft_in_transaction(&tx, owner, draft_id, prepared)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// Existing edit effect in an already admitted caller-owned transaction.
+/// The primary caller stages owner expiry inside this same transaction.
+pub(crate) fn update_draft_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    draft_id: &str,
+    prepared: PreparedDraftEditBody,
+) -> Result<DraftEditProjection, DraftEditStoreError> {
     let selected: Option<(String, String, String)> = tx
         .query_row(
             include_str!("draft_edit_store_select.sql"),
@@ -69,6 +82,20 @@ pub(crate) fn update_draft(
     if changed != 1 {
         return Err(DraftEditError::OnlyProposed.into());
     }
-    tx.commit()?;
-    Ok(plan.project_observed_edit(changed)?)
+    let projection = plan.project_observed_edit(changed)?;
+    let observed:Option<(String,String,String,String,String)>=tx.query_row(
+        "SELECT user_id,id,conversation_id,body,status FROM main.drafts WHERE user_id=?1 AND id=?2",
+        params![owner.user_id(),draft_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+    if observed
+        != Some((
+            owner.user_id().to_owned(),
+            projection.id.clone(),
+            projection.conversation_id.clone(),
+            projection.body.clone(),
+            "proposed".to_owned(),
+        ))
+    {
+        return Err(DraftEditError::OnlyProposed.into());
+    }
+    Ok(projection)
 }

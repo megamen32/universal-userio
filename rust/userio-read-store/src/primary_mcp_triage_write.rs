@@ -23,6 +23,8 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.workspace.policy.set_default" => Some(PrimaryWriteOperation::PolicyDefaultSet),
         "userio.messages.prepare" => Some(PrimaryWriteOperation::MessagesPrepare),
         "userio.draft.status" => Some(PrimaryWriteOperation::DraftStatus),
+        "userio.draft.update" => Some(PrimaryWriteOperation::DraftUpdate),
+        "userio.draft.delete" => Some(PrimaryWriteOperation::DraftDelete),
         "userio.messages.send" => Some(PrimaryWriteOperation::MessagesApprovedReplay),
         _ => None,
     }
@@ -148,6 +150,20 @@ pub(super) fn serve_write(
                 .ok_or_else(invalid_frame)?;
             crate::primary_draft_status::parse_status_query(args).map_err(|_| invalid_frame())?;
             (args.clone(), "conversation_id, draft_id, request_id")
+        }
+        PrimaryWriteOperation::DraftUpdate => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::primary_draft_mutation::parse_update(args).map_err(|_| invalid_frame())?;
+            (args.clone(), "draft_id, body")
+        }
+        PrimaryWriteOperation::DraftDelete => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::primary_draft_mutation::parse_delete(args).map_err(|_| invalid_frame())?;
+            (args.clone(), "draft_id")
         }
         PrimaryWriteOperation::MessagesApprovedReplay => {
             let args = request
