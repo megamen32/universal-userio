@@ -29,15 +29,16 @@ const SOURCE_SCOPE:&str=" AND (?3 IS NULL OR CASE
     WHEN ?3 IN ('mail','email','gmail') THEN (c.source IN ('mail','email','gmail') OR c.source LIKE 'gmail:%' OR c.source LIKE 'email:%')
     WHEN ?3='matrix' THEN (c.source='matrix' OR c.source LIKE 'matrix:%')
     ELSE c.source=?3 END) AND (?4 IS NULL OR c.account_ref=?4 COLLATE BINARY)";
-const DISPLAY: &str = "COALESCE(NULLIF((SELECT name FROM contact_names x WHERE x.user_id=c.user_id
+pub(super) const DISPLAY: &str =
+    "COALESCE(NULLIF((SELECT name FROM contact_names x WHERE x.user_id=c.user_id
     AND x.source=c.source AND x.sender=c.sender AND x.is_explicit=1),''),
     NULLIF(trim(COALESCE(p.first_name,'')||' '||COALESCE(p.last_name,'')),''),
     NULLIF('@'||p.username,'@'),NULLIF(p.phone,''),";
-const CONTACT_NAME:&str="(SELECT name FROM contact_names n WHERE n.user_id=c.user_id AND n.source=c.source AND n.sender=
+pub(super) const CONTACT_NAME:&str="(SELECT name FROM contact_names n WHERE n.user_id=c.user_id AND n.source=c.source AND n.sender=
     CASE WHEN c.source IN ('max','phone','vk','yandex') AND c.account_ref!='' AND c.peer_id!=''
     THEN 'chat:'||c.account_ref||':'||c.peer_id ELSE c.sender END))";
 
-fn permitted(opts: &McpSearchOptions, cid: &str) -> bool {
+pub(super) fn permitted(opts: &McpSearchOptions, cid: &str) -> bool {
     !opts.ignored.contains(cid)
         && (opts.conversation_ids.is_empty() || opts.conversation_ids.iter().any(|id| id == cid))
 }

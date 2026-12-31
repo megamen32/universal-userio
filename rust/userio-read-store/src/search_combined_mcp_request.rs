@@ -290,6 +290,24 @@ pub(crate) struct PrimaryExactPage {
 #[path = "search_literal_id_lookup.rs"]
 mod literal_id_lookup;
 pub(crate) use literal_id_lookup::LiteralIdError;
+#[path = "search_exact_conversation_lookup.rs"]
+mod exact_conversation_lookup;
+
+pub(crate) fn primary_is_conversation_text(args: &Value) -> Result<bool, ()> {
+    let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
+    Ok(opts.scope == "conversation"
+        && opts.conversation_id.is_empty()
+        && opts.message_id.is_empty())
+}
+pub(crate) fn primary_exact_conversation_page(
+    store: &ReadStore,
+    owner: &crate::AdmittedOwner<'_>,
+    capabilities: crate::verified_read_admission::VerifiedCapabilityMask,
+    args: &Value,
+) -> Result<PrimaryExactPage, ()> {
+    let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
+    exact_conversation_lookup::exact_conversation_page(store, owner, capabilities, &opts)
+}
 
 pub(crate) fn primary_is_literal_id(args: &Value) -> Result<bool, ()> {
     let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
