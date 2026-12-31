@@ -54,3 +54,15 @@ def test_read_boundary_does_not_select_hidden_fields_or_mutate():
         if p.suffix==".sql" or p.name=="workspace_claim_log_read.rs":
             text=p.read_text()
             assert all(x not in text for x in ("lease_token_hash","hidden_fixture_value","SELECT *","execute(","execute_batch(","from_admission("))
+
+def test_native_primary_transport_dispatches_exact_existing_claim_log():
+    surface=(ROOT/"src/universal_userio/mcp_surface.py").read_text()
+    assert '"userio.workspace.claim_log": "read"' in surface
+    assert 'event_seq=arguments.get("event_seq"), user_id=user_id' in surface
+    src=(RUST/"src/primary_mcp_admission.rs").read_text()
+    assert 'Some("userio.workspace.claim_log")' in src
+    assert "workspace_claim_log_read_in_snapshot(" in src
+    # The final post-normalizer gate is an independent production branch.
+    post=src.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
+    assert "PrimaryReadTool::WorkspaceClaimLog" in post
+    assert "PrimaryReadTool::WorkspaceExclusionsList" in post

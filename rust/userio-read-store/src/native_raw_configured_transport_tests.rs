@@ -1091,3 +1091,118 @@ fn raw_account_public_metadata_is_owner_scoped_and_never_grants_capabilities() {
     assert_eq!(reply.body, json!({"error":"account list unavailable"}));
     assert_eq!(fs::read(path).unwrap(), before);
 }
+
+#[test]
+fn actual_primary_claim_log_positive_event_owner_scope_and_refusals() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE workspace_claims (
+            user_id TEXT NOT NULL,event_seq INTEGER NOT NULL,
+            worker_id TEXT NOT NULL,lease_token_hash TEXT NOT NULL,
+            status TEXT NOT NULL,lease_expires_at REAL NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 1,claimed_at REAL NOT NULL,
+            updated_at REAL NOT NULL,completed_at REAL,last_error TEXT,
+            PRIMARY KEY(user_id,event_seq));
+         CREATE INDEX workspace_claims_user_status_idx ON workspace_claims(user_id,status,lease_expires_at,event_seq);
+         CREATE TABLE workspace_claim_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,event_seq INTEGER NOT NULL,
+            worker_id TEXT NOT NULL,action TEXT NOT NULL,at REAL NOT NULL,detail TEXT);
+         CREATE INDEX workspace_claim_log_event_idx ON workspace_claim_log(user_id,event_seq,id);
+         INSERT INTO workspace_claims VALUES
+          ('fictional-other-owner',7,'own-worker','never-output','claimed',50.5,2,1.25,9.5,NULL,NULL),
+          ('fictional-configured-owner',7,'foreign-worker','never-output','completed',99,1,1,9,10,'foreign error'),
+          ('fictional-configured-owner',8,'foreign-only','never-output','completed',99,1,1,9,10,NULL);
+         INSERT INTO workspace_claim_log VALUES
+          (5,'fictional-other-owner',7,'own-worker','renew',9.5,NULL),
+          (1,'fictional-other-owner',7,'own-worker','claim',1.25,'own detail'),
+          (3,'fictional-configured-owner',7,'foreign-worker','complete',10,'foreign detail'),
+          (9,'fictional-other-owner',8,'orphan','fail',4,'orphan detail');"
+    ).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |arguments: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.workspace.claim_log","arguments":arguments}})
+    };
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"event_seq":"7","user_id":"fictional-configured-owner"})),
+        true,
+    );
+    assert_eq!(reply.status, 200);
+    let body = &reply.body["result"]["structuredContent"];
+    assert_eq!(
+        body["claim"],
+        json!({"event_seq":7,"worker_id":"own-worker","status":"claimed","lease_expires_at":50.5,"attempts":2,"claimed_at":1.25,"updated_at":9.5,"completed_at":null,"last_error":null})
+    );
+    assert_eq!(
+        body["log"],
+        json!([
+            {"id":1,"event_seq":7,"worker_id":"own-worker","action":"claim","at":1.25,"detail":"own detail"},
+            {"id":5,"event_seq":7,"worker_id":"own-worker","action":"renew","at":9.5,"detail":null}
+        ])
+    );
+    assert_eq!(
+        body["warnings"],
+        json!(["field user_id is unknown and was ignored; known: event_seq"])
+    );
+    assert!(!body.to_string().contains("never-output") && !body.to_string().contains("foreign"));
+    for (event, error) in [
+        (json!(8), "workspace claim not found"),
+        (json!(0), "event_seq must be a positive integer"),
+        (json!(-1), "event_seq must be a positive integer"),
+        (json!(null), "event_seq must be a positive integer"),
+    ] {
+        let reply = primary_request(&transport, good, &call(json!({"event_seq":event})), true);
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            reply.body["result"]["structuredContent"],
+            json!({"ok":false,"error":error})
+        );
+    }
+    for args in [
+        json!({}),
+        json!({"event_seq":true}),
+        json!({"event_seq":1.25}),
+    ] {
+        let reply = primary_request(&transport, good, &call(args), true);
+        assert_eq!(reply.status, 400);
+        assert!(reply.body.get("result").is_none());
+    }
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &call(json!({"event_seq":7})),
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"],
+        json!({"ok":false,"error":"read_capability_disabled"})
+    );
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &call(json!({"event_seq":7})), false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE workspace_claim_log RENAME TO old_log;
+        CREATE TABLE workspace_claim_log(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT COLLATE NOCASE NOT NULL,event_seq INTEGER NOT NULL,worker_id TEXT NOT NULL,action TEXT NOT NULL,at REAL NOT NULL,detail TEXT);").unwrap();
+    drop(db);
+    let changed = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call(json!({"event_seq":7})), true);
+    assert_eq!(reply.status, 503);
+    assert!(reply.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), changed);
+}

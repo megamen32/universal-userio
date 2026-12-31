@@ -151,6 +151,19 @@ fn compatible_exists(
     Ok(true)
 }
 
+/// Reuse the exact existing legacy schema validation on an actual retained
+/// read snapshot. Unlike the migration stage this never creates objects.
+pub(crate) fn validate_workspace_claims_read_snapshot(
+    snapshot: &Transaction<'_>,
+) -> Result<(), WorkspaceClaimsBaseError> {
+    for &(name, kind, table, ddl) in OBJECTS {
+        if !compatible_exists(snapshot, name, kind, table, ddl)? {
+            return Err(WorkspaceClaimsBaseError::Incompatible(name));
+        }
+    }
+    Ok(())
+}
+
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), WorkspaceClaimsBaseError> {
     if tx.is_autocommit() {
         return Err(WorkspaceClaimsBaseError::NotIsolated);

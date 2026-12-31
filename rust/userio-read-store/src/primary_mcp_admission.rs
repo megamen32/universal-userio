@@ -18,6 +18,8 @@ use crate::{
         receive_refusal,
     },
     workspace_chat_policy::ReadCapabilityFact,
+    workspace_chat_policy_reader::claim_log::ClaimLogReadError,
+    workspace_claims_base_schema::validate_workspace_claims_read_snapshot,
     AdmittedOwner, ReadStore,
 };
 use rusqlite::{Connection, OptionalExtension};
@@ -37,6 +39,7 @@ enum PrimaryReadTool {
     Triage,
     StoredChannelsList,
     WorkspaceExclusionsList,
+    WorkspaceClaimLog,
 }
 
 impl PrimaryReadTool {
@@ -45,6 +48,7 @@ impl PrimaryReadTool {
             Some("userio.workspace.triage.get") => Ok(Self::Triage),
             Some("userio.channels.list") => Ok(Self::StoredChannelsList),
             Some("userio.workspace.exclusions.list") => Ok(Self::WorkspaceExclusionsList),
+            Some("userio.workspace.claim_log") => Ok(Self::WorkspaceClaimLog),
             _ => Err(forbidden()),
         }
     }
@@ -54,6 +58,7 @@ impl PrimaryReadTool {
             Self::Triage => "userio.workspace.triage.get",
             Self::StoredChannelsList => "userio.channels.list",
             Self::WorkspaceExclusionsList => "userio.workspace.exclusions.list",
+            Self::WorkspaceClaimLog => "userio.workspace.claim_log",
         }
     }
 
@@ -63,6 +68,7 @@ impl PrimaryReadTool {
     fn known_arguments(self) -> &'static str {
         match self {
             Self::Triage | Self::WorkspaceExclusionsList => "",
+            Self::WorkspaceClaimLog => "event_seq",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -241,6 +247,30 @@ fn read_primary_body(
                         )
                         .map_err(|_| unavailable())?;
                     json!({"ok":true,"settings":settings})
+                }
+                PrimaryReadTool::WorkspaceClaimLog => {
+                    // The claim/log schema is a separate legacy block, not
+                    // part of the core list schema. Validate its exact DDL
+                    // and owner keys before selecting any private row.
+                    match arguments.get("event_seq").and_then(Value::as_i64) {
+                        Some(event_seq) if event_seq > 0 => {
+                            validate_workspace_claims_read_snapshot(&snapshot)
+                                .map_err(|_| unavailable())?;
+                            match ReadStore::workspace_claim_log_read_in_snapshot(
+                                &owner,
+                                event_seq,
+                                ReadCapabilityFact::Enabled,
+                                &snapshot,
+                            ) {
+                                Ok(body) => body,
+                                Err(ClaimLogReadError::ClaimNotFound) => {
+                                    json!({"ok":false,"error":"workspace claim not found"})
+                                }
+                                Err(_) => return Err(unavailable()),
+                            }
+                        }
+                        _ => json!({"ok":false,"error":"event_seq must be a positive integer"}),
+                    }
                 }
                 PrimaryReadTool::WorkspaceExclusionsList => {
                     // The exclusion and optional chat name join require the
@@ -428,7 +458,16 @@ impl NativeReadRuntimeHandle {
             normalize_tool_call(&request, StoredRestrictionScope::PersonalFull)
                 .map_err(|_| invalid_frame())?;
         match (tool, arguments.as_object()) {
-            (PrimaryReadTool::Triage, Some(args)) if args.is_empty() => (),
+            (PrimaryReadTool::Triage | PrimaryReadTool::WorkspaceExclusionsList, Some(args))
+                if args.is_empty() =>
+            {
+                ()
+            }
+            (PrimaryReadTool::WorkspaceClaimLog, Some(args))
+                if args.len() == 1 && args.contains_key("event_seq") =>
+            {
+                ()
+            }
             (PrimaryReadTool::StoredChannelsList, Some(_)) => (),
             _ => return Err(forbidden()),
         }

@@ -90,6 +90,22 @@ impl ReadStore {
             return Err(ClaimLogReadError::InvalidEvent);
         }
         let snapshot = self.connection.unchecked_transaction()?;
+        let body = Self::workspace_claim_log_read_in_snapshot(owner, event_seq, read, &snapshot)?;
+        snapshot.commit()?;
+        Ok(body)
+    }
+
+    /// The caller retains the actual same-store read admission and snapshot.
+    pub(crate) fn workspace_claim_log_read_in_snapshot(
+        owner: &AdmittedOwner<'_>,
+        event_seq: i64,
+        read: ReadCapabilityFact,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, ClaimLogReadError> {
+        require_verified_read(read)?;
+        if event_seq <= 0 {
+            return Err(ClaimLogReadError::InvalidEvent);
+        }
         let claim = snapshot
             .query_row(
                 include_str!("workspace_claim_log_claim_read.sql"),
@@ -127,7 +143,6 @@ impl ReadStore {
             rows.map(|row| row?.project(event_seq))
                 .collect::<Result<Vec<_>, ClaimLogReadError>>()?
         };
-        snapshot.commit()?;
         Ok(json!({"ok":true,"claim":claim,"log":log}))
     }
 }
