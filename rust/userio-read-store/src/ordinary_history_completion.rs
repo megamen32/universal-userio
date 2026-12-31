@@ -227,7 +227,7 @@ pub(crate) fn direct_http_ordinary_projection(store:&ReadStore,owner:&crate::Adm
     let snapshot=store.connection.unchecked_transaction()?;
     if !snapshot.is_readonly("main")? || !snapshot.query_row("PRAGMA query_only",[],|r|r.get::<_,bool>(0))? {return Err(ConversationGetError::Unavailable);}
     let admitted=AdmittedOrdinaryHistory{owner,read:crate::workspace_chat_policy::ReadCapabilityFact::Enabled,raw_conversation_id:id};
-    let result=match enriched_history_in_snapshot(&snapshot,&admitted).map_err(|_|ConversationGetError::Unavailable)?{
+    let result=match enriched_mcp_history_in_snapshot(&snapshot,&admitted).map_err(|_|ConversationGetError::Unavailable)?{
         EnrichedStoredHistory::Missing=>None,
         EnrichedStoredHistory::UnsupportedPhone=>return Err(ConversationGetError::Unavailable),
         EnrichedStoredHistory::Stored{mut header,mut messages}=>{
