@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [features]
-semantic-provider-endpoint = ["dep:userio-provider-http"]
+semantic-provider-endpoint = ["dep:userio-provider-http", "userio-provider-http/semantic-custom-ca"]
 sms-native-provider-config = ["dep:userio-provider-http"]
 raw-http-transport = ["dep:httparse"]
 

@@ -68,3 +68,36 @@ def test_existing_bound_client_has_fixed_scoped_history_method_and_response_limi
     assert "Some(MAX_NATIVE_HISTORY_BYTES)" in method and "observe_page(cursor, &decoded, timezone)" in method
     assert "HistoryTooLarge" in method and ".redirects(0)" in source
     assert "read_native_history" not in (ROOT/"rust/userio-native-server/src/main.rs").read_text()
+
+def test_native_history_captured_item_uses_existing_universal_decoder_and_fixed_labels():
+    source=(ROOT/"rust/userio-core/src/sms_native_history.rs").read_text()
+    capture=(ROOT/"rust/userio-core/src/sms_native_history_inbox.rs").read_text()
+    assert "captured_inbox::captured_item(" in source
+    assert "inbox_envelope::decode(&payload, 0.0)" in capture
+    assert '"schema":"universal.inbox.message.v1"' in capture.replace(" ","")
+    assert 'account_label: "sms"' in capture and 'route_label: "sms"' in capture
+    assert "observed.cursor" in (ROOT/"rust/userio-read-store/src/configured_sms_history_read.rs").read_text()
+    assert "ObservedBoundSmsHistoryPage" in (ROOT/"rust/userio-read-store/src/configured_sms_history_read.rs").read_text()
+
+def test_actual_legacy_sms_normalization_and_ingress_payload_fictional_capture():
+    import urllib.request
+    gateway_tree=ast.parse((ROOT/"src/universal_userio/channels/sms_gateway.py").read_text())
+    address=next(n for n in ast.walk(gateway_tree) if isinstance(n,ast.FunctionDef) and n.name=="sms_address")
+    ingress_tree=ast.parse((ROOT/"src/universal_userio/gmail_ingress.py").read_text())
+    send=next(n for n in ast.walk(ingress_tree) if isinstance(n,ast.FunctionDef) and n.name=="send_message")
+    ns={"urllib":urllib,"json":json}
+    exec(compile(ast.Module(body=[address,send],type_ignores=[]),"<legacy>","exec"),ns)
+    assert ns["sms_address"](" 8 (900) 000-00-00 ")=="+79000000000"
+    assert ns["sms_address"](" fixture ")=="fixture" and ns["sms_address"]("1234")=="1234"
+    class Sink:
+        base_url="http://fixture.invalid"
+        token="fictional"
+        def _json(self,request):self.captured=json.loads(request.data)
+    sink=Sink()
+    ns["send_message"](sink,source="sms",account_id="sms",route_id="sms",message_id="sms-native:21",
+        sender=ns["sms_address"](" 8 (900) 000-00-00 "),body="  fictional  ",received_at=1.0,
+        direction="outgoing",reconciliation=True,provider_read=False,outbox_receipt="fixture")
+    assert sink.captured=={"route_id":"sms","account_id":"sms","message":{
+        "schema":"universal.inbox.message.v1","source":"sms","message_id":"sms-native:21",
+        "sender":"+79000000000","body":"  fictional  ","received_at":1.0,"direction":"outgoing",
+        "reconciliation":True,"provider_read":False,"outbox_receipt":"fixture"}}

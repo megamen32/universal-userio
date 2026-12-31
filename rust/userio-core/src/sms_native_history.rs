@@ -3,6 +3,9 @@
 use crate::sms_gateway_timestamp::{decode_timestamp, VerifiedNaiveTimezone};
 use serde_json::Value;
 
+#[path = "sms_native_history_inbox.rs"]
+mod captured_inbox;
+
 const LIMIT: usize = 100;
 const PATH: &str = "/v1/history";
 
@@ -122,6 +125,7 @@ struct HistoryMessageMetadata {
     id: String,
     direction: HistoryDirection,
     received_at: f64,
+    captured: captured_inbox::CapturedSmsInbox,
 }
 
 pub struct HistoryPage {
@@ -130,8 +134,8 @@ pub struct HistoryPage {
     messages: Vec<HistoryMessageMetadata>,
 }
 
-/// Untrusted provider metadata only. The existing ISO timestamp codec refuses
-/// unsupported or unverified local time; the body is never read or retained.
+/// Untrusted provider page. The existing ISO timestamp codec refuses
+/// unsupported or unverified local time; captured ordinary message content stays private.
 /// Non-delivered draft/outbox directions are excluded exactly as legacy does.
 pub fn observe_page(
     previous: &HistoryCursor,
@@ -199,10 +203,13 @@ pub fn observe_page(
             .ok_or(HistoryError::InvalidPage)?;
         let received_at = decode_timestamp(timestamp, timezone)
             .map_err(|_| HistoryError::UnsupportedTimestamp)?;
+        let captured =
+            captured_inbox::captured_item(row, id, direction, received_at, !previous.initialized)?;
         messages.push(HistoryMessageMetadata {
             id: id.to_owned(),
             direction,
             received_at,
+            captured,
         });
     }
     Ok(HistoryPage {

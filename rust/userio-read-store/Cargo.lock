@@ -800,6 +800,8 @@ dependencies = [
 name = "userio-provider-http"
 version = "0.1.0"
 dependencies = [
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "ureq",

@@ -71,7 +71,15 @@ fn observe_cursor(
     Ok(ObservedCursor { raw, cursor })
 }
 
-impl BoundConfiguredSmsHistoryClient<'_, '_, '_> {
+/// Opaque captured page tied to the exact retained bound client/owner/account
+/// and observed cursor. No content getter, sink, cursor update or ACK.
+pub(crate) struct ObservedBoundSmsHistoryPage<'read, 'a, 'owner, 'store> {
+    binding: &'read BoundConfiguredSmsHistoryClient<'a, 'owner, 'store>,
+    cursor: ObservedCursor,
+    page: HistoryPage,
+}
+
+impl<'a, 'owner, 'store> BoundConfiguredSmsHistoryClient<'a, 'owner, 'store> {
     fn recheck_history_proof(&self) -> Result<(), ConfiguredSmsHistoryError> {
         self.proof
             .recheck()
@@ -85,10 +93,11 @@ impl BoundConfiguredSmsHistoryClient<'_, '_, '_> {
     /// read, recheck current owner/default account/config and capability and
     /// the identical stored cursor. A changed cursor or unavailable proof
     /// discards the response. No sink or durable progress is performed.
-    pub(crate) fn read_current_history(
-        &mut self,
+    pub(crate) fn read_current_history<'read>(
+        &'read mut self,
         timezone: Option<&dyn VerifiedNaiveTimezone>,
-    ) -> Result<HistoryPage, ConfiguredSmsHistoryError> {
+    ) -> Result<ObservedBoundSmsHistoryPage<'read, 'a, 'owner, 'store>, ConfiguredSmsHistoryError>
+    {
         self.recheck_history_proof()?;
         let observed = observe_cursor(&self.proof)?;
         self.recheck_history_proof()?;
@@ -103,7 +112,11 @@ impl BoundConfiguredSmsHistoryClient<'_, '_, '_> {
         if observe_cursor(&self.proof)?.raw != observed.raw {
             return Err(ConfiguredSmsHistoryError::CursorChanged);
         }
-        Ok(page)
+        Ok(ObservedBoundSmsHistoryPage {
+            binding: self,
+            cursor: observed,
+            page,
+        })
     }
 }
 

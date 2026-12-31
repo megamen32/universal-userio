@@ -431,7 +431,7 @@ def test_read_store_provider_features_are_separate_and_default_off():
     store=(ROOT/"rust/userio-read-store/Cargo.toml").read_text()
     native=(ROOT/"rust/userio-native-server/Cargo.toml").read_text()
     for feature in ("semantic-provider-endpoint", "sms-native-provider-config"):
-        assert f'{feature} = ["dep:userio-provider-http"]' in store
+        assert (f'{feature} = ["dep:userio-provider-http"' in store)
         assert f'{feature} = ["userio-read-store/{feature}"]' in native
     assert 'userio-provider-http = { path = "../userio-provider-http", optional = true }' in store
     assert not re.search(r'^default\s*=',store,re.M) and not re.search(r'^default\s*=',native,re.M)
