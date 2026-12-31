@@ -905,6 +905,9 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/configured_yandex_catalog.rs',
     'rust/userio-read-store/src/native_raw_workspace_automatic_triage.rs',
     'rust/userio-read-store/src/phone_archive_read.rs',
+    'rust/userio-read-store/src/phone_archive_read_tests.rs',
+    'rust/userio-read-store/src/phone_archive_stream.rs',
+    'rust/userio-read-store/src/primary_company_fetch.rs',
 )
 BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/Cargo.toml',
